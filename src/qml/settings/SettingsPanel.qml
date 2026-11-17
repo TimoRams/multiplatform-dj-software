@@ -2622,7 +2622,7 @@ Item {
                                 Layout.fillWidth: true
                                 spacing: 12
                                 visible: stemsSection.ctl && stemsSection.ctl.supported
-                                ClockLabel { text: "Experimental GPU acceleration (restart required)" }
+                                ClockLabel { text: "Experimental GPU acceleration" }
                                 ClockSwitch {
                                     objectName: "stemsGpuSwitch"
                                     checked: settingsManager.stemsGpuAcceleration
@@ -2635,7 +2635,7 @@ Item {
                                 color: UiTheme.textSecondary
                                 text: "Active backend: " + (stemsSection.ctl && stemsSection.ctl.backend
                                     ? stemsSection.ctl.backend : "not loaded")
-                                    + ". Intel GPUs need the optional OpenVINO plugin and compute driver; macOS uses CoreML when available. Unsupported operations may still run on CPU. GPU speed depends on the device and model."
+                                    + ". Changes apply in the background. The first GPU preparation can take longer. Intel GPU preparation is cached for later starts. Intel GPUs need the optional OpenVINO plugin and compute driver; macOS uses CoreML when available. Unsupported operations may still run on CPU. GPU speed depends on the device and model."
                             }
 
                             ClockStatus {

@@ -31,6 +31,8 @@ using StemInferenceFactory = std::function<std::unique_ptr<StemInference>(std::s
 struct StemInferenceOptions {
     bool preferGpu = false;
     std::string openVinoLibraryPath;
+    // Serialized provider configuration; empty selects the conservative default.
+    std::string openVinoLoadConfig;
 };
 
 // Whether this build links ONNX Runtime.

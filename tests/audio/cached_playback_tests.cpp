@@ -112,6 +112,18 @@ bool checkStemPlayback(AudioPageCache& cache, const AudioCacheHandle& handle,
     render();
     ok &= require(!differsFrom(1.0f, 0.0f), "unready regions play the original mix");
 
+    partial->markFinal(kReadyBlockSamples, handle.lengthInSamples());
+    render();
+    render();
+    render();
+    ok &= require(!differsFrom(0.5f, 0.00004f),
+                  "finishing live separation restores the selected mute without another gain edit");
+    for (int block = 0; block < 20; ++block) {
+        render();
+        ok &= require(!differsFrom(0.5f, 0.00004f),
+                      "completed live stems remain audible across readiness blocks");
+    }
+
     CachedPlaybackAudioSource otherReference(cache, otherHandle), otherStemmed(cache, otherHandle);
     otherStemmed.setStemMixState(&state);
     otherReference.getNextAudioBlock({&original, 0, 512});

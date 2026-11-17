@@ -11,6 +11,8 @@
 #include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
@@ -20,6 +22,7 @@
 #include <QUrl>
 
 #include <algorithm>
+#include <atomic>
 #include <thread>
 
 namespace {
@@ -62,7 +65,8 @@ StemsController::StemsController(SettingsManager* settings, QObject* parent)
     config.cacheDir = brockdj::stems::pathFromUtf8(cacheDir().toStdString());
     const auto modelPath = m_modelPath.toStdString();
     brockdj::stems::StemInferenceOptions inferenceOptions;
-    inferenceOptions.preferGpu = m_settings && m_settings->stemsGpuAcceleration();
+    const auto preferGpu = std::make_shared<std::atomic<bool>>(
+        m_settings && m_settings->stemsGpuAcceleration());
     auto epLibrary = qEnvironmentVariable("BROCKDJ_STEM_EP_LIBRARY");
     if (epLibrary.isEmpty()) {
 #if defined(_WIN32)
@@ -76,10 +80,30 @@ StemsController::StemsController(SettingsManager* settings, QObject* parent)
             epLibrary = candidate;
     }
     inferenceOptions.openVinoLibraryPath = epLibrary.toStdString();
+    QJsonObject gpuConfig {{QStringLiteral("NUM_STREAMS"), QStringLiteral("1")},
+                           {QStringLiteral("PERFORMANCE_HINT"), QStringLiteral("LATENCY")}};
+    const auto compiledCache = QDir(QStandardPaths::writableLocation(QStandardPaths::CacheLocation))
+        .filePath(QStringLiteral("stems-inference/openvino"));
+    if (QDir().mkpath(compiledCache))
+        gpuConfig.insert(QStringLiteral("CACHE_DIR"), compiledCache);
+    inferenceOptions.openVinoLoadConfig = QJsonDocument(
+        QJsonObject {{QStringLiteral("GPU"), gpuConfig}}).toJson(QJsonDocument::Compact).toStdString();
     m_service = std::make_unique<brockdj::stems::StemSeparationService>(
-        config, [modelPath, inferenceOptions](std::string& error) {
-            return brockdj::stems::createOnnxStemInference(modelPath, inferenceThreads(), error, inferenceOptions);
+        config, [modelPath, inferenceOptions, preferGpu](std::string& error) {
+            auto options = inferenceOptions;
+            options.preferGpu = preferGpu->load();
+            return brockdj::stems::createOnnxStemInference(modelPath, inferenceThreads(), error, options);
         });
+    if (m_settings) {
+        connect(m_settings, &SettingsManager::stemsGpuAccelerationChanged, this, [this, preferGpu] {
+            if (!m_settings || !m_service)
+                return;
+            preferGpu->store(m_settings->stemsGpuAcceleration());
+            m_service->resetInference();
+            if (m_modelInstalled)
+                m_service->preload();
+        });
+    }
     connect(&m_cacheWatcher, &QFileSystemWatcher::directoryChanged, this,
             [this] { m_cacheInventoryDirty = true; });
     refreshCacheSize();

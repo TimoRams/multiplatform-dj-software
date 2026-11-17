@@ -22,11 +22,12 @@ struct StemTrackRequest {
     std::int64_t lengthSamples = 0;
 };
 
-// Single background worker that separates tracks for all decks with one
+// One inference worker separates tracks for all decks with one
 // shared model instance. Work is split into ~7.8 s windows, ordered from each
 // deck's playhead forward, so the audio the DJ is about to hear is ready
 // first. Playing decks are served before cued ones. Finished tracks are cached
-// on disk for reuse.
+// on disk for reuse. A separate cache worker serves live decks without waiting
+// for model loading or an in-flight inference window.
 class StemSeparationService final
 {
 public:
@@ -68,6 +69,7 @@ public:
 private:
     struct Job;
     void workerLoop();
+    void cacheLoop();
     std::shared_ptr<Job> pickJob();
     void runStep(Job& job);
     bool startJob(Job& job);
@@ -77,6 +79,7 @@ private:
     bool ensureInference();
     bool loadFromCache(Job& job);
     bool publishCachedJob(Job& job);
+    bool prepareCachedJob(Job& job);
     // One-time envelope upgrade for legacy audio-only caches.
     bool buildCachedEnvelope(Job& job);
     bool writeCache(const Job& job);
@@ -100,6 +103,7 @@ private:
     std::string m_inferenceBackend;
     std::string m_acceleratorWarning;
     std::thread m_worker;
+    std::thread m_cacheWorker;
 };
 
 } // namespace brockdj::stems

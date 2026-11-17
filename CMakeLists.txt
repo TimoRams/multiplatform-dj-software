@@ -58,6 +58,7 @@ if(BROCKDJ_OPTIMIZE_DEBUG_ANALYSIS AND NOT MSVC
         "${CMAKE_CURRENT_SOURCE_DIR}/src/audio/RenderModeRouter.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/audio/internal/ScratchResampler.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/stems/StemSeparationService.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/stems/StemInference.cpp"
         APPEND PROPERTY COMPILE_OPTIONS "$<$<CONFIG:Debug>:-O2>"
     )
 endif()
@@ -531,6 +532,16 @@ endif()
 target_compile_definitions(${PROJECT_NAME} PRIVATE BROCKDJ_HAS_ONNXRUNTIME=${BROCKDJ_HAS_ONNXRUNTIME})
 if(BROCKDJ_HAS_ONNXRUNTIME)
     brockdj_link_onnxruntime(${PROJECT_NAME})
+    # Built only on explicit request; does not affect normal application builds.
+    add_executable(BrockDJ_stem_inference_benchmark EXCLUDE_FROM_ALL
+        tests/stems/stem_inference_benchmark.cpp src/stems/StemInference.cpp)
+    set_target_properties(BrockDJ_stem_inference_benchmark PROPERTIES
+        AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)
+    target_include_directories(BrockDJ_stem_inference_benchmark PRIVATE src)
+    target_link_libraries(BrockDJ_stem_inference_benchmark PRIVATE Threads::Threads)
+    target_compile_features(BrockDJ_stem_inference_benchmark PRIVATE cxx_std_23)
+    target_compile_definitions(BrockDJ_stem_inference_benchmark PRIVATE BROCKDJ_HAS_ONNXRUNTIME=1)
+    brockdj_link_onnxruntime(BrockDJ_stem_inference_benchmark)
 endif()
 
 if(TARGET Qt6::Bluetooth)

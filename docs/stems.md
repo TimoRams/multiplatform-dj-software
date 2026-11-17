@@ -32,11 +32,14 @@ first), so prepared tracks are ready immediately.
 Stems need several GB of RAM while separating. Builds explicitly configured with `BROCKDJ_ENABLE_STEMS=OFF` run without stems.
 
 GPU acceleration is experimental and off by default (**Settings → Stems →
-Experimental GPU acceleration**, takes effect after a restart). If it
+Experimental GPU acceleration**, applies in the background). If it
 fails, BrockDJ falls back to the CPU.
 
 - **Intel iGPU on Linux:** install the OpenVINO plugin once with
   `python3 scripts/fetch-stems-openvino.py`.
 - **macOS:** uses CoreML if the installed ONNX Runtime provides it.
+
+Intel GPU preparation is cached after the first successful load, which reduces
+later startup times. The first preparation can still take longer.
 
 Details are in [docs/architecture/stems.md](architecture/stems.md).

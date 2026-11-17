@@ -31,6 +31,15 @@ constexpr std::array<int, kStoredStemCount> kModelIndexForStored {
     StemInference::Vocals, StemInference::Bass, StemInference::Drums
 };
 
+bool validRequest(const StemTrackRequest& request) noexcept
+{
+    return std::isfinite(request.sampleRate) && request.sampleRate > 0.0
+        && request.lengthSamples > 0
+        && static_cast<std::uint64_t>(request.lengthSamples)
+            <= std::numeric_limits<std::size_t>::max()
+                / (kStoredStemCount * kStemChannels * sizeof(std::int16_t));
+}
+
 std::uint64_t fnv1a(const void* data, std::size_t size, std::uint64_t seed) noexcept
 {
     const auto* bytes = static_cast<const unsigned char*>(data);
@@ -89,10 +98,11 @@ struct StemSeparationService::Job {
     std::shared_ptr<StemMixState> mix;
     bool cancelled = false; // guarded by m_mutex
     bool background = false;
+    bool cachePending = false; // guarded by m_mutex; cache worker owns data until cleared
 
-    // Worker-only state.
+    // One worker owns this state at a time; cachePending hands ownership off.
     bool started = false;
-    bool finished = false;
+    std::atomic<bool> finished { false };
     std::shared_ptr<StemTrackData> data;
     std::unique_ptr<juce::AudioFormatReader> reader;
     StemChunkPlan plan;
@@ -104,6 +114,8 @@ struct StemSeparationService::Job {
     std::vector<float> input;  // [2][kWindow] at model rate
     std::vector<float> output; // [4][2][kWindow] at model rate
     std::vector<float> source; // [2][window + guard] at track rate
+    juce::AudioBuffer<float> decoded;
+    std::vector<float> stems; // reusable resampled model output
 };
 
 StemSeparationService::StemSeparationService(Config config, StemInferenceFactory factory)
@@ -111,6 +123,17 @@ StemSeparationService::StemSeparationService(Config config, StemInferenceFactory
     , m_factory(std::move(factory))
 {
     m_worker = std::thread([this] { workerLoop(); });
+    try {
+        m_cacheWorker = std::thread([this] { cacheLoop(); });
+    } catch (...) {
+        {
+            std::lock_guard lock(m_mutex);
+            m_shutdown = true;
+        }
+        m_wake.notify_all();
+        m_worker.join();
+        throw;
+    }
 }
 
 StemSeparationService::~StemSeparationService() { shutdown(); }
@@ -126,6 +149,7 @@ void StemSeparationService::submit(int deck, StemTrackRequest request, std::shar
     job->status = std::move(status);
     job->mix = std::move(mix);
     job->background = background;
+    job->cachePending = !background;
     job->status->state.store(StemJobState::Queued);
     job->status->progress.store(0.0f);
     job->status->fromCache.store(false);
@@ -186,7 +210,7 @@ void StemSeparationService::shutdown()
 {
     {
         std::lock_guard lock(m_mutex);
-        if (m_shutdown && !m_worker.joinable())
+        if (m_shutdown && !m_worker.joinable() && !m_cacheWorker.joinable())
             return;
         m_shutdown = true;
         for (auto& job : m_jobs)
@@ -195,6 +219,8 @@ void StemSeparationService::shutdown()
             m_inference->abort();
     }
     m_wake.notify_all();
+    if (m_cacheWorker.joinable())
+        m_cacheWorker.join();
     if (m_worker.joinable())
         m_worker.join();
     std::lock_guard lock(m_mutex);
@@ -245,6 +271,48 @@ std::filesystem::path StemSeparationService::cacheFileFor(const std::string& fil
 // ---------------------------------------------------------------------------
 // Worker
 
+void StemSeparationService::cacheLoop()
+{
+    for (;;) {
+        std::shared_ptr<Job> job;
+        {
+            std::unique_lock lock(m_mutex);
+            m_wake.wait(lock, [this] {
+                return m_shutdown || std::any_of(m_jobs.begin(), m_jobs.end(), [](const auto& j) {
+                    return j->cachePending && !j->cancelled && !j->finished;
+                });
+            });
+            if (m_shutdown)
+                return;
+            for (const auto& candidate : m_jobs) {
+                if (!candidate->cachePending || candidate->cancelled || candidate->finished)
+                    continue;
+                const bool playing = candidate->status->playing.load(std::memory_order_relaxed);
+                const bool bestPlaying = job && job->status->playing.load(std::memory_order_relaxed);
+                if (!job || (playing && !bestPlaying)
+                    || (playing == bestPlaying && candidate->serial > job->serial))
+                    job = candidate;
+            }
+        }
+        try {
+            if (validRequest(job->request) && loadFromCache(*job))
+                prepareCachedJob(*job);
+        } catch (const std::bad_alloc&) {
+            failJob(*job, "Not enough memory to load cached stems");
+        } catch (const std::length_error&) {
+            failJob(*job, "Cached track is too large to load");
+        }
+        {
+            std::lock_guard lock(m_mutex);
+            // A miss hands the job to the inference worker. A hit has already
+            // published verified audio, with cancellation checked under this lock.
+            job->cachePending = false;
+            std::erase_if(m_jobs, [](const auto& j) { return j->cancelled || j->finished; });
+        }
+        m_wake.notify_all();
+    }
+}
+
 void StemSeparationService::workerLoop()
 {
     for (;;) {
@@ -254,9 +322,7 @@ void StemSeparationService::workerLoop()
         {
             std::unique_lock lock(m_mutex);
             m_wake.wait(lock, [this] {
-                return m_shutdown || m_preloadRequested || m_resetRequested
-                    || std::any_of(m_jobs.begin(), m_jobs.end(),
-                                   [](const auto& j) { return !j->cancelled && !j->finished; });
+                return m_shutdown || m_preloadRequested || m_resetRequested || pickJob() != nullptr;
             });
             if (m_shutdown)
                 break;
@@ -304,8 +370,11 @@ std::shared_ptr<StemSeparationService::Job> StemSeparationService::pickJob()
 {
     std::shared_ptr<Job> best;
     int bestRank = -2;
+    const bool awaitingCache = std::any_of(m_jobs.begin(), m_jobs.end(), [](const auto& j) {
+        return j->cachePending && !j->cancelled && !j->finished;
+    });
     for (const auto& job : m_jobs) {
-        if (job->cancelled || job->finished)
+        if (job->cancelled || job->finished || job->cachePending || (job->background && awaitingCache))
             continue;
         const bool playing = job->status->playing.load(std::memory_order_relaxed);
         bool urgent = !job->started;
@@ -348,6 +417,12 @@ void StemSeparationService::runStep(Job& job)
         finishJob(job);
         return;
     }
+    // A backend change can reset the model between chunks of an existing job.
+    // Recreate it even if this job already completed its startup phase.
+    if (!ensureInference()) {
+        failJob(job, lastError());
+        return;
+    }
     if (!processChunk(job, *next))
         return;
     job.status->progress.store(static_cast<float>(job.data->readyFraction()), std::memory_order_relaxed);
@@ -370,26 +445,13 @@ bool StemSeparationService::startJob(Job& job)
         job.request.lengthSamples = job.reader->lengthInSamples;
     }
     const auto& request = job.request;
-    if (!std::isfinite(request.sampleRate) || request.sampleRate <= 0.0
-        || request.lengthSamples <= 0
-        || static_cast<std::uint64_t>(request.lengthSamples)
-            > std::numeric_limits<std::size_t>::max() / (kStoredStemCount * kStemChannels * sizeof(std::int16_t))) {
+    if (!validRequest(request)) {
         failJob(job, "invalid track");
         return false;
     }
 
-    if (loadFromCache(job)) {
-        if (!job.data->envelopeComplete()) {
-            if (!buildCachedEnvelope(job))
-                return false;
-            const bool stored = writeCache(job);
-            if (job.background && !stored) {
-                failJob(job, "Cannot save the prepared stem waveform cache.");
-                return false;
-            }
-        }
-        return publishCachedJob(job);
-    }
+    if (loadFromCache(job))
+        return prepareCachedJob(job);
 
     job.status->state.store(StemJobState::Separating);
     if (!ensureInference()) {
@@ -444,7 +506,8 @@ bool StemSeparationService::processChunk(Job& job, int chunk)
     // Decode the window (zero padded past the end of the track).
     job.source.assign(static_cast<std::size_t>(2 * sourceSize), 0.0f);
     {
-        juce::AudioBuffer<float> buffer(2, static_cast<int>(readLength));
+        auto& buffer = job.decoded;
+        buffer.setSize(2, static_cast<int>(readLength), false, false, true);
         buffer.clear();
         if (!job.reader->read(&buffer, 0, static_cast<int>(readLength), start, true, true)) {
             failJob(job, "Cannot decode audio for stem separation");
@@ -493,7 +556,8 @@ bool StemSeparationService::processChunk(Job& job, int chunk)
     }
 
     // Model rate -> track rate, per stored stem: [stored][ch][window].
-    std::vector<float> stems(static_cast<std::size_t>(kStoredStemCount * 2 * window));
+    auto& stems = job.stems;
+    stems.resize(static_cast<std::size_t>(kStoredStemCount * 2 * window));
     const auto at = [&](int stored, int ch, std::int64_t k) -> float& {
         return stems[static_cast<std::size_t>((stored * 2 + ch) * window + k)];
     };
@@ -701,6 +765,20 @@ bool StemSeparationService::loadFromCache(Job& job)
     std::error_code ec;
     std::filesystem::last_write_time(path, std::filesystem::file_time_type::clock::now(), ec);
     return true;
+}
+
+bool StemSeparationService::prepareCachedJob(Job& job)
+{
+    if (!job.data->envelopeComplete()) {
+        if (!buildCachedEnvelope(job))
+            return false;
+        const bool stored = writeCache(job);
+        if (job.background && !stored) {
+            failJob(job, "Cannot save the prepared stem waveform cache.");
+            return false;
+        }
+    }
+    return publishCachedJob(job);
 }
 
 bool StemSeparationService::publishCachedJob(Job& job)

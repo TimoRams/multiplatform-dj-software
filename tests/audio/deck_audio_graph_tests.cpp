@@ -297,6 +297,72 @@ bool testTempoSweeps(const QString& path)
     return ok;
 }
 
+bool testLiveStemCompletion(const QString& path)
+{
+    using namespace brockdj::stems;
+    bool ok = true;
+    AudioPageCache cache(16 * 1024 * 1024);
+    for (bool keylock : {false, true}) {
+        const auto handle = cache.openTrack({path});
+        (void) cache.requestRange(handle, 0, handle.pageCount() - 1, AudioCachePriority::PlaybackReadAhead);
+        if (!require(cache.waitForPageRange(handle, 0, handle.pageCount() - 1,
+                                            std::chrono::seconds(5)), "live stem fixture resident"))
+            return false;
+        DeckAudioPipeline graph(cache);
+        graph.prepareToPlay(512, 48'000.0);
+        graph.installPreparedTrack({handle, handle.sampleRate(), 1});
+        graph.setPlaybackRate(1.08);
+        graph.setKeylockEnabled(keylock);
+        auto data = makeHalfVocalStemData(cache, handle, false);
+        if (!require(static_cast<bool>(data), "live stem audio fixture"))
+            return false;
+        const auto boundary = 3 * 48'000;
+        data->markFinal(0, boundary);
+        auto state = graph.stemMixState();
+        state->publish(data);
+        for (int stem = 0; stem < kStemCount; ++stem)
+            state->setGain(static_cast<Stem>(stem), 0.0f);
+        graph.seekToSeconds(1.0);
+        graph.setTransportRunning(true);
+        juce::AudioBuffer<float> output(2, 512);
+        for (int block = 0; block < 80; ++block) {
+            graph.getNextAudioBlock({&output, 0, 512});
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        ok &= require(absolutePeak(output) < 0.0001, "live stems mute before analysis completion");
+        data->markFinal(boundary, handle.lengthInSamples());
+        double peak = 0.0;
+        for (int block = 0; block < 400; ++block) {
+            graph.getNextAudioBlock({&output, 0, 512});
+            peak = std::max(peak, absolutePeak(output));
+        }
+        if (peak >= 0.0001)
+            std::cerr << "completion keylock=" << keylock << " peak=" << peak << '\n';
+        ok &= require(peak < 0.0001, "live stems stay muted after completion and across newly ready audio");
+        auto& router = graph.renderModeRouter();
+        router.configureTrack(handle.sampleRate(), 12.0);
+        router.beginScratch(2.0, handle.sampleRate(), 12.0, true, 1.08);
+        peak = 0.0;
+        for (int block = 0; block < 20; ++block) {
+            router.submitHandDeltaSeconds(0.01, 512.0 / 48'000.0, 1.0);
+            graph.getNextAudioBlock({&output, 0, 512});
+            peak = std::max(peak, absolutePeak(output));
+        }
+        ok &= require(peak < 0.0001, "completed live stems stay muted while scratching");
+        (void) router.endScratch(false);
+        router.prepareNormalPlaybackHandoff(2.2, handle.sampleRate());
+        peak = 0.0;
+        for (int block = 0; block < 80; ++block) {
+            graph.getNextAudioBlock({&output, 0, 512});
+            peak = std::max(peak, absolutePeak(output));
+        }
+        ok &= require(peak < 0.0001, "scratch release preserves the live stem mutes");
+        graph.clearTrack();
+        graph.releaseResources();
+    }
+    return ok;
+}
+
 bool testSpinHandoffs(const QString& path)
 {
     bool ok = true;
@@ -816,6 +882,9 @@ int main(int argc, char** argv)
     ok &= require(writeTransientWave(transientPath), "transient fixture");
     ok &= require(writeWave(sweepPath, 48'000.0, 2, 220.0), "sweep fixture");
     ok &= require(writeWave(spinPath, 48'000.0, 2, 220.0, 576'000), "spin fixture");
+    if (std::getenv("BROCKDJ_STEMS_ONLY") != nullptr)
+        return ok && testLiveStemCompletion(spinPath) ? 0 : 1;
+    ok &= testLiveStemCompletion(spinPath);
     if (std::getenv("BROCKDJ_SCRATCH_LOOP_ONLY") != nullptr)
         return ok && testLoopRealtimeScratch(spinPath) ? 0 : 1;
     if (std::getenv("BROCKDJ_UI_SCRATCH_ONLY") != nullptr)

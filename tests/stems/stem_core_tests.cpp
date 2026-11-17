@@ -44,6 +44,8 @@ public:
         std::mutex mutex;
         std::condition_variable cv;
         std::atomic<int> calls { 0 };
+        std::atomic<int> entered { 0 };
+        std::atomic<int> factories { 0 };
         int allowed = 1 << 30;
         bool aborted = false;
         float lastInputTail = 0.0f;
@@ -52,6 +54,7 @@ public:
 
     bool separate(const float* left, const float* right, float* output, std::string& error) override
     {
+        m_shared->entered.fetch_add(1);
         {
             std::unique_lock lock(m_shared->mutex);
             m_shared->cv.wait(lock, [this] { return m_shared->calls < m_shared->allowed || m_shared->aborted; });
@@ -289,6 +292,7 @@ struct ServiceFixture {
         config.cacheDir = cacheDir;
         auto shared = this->shared;
         service = std::make_unique<StemSeparationService>(config, [shared](std::string&) {
+            shared->factories.fetch_add(1);
             return std::make_unique<FakeInference>(shared);
         });
     }
@@ -364,18 +368,36 @@ bool envelopeMatchesFakeModel(const StemTrackData& data)
     return true;
 }
 
-bool testServiceSeparatesAndCaches(double rate, float tolerance)
+bool testServiceSeparatesAndCaches(double rate, float tolerance, double playheadSeconds = 0.0)
 {
     bool ok = true;
     ServiceFixture fx;
     const std::int64_t length = static_cast<std::int64_t>(rate * 25.0) + 123;
     const auto file = writeWav(fx.dir, "track.wav", rate, length);
     auto status = std::make_shared<StemJobStatus>();
+    status->playheadSample.store(static_cast<std::int64_t>(playheadSeconds * rate));
     auto mix = std::make_shared<StemMixState>();
+    mix->setGain(Stem::Vocals, 0.0f);
     fx.service->submit(0, { utf8Path(file), 42, rate, length }, status, mix);
     ok &= require(waitFor([&] { return status->state.load() == StemJobState::Ready; }), "service finishes the track");
     auto data = mix->current();
     ok &= require(data && data->complete() && data->trackId() == 42, "published data is complete");
+    if (data) {
+        bool ready = true;
+        for (std::int64_t sample = 0; sample < length; sample += kReadyBlockSamples)
+            ready &= data->isReady(sample);
+        ok &= require(ready && data->isReady(length - 1),
+                      "every audio block remains ready after live separation completes");
+        StemGainSmoother smoother;
+        StemReadScope scope(mix.get(), smoother, 42);
+        scope.snapToTargets();
+        bool muted = true;
+        for (std::int64_t sample = 0; sample < length - 8; sample += 997)
+            muted &= std::abs(scope.apply(sample, 0, signalAt(sample, 0, rate))
+                             - (1.0f - kVocals) * signalAt(sample, 0, rate)) < tolerance;
+        ok &= require(scope.active() && muted,
+                      "live audio keeps the vocal mute after finishing and storing the cache");
+    }
     if (data)
         ok &= require(checkStoredMatches(*data, rate, tolerance), "blended windows reproduce the stems seamlessly");
     if (data)
@@ -691,6 +713,149 @@ bool testPreanalysisCacheAndMetadata()
                   "preanalysis repairs invalid cache lengths consistently with the ready badge");
     std::filesystem::remove(cache);
     ok &= require(fx.service->cachedFileNames().empty(), "removed cache files leave the inventory");
+    return ok;
+}
+
+bool testInvalidDeckRequestPreservesCache()
+{
+    ServiceFixture fx;
+    constexpr double rate = 44100.0;
+    constexpr std::int64_t length = 44100;
+    const auto file = writeWav(fx.dir, "prepared-invalid-request.wav", rate, length);
+    auto prepared = std::make_shared<StemJobStatus>();
+    fx.service->submitPreanalysis(utf8Path(file), prepared);
+    if (!require(waitFor([&] { return prepared->state.load() == StemJobState::Ready; }),
+                 "cache exists before invalid deck metadata is submitted")) return false;
+    bool ok = true;
+    const auto calls = fx.shared->calls.load();
+    for (const auto& request : {
+             StemTrackRequest {utf8Path(file), 1, std::numeric_limits<double>::quiet_NaN(), length},
+             StemTrackRequest {utf8Path(file), 1, 0.0, length},
+             StemTrackRequest {utf8Path(file), 1, rate, 0},
+             StemTrackRequest {utf8Path(file), 1, rate, -1},
+             StemTrackRequest {utf8Path(file), 1, rate, std::numeric_limits<std::int64_t>::max()}}) {
+        auto status = std::make_shared<StemJobStatus>();
+        auto mix = std::make_shared<StemMixState>();
+        fx.service->submit(0, request, status, mix);
+        ok &= require(waitFor([&] { return status->state.load() == StemJobState::Failed; }, 2.0)
+                          && !mix->current() && fx.shared->calls.load() == calls,
+                      "invalid metadata fails without publishing or starting inference");
+    }
+    auto status = std::make_shared<StemJobStatus>();
+    auto mix = std::make_shared<StemMixState>();
+    fx.service->submit(0, {utf8Path(file), 2, rate, length}, status, mix);
+    ok &= require(waitFor([&] { return status->state.load() == StemJobState::Ready; })
+                      && status->fromCache.load() && fx.shared->calls.load() == calls,
+                  "invalid requests do not discard a valid prepared cache");
+    return ok;
+}
+
+bool testBackendResetBetweenWindows()
+{
+    ServiceFixture fx;
+    constexpr double rate = 44100.0;
+    constexpr std::int64_t length = 44100 * 20;
+    const auto file = writeWav(fx.dir, "backend-change.wav", rate, length);
+    {
+        std::lock_guard lock(fx.shared->mutex);
+        fx.shared->allowed = 0;
+    }
+    auto status = std::make_shared<StemJobStatus>();
+    auto mix = std::make_shared<StemMixState>();
+    fx.service->submit(0, {utf8Path(file), 400, rate, length}, status, mix);
+    bool ok = require(waitFor([&] { return fx.shared->entered.load() > 0; }),
+                      "first model window is active before changing the backend");
+    fx.service->resetInference();
+    {
+        std::lock_guard lock(fx.shared->mutex);
+        fx.shared->allowed = 1 << 30;
+    }
+    fx.shared->cv.notify_all();
+    ok &= require(waitFor([&] { return status->state.load() == StemJobState::Ready; }),
+                  "an active job continues after its model is reset without an explicit preload");
+    const auto data = mix->current();
+    ok &= require(fx.shared->factories.load() == 2 && data && data->complete()
+                      && checkStoredMatches(*data, rate, 2.0e-4f),
+                  "backend replacement preserves complete and correct stem audio");
+    return ok;
+}
+
+bool testCachedDeckBypassesBusyInference()
+{
+    ServiceFixture fx;
+    constexpr double rate = 44100.0;
+    constexpr std::int64_t length = 44100;
+    const auto cachedFile = writeWav(fx.dir, "prepared.wav", rate, length);
+    auto prepared = std::make_shared<StemJobStatus>();
+    fx.service->submitPreanalysis(utf8Path(cachedFile), prepared);
+    if (!require(waitFor([&] { return prepared->state.load() == StemJobState::Ready; }),
+                 "preanalysis prepares cache before contention test")) return false;
+    const int calls = fx.shared->calls.load();
+    const int entered = fx.shared->entered.load();
+    {
+        std::lock_guard lock(fx.shared->mutex);
+        fx.shared->allowed = calls;
+    }
+    const auto busyFile = writeWav(fx.dir, "uncached.wav", rate, 44100 * 20);
+    auto busy = std::make_shared<StemJobStatus>();
+    fx.service->submitPreanalysis(utf8Path(busyFile), busy);
+    bool ok = require(waitFor([&] { return fx.shared->entered.load() > entered; }),
+                      "uncached analysis is held inside the model");
+    auto ready = std::make_shared<StemJobStatus>();
+    auto mix = std::make_shared<StemMixState>();
+    fx.service->submit(0, {utf8Path(cachedFile), 123, rate, length}, ready, mix);
+    ok &= require(waitFor([&] { return ready->state.load() == StemJobState::Ready; }, 2.0),
+                  "prepared deck becomes ready without waiting for another model window");
+    const auto data = mix->current();
+    ok &= require(ready->fromCache.load() && fx.shared->calls.load() == calls
+                      && data && data->trackId() == 123 && data->complete()
+                      && checkStoredMatches(*data, rate, 2.0e-4f),
+                  "cache bypass publishes verified playable stems without additional inference");
+    fx.service->cancelPreanalysis();
+    return ok;
+}
+
+bool testCachedDeckBypassesModelStartup()
+{
+    ServiceFixture fx;
+    constexpr double rate = 44100.0;
+    constexpr std::int64_t length = 44100;
+    const auto file = writeWav(fx.dir, "prepared-startup.wav", rate, length);
+    auto prepared = std::make_shared<StemJobStatus>();
+    fx.service->submitPreanalysis(utf8Path(file), prepared);
+    if (!require(waitFor([&] { return prepared->state.load() == StemJobState::Ready; }),
+                 "cache exists before a fresh service starts")) return false;
+    fx.service->shutdown();
+    std::mutex mutex;
+    std::condition_variable cv;
+    bool release = false;
+    std::atomic<bool> entered {false};
+    const auto calls = fx.shared->calls.load();
+    StemSeparationService service({fx.service->cacheFileFor(utf8Path(file)).parent_path()},
+        [&](std::string&) -> std::unique_ptr<StemInference> {
+            std::unique_lock lock(mutex);
+            entered.store(true);
+            cv.wait(lock, [&] { return release; });
+            return std::make_unique<FakeInference>(fx.shared);
+        });
+    service.preload();
+    bool ok = require(waitFor([&] { return entered.load(); }), "model initialization is held open");
+    auto ready = std::make_shared<StemJobStatus>();
+    auto mix = std::make_shared<StemMixState>();
+    service.submit(0, {utf8Path(file), 321, rate, length}, ready, mix);
+    ok &= require(waitFor([&] { return ready->state.load() == StemJobState::Ready; }, 2.0)
+                      && ready->fromCache.load() && !service.inferenceLoaded()
+                      && fx.shared->calls.load() == calls,
+                  "cached stems are ready while model initialization is still blocked");
+    const auto data = mix->current();
+    ok &= require(data && data->trackId() == 321 && data->isReady(length - 1),
+                  "startup cache hit is usable through the end of the track");
+    {
+        std::lock_guard lock(mutex);
+        release = true;
+    }
+    cv.notify_all();
+    service.shutdown();
     return ok;
 }
 
@@ -1056,6 +1221,7 @@ int main()
     ok &= testLegacyEnvelopeUpgrade();
     ok &= testServiceSeparatesAndCaches(44100.0, 2.0e-4f);
     ok &= testServiceSeparatesAndCaches(48000.0, 2.0e-3f);
+    ok &= testServiceSeparatesAndCaches(48000.0, 2.0e-3f, 15.0);
     ok &= testCorruptCacheIsRebuilt();
     ok &= testPlayheadPriorityAndCancel();
     ok &= testPlayheadOverlapPriority();
@@ -1063,6 +1229,10 @@ int main()
     ok &= testShortResampledTrackUsesSilencePadding();
     ok &= testCacheBudget();
     ok &= testPreanalysisCacheAndMetadata();
+    ok &= testInvalidDeckRequestPreservesCache();
+    ok &= testBackendResetBetweenWindows();
+    ok &= testCachedDeckBypassesBusyInference();
+    ok &= testCachedDeckBypassesModelStartup();
     ok &= testPreanalysisPriorityAndCancel();
     ok &= testPreanalysisWriteFailure();
     ok &= testPreanalysisReusesLiveCache();

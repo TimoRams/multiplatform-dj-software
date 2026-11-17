@@ -36,6 +36,17 @@ The **Separate stems automatically when a track is loaded** setting is on by
 default. Enabling it, or installing the model, also starts separation for
 tracks already loaded. With auto separation off, using a stem pad starts a job.
 
+## Loading prepared tracks
+
+Live decks read and checksum-verify prepared stems on a dedicated cache worker.
+Model startup and an in-flight separation window on another deck do not block
+cache hits. A short loading interval can still occur while the file is read and
+verified; the original mix remains audible until verified stems are published.
+A cache miss returns the job to the inference worker. Live deck requests retain
+priority over library preanalysis, including while their cache probe is pending.
+Analysis reuses its decode and resampling buffers between windows to reduce
+allocation work; inference itself still depends on the model and hardware.
+
 ## Library preanalysis
 
 Use **Stems Preanalysis** beside the ordinary analysis button to prepare the
@@ -64,10 +75,15 @@ its completed cache has been written and retained within the disk budget.
 ## Optional GPU acceleration
 
 **Settings -> Stems -> Experimental GPU acceleration** is off by default.
-Changes take effect after restarting BrockDJ. The settings page reports the
+Changes apply in the background at a model-window boundary; restarting BrockDJ is not required. The settings page reports the
 backend actually selected after model loading and any CPU-fallback reason.
 GPU initialization, model compilation or inference failures fall back to CPU;
 missing acceleration never disables ordinary CPU stems.
+
+Intel GPU compilation is cached under `CacheLocation/stems-inference/openvino/`
+using OpenVINO's device/model-aware compiled cache. This is separate from the
+per-track audio cache. The first preparation can be substantially slower than
+later starts. Deleting the compiled cache is safe; OpenVINO rebuilds it.
 
 - **Intel GPU, Linux/Windows x64:** requires ONNX Runtime 1.23+ and the Intel
   OpenCL GPU compute driver. Install the optional OpenVINO execution-provider
@@ -182,3 +198,41 @@ Audio regression tests exercise
 normal playback, reverse/loops, keylock read-ahead and scratching. The FLX10
 MIDI routing is exercised without physical hardware; actual controller behavior
 still requires an on-device check.
+
+## Measuring inference performance
+
+Build the opt-in benchmark without running the entire test suite:
+
+```bash
+cmake --build build --target BrockDJ_stem_inference_benchmark
+./build/BrockDJ_stem_inference_benchmark --model /path/to/htdemucs_fp16weights.onnx --threads 4 --runs 3
+```
+
+For Intel GPU, also pass `--gpu-library /path/to/libonnxruntime_providers_openvino_plugin.so`
+and `--gpu-config '{"GPU":{"NUM_STREAMS":"1","PERFORMANCE_HINT":"LATENCY","CACHE_DIR":"/tmp/brockdj-gpu-cache"}}'`.
+Run twice to compare first-time preparation with cached startup. `--save-output`
+writes the final four stereo stems as planar float32 in model order
+(drums, bass, melody, vocals) for numerical comparisons.
+The tool generates synthetic stereo audio, reports actual backend, model-load
+latency, each 7.8-second window's inference time and peak RSS where available.
+It does not download a model or measure audio-device/UI latency.
+
+On a Core Ultra 5 125H, initial tests of the installed model with a synthetic
+55 Hz stereo signal measured roughly 3.7–3.9 s per CPU window (four threads),
+versus 1.2–1.4 s on the Intel GPU. GPU startup took about 30 s without a compiled
+cache and 4.3 s when reusing it. CPU peak RSS was about 2.5 GiB; the cached GPU
+run measured about 0.5 GiB process RSS (GPU allocations are not fully represented
+by this counter). These are local inference measurements, not a Serato comparison
+or a guarantee under live mixing load. Arena/memory-pattern and larger constant-
+folding trials were not adopted: the small timing gains did not justify their
+higher memory use (roughly 5–6 GiB in the tested configurations).
+
+The persistent-cache benchmark produced identical GPU samples before/after cache
+reuse for the generated test signal (maximum absolute difference 0). GPU versus
+CPU relative RMS difference was about 0.36% on that signal; this does not assess
+separation quality on real music. An EP-context export trial was not adopted
+because it was unstable with the installed provider/model combination.
+
+Provider configuration follows the [OpenVINO plugin documentation](https://github.com/onnxruntime/onnxruntime-ep-openvino/blob/main/docs/QuickStart.md#provider-options):
+cache and latency settings are supplied through `load_config` using OpenVINO
+properties, rather than the ignored legacy `cache_dir` provider option.
