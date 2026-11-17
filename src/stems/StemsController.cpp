@@ -80,8 +80,8 @@ StemsController::StemsController(SettingsManager* settings, QObject* parent)
             epLibrary = candidate;
     }
     inferenceOptions.openVinoLibraryPath = epLibrary.toStdString();
-    QJsonObject gpuConfig {{QStringLiteral("NUM_STREAMS"), QStringLiteral("1")},
-                           {QStringLiteral("PERFORMANCE_HINT"), QStringLiteral("LATENCY")}};
+    auto gpuConfig = QJsonDocument::fromJson(brockdj::stems::kDefaultOpenVinoLoadConfig)
+                         .object().value(QStringLiteral("GPU")).toObject();
     const auto compiledCache = QDir(QStandardPaths::writableLocation(QStandardPaths::CacheLocation))
         .filePath(QStringLiteral("stems-inference/openvino"));
     if (QDir().mkpath(compiledCache))

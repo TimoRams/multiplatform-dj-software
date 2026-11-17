@@ -80,6 +80,12 @@ backend actually selected after model loading and any CPU-fallback reason.
 GPU initialization, model compilation or inference failures fall back to CPU;
 missing acceleration never disables ordinary CPU stems.
 
+Intel GPU compute uses a low-priority OpenCL queue and low queue throttle,
+with compilation limited to two threads, to reduce contention with waveform
+rendering and CPU driver polling. These are scheduling hints, not a guarantee
+of smooth rendering on every driver. They can increase inference latency.
+See the [OpenVINO GPU properties and performance checklist](https://docs.openvino.ai/2026/openvino-workflow/running-inference/inference-devices-and-modes/gpu-device.html).
+
 Intel GPU compilation is cached under `CacheLocation/stems-inference/openvino/`
 using OpenVINO's device/model-aware compiled cache. This is separate from the
 per-track audio cache. The first preparation can be substantially slower than

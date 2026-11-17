@@ -161,7 +161,7 @@ private:
             options.AppendExecutionProvider_V2(m_env, { device },
                 std::unordered_map<std::string, std::string> {
                     {"load_config", config.openVinoLoadConfig.empty()
-                        ? R"({"GPU":{"NUM_STREAMS":"1"}})" : config.openVinoLoadConfig}
+                        ? kDefaultOpenVinoLoadConfig : config.openVinoLoadConfig}
                 });
             m_backend = "OpenVINO Intel GPU";
             return;

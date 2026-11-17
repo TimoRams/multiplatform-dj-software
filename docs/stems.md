@@ -40,6 +40,8 @@ fails, BrockDJ falls back to the CPU.
 - **macOS:** uses CoreML if the installed ONNX Runtime provides it.
 
 Intel GPU preparation is cached after the first successful load, which reduces
-later startup times. The first preparation can still take longer.
+later startup times. The first preparation can still take longer. GPU work runs
+with low queue priority to leave room for the interface, but smoothness and
+separation speed still depend on the GPU and driver.
 
 Details are in [docs/architecture/stems.md](architecture/stems.md).

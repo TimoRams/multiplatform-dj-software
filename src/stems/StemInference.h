@@ -28,6 +28,11 @@ public:
 
 using StemInferenceFactory = std::function<std::unique_ptr<StemInference>(std::string& error)>;
 
+// Keep GPU compute subordinate to the Qt renderer sharing the same device.
+// Queue throttle also limits the driver's busy polling on the CPU.
+inline constexpr const char* kDefaultOpenVinoLoadConfig =
+    R"({"GPU":{"NUM_STREAMS":"1","PERFORMANCE_HINT":"LATENCY","GPU_QUEUE_PRIORITY":"LOW","GPU_QUEUE_THROTTLE":"LOW","COMPILATION_NUM_THREADS":"2"}})";
+
 struct StemInferenceOptions {
     bool preferGpu = false;
     std::string openVinoLibraryPath;
