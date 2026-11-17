@@ -10,7 +10,9 @@ pad-mode button switches back to its normal mode.
 Separation is local background processing, not instant streaming inference. While the
 playhead's data is unavailable, the original mix remains audible and the
 page shows `WAIT`: a mute or solo takes effect once that section is ready.
-Seeking may briefly return to the original mix. Status and errors are shown on
+Seeking may briefly return to the original mix. A selected solo pad shows
+`WAIT` until it can take effect; the stems-tab tooltip explains that the
+original mix is playing. Status and errors are shown on
 the page; a failed job can be retried there.
 
 ## Setup

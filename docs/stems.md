@@ -10,7 +10,10 @@ in the waveform, so you can see what is still audible.
 
 Separation runs in the background and starts at the playhead when a track is
 loaded. Sections that are not separated yet play the normal mix. The pad tab
-shows `STEMS WAIT` until the playhead is covered, then the progress in percent. On a modern laptop CPU the
+shows `STEMS WAIT` until the playhead is covered, then the progress in percent.
+A selected solo pad also shows `WAIT` while it is pending. Track progress does
+not mean that the section currently playing is ready; a mute or solo starts
+automatically once that section is prepared. On a modern laptop CPU the
 first separated audio is usually ready a few seconds after loading, while a
 full track can take a few minutes, depending on the hardware.
 

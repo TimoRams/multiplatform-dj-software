@@ -41,6 +41,10 @@ Item {
         && root.engine.stemsPlayheadReady
     readonly property string stemsError: root.engine && root.engine.stemsError !== undefined
         ? root.engine.stemsError : ""
+    readonly property bool stemsWaiting: root.stemsState === 1
+        || (root.stemsState === 2 && !root.stemsPlayheadReady)
+    readonly property bool stemsSelectionPending: root.stemsWaiting
+        && root.stemGains.some(function(gain) { return gain !== 1 })
     function stemSoloed(stem) {
         for (var i = 0; i < 4; ++i)
             if ((i === stem) !== (root.stemGains[i] > 0.5)) return false
@@ -50,7 +54,7 @@ Item {
     function stemsTabLabel(compact) {
         var name = compact ? "STEM" : "STEMS"
         if (!root.stemsController || !root.stemsController.available) return compact ? "OFF" : name + " OFF"
-        if (root.stemsState === 1 || (root.stemsState === 2 && !root.stemsPlayheadReady))
+        if (root.stemsWaiting)
             return compact ? "WAIT" : name + " WAIT"
         if (root.stemsState === 2)
             return (compact ? "S " : name + " ") + Math.round(root.engine.stemsProgress * 100) + "%"
@@ -542,6 +546,11 @@ Item {
                         onClicked: root.selectPadPage(index)
                     }
 
+                    ToolTip.visible: index === 6 && tabMouse.containsMouse
+                    ToolTip.text: root.stemsWaiting
+                        ? "Preparing this section. Original mix is playing; mute and solo will apply when ready."
+                        : "Mute or solo vocals, melody, bass and drums."
+
                     TapHandler {
                         acceptedDevices: PointerDevice.TouchScreen | PointerDevice.Stylus
                         gesturePolicy: TapHandler.WithinBounds
@@ -696,13 +705,30 @@ Item {
                                 if (isPadFxTab)    return root.padFxDefs[index].name
                                 if (isBeatLoopTab) return root.loopLengthLabel(root.beatLoopPads[index])
                                 if (isSlipLoopTab) return root.loopLengthLabel(root.slipLoopPads[index])
-                                if (isStemsTab)    return index < 4 ? root.stemNames[stemIndex] : root.stemShortNames[stemIndex] + " SOLO"
+                                if (isStemsTab) {
+                                    if (root.stemsSelectionPending && index >= 4 && root.stemSoloed(stemIndex))
+                                        return root.stemShortNames[stemIndex] + " WAIT"
+                                    return index < 4 ? root.stemNames[stemIndex] : root.stemShortNames[stemIndex] + " SOLO"
+                                }
                                 return "—"
                             }
                             color: populated || padActive ? UiTheme.textPrimary : UiTheme.textSecondary
                             font.pixelSize: 10
                             font.weight: Font.Medium
                             font.family: UiTheme.numericFontFamily
+                            renderType: Text.QtRendering
+                        }
+
+                        Text {
+                            visible: isStemsTab && root.stemsSelectionPending && index < 4
+                                && root.stemGains[stemIndex] < 1 && parent.height >= 38
+                            anchors.top: parent.top
+                            anchors.right: parent.right
+                            anchors.margins: 4
+                            text: "WAIT"
+                            color: UiTheme.textSecondary
+                            font.pixelSize: 9
+                            font.family: UiTheme.uiFontFamily
                             renderType: Text.QtRendering
                         }
 

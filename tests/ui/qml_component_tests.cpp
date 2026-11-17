@@ -1945,8 +1945,11 @@ bool performancePadsThemeRuntimeTests()
                 stemGains = gains
             }
             function soloStem(index) {
-                var gains = [0, 0, 0, 0]
-                gains[index] = 1
+                var alreadySolo = stemGains.every(function(gain, stem) {
+                    return gain === (stem === index ? 1 : 0)
+                })
+                var gains = alreadySolo ? [1, 1, 1, 1] : [0, 0, 0, 0]
+                if (!alreadySolo) gains[index] = 1
                 stemGains = gains
             }
             function separateStems() { ++stemRetries; stemsState = 2; return true }
@@ -2108,10 +2111,21 @@ bool performancePadsThemeRuntimeTests()
     ok &= require(stemOverlay && !stemOverlay->isVisible() && stemTab
                       && stemTab->property("text").toString().contains(QStringLiteral("WAIT")),
                   "unseparated audio at the playhead is shown as waiting");
+    auto* melodySolo = findVisualItem(item, QStringLiteral("performancePad5"));
+    auto* melodySoloLabel = findVisualItem(item, QStringLiteral("padLabel5"));
+    ok &= clickItem(window, melodySolo, "melody solo can be selected before separation is ready");
+    ok &= require(pads->property("stemsSelectionPending").toBool() && melodySoloLabel
+                      && melodySoloLabel->property("text").toString() == QStringLiteral("MEL WAIT"),
+                  "pending melody solo shows WAIT instead of claiming solo is already audible");
     deck->setProperty("stemsPlayheadReady", true);
     QCoreApplication::processEvents();
     ok &= require(stemTab->property("text").toString().contains(QStringLiteral("25%")),
                   "the stems page shows progress when the playhead is ready");
+    ok &= require(!pads->property("stemsSelectionPending").toBool()
+                      && melodySoloLabel->property("text").toString() == QStringLiteral("MEL SOLO")
+                      && melodySolo->property("padActive").toBool(),
+                  "the selected solo becomes ready without another pad press");
+    ok &= clickItem(window, melodySolo, "pressing the selected solo again restores all stems");
     ok &= clickItem(window, cue, "the vocals stem pad is clickable");
     ok &= require(!cue->property("padActive").toBool()
                       && deck->property("stemGains").toList().value(0).toInt() == 0,
