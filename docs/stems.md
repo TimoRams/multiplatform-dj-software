@@ -44,4 +44,12 @@ later startup times. The first preparation can still take longer. GPU work runs
 with low queue priority to leave room for the interface, but smoothness and
 separation speed still depend on the GPU and driver.
 
+Live separation and preanalysis use the same model. Preparing tracks avoids
+temporary returns to the original mix; it does not use a higher-quality model.
+Melody now uses the model's own melody output. Earlier versions reconstructed
+it from the original mix, which could add vocal residuals. Old prepared stems
+need to be analysed again; the application automatically uses a new cache
+identity. No model download is needed. Even the corrected model outputs can
+contain separation artifacts, including vocal remnants in melody.
+
 Details are in [docs/architecture/stems.md](architecture/stems.md).

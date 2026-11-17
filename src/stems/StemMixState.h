@@ -11,17 +11,18 @@
 
 namespace brockdj::stems {
 
-// out = gM·mix + (gV−gM)·vocals + (gB−gM)·bass + (gD−gM)·drums
-// With melody = mix − vocals − bass − drums this is exactly Σ gain·stem, and
-// all-unity gains return the mix bit-for-bit.
-[[nodiscard]] inline float remixSample(float mix, float vocals, float bass, float drums,
+// Retain the original mix at common gain, and apply only gain differences
+// to the actual model outputs. A solo therefore contains exactly one stem;
+// residual model error is never assigned to melody. At unity this is bit exact.
+[[nodiscard]] inline float remixSample(float mix, float vocals, float melody, float bass, float drums,
                                        const std::array<float, kStemCount>& gains) noexcept
 {
-    const float melodyGain = gains[static_cast<int>(Stem::Melody)];
-    return melodyGain * mix
-        + (gains[static_cast<int>(Stem::Vocals)] - melodyGain) * vocals
-        + (gains[static_cast<int>(Stem::Bass)] - melodyGain) * bass
-        + (gains[static_cast<int>(Stem::Drums)] - melodyGain) * drums;
+    const float common = *std::min_element(gains.begin(), gains.end());
+    return common * mix
+        + (gains[static_cast<int>(Stem::Vocals)] - common) * vocals
+        + (gains[static_cast<int>(Stem::Melody)] - common) * melody
+        + (gains[static_cast<int>(Stem::Bass)] - common) * bass
+        + (gains[static_cast<int>(Stem::Drums)] - common) * drums;
 }
 
 [[nodiscard]] inline bool isUnity(const std::array<float, kStemCount>& gains) noexcept
@@ -194,6 +195,7 @@ public:
         }
         const float separated = remixSample(mix,
                                              m_data->stored(StoredStem::Vocals, ch, sample),
+                                             m_data->stored(StoredStem::Melody, ch, sample),
                                              m_data->stored(StoredStem::Bass, ch, sample),
                                              m_data->stored(StoredStem::Drums, ch, sample),
                                              m_smoother.gains);

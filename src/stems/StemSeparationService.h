@@ -64,7 +64,7 @@ public:
     [[nodiscard]] std::vector<std::string> cachedFileNames() const;
     [[nodiscard]] std::uint64_t cacheRevision() const noexcept { return m_cacheRevision.load(); }
 
-    static constexpr std::uint32_t kCacheVersion = 3;
+    static constexpr std::uint32_t kCacheVersion = 4;
 
 private:
     struct Job;
@@ -79,9 +79,6 @@ private:
     bool ensureInference();
     bool loadFromCache(Job& job);
     bool publishCachedJob(Job& job);
-    bool prepareCachedJob(Job& job);
-    // One-time envelope upgrade for legacy audio-only caches.
-    bool buildCachedEnvelope(Job& job);
     bool writeCache(const Job& job);
     void pruneCache();
 

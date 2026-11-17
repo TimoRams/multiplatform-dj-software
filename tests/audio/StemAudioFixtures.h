@@ -18,8 +18,10 @@ inline std::shared_ptr<brockdj::stems::StemTrackData> makeHalfVocalStemData(
         for (int channel = 0; channel < kStemChannels; ++channel) {
             const auto sourceChannel = std::min(channel, static_cast<int>(page->channelCount) - 1);
             const float* samples = page->channelData(static_cast<unsigned>(sourceChannel));
-            for (std::int64_t i = 0; i < page->validSampleCount; ++i)
+            for (std::int64_t i = 0; i < page->validSampleCount; ++i) {
                 data->write(StoredStem::Vocals, channel, page->firstSample + i, 0.5f * samples[i]);
+                data->write(StoredStem::Melody, channel, page->firstSample + i, 0.5f * samples[i]);
+            }
         }
     }
     if (complete)

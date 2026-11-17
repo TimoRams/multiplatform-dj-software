@@ -49,6 +49,7 @@ public:
         int allowed = 1 << 30;
         bool aborted = false;
         float lastInputTail = 0.0f;
+        float otherFraction = kOther; // configured before submitting any jobs
     };
     explicit FakeInference(std::shared_ptr<Shared> shared) : m_shared(std::move(shared)) {}
 
@@ -66,7 +67,7 @@ public:
             ++m_shared->calls;
             m_shared->lastInputTail = left[kWindow - 1];
         }
-        const float fractions[kModelStems] = { kDrums, kBass, kOther, kVocals };
+        const float fractions[kModelStems] = { kDrums, kBass, m_shared->otherFraction, kVocals };
         for (int stem = 0; stem < kModelStems; ++stem)
             for (int ch = 0; ch < 2; ++ch) {
                 const float* in = ch == 0 ? left : right;
@@ -186,18 +187,30 @@ bool testRemixAndReadScope()
 {
     bool ok = true;
     const std::array<float, kStemCount> unity { 1, 1, 1, 1 };
-    ok &= require(remixSample(0.7f, 0.1f, 0.2f, 0.3f, unity) == 0.7f, "unity gains are bit exact");
+    ok &= require(remixSample(0.7f, 0.1f, 0.1f, 0.2f, 0.3f, unity) == 0.7f, "unity gains are bit exact");
     // vocals muted -> mix - vocals
     const std::array<float, kStemCount> noVocals { 0, 1, 1, 1 };
-    ok &= require(std::abs(remixSample(0.7f, 0.1f, 0.2f, 0.3f, noVocals) - 0.6f) < 1e-6f, "vocal mute subtracts vocals");
+    ok &= require(std::abs(remixSample(0.7f, 0.1f, 0.1f, 0.2f, 0.3f, noVocals) - 0.6f) < 1e-6f, "vocal mute subtracts vocals");
     const std::array<float, kStemCount> onlyDrums { 0, 0, 0, 1 };
-    ok &= require(std::abs(remixSample(0.7f, 0.1f, 0.2f, 0.3f, onlyDrums) - 0.3f) < 1e-6f, "solo drums");
+    ok &= require(std::abs(remixSample(0.7f, 0.1f, 0.1f, 0.2f, 0.3f, onlyDrums) - 0.3f) < 1e-6f, "solo drums");
     const std::array<float, kStemCount> onlyMelody { 0, 1, 0, 0 };
-    ok &= require(std::abs(remixSample(0.7f, 0.1f, 0.2f, 0.3f, onlyMelody) - 0.1f) < 1e-6f, "melody is the remainder");
+    ok &= require(std::abs(remixSample(0.7f, 0.1f, 0.1f, 0.2f, 0.3f, onlyMelody) - 0.1f) < 1e-6f, "solo uses the stored model melody");
+
+    // A model need not sum exactly to the input. In particular, vocal residual
+    // must not be added back into melody or any other isolated selection.
+    ok &= require(remixSample(1.5f, 0.1f, 0.02f, 0.2f, 0.3f, onlyMelody) == 0.02f,
+                  "melody solo excludes model residual in the original mix");
+    ok &= require(std::abs(remixSample(1.5f, 0.1f, 0.02f, 0.2f, 0.3f, noVocals) - 0.52f) < 1e-6f,
+                  "vocal mute does not restore residual vocals through the mix");
+    const std::array<float, kStemCount> half {0.5f, 0.5f, 0.5f, 0.5f};
+    ok &= require(remixSample(1.5f, 0.1f, 0.02f, 0.2f, 0.3f, half) == 0.75f,
+                  "equal gains preserve the scaled original mix");
 
     auto data = std::make_shared<StemTrackData>(7, 44100.0, 10000);
-    for (std::int64_t i = 0; i < 10000; ++i)
+    for (std::int64_t i = 0; i < 10000; ++i) {
         data->write(StoredStem::Vocals, 0, i, 0.25f);
+        data->write(StoredStem::Melody, 0, i, 0.25f);
+    }
     data->markFinal(0, kReadyBlockSamples);
     ok &= require(data->isReady(10) && !data->isReady(kReadyBlockSamples), "readiness is per block");
     ok &= require(!data->complete(), "partial is not complete");
@@ -236,8 +249,10 @@ bool testRemixAndReadScope()
     }
 
     auto partial = std::make_shared<StemTrackData>(9, 44100.0, 3 * kReadyBlockSamples);
-    for (std::int64_t i = 0; i < partial->length(); ++i)
+    for (std::int64_t i = 0; i < partial->length(); ++i) {
         partial->write(StoredStem::Vocals, 0, i, 0.25f);
+        partial->write(StoredStem::Melody, 0, i, 0.25f);
+    }
     partial->markFinal(0, kReadyBlockSamples);
     state.publish(partial);
     state.resetGains();
@@ -274,6 +289,63 @@ bool testRemixAndReadScope()
     }
     state.publish(nullptr);
     ok &= require(state.current() == nullptr, "publish(nullptr) clears");
+    return ok;
+}
+
+bool testPendingMelodySolo()
+{
+    StemMixState state;
+    StemGainSmoother smoother;
+    smoother.prepare(44100);
+    for (int stem = 0; stem < kStemCount; ++stem)
+        state.setGain(static_cast<Stem>(stem), stem == static_cast<int>(Stem::Melody) ? 1.0f : 0.0f);
+    constexpr float mix[] {0.7f, -0.6f};
+    constexpr float vocals[] {0.25f, -0.2f};
+    constexpr float bass[] {0.1f, -0.05f};
+    constexpr float drums[] {0.15f, -0.1f};
+    // Deliberately leave model residual in the mix: it must not enter solo.
+    constexpr float melody[] {0.12f, -0.11f};
+    bool ok = true;
+    {
+        StemReadScope pending(&state, smoother, 17);
+        for (int ch = 0; ch < 2; ++ch)
+            ok &= require(pending.apply(2000, ch, mix[ch]) == mix[ch],
+                          "solo before model startup keeps the original mix");
+    }
+    auto data = std::make_shared<StemTrackData>(17, 44100, 2 * kReadyBlockSamples);
+    for (std::int64_t sample = 0; sample < data->length(); ++sample)
+        for (int ch = 0; ch < 2; ++ch) {
+            data->write(StoredStem::Vocals, ch, sample, vocals[ch]);
+            data->write(StoredStem::Bass, ch, sample, bass[ch]);
+            data->write(StoredStem::Drums, ch, sample, drums[ch]);
+            data->write(StoredStem::Melody, ch, sample, melody[ch]);
+        }
+    state.publish(data);
+    {
+        StemReadScope pending(&state, smoother, 17);
+        for (int ch = 0; ch < 2; ++ch)
+            ok &= require(pending.apply(2000, ch, mix[ch]) == mix[ch],
+                          "unpublished stem samples never affect pending solo");
+        data->markFinal(0, kReadyBlockSamples);
+        for (int frame = 0; frame < 800; ++frame)
+            pending.advance(2000);
+        for (int ch = 0; ch < 2; ++ch)
+            ok &= require(std::abs(pending.apply(2000, ch, mix[ch])
+                                   - melody[ch]) < 0.0001f,
+                          "live melody solo removes vocals, bass and drums without another pad press");
+        ok &= require(pending.apply(kReadyBlockSamples + 2000, 0, mix[0]) == mix[0],
+                      "a seek to an unfinished section temporarily restores the original mix");
+    }
+    data->markFinal(kReadyBlockSamples, data->length());
+    {
+        StemReadScope ready(&state, smoother, 17);
+        for (int frame = 0; frame < 800; ++frame)
+            ready.advance(kReadyBlockSamples + 2000);
+        for (int ch = 0; ch < 2; ++ch)
+            ok &= require(std::abs(ready.apply(kReadyBlockSamples + 2000, ch, mix[ch])
+                                   - melody[ch]) < 0.0001f,
+                          "completed live melody uses the same remix as prepared stems");
+    }
     return ok;
 }
 
@@ -338,6 +410,7 @@ bool checkStoredMatches(const StemTrackData& data, double rate, float tolerance)
             error = std::max(error, std::abs(data.stored(StoredStem::Vocals, ch, i) - kVocals * mix));
             error = std::max(error, std::abs(data.stored(StoredStem::Bass, ch, i) - kBass * mix));
             error = std::max(error, std::abs(data.stored(StoredStem::Drums, ch, i) - kDrums * mix));
+            error = std::max(error, std::abs(data.stored(StoredStem::Melody, ch, i) - kOther * mix));
         }
     if (worst > tolerance)
         std::cerr << "  worst stem error " << worst << '\n';
@@ -1194,7 +1267,64 @@ bool testWaveformTransition()
     return ok;
 }
 
-bool testLegacyEnvelopeUpgrade()
+bool testModelMelodyNotResidual()
+{
+    bool ok = true;
+    ServiceFixture fx;
+    fx.shared->otherFraction = 0.05f; // deliberately leave an unexplained mix residual
+    fx.shared->allowed = 1;
+    constexpr double rate = 44100;
+    constexpr std::int64_t length = 44100 * 20;
+    const auto file = writeWav(fx.dir, "model-melody.wav", rate, length);
+    auto status = std::make_shared<StemJobStatus>();
+    auto mix = std::make_shared<StemMixState>();
+    for (int stem = 0; stem < kStemCount; ++stem)
+        mix->setGain(static_cast<Stem>(stem), stem == static_cast<int>(Stem::Melody) ? 1.0f : 0.0f);
+    fx.service->submit(0, {utf8Path(file), 51, rate, length}, status, mix);
+    constexpr std::int64_t sample = 44100 + 37;
+    if (!require(waitFor([&] {
+            auto data = mix->current();
+            return data && data->isReady(sample);
+        }), "live model melody is published after the first window"))
+        return false;
+    const auto live = mix->current();
+    const auto checkSolo = [&](StemMixState& state, std::uint64_t id) {
+        StemGainSmoother smoother;
+        StemReadScope scope(&state, smoother, id);
+        scope.snapToTargets();
+        for (int ch = 0; ch < 2; ++ch) {
+            const auto source = signalAt(sample, ch, rate);
+            ok &= require(std::abs(scope.apply(sample, ch, source) - source * 0.05f) < 0.0001f,
+                          "melody solo uses Other rather than mix minus three model stems");
+        }
+    };
+    checkSolo(*mix, 51);
+    {
+        std::lock_guard lock(fx.shared->mutex);
+        fx.shared->allowed = 100;
+        fx.shared->cv.notify_all();
+    }
+    if (!require(waitFor([&] { return status->state.load() == StemJobState::Ready; }),
+                 "all four model stems finish and are cached"))
+        return false;
+    checkSolo(*mix, 51);
+    auto cachedStatus = std::make_shared<StemJobStatus>();
+    auto cachedMix = std::make_shared<StemMixState>();
+    for (int stem = 0; stem < kStemCount; ++stem)
+        cachedMix->setGain(static_cast<Stem>(stem), stem == static_cast<int>(Stem::Melody) ? 1.0f : 0.0f);
+    const auto calls = fx.shared->calls.load();
+    fx.service->submit(1, {utf8Path(file), 52, rate, length}, cachedStatus, cachedMix);
+    if (!require(waitFor([&] { return cachedStatus->state.load() == StemJobState::Ready; }),
+                 "four-stem cache can be loaded"))
+        return false;
+    ok &= require(cachedStatus->fromCache.load() && fx.shared->calls.load() == calls
+                      && cachedMix->current()->rawSamples() == live->rawSamples(),
+                  "cache preserves every model output without further inference");
+    checkSolo(*cachedMix, 52);
+    return ok;
+}
+
+bool testLegacyCacheRequiresSeparation()
 {
     bool ok = true;
     ServiceFixture fx;
@@ -1209,7 +1339,7 @@ bool testLegacyEnvelopeUpgrade()
     const auto data = mix->current();
     if (!data)
         return false;
-    // Recreate the v2 format: same audio identity/header, no envelope payload.
+    // Recreate a three-stem v2 cache. Its missing model melody cannot be recovered.
     struct LegacyHeader {
         char magic[4];
         std::uint32_t version;
@@ -1220,14 +1350,14 @@ bool testLegacyEnvelopeUpgrade()
     };
     std::uint64_t checksum = 14695981039346656037ull;
     const auto* raw = reinterpret_cast<const unsigned char*>(data->rawSamples().data());
-    const auto bytes = data->rawSamples().size() * sizeof(std::int16_t);
+    const auto bytes = static_cast<std::size_t>(length) * 3 * kStemChannels * sizeof(std::int16_t);
     for (std::size_t i = 0; i < bytes; ++i)
         checksum = (checksum ^ raw[i]) * 1099511628211ull;
     const auto cache = fx.service->cacheFileFor(utf8Path(file));
     {
         std::ofstream out(cache, std::ios::binary | std::ios::trunc);
         const LegacyHeader header {{'B', 'S', 'T', 'M'}, 2, rate, length,
-                                   kStoredStemCount, kStemChannels, checksum};
+                                   3, kStemChannels, checksum};
         out.write(reinterpret_cast<const char*>(&header), sizeof(header));
         out.write(reinterpret_cast<const char*>(raw), static_cast<std::streamsize>(bytes));
         ok &= require(static_cast<bool>(out), "legacy cache fixture is written");
@@ -1236,8 +1366,9 @@ bool testLegacyEnvelopeUpgrade()
     auto upgraded = std::make_shared<StemJobStatus>();
     fx.service->submitPreanalysis(utf8Path(file), upgraded);
     ok &= require(waitFor([&] { return upgraded->state.load() == StemJobState::Ready; })
-                      && upgraded->fromCache.load() && fx.shared->calls.load() == calls,
-                  "preanalysis upgrades legacy envelopes without rerunning inference");
+                      && !upgraded->fromCache.load() && fx.shared->calls.load() > calls,
+                  "three-stem legacy data is reanalysed to obtain the actual model melody");
+    const auto rebuiltCalls = fx.shared->calls.load();
     auto loaded = std::make_shared<StemJobStatus>();
     auto loadedMix = std::make_shared<StemMixState>();
     fx.service->submit(1, {utf8Path(file), 11, rate, length}, loaded, loadedMix);
@@ -1245,8 +1376,9 @@ bool testLegacyEnvelopeUpgrade()
                   "upgraded cache loads");
     const auto cached = loadedMix->current();
     ok &= require(cached && cached->envelopeComplete() && envelopeMatchesFakeModel(*cached)
-                      && cached->rawEnvelope() == data->rawEnvelope() && fx.shared->calls.load() == calls,
-                  "upgraded waveform is fully prepared when ready is published");
+                      && cached->rawEnvelope() == data->rawEnvelope() && fx.shared->calls.load() == rebuiltCalls
+                      && loaded->fromCache.load() && checkStoredMatches(*cached, rate, 0.0002f),
+                  "rebuilt four-stem cache loads model melody and its prepared waveform");
     return ok;
 }
 
@@ -1256,10 +1388,12 @@ int main()
     ok &= testChunkPlan();
     ok &= testCacheIdentity();
     ok &= testRemixAndReadScope();
+    ok &= testPendingMelodySolo();
     ok &= testWaveformEnvelope();
     ok &= testWaveformTransition();
     ok &= testEnvelopeBlockAggregation();
-    ok &= testLegacyEnvelopeUpgrade();
+    ok &= testLegacyCacheRequiresSeparation();
+    ok &= testModelMelodyNotResidual();
     ok &= testServiceSeparatesAndCaches(44100.0, 2.0e-4f);
     ok &= testServiceSeparatesAndCaches(48000.0, 2.0e-3f);
     ok &= testServiceSeparatesAndCaches(48000.0, 2.0e-3f, 15.0);

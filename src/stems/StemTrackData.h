@@ -13,13 +13,12 @@
 
 namespace brockdj::stems {
 
-// Serato-style stem set. Melody is not stored: it is the mix minus the three
-// stored stems, so all stems always sum back to the original mix exactly.
+// Four model outputs. Keep melody explicitly: a mix residual is not a model stem.
 enum class Stem : int { Vocals = 0, Melody = 1, Bass = 2, Drums = 3 };
 inline constexpr int kStemCount = 4;
 
-enum class StoredStem : int { Vocals = 0, Bass = 1, Drums = 2 };
-inline constexpr int kStoredStemCount = 3;
+enum class StoredStem : int { Vocals = 0, Bass = 1, Drums = 2, Melody = 3 };
+inline constexpr int kStoredStemCount = 4;
 inline constexpr int kStemChannels = 2;
 
 // Readiness is tracked per block so the audio thread can fall back to the

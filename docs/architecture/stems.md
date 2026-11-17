@@ -47,6 +47,13 @@ priority over library preanalysis, including while their cache probe is pending.
 Analysis reuses its decode and resampling buffers between windows to reduce
 allocation work; inference itself still depends on the model and hardware.
 
+Live separation and library preanalysis use the same model, overlapping windows
+and stored audio format. Preanalysis avoids the original-mix fallback because
+all sections are already prepared. Melody uses the model's `Other` output,
+rather than the residual obtained by subtracting the other stems from the mix.
+This avoids assigning unmodelled vocal energy to melody. Separation errors in
+the actual model outputs can still remain audible.
+
 ## Library preanalysis
 
 Use **Stems Preanalysis** beside the ordinary analysis button to prepare the
@@ -134,9 +141,12 @@ configuration was rejected to preserve laptop stability.
 - Tracks are processed in overlapping 7.8-second windows. Readiness is tracked
   in 4096-sample blocks; unfinished blocks play the unmodified track. Newly
   available audio and gain changes fade in over approximately 15 ms.
-- Three stems are stored as stereo int16. Melody is the original mix minus
-  vocals, bass and drums, so unity gains reproduce the original mix exactly.
-  At 48 kHz, the separated data alone uses about 33 MiB per track minute, per
+- All four model stems are stored as stereo int16, including `Other` as melody.
+  Solo plays the selected model output; muted selections exclude the residual
+  between the mix and summed model outputs. Equal gains retain the scaled
+  original mix, so unity remains bit exact. Gain changes fade this residual
+  with the lowest stem gain instead of assigning it to melody.
+  At 48 kHz, the separated data alone uses about 44 MiB per track minute, per
   deck; the inference model and audio page cache require additional memory.
 - The normal playback reader, keylock read-ahead and scratch resampler all use
   the stem mix. Scratch windows are refreshed and crossfaded on gain/readiness
@@ -163,13 +173,14 @@ draw the full mix in neutral grey and overlay the still-audible share in the
 normal colours, so muted vocals or drums are visible at a glance.
 
 - The separation worker accumulates a per-stem RMS envelope with one value
-  per 64 samples (Melody is derived as mix minus the other stems). Blocks of
+  per 64 samples, directly from each stored model output. Blocks of
   4096 samples are published atomically and independently of audio readiness.
-- The v3 cache stores and checksums both audio and envelopes. Library stem
-  preanalysis prepares both, and cached envelopes are published with the ready
-  audio rather than decoded after load. Existing v2 audio caches keep their
-  identity: a one-time source decode adds the envelope without running inference
-  again. Preanalysis can perform this upgrade in advance.
+- The v4 cache stores and checksums all four audio stems and their envelopes.
+  Library preanalysis prepares both, and cache hits publish them together.
+  Earlier v2/v3 caches contain only three model outputs and cannot supply the
+  actual melody. A new cache identity avoids reusing those entries; tracks
+  require separation again. Old entries remain on disk until normal cache-budget
+  pruning or an explicit cache clear.
 - The audible share per column is `sqrt(sum(g^2 * E) / sum(E))`, treating stems
   as uncorrelated. On RHI backends (OpenGL, Vulkan, Metal and Direct3D), scrolling
   tiles contain the unchanged mix. Per-column energies are prepared even at
@@ -186,7 +197,7 @@ normal colours, so muted vocals or drums are visible at a glance.
 
 `stem_core` tests chunk scheduling, overlap, resampling, cache inventory,
 preanalysis priority, cancellation, write failures and cache-budget failures
-with a fake model, plus persisted envelopes, v2 upgrades and rapid transition
+with a fake model, plus persisted envelopes, legacy cache rejection, model-output solos and rapid transition
 retargeting. `stem_waveform_animation` captures actual GPU frames and checks a
 partial transition, stem-specific grey shading, exact restoration after 40
 rapid toggles, and unchanged texture-upload/energy-geometry counts. It requires

@@ -28,7 +28,7 @@ constexpr double kUrgentLookaheadSeconds = 24.0;
 
 // Model stem index for each stored stem.
 constexpr std::array<int, kStoredStemCount> kModelIndexForStored {
-    StemInference::Vocals, StemInference::Bass, StemInference::Drums
+    StemInference::Vocals, StemInference::Bass, StemInference::Drums, StemInference::Other
 };
 
 bool validRequest(const StemTrackRequest& request) noexcept
@@ -56,15 +56,14 @@ std::uint64_t fnv1a(const std::string& text, std::uint64_t seed) noexcept
     return fnv1a(text.data(), text.size(), seed);
 }
 
-void accumulateEnvelopeSample(StemTrackData& data, std::int64_t sample, float mixLeft, float mixRight)
+void accumulateEnvelopeSample(StemTrackData& data, std::int64_t sample)
 {
     std::array<float, kStemCount> squares {};
-    const float mix[2] = { mixLeft, mixRight };
     for (int ch = 0; ch < kStemChannels; ++ch) {
         const float vocals = data.stored(StoredStem::Vocals, ch, sample);
         const float bass = data.stored(StoredStem::Bass, ch, sample);
         const float drums = data.stored(StoredStem::Drums, ch, sample);
-        const float melody = mix[ch] - vocals - bass - drums;
+        const float melody = data.stored(StoredStem::Melody, ch, sample);
         squares[static_cast<int>(Stem::Vocals)] += 0.5f * vocals * vocals;
         squares[static_cast<int>(Stem::Melody)] += 0.5f * melody * melody;
         squares[static_cast<int>(Stem::Bass)] += 0.5f * bass * bass;
@@ -259,8 +258,8 @@ std::filesystem::path StemSeparationService::cacheFileFor(const std::string& fil
     const auto mtime = std::filesystem::last_write_time(canonical, ec);
     // libc++ uses a 128-bit file-clock representation; to_string has no such overload.
     key += '|' + std::to_string(ec ? 0 : static_cast<std::int64_t>(mtime.time_since_epoch().count()));
-    // Envelope-format upgrades do not invalidate the separated audio identity.
-    key += "|v2";
+    // Older caches omitted the model melody output and cannot be upgraded.
+    key += "|v4";
     char name[40];
     std::snprintf(name, sizeof(name), "%016llx%016llx",
                   static_cast<unsigned long long>(fnv1a(key, 14695981039346656037ull)),
@@ -296,7 +295,7 @@ void StemSeparationService::cacheLoop()
         }
         try {
             if (validRequest(job->request) && loadFromCache(*job))
-                prepareCachedJob(*job);
+                publishCachedJob(*job);
         } catch (const std::bad_alloc&) {
             failJob(*job, "Not enough memory to load cached stems");
         } catch (const std::length_error&) {
@@ -451,7 +450,7 @@ bool StemSeparationService::startJob(Job& job)
     }
 
     if (loadFromCache(job))
-        return prepareCachedJob(job);
+        return publishCachedJob(job);
 
     job.status->state.store(StemJobState::Separating);
     if (!ensureInference()) {
@@ -573,12 +572,10 @@ bool StemSeparationService::processChunk(Job& job, int chunk)
     }
 
     auto& data = *job.data;
-    // Stems are final here, and the window's mix is still in job.source, so the
-    // waveform envelope (including melody = mix − stored stems) costs no decode.
+    // All four model stems are final here; build their envelope before publication.
     const auto accumulateEnvelope = [&](std::int64_t first, std::int64_t end) {
         for (auto s = first; s < end; ++s)
-            accumulateEnvelopeSample(data, s, job.source[static_cast<std::size_t>(s - start)],
-                                     job.source[static_cast<std::size_t>(sourceSize + (s - start))]);
+            accumulateEnvelopeSample(data, s);
     };
     const auto writeRange = [&](std::int64_t first, std::int64_t end) {
         for (int stored = 0; stored < kStoredStemCount; ++stored)
@@ -739,7 +736,7 @@ bool StemSeparationService::loadFromCache(Job& job)
     CacheHeader header {};
     in.read(reinterpret_cast<char*>(&header), sizeof(header));
     if (!in || std::memcmp(header.magic, kCacheMagic, 4) != 0
-        || (header.version != 2 && header.version != kCacheVersion)
+        || header.version != kCacheVersion
         || !std::isfinite(header.sampleRate) || std::abs(header.sampleRate - job.request.sampleRate) > 0.5
         || header.length != job.request.lengthSamples
         || header.stems != kStoredStemCount || header.channels != kStemChannels)
@@ -767,20 +764,6 @@ bool StemSeparationService::loadFromCache(Job& job)
     return true;
 }
 
-bool StemSeparationService::prepareCachedJob(Job& job)
-{
-    if (!job.data->envelopeComplete()) {
-        if (!buildCachedEnvelope(job))
-            return false;
-        const bool stored = writeCache(job);
-        if (job.background && !stored) {
-            failJob(job, "Cannot save the prepared stem waveform cache.");
-            return false;
-        }
-    }
-    return publishCachedJob(job);
-}
-
 bool StemSeparationService::publishCachedJob(Job& job)
 {
     std::lock_guard lock(m_mutex);
@@ -792,42 +775,6 @@ bool StemSeparationService::publishCachedJob(Job& job)
     job.status->progress.store(1.0f);
     job.status->state.store(StemJobState::Ready);
     job.finished = true;
-    return true;
-}
-
-bool StemSeparationService::buildCachedEnvelope(Job& job)
-{
-    juce::AudioFormatManager formats;
-    formats.registerBasicFormats();
-    std::unique_ptr<juce::AudioFormatReader> reader(
-        formats.createReaderFor(juce::File(juce::String::fromUTF8(job.request.filePath.c_str()))));
-    auto& data = *job.data;
-    if (!reader || reader->numChannels == 0 || std::abs(reader->sampleRate - data.sampleRate()) > 0.5
-        || reader->lengthInSamples != data.length()) {
-        failJob(job, "Cannot decode the source for the cached stem waveform.");
-        return false;
-    }
-    constexpr int kBlock = 1 << 16;
-    juce::AudioBuffer<float> buffer(2, kBlock);
-    for (std::int64_t first = 0; first < data.length(); first += kBlock) {
-        {
-            std::lock_guard lock(m_mutex);
-            if (job.cancelled || m_shutdown)
-                return false;
-        }
-        const auto count = static_cast<int>(std::min<std::int64_t>(kBlock, data.length() - first));
-        buffer.clear();
-        if (!reader->read(&buffer, 0, count, first, true, true)) {
-            failJob(job, "Cannot read the source for the cached stem waveform.");
-            return false;
-        }
-        if (reader->numChannels == 1)
-            buffer.copyFrom(1, 0, buffer, 0, 0, count);
-        const float* left = buffer.getReadPointer(0);
-        const float* right = buffer.getReadPointer(1);
-        for (int i = 0; i < count; ++i)
-            accumulateEnvelopeSample(data, first + i, left[i], right[i]);
-    }
     return true;
 }
 
@@ -901,15 +848,14 @@ std::vector<std::string> StemSeparationService::cachedFileNames() const
             input.read(reinterpret_cast<char*>(&header), sizeof(header));
             const auto size = it->file_size(ec);
             if (input && !ec && std::memcmp(header.magic, kCacheMagic, 4) == 0
-                && (header.version == 2 || header.version == kCacheVersion) && std::isfinite(header.sampleRate)
+                && header.version == kCacheVersion && std::isfinite(header.sampleRate)
                 && header.sampleRate > 0.0 && header.length > 0
                 && header.stems == kStoredStemCount && header.channels == kStemChannels
                 && static_cast<std::uint64_t>(header.length)
-                    <= (std::numeric_limits<std::uint64_t>::max() - sizeof(header)) / 20
-                && size == sizeof(header) + static_cast<std::uint64_t>(header.length) * 12
-                    + (header.version == kCacheVersion
-                        ? ((static_cast<std::uint64_t>(header.length) + kEnvelopeBinSamples - 1)
-                            / kEnvelopeBinSamples) * kStemCount * sizeof(std::uint16_t) : 0))
+                    <= (std::numeric_limits<std::uint64_t>::max() - sizeof(header)) / 24
+                && size == sizeof(header) + static_cast<std::uint64_t>(header.length) * 16
+                    + ((static_cast<std::uint64_t>(header.length) + kEnvelopeBinSamples - 1)
+                        / kEnvelopeBinSamples) * kStemCount * sizeof(std::uint16_t))
                 files.push_back(pathToUtf8(path.filename()));
         }
         it.increment(ec);
