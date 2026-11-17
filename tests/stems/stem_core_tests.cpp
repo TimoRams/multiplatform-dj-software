@@ -1122,6 +1122,46 @@ bool testWaveformEnvelope()
     return ok;
 }
 
+bool testEnvelopeBlockAggregation()
+{
+    constexpr std::int64_t length = kReadyBlockSamples * 3 + 19;
+    StemTrackData live(1, 44100, length), cached(2, 44100, length);
+    // Publish blocks out of order, as happens when seeking during separation.
+    for (int block : {2, 0, 3, 1})
+        for (auto sample = block * kReadyBlockSamples;
+             sample < std::min(length, (block + 1) * kReadyBlockSamples); ++sample) {
+            const float value = static_cast<float>((sample / 64) % 11 + 1) / 32.0f;
+            live.accumulateEnvelope(sample, {value, value / 2, value / 3, value / 4});
+        }
+    cached.rawEnvelopeForLoad() = live.rawEnvelope();
+    cached.markAllEnvelopeFinal();
+    bool ok = true;
+    for (std::int64_t first : {0LL, 17LL, 4096LL, 4163LL})
+        for (auto end : {first + 1, first + 173, length - 7, length}) {
+            if (end <= first)
+                continue;
+            std::array<float, kStemCount> expected {};
+            const auto beginBin = first / kEnvelopeBinSamples;
+            const auto endBin = (end - 1) / kEnvelopeBinSamples;
+            for (auto bin = beginBin; bin <= endBin; ++bin)
+                for (int stem = 0; stem < kStemCount; ++stem) {
+                    const float rms = live.rawEnvelope()[bin * kStemCount + stem] / kEnvelopeScale;
+                    expected[stem] += rms * rms / static_cast<float>(endBin - beginBin + 1);
+                }
+            for (const auto* data : {&live, &cached}) {
+                std::array<float, kStemCount> actual {};
+                ok &= require(data->envelopeEnergy(first, end, actual), "published envelope range is available");
+                for (int stem = 0; stem < kStemCount; ++stem)
+                    ok &= require(std::abs(actual[stem] - expected[stem]) < 1e-6f,
+                                  "block aggregation preserves partial-bin and partial-block energy");
+            }
+        }
+    StemTrackData incomplete(3, 44100, length);
+    std::array<float, kStemCount> energy {};
+    ok &= require(!incomplete.envelopeEnergy(0, length, energy), "unfinished envelopes remain unavailable");
+    return ok;
+}
+
 bool testWaveformTransition()
 {
     bool ok = true;
@@ -1218,6 +1258,7 @@ int main()
     ok &= testRemixAndReadScope();
     ok &= testWaveformEnvelope();
     ok &= testWaveformTransition();
+    ok &= testEnvelopeBlockAggregation();
     ok &= testLegacyEnvelopeUpgrade();
     ok &= testServiceSeparatesAndCaches(44100.0, 2.0e-4f);
     ok &= testServiceSeparatesAndCaches(48000.0, 2.0e-3f);

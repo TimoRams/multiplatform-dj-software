@@ -75,6 +75,7 @@ public:
         , m_envelopeBinCount(static_cast<std::size_t>((m_length + kEnvelopeBinSamples - 1) / kEnvelopeBinSamples))
         , m_envelope(m_envelopeBinCount * kStemCount, 0)
         , m_envelopeReady(std::make_unique<std::atomic<std::uint8_t>[]>(m_blockCount))
+        , m_envelopeBlockEnergy(m_blockCount)
     {
         for (std::size_t i = 0; i < m_blockCount; ++i) {
             m_readyCounts[i].store(0, std::memory_order_relaxed);
@@ -179,6 +180,7 @@ public:
         const auto block = bin / static_cast<std::size_t>(kEnvelopeBinsPerBlock);
         if (++m_envelopeBlockBins[block] < envelopeBinsInBlock(block))
             return;
+        prepareEnvelopeBlock(block);
         m_envelopeReady[block].store(1, std::memory_order_release);
         if (m_envelopeBlocksDone.fetch_add(1, std::memory_order_acq_rel) + 1 == m_blockCount) {
             m_envelopeSums = {};
@@ -208,8 +210,10 @@ public:
     [[nodiscard]] std::vector<std::uint16_t>& rawEnvelopeForLoad() noexcept { return m_envelope; }
     void markAllEnvelopeFinal() noexcept
     {
-        for (std::size_t block = 0; block < m_blockCount; ++block)
+        for (std::size_t block = 0; block < m_blockCount; ++block) {
+            prepareEnvelopeBlock(block);
             m_envelopeReady[block].store(1, std::memory_order_release);
+        }
         m_envelopeBlocksDone.store(m_blockCount, std::memory_order_release);
         m_envelopeEpoch.fetch_add(1, std::memory_order_release);
     }
@@ -230,11 +234,21 @@ public:
             if (m_envelopeReady[block].load(std::memory_order_acquire) == 0)
                 return false;
         energy.fill(0.0f);
-        for (auto bin = firstBin; bin <= lastBin; ++bin)
-            for (std::size_t stem = 0; stem < kStemCount; ++stem) {
-                const float rms = static_cast<float>(m_envelope[bin * kStemCount + stem]) * (1.0f / kEnvelopeScale);
-                energy[stem] += rms * rms;
+        for (auto bin = firstBin; bin <= lastBin;) {
+            const auto block = bin / binsPerBlock;
+            const auto count = static_cast<std::size_t>(envelopeBinsInBlock(block));
+            if (bin % binsPerBlock == 0 && lastBin - bin + 1 >= count) {
+                for (std::size_t stem = 0; stem < kStemCount; ++stem)
+                    energy[stem] += m_envelopeBlockEnergy[block][stem];
+                bin += count;
+            } else {
+                for (std::size_t stem = 0; stem < kStemCount; ++stem) {
+                    const float rms = static_cast<float>(m_envelope[bin * kStemCount + stem]) * (1.0f / kEnvelopeScale);
+                    energy[stem] += rms * rms;
+                }
+                ++bin;
             }
+        }
         const float bins = static_cast<float>(lastBin - firstBin + 1);
         for (auto& value : energy)
             value /= bins;
@@ -246,6 +260,21 @@ public:
     [[nodiscard]] std::vector<std::int16_t>& rawSamplesForLoad() noexcept { return m_samples; }
 
 private:
+    // Prepared by the writer before the release-store publishing this block.
+    // Overview rendering then reads one sum per block instead of every RMS bin.
+    void prepareEnvelopeBlock(std::size_t block) noexcept
+    {
+        auto& energy = m_envelopeBlockEnergy[block];
+        energy.fill(0.0f);
+        const auto first = block * static_cast<std::size_t>(kEnvelopeBinsPerBlock);
+        const auto end = first + envelopeBinsInBlock(block);
+        for (auto bin = first; bin < end; ++bin)
+            for (std::size_t stem = 0; stem < kStemCount; ++stem) {
+                const float rms = static_cast<float>(m_envelope[bin * kStemCount + stem]) / kEnvelopeScale;
+                energy[stem] += rms * rms;
+            }
+    }
+
     [[nodiscard]] std::size_t index(StoredStem stem, int channel, std::int64_t sample) const noexcept
     {
         return (static_cast<std::size_t>(static_cast<int>(stem) * kStemChannels + channel)
@@ -280,6 +309,7 @@ private:
     const std::size_t m_envelopeBinCount;
     std::vector<std::uint16_t> m_envelope; // [bin][Stem], RMS * kEnvelopeScale
     std::unique_ptr<std::atomic<std::uint8_t>[]> m_envelopeReady;
+    std::vector<std::array<float, kStemCount>> m_envelopeBlockEnergy;
     std::atomic<std::size_t> m_envelopeBlocksDone { 0 };
     std::atomic<std::uint64_t> m_envelopeEpoch { 0 };
     // Worker-only accumulation state, released once the envelope is complete.

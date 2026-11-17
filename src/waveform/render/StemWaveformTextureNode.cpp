@@ -187,7 +187,13 @@ void StemWaveformTextureNode::setStems(
         return;
     const auto data = overlay ? overlay->data : nullptr;
     const auto epoch = data ? data->envelopeEpoch() : 0;
-    if (data != m_data || epoch != m_epoch || m_energy.empty()) {
+    const auto gains = overlay ? overlay->gains : brockdj::stems::StemWaveformTransition::Gains {1, 1, 1, 1};
+    const bool unity = std::all_of(gains.begin(), gains.end(), [](float gain) { return gain == 1.0f; });
+    // Partial envelopes publish many blocks per inference window. At unity the
+    // shader's result is independent of energy, so defer these rebuilds until
+    // separation finishes or a mute actually needs the new envelope.
+    const bool prepareEnergy = !unity || !data || data->envelopeComplete();
+    if (prepareEnergy && (data != m_data || epoch != m_epoch || m_energy.empty())) {
         m_data = data;
         m_epoch = epoch;
         m_energy.assign(static_cast<std::size_t>(m_span.physicalWidth()), {});
@@ -211,7 +217,6 @@ void StemWaveformTextureNode::setStems(
         rebuildGeometry();
     }
     auto* material = static_cast<StemMaterial*>(m_shaderNode->material());
-    const auto gains = overlay ? overlay->gains : brockdj::stems::StemWaveformTransition::Gains {1, 1, 1, 1};
     const QVector4D nextGains(gains[0], gains[1], gains[2], gains[3]);
     const QVector4D nextBackground(background.redF(), background.greenF(), background.blueF(), background.alphaF());
     if (material->gains != nextGains || material->background != nextBackground) {
