@@ -17,6 +17,35 @@ namespace waveform_render {
 inline constexpr std::int64_t kWaveformStrokePitchPhysicalPixels = 1;
 inline constexpr std::size_t kWaveformTilePoolSize = 24;
 
+struct BeatGridDensity {
+    bool showRegularBeats = true;
+    int downbeatStride = 1;
+    int labelStride = 1;
+};
+
+inline BeatGridDensity beatGridDensity(double pixelsPerSecond, double bpm,
+                                       double minimumLabelGap = 48.0) noexcept
+{
+    if (!(pixelsPerSecond > 0.0) || !std::isfinite(bpm) || bpm <= 0.0)
+        return {};
+    const double beatSpacing = pixelsPerSecond * 60.0 / bpm;
+    const double barSpacing = beatSpacing * 4.0;
+    const auto strideFor = [barSpacing](double gap) {
+        int stride = 1;
+        while (stride < (1 << 30) && stride * barSpacing < gap)
+            stride *= 2;
+        return stride;
+    };
+    return {beatSpacing >= 12.0, strideFor(8.0),
+            strideFor(std::max(48.0, minimumLabelGap))};
+}
+
+inline bool showBeatGridBar(int barNumber, int stride) noexcept
+{
+    // Anchor the thinning to the track, including during reverse scrolling.
+    return (static_cast<std::int64_t>(barNumber) - 1) % stride == 0;
+}
+
 inline bool isWaveformStrokeColumn(std::int64_t globalPhysicalColumn) noexcept
 {
     return globalPhysicalColumn % kWaveformStrokePitchPhysicalPixels == 0;
@@ -143,18 +172,6 @@ inline double markerLineSampleAlpha(const MarkerLineEdges& edges,
     };
     return std::min(ramp(logicalSample, edges.outerLeft, edges.innerLeft),
                     1.0 - ramp(logicalSample, edges.innerRight, edges.outerRight));
-}
-
-// Local x for a child of a sub-pixel-translated node that must land on the
-// physical pixel grid on screen (text badges sampled 1:1 stay crisp instead
-// of alternating between sharp and blurred while scrolling).
-inline double screenPixelAlignedLocalX(double localX,
-                                       double translation,
-                                       double devicePixelRatio) noexcept
-{
-    if (!std::isfinite(localX) || !std::isfinite(translation))
-        return localX;
-    return physicalPixelSnap(localX + translation, devicePixelRatio) - translation;
 }
 
 inline double validatedPlayheadPosition(double position) noexcept

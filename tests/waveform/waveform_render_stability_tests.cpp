@@ -17,6 +17,22 @@ bool require(bool condition, const char* message)
 int main()
 {
     bool ok = true;
+    const auto closeGrid = waveform_render::beatGridDensity(264.0, 128.0);
+    const auto distantGrid = waveform_render::beatGridDensity(20.0, 128.0);
+    const auto extremeGrid = waveform_render::beatGridDensity(6.72, 240.0);
+    ok &= require(closeGrid.showRegularBeats && closeGrid.downbeatStride == 1
+                      && closeGrid.labelStride == 1,
+                  "normal zoom preserves beat ticks and bar numbers");
+    ok &= require(!distantGrid.showRegularBeats && distantGrid.downbeatStride == 1
+                      && distantGrid.labelStride == 2,
+                  "zooming out keeps all downbeats and numbers every second bar");
+    ok &= require(!extremeGrid.showRegularBeats && extremeGrid.downbeatStride == 2
+                      && extremeGrid.labelStride == 8
+                      && waveform_render::showBeatGridBar(1, extremeGrid.labelStride)
+                      && waveform_render::showBeatGridBar(9, extremeGrid.labelStride)
+                      && !waveform_render::showBeatGridBar(8, extremeGrid.labelStride)
+                      && waveform_render::showBeatGridBar(-7, extremeGrid.labelStride),
+                  "extreme zoom thins downbeats and keeps labels anchored to bar one");
     ok &= require(waveform_render::validatedPlayheadPosition(-1.0) == 0.2
                       && waveform_render::validatedPlayheadPosition(1.0) == 0.5
                       && waveform_render::validatedPlayheadPosition(
@@ -671,20 +687,5 @@ int main()
         }
     }
 
-    // Bar-number and cue badges are drawn 1:1 from their texture; their
-    // on-screen edge must land on a physical pixel whatever the translation.
-    for (const double dpr : {1.0, 1.25, 1.5, 2.0, 3.0}) {
-        for (int frame = 0; frame < 240; ++frame) {
-            const double translation = -frame * 0.3713;
-            const double localLeft = 1234.567;
-            const double aligned = waveform_render::screenPixelAlignedLocalX(
-                localLeft, translation, dpr);
-            const double screenPhysical = (aligned + translation) * dpr;
-            ok &= require(std::abs(screenPhysical - std::round(screenPhysical)) < 1e-6,
-                          "label badges land on the physical pixel grid");
-            ok &= require(std::abs(aligned - localLeft) <= 0.5 / dpr + 1e-9,
-                          "label alignment moves a badge by at most half a pixel");
-        }
-    }
     return ok ? 0 : 1;
 }
