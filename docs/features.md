@@ -30,7 +30,7 @@
 - Collection, playlists, folder view and a play queue
 - Search syntax such as `bpm:120-128`, `artist:x` or `~key:8A` for
   harmonically compatible tracks
-- Read-only Rekordbox USB browsing (legacy export and OneLibrary)
+- [USB library compatibility](usb.md) with exports from rekordbox™ (legacy and OneLibrary); optional cue updates, static-grid shifts and static BPM edits, off by default
 - Automix, a tracklist of what was actually played and headphone preview
 
 ### Sampler and sequencer

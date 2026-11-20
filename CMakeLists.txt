@@ -1066,12 +1066,15 @@ add_test(NAME electronic_analysis COMMAND BrockDJ_electronic_analysis_tests)
 add_executable(BrockDJ_rekordbox_read_only_tests
     tests/library/rekordbox_read_only_tests.cpp
     tests/library/rekordbox_preview_tests.cpp
+    tests/library/rekordbox_write_tests.cpp
     tests/library/rekordbox_modern_tests.cpp
     src/library/devices/DeviceLibraryManager.h
     src/library/devices/DeviceLibraryManager.cpp
     src/library/devices/rekordbox/RekordboxTypes.h
     src/library/devices/rekordbox/RekordboxPdbReader.cpp
     src/library/devices/rekordbox/RekordboxAnalysisReader.cpp
+    src/library/devices/rekordbox/RekordboxAnalysisWriter.cpp
+    src/library/devices/rekordbox/RekordboxLibraryBpmWriter.cpp
     src/library/devices/rekordbox/RekordboxDeviceSource.h
     src/library/devices/rekordbox/RekordboxDeviceSource.cpp)
 target_compile_definitions(BrockDJ_rekordbox_read_only_tests PRIVATE

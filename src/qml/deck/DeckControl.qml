@@ -1361,6 +1361,7 @@ Item {
                 Text { text: "MANUAL BPM"; color: UiTheme.textLabel; font.pixelSize: 9; font.weight: Font.Medium; font.family: UiTheme.uiFontFamily }
                 Controls.TextField {
                     id: manualBpmField
+                    enabled: !deck.engine || !deck.engine.readOnlyExternalTrack || deck.engine.externalGridShiftAllowed
                     width: parent.width; height: 28
                     placeholderText: "e.g. 124.50"
                     color: UiTheme.textPrimary
@@ -1387,7 +1388,8 @@ Item {
                         manualBpmPopup.visible = false
                     }
                 }
-                Text { text: "Enter to apply"; color: UiTheme.textSecondary; font.pixelSize: 9; font.family: UiTheme.uiFontFamily }
+                Text { text: deck.engine && deck.engine.readOnlyExternalTrack && !deck.engine.externalGridShiftAllowed
+                    ? "USB grid locked" : "Enter to apply"; color: UiTheme.textSecondary; font.pixelSize: 9; font.family: UiTheme.uiFontFamily }
             }
         }
 

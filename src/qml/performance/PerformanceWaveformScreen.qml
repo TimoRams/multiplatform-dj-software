@@ -223,6 +223,18 @@ Item {
 
             Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: UiTheme.borderSubtle }
 
+            Text {
+                visible: root.engine && root.engine.readOnlyExternalTrack
+                Layout.fillWidth: true
+                Layout.leftMargin: root.panelMargin
+                Layout.rightMargin: root.panelMargin
+                text: root.engine && root.engine.externalGridEditMessage !== undefined
+                    ? root.engine.externalGridEditMessage : ""
+                color: UiTheme.textSecondary
+                font.pixelSize: 10
+                wrapMode: Text.WordWrap
+            }
+
             GridLayout {
                 Layout.fillWidth: true
                 Layout.leftMargin: root.panelMargin; Layout.rightMargin: root.panelMargin
@@ -231,25 +243,32 @@ Item {
                 columnSpacing: 4; rowSpacing: 4
                 PerformanceActionButton {
                     rowHeight: root.rowHeight
+                    enabled: !root.engine || !root.engine.readOnlyExternalTrack || root.engine.externalGridShiftAllowed
                     accent: root.accentColor; label: "÷2 BPM"; onClicked: if (root.engine) root.engine.halveBpm() }
                 PerformanceActionButton {
                     rowHeight: root.rowHeight
+                    enabled: !root.engine || !root.engine.readOnlyExternalTrack || root.engine.externalGridShiftAllowed
                     accent: root.accentColor; label: "×2 BPM"; onClicked: if (root.engine) root.engine.doubleBpm() }
                 PerformanceActionButton {
                         objectName: "gridNudgeMinusBeat"
                         rowHeight: root.rowHeight
-                        accent: root.accentColor; label: "− 1 BEAT"; onClicked: if (root.engine) root.engine.nudgeBeatgridBeats(-1) }
+                        enabled: !root.engine || !root.engine.readOnlyExternalTrack || root.engine.externalGridShiftAllowed
+                    accent: root.accentColor; label: "− 1 BEAT"; onClicked: if (root.engine) root.engine.nudgeBeatgridBeats(-1) }
                 PerformanceActionButton {
                     rowHeight: root.rowHeight
+                    enabled: !root.engine || !root.engine.readOnlyExternalTrack || root.engine.externalGridShiftAllowed
                     accent: root.accentColor; label: "+ 1 BEAT"; onClicked: if (root.engine) root.engine.nudgeBeatgridBeats(1) }
                 PerformanceActionButton {
                     rowHeight: root.rowHeight
+                    enabled: !root.engine || !root.engine.readOnlyExternalTrack || root.engine.externalGridShiftAllowed
                     accent: root.accentColor; label: "− 10 ms"; onClicked: if (root.engine) root.engine.nudgeBeatgridMs(-10) }
                 PerformanceActionButton {
                     rowHeight: root.rowHeight
+                    enabled: !root.engine || !root.engine.readOnlyExternalTrack || root.engine.externalGridShiftAllowed
                     accent: root.accentColor; label: "+ 10 ms"; onClicked: if (root.engine) root.engine.nudgeBeatgridMs(10) }
                 PerformanceActionButton {
                     rowHeight: root.rowHeight
+                    enabled: !root.engine || !root.engine.readOnlyExternalTrack || root.engine.externalGridShiftAllowed
                     accent: root.accentColor; label: "SET DOWNBEAT"; onClicked: if (root.engine) root.engine.setDownbeatAtCurrentPosition() }
                 PerformanceActionButton {
                     objectName: "gridLockButton"

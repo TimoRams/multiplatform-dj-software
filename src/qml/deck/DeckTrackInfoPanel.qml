@@ -898,6 +898,20 @@ Item {
             }
         }
 
+        Text {
+            objectName: "usbEditStatus"
+            visible: root.engine && root.engine.usbEditStatus !== undefined
+                && root.engine.usbEditStatus !== ""
+            Layout.fillWidth: true
+            Layout.leftMargin: root.valuePx(18, 9)
+            Layout.rightMargin: root.valuePx(18, 9)
+            text: root.engine && root.engine.usbEditStatus !== undefined ? root.engine.usbEditStatus : ""
+            color: UiTheme.textSecondary
+            font.family: UiTheme.uiFontFamily
+            font.pixelSize: 10
+            wrapMode: Text.WordWrap
+        }
+
         Rectangle {
             visible: root.engine && root.engine.readOnlyExternalTrack
                      && (root.engine.externalCacheProgress > 0 || root.engine.externalCacheReady)

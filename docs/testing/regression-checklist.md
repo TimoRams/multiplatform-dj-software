@@ -664,3 +664,36 @@ FLX10 input ownership (hardware): with the USB port set, move each channel's
 INPUT SELECT between PC-A, LINE and PC-B. Verify the deck pauses, dims and is
 silent in master/cue when it is not ours, that Unknown leaves all decks alone,
 and that the configured port matches the physically used one.
+
+
+## USB library metadata updates
+
+Automated coverage: `rekordbox_read_only`, `qml_component` and the native
+`ci_runtime_smoke` path. Fixtures cover default read-only access, opt-in
+persistence, cues/loops, uniform grid shifts, static BPM changes in legacy and
+encrypted indexes, pending saves, shutdown draining, stale revisions and
+interrupted-transaction recovery. All fixtures are generated in temporary
+directories, without vendor/user libraries.
+
+Before claiming a validated hardware workflow, record exporter version,
+filesystem, OS and target player firmware for this round trip:
+
+- Keep reading enabled and writing disabled: browse, load, edit local cues and
+  eject; verify every original USB file and directory listing is unchanged.
+- Enable updates and reload a track. Add/move/delete hot cues, memory cues and
+  loops; check labels/colours and reload in BrockDJ, the exporting application
+  and the intended player.
+- Verify static grid shifts and static BPM half/double/manual edits. Confirm
+  grid timing, bar phase and the library BPM agree after reload. Cue/loop
+  positions must stay fixed and waveform section bytes must remain unchanged.
+- Attempt every grid action on a dynamic grid via both UI and controller.
+  It must explain the restriction without changing positions or analysed BPM.
+- Edit a second copy/session externally; saving the older session must fail
+  visibly without overwriting the newer metadata.
+- Eject with a save pending; normal eject must wait. Test interrupted saves on
+  expendable media, then restore explicitly in Settings. Verify both index and
+  analysis consistency before opening that media on another player.
+- Close normally with a save pending and verify it completed. Cover completed,
+  partial and interrupted-backup journals, full/read-only devices and damaged
+  or missing sidecars. File failures must never silently fall back to an
+  in-place rewrite.

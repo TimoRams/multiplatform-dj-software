@@ -154,7 +154,9 @@ Item {
                 onClicked: root.expanded = true
             }
             ToolTip.visible: stripHover.containsMouse
-            ToolTip.text: "Deck " + root.deckName + " beat grid menu"
+            ToolTip.text: root.engine && root.engine.readOnlyExternalTrack
+                && root.engine.externalGridEditMessage !== undefined
+                ? root.engine.externalGridEditMessage : "Deck " + root.deckName + " beat grid menu"
             ToolTip.delay: 500
         }
 
@@ -174,6 +176,9 @@ Item {
 
                     Item {
                         required property var modelData
+                        enabled: !root.engine || !root.engine.readOnlyExternalTrack
+                            || modelData.action === "collapse" || root.engine.externalGridShiftAllowed
+                        opacity: enabled ? 1 : 0.4
                         width: modelData.type === "bpm" ? root.btnSize * 2.2 : root.btnSize
                         height: root.btnSize
 
@@ -250,7 +255,9 @@ Item {
                                 onClicked: root.runAction(modelData.action)
                             }
                             ToolTip.visible: cellHover.containsMouse && modelData.tip
-                            ToolTip.text: modelData.tip
+                            ToolTip.text: root.engine && root.engine.readOnlyExternalTrack
+                                && root.engine.externalGridEditMessage !== undefined
+                                ? root.engine.externalGridEditMessage : modelData.tip
                             ToolTip.delay: 350
                         }
                     }

@@ -1,4 +1,5 @@
 #include "deck/DjEngine.h"
+#include "library/devices/rekordbox/RekordboxGridEdit.h"
 #include "audio/AudioEngine.h"
 #include "audio/DeckAudioPipeline.h"
 #include "audio/DeckChannelProcessor.h"
@@ -124,6 +125,7 @@ DjEngine::DjEngine(AudioDeviceService& audioDeviceService, AudioPageCache& audio
     connect(this, &DjEngine::seekPreviewChanged, this, &DjEngine::slipPreviewChanged);
 
     m_trackData = new TrackData(this);
+    connect(m_trackData, &TrackData::beatgridChanged, this, &DjEngine::usbEditStateChanged);
     m_analyzer = std::make_unique<WaveformAnalyzer>(
         &formatManager,
         static_cast<int>(WAVEFORM_POINTS_PER_SECOND));
@@ -1045,6 +1047,13 @@ double nearestDownbeatAnchor(const std::vector<TrackData::BeatMarker>& grid, dou
 
 void DjEngine::setDownbeatAtPosition(double anchorSec)
 {
+    if (m_readOnlyExternalTrack) {
+        if (!m_trackData || !std::isfinite(anchorSec)) return;
+        const auto grid = m_trackData->getBeatGridSnapshot();
+        const double anchor = nearestDownbeatAnchor(*grid, anchorSec);
+        nudgeBeatgridMs((anchorSec - anchor) * 1000.0);
+        return;
+    }
     if (!m_trackData || !m_trackData->isBpmAnalyzed())
         return;
 
@@ -1064,6 +1073,23 @@ void DjEngine::setDownbeatAtCurrentPosition()
 
 void DjEngine::nudgeBeatgridMs(double milliseconds)
 {
+    if (!std::isfinite(milliseconds)) return;
+    if (m_readOnlyExternalTrack) {
+        if (!externalGridShiftAllowed()) { setUsbEditStatus(externalGridEditMessage()); return; }
+        const auto delta = static_cast<qint64>(std::llround(std::clamp(milliseconds, -60000.0, 60000.0)));
+        if (!delta) return;
+        const auto grid = m_trackData->getBeatGridSnapshot();
+        if (grid->empty() || grid->front().positionSec + delta / 1000.0 < 0
+            || grid->back().positionSec + delta / 1000.0 > m_transport->trackLengthSeconds()) {
+            setUsbEditStatus(QStringLiteral("Grid shift would move beats outside the USB track."));
+            return;
+        }
+        m_trackData->nudgeBeatgrid(delta / 1000.0, m_transport->trackLengthSeconds());
+        m_usbGridOffsetMs += delta;
+        queueUsbEdits();
+        emit beatgridLockedChanged();
+        return;
+    }
     if (!m_trackData || !m_trackData->isBpmAnalyzed())
         return;
 
@@ -1091,6 +1117,10 @@ void DjEngine::nudgeBeatgridBeats(double beats)
 
 void DjEngine::doubleBpm()
 {
+    if (m_readOnlyExternalTrack) {
+        if (m_trackData) setManualBpm(m_trackData->getBpm() * 2.0);
+        return;
+    }
     if (!m_trackData || !m_trackData->isBpmAnalyzed())
         return;
     const double trackLengthSec = static_cast<double>(m_transport->trackLengthSeconds());
@@ -1110,6 +1140,10 @@ void DjEngine::doubleBpm()
 
 void DjEngine::halveBpm()
 {
+    if (m_readOnlyExternalTrack) {
+        if (m_trackData) setManualBpm(m_trackData->getBpm() * 0.5);
+        return;
+    }
     if (!m_trackData || !m_trackData->isBpmAnalyzed())
         return;
     const double trackLengthSec = static_cast<double>(m_transport->trackLengthSeconds());
@@ -1215,6 +1249,44 @@ void DjEngine::setTempoRangePercent(double percent)
 
 void DjEngine::setManualBpm(double bpm)
 {
+    if (m_readOnlyExternalTrack) {
+        if (!externalGridShiftAllowed()) { setUsbEditStatus(externalGridEditMessage()); return; }
+        if (!std::isfinite(bpm) || bpm < 20 || bpm > 300) {
+            setUsbEditStatus(QStringLiteral("Static USB BPM must be between 20 and 300."));
+            return;
+        }
+        const auto original = m_trackData->getBeatGridSnapshot();
+        QVector<rekordbox::Beat> source;
+        source.reserve(original->size());
+        for (const auto& beat : *original)
+            source.append({beat.positionSec, m_trackData->getBpm(), beat.beatInBar});
+        const auto edit = rekordbox::retimeStaticGrid(source, qRound(bpm * 100), m_transport->trackLengthSeconds());
+        if (!edit.ok) { setUsbEditStatus(edit.error); return; }
+        std::vector<TrackData::BeatMarker> grid;
+        grid.reserve(edit.beats.size());
+        for (qsizetype i = 0; i < edit.beats.size(); ++i) {
+            auto beat = original->front();
+            beat.positionSec = edit.beats[i].positionSec;
+            beat.beatInBar = edit.beats[i].beatInBar;
+            beat.isDownbeat = beat.beatInBar == 1;
+            beat.barIndex = original->front().barIndex + int((original->front().beatInBar - 1 + i) / 4);
+            beat.barNumber = beat.barIndex + 1;
+            beat.userModified = true; beat.lockedByUser = true;
+            grid.push_back(beat);
+        }
+        auto info = m_trackData->getBeatGridInfo();
+        info.userModified = true; info.lockedByUser = true;
+        const double tempo = qRound(bpm * 100) / 100.0;
+        info.tempoNodes = {{edit.beats.front().positionSec, tempo, 1.0f}};
+        m_trackData->setBpmData(tempo,
+            qRound64(edit.beats.front().positionSec * m_trackData->getSampleRate()),
+            m_trackData->getSampleRate(), std::move(grid), m_trackData->getConfidenceInfo(), info, true);
+        queueUsbEdits();
+        emit tempoChanged();
+        emit beatgridLockedChanged();
+        if (syncEnabled()) publishSyncInputAndApplyActions();
+        return;
+    }
     if (!m_trackData)
         return;
 

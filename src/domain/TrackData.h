@@ -165,7 +165,8 @@ public:
     void setBpmData(double bpm, qint64 firstBeatSample, double sampleRate,
                     std::vector<BeatMarker> beatGrid,
                     ConfidenceInfo confidence,
-                    BeatGridInfo beatGridInfo);
+                    BeatGridInfo beatGridInfo,
+                    bool allowLockedGridEdit = false);
     // Creates an unlocked, replaceable grid immediately from trusted tag BPM.
     // Cached or analyzed beat data replaces it later without changing the API.
     void ensureProvisionalBeatgrid(double trackLengthSec);

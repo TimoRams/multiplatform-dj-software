@@ -14,12 +14,14 @@
 #include <optional>
 #include <thread>
 #include <functional>
+#include <atomic>
 
 class QStorageInfo;
 
 class DeviceLibraryManager final : public QObject
 {
     Q_OBJECT
+    Q_PROPERTY(bool usbWritesPending READ usbWritesPending NOTIFY devicesChanged)
     Q_PROPERTY(QVariantList devices READ devices NOTIFY devicesChanged)
     Q_PROPERTY(QVariantList currentTracks READ currentTracks NOTIFY currentTracksChanged)
     Q_PROPERTY(QVariantList currentPlaylists READ currentPlaylists NOTIFY currentNavigationChanged)
@@ -62,6 +64,10 @@ public:
     [[nodiscard]] bool busy() const { return m_busy; }
     [[nodiscard]] QString statusMessage() const { return m_statusMessage; }
 
+    [[nodiscard]] bool usbWritesPending() const { return m_pendingUsbWrites > 0; }
+    void setUsbLibraryAccess(bool readEnabled, bool writeEnabled);
+    void requestUsbEdits(const QString& sessionId, quint64 sequence, const QVariantMap& changes);
+    Q_INVOKABLE void recoverUsbEdits(const QString& deviceId);
     Q_INVOKABLE void rescanNow();
     Q_INVOKABLE void mountDevice(const QString& deviceId);
     void setEjectGuard(std::function<bool(const QString&, const QString&)> guard) { m_ejectGuard = std::move(guard); }
@@ -83,6 +89,7 @@ public:
     void inspectTestSystemDevices(const QVariantList& devices);
 
 signals:
+    void usbEditsFinished(const QString& sessionId, quint64 sequence, bool success, const QString& message);
     void devicesChanged();
     void currentTracksChanged();
     void currentNavigationChanged();
@@ -100,8 +107,12 @@ private:
     struct DeviceState;
     struct SystemVolume;
     struct EjectOperation;
+    struct UsbEditSession;
     struct WorkerTask {
-        enum class Kind { Index, Analysis } kind = Kind::Index;
+        enum class Kind { Index, Analysis, Edit, Recover } kind = Kind::Index;
+        std::shared_ptr<UsbEditSession> editSession;
+        QVariantMap changes;
+        quint64 sequence = 0;
         quint64 generation = 0;
         QString deviceId;
         QString mountPath;
@@ -125,13 +136,19 @@ private:
     void applyAnalysisResult(QString deviceId, quint64 generation,
                              QString deckLetter, rekordbox::Track track,
                              std::shared_ptr<const rekordbox::DeviceIndex> sourceIndex,
-                             rekordbox::AnalysisReader::Result result);
+                             rekordbox::AnalysisReader::Result result,
+                             std::shared_ptr<UsbEditSession> editSession);
     void rebuildCurrentTracks();
     void setBusy(bool value);
     void setStatusMessage(QString value);
     [[nodiscard]] std::shared_ptr<const rekordbox::DeviceIndex> selectedIndex() const;
     [[nodiscard]] QVariantMap trackMap(const rekordbox::Track& track) const;
 
+    bool m_usbReadEnabled = true;
+    std::atomic<bool> m_usbReadAllowed {true};
+    std::shared_ptr<std::atomic<bool>> m_usbWriteAllowed = std::make_shared<std::atomic<bool>>(false);
+    QHash<QString, std::shared_ptr<UsbEditSession>> m_usbEditSessions;
+    int m_pendingUsbWrites = 0;
     std::function<bool(const QString&, const QString&)> m_ejectGuard;
     QHash<QString, DeviceState> m_devices;
     QStringList m_deviceOrder;

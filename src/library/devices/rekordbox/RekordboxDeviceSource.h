@@ -14,6 +14,7 @@ public:
     struct Result : ReadResult {
         QVector<Track> tracks;
         QVector<Playlist> playlists;
+        QString metadataWriteRestriction;
     };
 
     [[nodiscard]] Result readReadOnly(const QString& path) const;

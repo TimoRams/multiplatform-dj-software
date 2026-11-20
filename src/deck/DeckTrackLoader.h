@@ -83,6 +83,7 @@ struct ImportedTrackAnalysisSnapshot {
 };
 
 struct ExternalTrackLoadSnapshot {
+    QString usbEditSession;
     QString sourceId;
     QString sourceAwareId;
     QString artworkPath;

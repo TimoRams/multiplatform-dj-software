@@ -8,6 +8,7 @@
 #include <QDirIterator>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QUrl>
 #include <QFileInfo>
 #include <QTemporaryDir>
 #include <QThread>
@@ -83,6 +84,7 @@ bool runRekordboxModernTests()
     // Minimal columns from pyrekordbox's documented OneLibrary schema, with
     // deliberately shuffled IDs and fractional BPM/duration.
     bool ok = check(execute(path,
+        "CREATE TABLE cue(cue_id INTEGER);"
         "CREATE TABLE property(deviceName TEXT,backGroundColorType INTEGER);"
         "INSERT INTO property VALUES('Modern USB',8);"
         "CREATE TABLE artist(artist_id INTEGER PRIMARY KEY,name TEXT);"
@@ -131,6 +133,8 @@ bool runRekordboxModernTests()
     if (result.ok) {
         const auto& index = result.index;
         const auto& track = index.tracks.front();
+        ok &= check(index.metadataWriteRestriction.isEmpty(),
+                    "ANLZ-backed modern export does not require database writes");
         ok &= check(index.tracks.size() == 2 && track.id == 10
                         && track.sourceAwareId == QStringLiteral("rekordbox:usb:10")
                         && index.trackBySourceAwareId.value(track.sourceAwareId, -1) == 0,
@@ -186,6 +190,11 @@ bool runRekordboxModernTests()
     ok &= check(snapshot(mount) == before,
                 "modern browsing changes no bytes and creates no USB sidecars");
     ok &= check(QFile::setPermissions(path, permissions), "restore fixture permissions");
+    ok &= check(execute(path, "INSERT INTO cue VALUES(1);"), "prepare database-backed cue fixture");
+    auto databaseCues = rekordbox::DeviceSource{}.readIndexReadOnly(mount, "usb");
+    ok &= check(databaseCues.ok && !databaseCues.index.metadataWriteRestriction.isEmpty(),
+                "database-backed cues keep modern USB editing read-only");
+    ok &= check(execute(path, "DELETE FROM cue;"), "restore ANLZ-backed cue fixture");
     QFile pending(path + QStringLiteral("-wal"));
     ok &= check(pending.open(QIODevice::WriteOnly) && pending.write("pending") == 7,
                 "create unfinished export fixture");
@@ -248,3 +257,39 @@ bool runRekordboxModernTests()
     return ok;
 #endif
 }
+
+#ifdef BROCKDJ_HAVE_SQLCIPHER
+bool createModernBpmTestDatabase(const QString& path)
+{
+    return execute(path,
+        "PRAGMA journal_mode=WAL;"
+        "CREATE TABLE content(content_id INTEGER PRIMARY KEY,path TEXT,analysisDataFilePath TEXT,bpmx100 INTEGER,other_text TEXT);"
+        "CREATE TABLE cue(cue_id INTEGER);"
+        "INSERT INTO content VALUES(900,'/Contents/test.wav','/PIONEER/USBANLZ/000/ANLZ0000.DAT',12000,'keep');"
+        "INSERT INTO content VALUES(901,'/Contents/unrelated.wav','/PIONEER/USBANLZ/001/ANLZ0000.DAT',11000,'keep other');");
+}
+bool verifyModernBpmTestDatabase(const QString& path, int bpm100)
+{
+    sqlite3* db = nullptr;
+    const auto uri = QByteArray("file:") + QUrl::toPercentEncoding(path, "/") + "?mode=ro&immutable=1";
+    if (sqlite3_open_v2(uri.constData(), &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_URI, nullptr) != SQLITE_OK) {
+        if (db) sqlite3_close(db);
+        return false;
+    }
+    bool valid = sqlite3_exec(db,
+        "PRAGMA key='r8gddnr4k847830ar6cqzbkk0el6qytmb3trbbx805jm74vez64i5o8fnrqryqls';"
+        "PRAGMA query_only=ON; PRAGMA temp_store=MEMORY;", nullptr, nullptr, nullptr) == SQLITE_OK;
+    sqlite3_stmt* statement = nullptr;
+    valid = valid && sqlite3_prepare_v2(db,"SELECT bpmx100,other_text FROM content ORDER BY content_id",-1,&statement,nullptr)==SQLITE_OK;
+    if (valid) {
+        valid = sqlite3_step(statement)==SQLITE_ROW && sqlite3_column_int(statement,0)==bpm100
+            && QString::fromUtf8(reinterpret_cast<const char*>(sqlite3_column_text(statement,1)))=="keep";
+        valid = valid && sqlite3_step(statement)==SQLITE_ROW && sqlite3_column_int(statement,0)==11000
+            && QString::fromUtf8(reinterpret_cast<const char*>(sqlite3_column_text(statement,1)))=="keep other"
+            && sqlite3_step(statement)==SQLITE_DONE;
+    }
+    if (statement) sqlite3_finalize(statement);
+    sqlite3_close(db);
+    return valid;
+}
+#endif

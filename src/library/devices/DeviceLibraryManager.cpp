@@ -1,4 +1,6 @@
 #include "library/devices/DeviceLibraryManager.h"
+#include "library/devices/rekordbox/RekordboxAnalysisWriter.h"
+#include <QUuid>
 
 #include "library/devices/rekordbox/RekordboxDeviceSource.h"
 
@@ -194,6 +196,20 @@ QVariantList aggregateValues(const rekordbox::DeviceIndex& index,
 
 } // namespace
 
+struct DeviceLibraryManager::UsbEditSession {
+    QString token;
+    QString deck;
+    std::shared_ptr<const rekordbox::DeviceIndex> index;
+    rekordbox::Track track;
+    std::atomic<bool> attached {true};
+    // Used only by the device worker after the session is published.
+    QByteArray revision;
+    rekordbox::Analysis currentAnalysis;
+    QString metadataWriteRestriction;
+    qint64 gridOffsetMs = 0;
+    int bpm100 = 0;
+};
+
 struct DeviceLibraryManager::DeviceState {
     QString id;
     // Display name: the name the device was given in the exporting library
@@ -278,11 +294,14 @@ DeviceLibraryManager::~DeviceLibraryManager()
     {
         std::lock_guard lock(m_workerMutex);
         m_workerStopping = true;
-        m_tasks.clear();
+        std::erase_if(m_tasks, [](const WorkerTask& task) {
+            return task.kind != WorkerTask::Kind::Edit && task.kind != WorkerTask::Kind::Recover;
+        });
     }
     m_workerCondition.notify_all();
     if (m_worker.joinable())
         m_worker.join();
+    m_usbWriteAllowed->store(false);
 }
 
 void DeviceLibraryManager::rescanNow()
@@ -445,7 +464,9 @@ void DeviceLibraryManager::applySystemVolumes(QVector<SystemVolume> volumes)
             state.index.reset();
             state.scanning = false;
             ++state.scanGeneration;
-            emit deviceRemoved(id);
+            for (const auto& session : std::as_const(m_usbEditSessions))
+            if (session->index->deviceId == id) session->attached.store(false);
+        emit deviceRemoved(id);
         }
 
         if (mounted) {
@@ -454,7 +475,7 @@ void DeviceLibraryManager::applySystemVolumes(QVector<SystemVolume> volumes)
             // discovery interval can afford on the GUI thread. It is read
             // independently of which library format is used for tracks below: a
             // device can carry both, and only the newer one holds the name.
-            if (state.identityMountPath != volume.mountPath) {
+            if (m_usbReadEnabled && state.identityMountPath != volume.mountPath) {
                 const rekordbox::DeviceIdentity identity =
                     rekordbox::DeviceIdentityReader{}.readReadOnly(volume.mountPath);
                 state.libraryName = identity.name;
@@ -515,6 +536,8 @@ void DeviceLibraryManager::applySystemVolumes(QVector<SystemVolume> volumes)
         const bool selected = m_selectedDeviceId == id;
         m_devices.remove(id);
         m_deviceOrder.removeAll(id);
+        for (const auto& session : std::as_const(m_usbEditSessions))
+            if (session->index->deviceId == id) session->attached.store(false);
         emit deviceRemoved(id);
         if (selected) {
             m_selectedDeviceId.clear();
@@ -590,7 +613,7 @@ void DeviceLibraryManager::inspectStorageVolumes(const QList<QStorageInfo>& volu
         state.id = id;
         state.volumeLabel = storage.displayName().trimmed().isEmpty()
             ? QFileInfo(root).fileName() : storage.displayName().trimmed();
-        if (state.identityMountPath != root) {
+        if (m_usbReadEnabled && state.identityMountPath != root) {
             const rekordbox::DeviceIdentity identity =
                 rekordbox::DeviceIdentityReader{}.readReadOnly(root);
             state.libraryName = identity.name;
@@ -625,6 +648,8 @@ void DeviceLibraryManager::inspectStorageVolumes(const QList<QStorageInfo>& volu
     for (const QString& id : removed) {
         m_devices.remove(id);
         m_deviceOrder.removeAll(id);
+        for (const auto& session : std::as_const(m_usbEditSessions))
+            if (session->index->deviceId == id) session->attached.store(false);
         emit deviceRemoved(id);
         if (m_selectedDeviceId == id) {
             m_selectedDeviceId.clear();
@@ -665,7 +690,7 @@ void DeviceLibraryManager::inspectMountPaths(const QStringList& paths)
             state = m_devices.value(id);
         state.id = id;
         state.volumeLabel = name;
-        if (state.identityMountPath != root) {
+        if (m_usbReadEnabled && state.identityMountPath != root) {
             const rekordbox::DeviceIdentity identity =
                 rekordbox::DeviceIdentityReader{}.readReadOnly(root);
             state.libraryName = identity.name;
@@ -696,6 +721,8 @@ void DeviceLibraryManager::inspectMountPaths(const QStringList& paths)
     for (const QString& id : removed) {
         m_devices.remove(id);
         m_deviceOrder.removeAll(id);
+        for (const auto& session : std::as_const(m_usbEditSessions))
+            if (session->index->deviceId == id) session->attached.store(false);
         emit deviceRemoved(id);
         if (m_selectedDeviceId == id) {
             m_selectedDeviceId.clear();
@@ -784,7 +811,7 @@ void DeviceLibraryManager::ejectDevice(const QString& deviceId)
             return;
         }
         if (state->scanning || state->pendingAnalysisReads > 0) {
-            setStatusMessage(QStringLiteral("Wait for USB reads to finish"));
+            setStatusMessage(QStringLiteral("Wait for USB reads and metadata saves to finish"));
             return;
         }
         operation->deviceIds.append(id);
@@ -906,7 +933,10 @@ void DeviceLibraryManager::publishDevices()
         item.insert(QStringLiteral("fileSystemType"), state.fileSystemType);
         item.insert(QStringLiteral("ready"), state.ready);
         item.insert(QStringLiteral("mounted"), state.ready);
-        item.insert(QStringLiteral("readOnly"), true);
+        item.insert(QStringLiteral("readOnly"), !m_usbWriteAllowed->load() || state.volumeReadOnly
+                    || state.kind == rekordbox::DeviceLibraryKind::GenericUsb);
+        item.insert(QStringLiteral("recoveryRequired"), rekordbox::AnalysisWriter::hasPendingTransaction(state.mountPath));
+        item.insert(QStringLiteral("readEnabled"), m_usbReadEnabled);
         item.insert(QStringLiteral("volumeReadOnly"), state.volumeReadOnly);
         item.insert(QStringLiteral("scanning"), state.scanning);
         item.insert(QStringLiteral("operationPending"), state.operationPending);
@@ -926,7 +956,7 @@ void DeviceLibraryManager::publishDevices()
                                : QStringLiteral("genericUsb")));
         item.insert(QStringLiteral("badge"),
                     state.kind == rekordbox::DeviceLibraryKind::GenericUsb
-                        ? QStringLiteral("USB") : QStringLiteral("REKORDBOX"));
+                        ? QStringLiteral("USB") : QStringLiteral("LIBRARY"));
         item.insert(QStringLiteral("trackCount"), state.index ? state.index->tracks.size() : 0);
         item.insert(QStringLiteral("playlistCount"),
                     state.index ? state.index->playlists.size() : 0);
@@ -941,6 +971,7 @@ void DeviceLibraryManager::publishDevices()
 
 void DeviceLibraryManager::queueIndex(const QString& deviceId)
 {
+    if (!m_usbReadEnabled) return;
     auto found = m_devices.find(deviceId);
     if (found == m_devices.end() || found->kind == rekordbox::DeviceLibraryKind::GenericUsb)
         return;
@@ -971,16 +1002,94 @@ void DeviceLibraryManager::workerLoop()
             m_workerCondition.wait(lock, [this] {
                 return m_workerStopping || !m_tasks.empty();
             });
-            if (m_workerStopping)
+            if (m_workerStopping && m_tasks.empty())
                 return;
             task = std::move(m_tasks.front());
             m_tasks.pop_front();
         }
 
         QPointer<DeviceLibraryManager> safeThis(this);
+        if (task.kind == WorkerTask::Kind::Edit || task.kind == WorkerTask::Kind::Recover) {
+            const auto allowed = [flag = m_usbWriteAllowed, session = task.editSession] {
+                return flag->load() && (!session || session->attached.load());
+            };
+            rekordbox::ReadResult writeResult;
+            bool bpmEdited = false;
+            if (task.kind == WorkerTask::Kind::Recover) {
+                writeResult = rekordbox::AnalysisWriter{}.recover(task.mountPath, allowed);
+            } else {
+                rekordbox::Analysis desired;
+                const auto decode = [](const QVariantList& values, rekordbox::CueKind kind) {
+                    QVector<rekordbox::Cue> cues;
+                    for (const auto& value : values) {
+                        const auto map = value.toMap();
+                        if (!map.value("set", true).toBool()) continue;
+                        rekordbox::Cue cue;
+                        cue.kind = kind;
+                        cue.hotCueIndex = map.value("hotCueIndex", -1).toInt();
+                        cue.positionSec = map.value("positionSec", -1).toDouble();
+                        cue.loopEndSec = map.value("loopEndSec", -1).toDouble();
+                        cue.label = map.value("label").toString();
+                        cue.color = map.value("color").toString();
+                        cues.append(cue);
+                    }
+                    return cues;
+                };
+                desired.hotCues = decode(task.changes.value("hotCues").toList(), rekordbox::CueKind::HotCue);
+                desired.memoryCues = decode(task.changes.value("memoryCues").toList(), rekordbox::CueKind::MemoryCue);
+                desired.loops = decode(task.changes.value("loops").toList(), rekordbox::CueKind::Loop);
+                if (!task.changes.value("cuesModified", true).toBool())
+                    desired = task.editSession->currentAnalysis;
+                const qint64 offset = task.changes.value("gridOffsetMs").toLongLong();
+                const int requestedBpm = task.changes.value("bpm100").toInt();
+                const int targetBpm = requestedBpm > 0 && requestedBpm != task.editSession->bpm100 ? requestedBpm : 0;
+                bpmEdited = targetBpm > 0;
+                auto writeTrack = task.editSession->track;
+                const double decodedDuration = task.changes.value("durationSec", writeTrack.durationSec).toDouble();
+                // DeviceSQL stores whole seconds; the decoder's duration is
+                // authoritative for cues/grid entries in the final fraction.
+                const bool durationValid = std::isfinite(decodedDuration) && decodedDuration > 0
+                    && decodedDuration <= 4'000'000
+                    && (writeTrack.durationSec <= 0 || std::abs(decodedDuration - writeTrack.durationSec) <= 2.0);
+                if (durationValid) writeTrack.durationSec = decodedDuration;
+                auto result = durationValid ? rekordbox::AnalysisWriter{}.write(task.editSession->index->mountPath,
+                    writeTrack, task.editSession->revision, desired,
+                    offset - task.editSession->gridOffsetMs, allowed, targetBpm)
+                    : rekordbox::AnalysisWriter::Result{};
+                if (!durationValid) result.error = QStringLiteral("USB audio duration differs from its library; reload before editing");
+                writeResult = result;
+                if (result.ok) {
+                    task.editSession->track.durationSec = writeTrack.durationSec;
+                    task.editSession->revision = result.revision;
+                    task.editSession->currentAnalysis = desired;
+                    task.editSession->gridOffsetMs = offset;
+                    if (targetBpm) task.editSession->bpm100 = targetBpm;
+                    analysisCache.clear();
+                }
+            }
+            QMetaObject::invokeMethod(this, [safeThis, task, writeResult, bpmEdited] {
+                if (!safeThis) return;
+                --safeThis->m_pendingUsbWrites;
+                auto device = safeThis->m_devices.find(task.deviceId);
+                if (device != safeThis->m_devices.end() && device->pendingAnalysisReads > 0)
+                    --device->pendingAnalysisReads;
+                const auto message = writeResult.ok ? QStringLiteral("USB metadata saved") : writeResult.error;
+                safeThis->setStatusMessage(message);
+                if (writeResult.ok && device != safeThis->m_devices.end()
+                    && (bpmEdited || task.kind == WorkerTask::Kind::Recover))
+                    safeThis->queueIndex(task.deviceId);
+                safeThis->publishDevices();
+                emit safeThis->usbEditsFinished(task.editSession ? task.editSession->token : QString{},
+                                               task.sequence, writeResult.ok, message);
+            }, Qt::QueuedConnection);
+            continue;
+        }
         if (task.kind == WorkerTask::Kind::Index) {
-            auto result = rekordbox::DeviceSource{}.readIndexReadOnly(
-                task.mountPath, task.deviceId);
+            rekordbox::DeviceSource::Result result;
+            if (m_usbReadAllowed.load())
+                result = rekordbox::DeviceSource{}.readIndexReadOnly(task.mountPath, task.deviceId);
+            else
+                result.error = QStringLiteral("USB library reading is disabled");
             QMetaObject::invokeMethod(this,
                 [safeThis, deviceId = task.deviceId, generation = task.generation,
                  result = std::move(result)]() mutable {
@@ -992,14 +1101,35 @@ void DeviceLibraryManager::workerLoop()
         }
 
         rekordbox::Track track;
+        QByteArray editRevisionBefore;
+        QString editRestriction;
+        bool editIdentityValid = true;
         rekordbox::AnalysisReader::Result result;
-        if (task.index) {
+        if (task.index && m_usbReadAllowed.load()) {
             const auto found = task.index->trackBySourceAwareId.constFind(task.trackId);
             if (found != task.index->trackBySourceAwareId.cend()) {
                 track = task.index->tracks.at(*found);
-                if (!track.analysisPath.isEmpty())
-                    result = analysisCache.readReadOnly(task.index, task.trackId);
-                else
+                if (!track.analysisPath.isEmpty()) {
+                    if (m_usbWriteAllowed->load()) {
+                        editRevisionBefore = rekordbox::AnalysisWriter::revision(task.index->mountPath, track);
+                        const auto fresh = rekordbox::DeviceSource{}.readIndexReadOnly(task.index->mountPath, task.deviceId);
+                        if (!fresh.ok) {
+                            editIdentityValid = false;
+                        } else {
+                            const auto current = fresh.index.trackBySourceAwareId.constFind(task.trackId);
+                            editIdentityValid = current != fresh.index.trackBySourceAwareId.cend()
+                                && fresh.index.tracks.at(*current).audioPath == track.audioPath
+                                && fresh.index.tracks.at(*current).analysisPath == track.analysisPath;
+                            editRestriction = fresh.index.metadataWriteRestriction;
+                            if (editIdentityValid) track = fresh.index.tracks.at(*current);
+                        }
+                        // Writable sessions must not use an mtime-only cache:
+                        // FAT timestamps can alias two different cue revisions.
+                        result = rekordbox::DeviceSource{}.readAnalysisReadOnly(*task.index, task.trackId);
+                    } else {
+                        result = analysisCache.readReadOnly(task.index, task.trackId);
+                    }
+                } else
                     result.ok = true;
             } else {
                 result.error = QStringLiteral("Rekordbox track disappeared from the device index");
@@ -1007,8 +1137,21 @@ void DeviceLibraryManager::workerLoop()
         } else {
             result.error = QStringLiteral("Rekordbox device index is unavailable");
         }
+        auto session = std::make_shared<UsbEditSession>();
+        session->token = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        session->deck = task.deckLetter;
+        session->index = task.index;
+        session->track = track;
+        session->currentAnalysis = result.analysis;
+        session->metadataWriteRestriction = editRestriction;
+        if (!result.analysis.beats.isEmpty())
+            session->bpm100 = qRound(result.analysis.beats.front().bpm * 100);
+        if (result.ok && editIdentityValid && m_usbWriteAllowed->load() && !editRevisionBefore.isEmpty()
+            && editRevisionBefore == rekordbox::AnalysisWriter::revision(task.index->mountPath, track))
+            session->revision = editRevisionBefore;
         QMetaObject::invokeMethod(this,
             [safeThis, deviceId = task.deviceId, generation = task.generation,
+             editSession = std::move(session),
              deckLetter = task.deckLetter, track = std::move(track),
              sourceIndex = std::move(task.index),
              result = std::move(result)]() mutable {
@@ -1016,7 +1159,7 @@ void DeviceLibraryManager::workerLoop()
                     safeThis->applyAnalysisResult(std::move(deviceId), generation,
                                                   std::move(deckLetter), std::move(track),
                                                   std::move(sourceIndex),
-                                                  std::move(result));
+                                                  std::move(result), std::move(editSession));
             }, Qt::QueuedConnection);
     }
 }
@@ -1024,6 +1167,13 @@ void DeviceLibraryManager::workerLoop()
 void DeviceLibraryManager::applyIndexResult(QString deviceId, quint64 generation,
                                              rekordbox::DeviceSource::Result result)
 {
+    if (!m_usbReadEnabled) {
+        auto device = m_devices.find(deviceId);
+        if (device != m_devices.end()) device->scanning = false;
+        publishDevices();
+        setBusy(false);
+        return;
+    }
     auto found = m_devices.find(deviceId);
     if (found == m_devices.end()
         || found->scanGeneration != generation
@@ -1365,6 +1515,15 @@ bool DeviceLibraryManager::selectedDeviceReady() const
 void DeviceLibraryManager::requestDeckLoad(const QString& sourceAwareTrackId,
                                             const QString& deckLetter)
 {
+    if (!m_usbReadEnabled) {
+        emit deckLoadFailed(deckLetter, QStringLiteral("USB library reading is disabled in Settings > USB"));
+        return;
+    }
+    const auto chosen = m_devices.constFind(m_selectedDeviceId);
+    if (chosen != m_devices.cend() && rekordbox::AnalysisWriter::hasPendingTransaction(chosen->mountPath)) {
+        emit deckLoadFailed(deckLetter, QStringLiteral("Interrupted USB edit: restore it in Settings > USB before loading"));
+        return;
+    }
     const auto index = selectedIndex();
     const auto device = m_devices.constFind(m_selectedDeviceId);
     if (!index || device == m_devices.cend()) {
@@ -1399,7 +1558,8 @@ void DeviceLibraryManager::requestDeckLoad(const QString& sourceAwareTrackId,
 void DeviceLibraryManager::applyAnalysisResult(
     QString deviceId, quint64 generation, QString deckLetter, rekordbox::Track track,
     std::shared_ptr<const rekordbox::DeviceIndex> sourceIndex,
-    rekordbox::AnalysisReader::Result result)
+    rekordbox::AnalysisReader::Result result,
+    std::shared_ptr<UsbEditSession> editSession)
 {
     auto device = m_devices.find(deviceId);
     Q_UNUSED(generation)
@@ -1416,7 +1576,21 @@ void DeviceLibraryManager::applyAnalysisResult(
         result.analysis = {};
     }
 
+    if (!m_usbReadEnabled) {
+        emit deckLoadFailed(deckLetter, QStringLiteral("USB library reading was disabled during load"));
+        return;
+    }
+    if (editSession) {
+        for (auto it = m_usbEditSessions.begin(); it != m_usbEditSessions.end();) {
+            if (it.value()->deck == deckLetter) {
+                it = m_usbEditSessions.erase(it);
+            } else ++it;
+        }
+        m_usbEditSessions.insert(editSession->token, editSession);
+    }
     QVariantMap request = trackMap(track);
+    request.insert(QStringLiteral("usbEditSession"),
+                   editSession && !editSession->revision.isEmpty() ? editSession->token : QString{});
     request.insert(QStringLiteral("sourceId"), deviceId);
     request.insert(QStringLiteral("readOnlyExternal"), true);
     request.insert(QStringLiteral("analysisOrigin"), QStringLiteral("rekordboxDevice"));
@@ -1464,4 +1638,110 @@ void DeviceLibraryManager::setStatusMessage(QString value)
         return;
     m_statusMessage = std::move(value);
     emit statusMessageChanged();
+}
+
+void DeviceLibraryManager::setUsbLibraryAccess(bool readEnabled, bool writeEnabled)
+{
+    m_usbReadAllowed.store(readEnabled);
+    m_usbWriteAllowed->store(readEnabled && writeEnabled);
+    if (m_usbReadEnabled == readEnabled) { publishDevices(); return; }
+    m_usbReadEnabled = readEnabled;
+    if (!readEnabled) {
+        for (const auto& session : std::as_const(m_usbEditSessions)) session->attached.store(false);
+        m_usbEditSessions.clear();
+        for (auto it = m_devices.begin(); it != m_devices.end(); ++it) {
+            it->index.reset();
+            it->scanGeneration = ++m_generation;
+            it->scanning = false;
+            if (it->kind != rekordbox::DeviceLibraryKind::GenericUsb)
+                it->status = QStringLiteral("USB library reading is disabled");
+        }
+        m_currentTracks.clear();
+        m_viewTrackIds.clear();
+        emit currentTracksChanged();
+        emit currentNavigationChanged();
+        setStatusMessage(QStringLiteral("USB library reading is disabled"));
+    } else {
+        for (const auto& id : std::as_const(m_deviceOrder)) queueIndex(id);
+    }
+    publishDevices();
+}
+void DeviceLibraryManager::requestUsbEdits(const QString& sessionId, quint64 sequence,
+                                          const QVariantMap& changes)
+{
+    const auto session = m_usbEditSessions.value(sessionId);
+    const auto reject = [&](const QString& message) {
+        setStatusMessage(message);
+        emit usbEditsFinished(sessionId, sequence, false, message);
+    };
+    if (!session || !session->attached.load() || !m_usbReadEnabled || !m_usbWriteAllowed->load()) {
+        reject(QStringLiteral("USB editing is disabled or this track must be reloaded"));
+        return;
+    }
+    auto device = m_devices.find(session->index->deviceId);
+    if (device == m_devices.end() || !device->index || device->mountPath != session->index->mountPath
+        || device->volumeReadOnly
+        || device->operationPending || !device->ready) {
+        reject(QStringLiteral("USB is unavailable, read-only or being ejected"));
+        return;
+    }
+    const auto currentRow = device->index->trackBySourceAwareId.constFind(session->track.sourceAwareId);
+    if (currentRow == device->index->trackBySourceAwareId.cend()
+        || device->index->tracks.at(*currentRow).audioPath != session->track.audioPath
+        || device->index->tracks.at(*currentRow).analysisPath != session->track.analysisPath) {
+        reject(QStringLiteral("USB track identity changed; reload before editing"));
+        return;
+    }
+    if (!session->metadataWriteRestriction.isEmpty()) {
+        reject(session->metadataWriteRestriction);
+        return;
+    }
+    if (!device->index->metadataWriteRestriction.isEmpty()) {
+        reject(device->index->metadataWriteRestriction);
+        return;
+    }
+    WorkerTask task;
+    task.kind = WorkerTask::Kind::Edit;
+    task.deviceId = device->id;
+    task.editSession = session;
+    task.sequence = sequence;
+    task.changes = changes;
+    {
+        std::lock_guard lock(m_workerMutex);
+        // Keep only the latest complete snapshot waiting for this deck.
+        for (auto it = m_tasks.begin(); it != m_tasks.end();) {
+            if (it->kind == WorkerTask::Kind::Edit && it->editSession == session) {
+                --m_pendingUsbWrites;
+                --device->pendingAnalysisReads;
+                it = m_tasks.erase(it);
+            } else ++it;
+        }
+        m_tasks.push_back(std::move(task));
+        ++m_pendingUsbWrites;
+        ++device->pendingAnalysisReads;
+    }
+    m_workerCondition.notify_one();
+    setStatusMessage(QStringLiteral("Saving USB cue/grid metadata…"));
+    publishDevices();
+}
+void DeviceLibraryManager::recoverUsbEdits(const QString& deviceId)
+{
+    const auto device = m_devices.constFind(deviceId);
+    if (!m_usbWriteAllowed->load() || device == m_devices.cend() || !device->ready
+        || device->volumeReadOnly || device->pendingAnalysisReads || device->operationPending) {
+        setStatusMessage(QStringLiteral("Enable USB editing and select an idle, writable device to restore an interrupted edit"));
+        return;
+    }
+    WorkerTask task;
+    task.kind = WorkerTask::Kind::Recover;
+    task.deviceId = deviceId;
+    task.mountPath = device->mountPath;
+    {
+        std::lock_guard lock(m_workerMutex);
+        m_tasks.push_back(std::move(task));
+    }
+    ++m_pendingUsbWrites;
+    ++m_devices[deviceId].pendingAnalysisReads;
+    m_workerCondition.notify_one();
+    publishDevices();
 }

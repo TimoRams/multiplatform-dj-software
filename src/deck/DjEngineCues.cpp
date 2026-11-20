@@ -2,6 +2,7 @@
 #include <QJsonObject>
 #include <QJsonArray>
 #include "deck/DjEngine.h"
+#include "app/SettingsManager.h"
 #include "audio/AudioEngine.h"
 #include "audio/DeckAudioPipeline.h"
 #include "audio/DeckChannelProcessor.h"
@@ -690,11 +691,13 @@ void DjEngine::installExternalCues(const ExternalTrackLoadSnapshot& external)
     }
 
     int loopIndex = 0;
+    m_usbLoopHotCueSlots.clear();
     for (const auto& cue : external.analysis.loops) {
         if (!std::isfinite(cue.loopEndSec)
             || cue.loopEndSec <= cue.positionSec || !isValidSavedLoopIndex(loopIndex)) {
             continue;
         }
+        m_usbLoopHotCueSlots.insert(loopIndex, cue.index);
         auto& slot = savedLoopAt(loopIndex);
         slot.set = true;
         slot.inSec = cue.positionSec;
@@ -718,6 +721,7 @@ void DjEngine::installExternalCues(const ExternalTrackLoadSnapshot& external)
         m_cueLoopController.mainCue().positionSec =
             external.analysis.memoryCues.front().positionSec;
 
+    m_usbInitialCues = usbCueSnapshot();
     emit hotCuesChanged();
     emit savedLoopsChanged();
     emit memoryCuesChanged();
@@ -1024,6 +1028,11 @@ bool DjEngine::beatgridLocked() const
 
 void DjEngine::setBeatgridLocked(bool locked)
 {
+    if (m_readOnlyExternalTrack && !locked && m_trackData
+        && m_trackData->getBeatGridInfo().type == TrackData::BeatGridType::DynamicTempo) {
+        setUsbEditStatus(externalGridEditMessage());
+        return;
+    }
     if (!m_trackData)
         return;
 
@@ -1387,6 +1396,7 @@ void DjEngine::clearSavedLoop(int index)
 
 void DjEngine::savePerformanceExtras()
 {
+    queueUsbEdits();
     if (!m_libraryDb || m_performanceKey.isEmpty()) return;
     QJsonObject data;
     data["memoryCues"] = QJsonArray::fromVariantList(m_memoryCues);
@@ -1400,6 +1410,9 @@ void DjEngine::savePerformanceExtras()
 }
 void DjEngine::loadPerformanceExtras()
 {
+    // The device is authoritative in USB editing mode. Do not export old local
+    // overrides accidentally when the first pad is pressed.
+    if (m_readOnlyExternalTrack && SettingsManager::getInstance().usbLibraryWriteEnabled()) return;
     if (!m_libraryDb || m_performanceKey.isEmpty()) return;
     const auto data = QJsonDocument::fromJson(m_libraryDb->getSetting("performance/" + m_performanceKey).toUtf8()).object();
     if (data.isEmpty()) return;
@@ -1493,4 +1506,82 @@ void DjEngine::serviceArmedLoops()
     }
     m_lastActiveLoopPosition = pos;
     m_activeLoopWasPlaying = isPlaying() && !isReverse();
+}
+
+void DjEngine::setUsbEditStatus(const QString& message)
+{
+    m_usbEditStatus = message;
+    emit usbEditStateChanged();
+}
+bool DjEngine::externalGridShiftAllowed() const
+{
+    return !m_readOnlyExternalTrack || (SettingsManager::getInstance().usbLibraryWriteEnabled()
+        && m_trackData && m_trackData->getBeatGridInfo().type == TrackData::BeatGridType::ConstantTempo
+        && m_trackData->getBeatGridInfo().origin == TrackData::AnalysisOrigin::RekordboxDevice
+        && !m_usbEditSession.isEmpty());
+}
+QString DjEngine::externalGridEditMessage() const
+{
+    if (!m_readOnlyExternalTrack) return {};
+    if (m_trackData && m_trackData->getBeatGridInfo().type == TrackData::BeatGridType::DynamicTempo)
+        return QStringLiteral("Dynamic USB grids cannot be edited.");
+    if (!SettingsManager::getInstance().usbLibraryWriteEnabled())
+        return QStringLiteral("USB is read-only. Enable metadata editing in Settings > USB to shift a static grid.");
+    if (m_usbEditSession.isEmpty())
+        return QStringLiteral("Reload this USB track after enabling metadata updates.");
+    if (!m_trackData || m_trackData->getBeatGridInfo().type != TrackData::BeatGridType::ConstantTempo
+        || m_trackData->getBeatGridInfo().origin != TrackData::AnalysisOrigin::RekordboxDevice)
+        return QStringLiteral("No supported imported static USB grid is available.");
+    return QStringLiteral("USB: static-grid shifts and BPM changes are supported. Dynamic grids cannot be edited.");
+}
+void DjEngine::refreshUsbEditAccess()
+{
+    emit usbEditStateChanged();
+}
+void DjEngine::acceptUsbEditResult(const QString& session, quint64 sequence, bool success, const QString& message)
+{
+    if (session != m_usbEditSession || sequence != m_usbEditSequence) return;
+    m_usbEditsPending = false;
+    setUsbEditStatus(success ? QStringLiteral("USB metadata saved") : QStringLiteral("USB not saved: ") + message);
+}
+void DjEngine::queueUsbEdits()
+{
+    if (!m_readOnlyExternalTrack || !SettingsManager::getInstance().usbLibraryWriteEnabled()) return;
+    if (m_usbEditSession.isEmpty()) {
+        setUsbEditStatus(QStringLiteral("Reload this USB track before saving metadata."));
+        return;
+    }
+    auto changes = usbCueSnapshot();
+    // Once edited, reverting to the initial cue layout must still be written:
+    // an earlier save may already have published the intermediate layout.
+    m_usbCuesModified = m_usbCuesModified || changes != m_usbInitialCues;
+    changes.insert("cuesModified", m_usbCuesModified);
+    changes.insert("gridOffsetMs", m_usbGridOffsetMs);
+    changes.insert("durationSec", m_transport->trackLengthSeconds());
+    changes.insert("bpm100", m_trackData
+        && m_trackData->getBeatGridInfo().type == TrackData::BeatGridType::ConstantTempo
+        ? qRound(m_trackData->getBpm() * 100) : 0);
+    m_usbEditsPending = true;
+    ++m_usbEditSequence;
+    setUsbEditStatus(QStringLiteral("Saving USB metadata…"));
+    emit usbEditsRequested(m_usbEditSession, m_usbEditSequence, changes);
+}
+
+QVariantMap DjEngine::usbCueSnapshot() const
+{
+    QVariantList hot, loops;
+    for (const auto& value : hotCues()) {
+        auto cue = value.toMap();
+        if (!cue.value("set").toBool()) continue;
+        cue.insert("hotCueIndex", cue.value("index"));
+        hot.append(cue);
+    }
+    for (const auto& value : savedLoops()) {
+        const auto slot = value.toMap();
+        if (!slot.value("set").toBool()) continue;
+        loops.append(QVariantMap{{"hotCueIndex", m_usbLoopHotCueSlots.value(slot.value("index").toInt(), -1)},
+            {"positionSec", slot.value("inSec")}, {"loopEndSec", slot.value("outSec")},
+            {"label", slot.value("label")}, {"color", slot.value("color")}});
+    }
+    return QVariantMap{{"hotCues", hot}, {"memoryCues", m_memoryCues}, {"loops", loops}};
 }

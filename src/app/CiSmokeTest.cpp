@@ -560,6 +560,80 @@ bool testLiveDeckFeatures(QString& error)
         require(deck.savedLoops().first().toMap().value("armed").toBool(), "external active-loop flag did not persist");
         deck.deleteMemoryCue(0);
         require(deck.memoryCues().isEmpty(), "memory cue deletion failed");
+
+        settings.setUsbLibraryWriteEnabled(true);
+        request["trackId"] = "rekordbox:fixture-usb:static"; request["title"] = "USB static grid";
+        request["usbEditSession"] = "native-grid-fixture";
+        QVariantList usbBeats;
+        for (int i = 0; i < 4; ++i)
+            usbBeats.append(QVariantMap{{"positionSec", 0.2 + i * 0.5}, {"bpm", 120.0}, {"beatInBar", i + 1}});
+        request["beats"] = usbBeats;
+        deck.loadExternalTrack(request);
+        if (!require(wait([&] { return deck.trackTitle() == "USB static grid"; }), "static USB grid fixture did not load")) return false;
+        const auto staticBefore = deck.getTrackData()->getBeatGrid();
+        require(deck.externalGridShiftAllowed(), "authorized static USB grid is not shiftable");
+        deck.doubleBpm();
+        require(deck.getTrackData()->getBpm() == 240, "static USB BPM doubling failed");
+        deck.halveBpm();
+        require(deck.getTrackData()->getBpm() == 120, "static USB BPM halving failed");
+        deck.setManualBpm(135);
+        if (!require(deck.getTrackData()->getBpm() == 135
+                    && std::abs(deck.getTrackData()->getBeatGrid().front().positionSec
+                                - staticBefore.front().positionSec) < 0.0005,
+                "static USB BPM commands did not retain the first grid anchor")) {
+            error += QStringLiteral(" (BPM=%1, anchor=%2, expected=%3, status=%4)")
+                .arg(deck.getTrackData()->getBpm())
+                .arg(deck.getTrackData()->getBeatGrid().front().positionSec, 0, 'g', 14)
+                .arg(staticBefore.front().positionSec, 0, 'g', 14).arg(deck.usbEditStatus());
+            return false;
+        }
+        require(deck.beatgridLocked(), "explicit USB BPM editing lost the analysis lock");
+        const auto beforeShift = deck.getTrackData()->getBeatGrid();
+        int usbWrites = 0;
+        QVariantMap usbEdit;
+        QObject::connect(&deck, &DjEngine::usbEditsRequested, &deck,
+            [&](const QString&, quint64, const QVariantMap& changes) { ++usbWrites; usbEdit = changes; });
+        deck.nudgeBeatgridMs(10);
+        const auto shiftedGrid = deck.getTrackData()->getBeatGrid();
+        require(usbWrites == 1 && usbEdit.value("gridOffsetMs").toLongLong() == 10
+                    && !usbEdit.value("cuesModified").toBool()
+                    && shiftedGrid.size() == beforeShift.size(),
+                "static USB grid shift did not queue a grid-only save");
+        for (std::size_t i = 0; i < shiftedGrid.size(); ++i)
+            require(std::abs(shiftedGrid[i].positionSec - beforeShift[i].positionSec - 0.01) < 1e-9
+                        && shiftedGrid[i].beatInBar == beforeShift[i].beatInBar,
+                    "static USB grid shift changed spacing or bar numbering");
+        deck.storeHotCue(0);
+        require(usbEdit.value("cuesModified").toBool()
+                    && usbEdit.value("hotCues").toList().size() == 1,
+                "USB hot cue creation was not queued");
+        deck.clearHotCue(0);
+        require(usbEdit.value("cuesModified").toBool()
+                    && usbEdit.value("hotCues").toList().isEmpty(),
+                "returning to the initial USB cue layout lost the deletion");
+        request["trackId"] = "rekordbox:fixture-usb:dynamic"; request["title"] = "USB dynamic grid";
+        auto tempoChange = usbBeats[1].toMap(); tempoChange["bpm"] = 125.0; usbBeats[1] = tempoChange;
+        request["beats"] = usbBeats;
+        deck.loadExternalTrack(request);
+        if (!require(wait([&] { return deck.trackTitle() == "USB dynamic grid"; }), "dynamic USB grid fixture did not load")) return false;
+        const auto dynamicBefore = deck.getTrackData()->getBeatGrid();
+        const int writesBefore = usbWrites;
+        deck.nudgeBeatgridMs(10); deck.nudgeBeatgridBeats(1); deck.setDownbeatAtPosition(0.4);
+        deck.doubleBpm(); deck.halveBpm(); deck.setManualBpm(130); deck.setBeatgridLocked(false);
+        require(!deck.externalGridShiftAllowed() && deck.externalGridEditMessage().contains("Dynamic")
+                    && deck.beatgridLocked() && usbWrites == writesBefore
+                    && deck.getTrackData()->getBeatGrid().size() == dynamicBefore.size(),
+                "dynamic USB grid editing was not blocked at the native API");
+        const auto dynamicAfter = deck.getTrackData()->getBeatGrid();
+        for (std::size_t i = 0; i < dynamicBefore.size() && i < dynamicAfter.size(); ++i)
+            require(dynamicBefore[i].positionSec == dynamicAfter[i].positionSec,
+                    "a controller command shifted a dynamic USB grid");
+        settings.setUsbLibraryReadEnabled(false);
+        request["title"] = "Disabled USB read";
+        deck.loadExternalTrack(request);
+        require(deck.trackTitle() == "USB dynamic grid", "direct external loading bypassed the USB read setting");
+        settings.setUsbLibraryReadEnabled(true);
+        settings.setUsbLibraryWriteEnabled(false);
         deck.prepareForShutdown();
         bus.releaseResources();
         deck.releaseTransportReaders();
@@ -633,6 +707,44 @@ bool testSoundColorAdjust(QString& error)
     }
     properties.closeFiles();
     return true;
+}
+
+bool testUsbSettingsPersistence(QString& error)
+{
+    QTemporaryDir directory;
+    auto& settings = SettingsManager::getInstance();
+    auto& properties = settings.getAppProperties();
+    juce::PropertiesFile::Options options;
+    options.applicationName = "usb-access-test";
+    options.filenameSuffix = ".xml";
+    options.folderName = directory.path().toStdString();
+    options.osxLibrarySubFolder = "Application Support";
+    if (!directory.isValid() || !options.getDefaultFile().isAChildOf(juce::File(directory.path().toStdString()))) {
+        error = "USB settings fixture escaped its temporary directory";
+        return false;
+    }
+    properties.setStorageParameters(options);
+    const auto check = [&](bool valid, const char* message) {
+        if (!valid) error = QString::fromLatin1(message);
+        return valid;
+    };
+    bool ok = check(settings.usbLibraryReadEnabled() && !settings.usbLibraryWriteEnabled(),
+                    "USB settings defaults are not read-only");
+    settings.setUsbLibraryWriteEnabled(true);
+    properties.closeFiles();
+    ok &= check(settings.usbLibraryWriteEnabled(), "USB write opt-in did not persist");
+    settings.setUsbLibraryReadEnabled(false);
+    properties.closeFiles();
+    ok &= check(!settings.usbLibraryReadEnabled() && !settings.usbLibraryWriteEnabled(),
+                "disabling USB reads did not revoke writes");
+    settings.setUsbLibraryWriteEnabled(true);
+    ok &= check(!settings.usbLibraryWriteEnabled(), "USB writes were enabled without reading");
+    settings.setUsbLibraryReadEnabled(true);
+    properties.closeFiles();
+    ok &= check(settings.usbLibraryReadEnabled() && !settings.usbLibraryWriteEnabled(),
+                "re-enabling USB reads silently re-enabled writing");
+    properties.closeFiles();
+    return ok;
 }
 
 bool testAnalysisSettingsAndPersistence(QString& error)
@@ -1087,6 +1199,8 @@ int runCiSmokeTest(int argc, char* argv[])
     if (!testLiveDeckFeatures(fxManagerError))
         return fail(fxManagerError);
     if (!testSoundColorAdjust(fxManagerError))
+        return fail(fxManagerError);
+    if (!testUsbSettingsPersistence(fxManagerError))
         return fail(fxManagerError);
     if (!testAnalysisSettingsAndPersistence(fxManagerError))
         return fail(fxManagerError);

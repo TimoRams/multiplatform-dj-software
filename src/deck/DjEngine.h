@@ -17,6 +17,7 @@
 #include <QStringList>
 #include <QVariantList>
 #include <QVariantMap>
+#include <QHash>
 #include <QElapsedTimer>
 #include <atomic>
 #include <cstdint>
@@ -89,6 +90,10 @@ class DjEngine : public QObject
     Q_PROPERTY(QString trackLoadError READ trackLoadError NOTIFY trackLoadErrorChanged)
     Q_PROPERTY(QVariantList currentSegments READ currentSegments NOTIFY segmentsChanged)
     Q_PROPERTY(QVariantList memoryCues READ memoryCues NOTIFY memoryCuesChanged)
+    Q_PROPERTY(QString usbEditStatus READ usbEditStatus NOTIFY usbEditStateChanged)
+    Q_PROPERTY(bool usbEditsPending READ usbEditsPending NOTIFY usbEditStateChanged)
+    Q_PROPERTY(bool externalGridShiftAllowed READ externalGridShiftAllowed NOTIFY usbEditStateChanged)
+    Q_PROPERTY(QString externalGridEditMessage READ externalGridEditMessage NOTIFY usbEditStateChanged)
     Q_PROPERTY(bool readOnlyExternalTrack READ readOnlyExternalTrack NOTIFY trackMetadataChanged)
     Q_PROPERTY(QString externalSourceId READ externalSourceId NOTIFY trackMetadataChanged)
     Q_PROPERTY(double externalCacheProgress READ externalCacheProgress NOTIFY externalCacheProgressChanged)
@@ -344,6 +349,12 @@ public:
     [[nodiscard]] QImage  currentCoverImage() const;
     [[nodiscard]] QVariantList currentSegments() const { return m_currentSegments; }
     [[nodiscard]] QVariantList memoryCues() const { return m_memoryCues; }
+    [[nodiscard]] QString usbEditStatus() const { return m_usbEditStatus; }
+    [[nodiscard]] bool usbEditsPending() const { return m_usbEditsPending; }
+    [[nodiscard]] bool externalGridShiftAllowed() const;
+    [[nodiscard]] QString externalGridEditMessage() const;
+    void refreshUsbEditAccess();
+    void acceptUsbEditResult(const QString& session, quint64 sequence, bool success, const QString& message);
     [[nodiscard]] bool readOnlyExternalTrack() const { return m_readOnlyExternalTrack; }
     [[nodiscard]] QString externalSourceId() const { return m_externalSourceId; }
     [[nodiscard]] double externalCacheProgress() const { return m_externalCacheProgress; }
@@ -550,6 +561,8 @@ public slots:
     void clearWaveformPreviewDemand();
 
 signals:
+    void usbEditStateChanged();
+    void usbEditsRequested(const QString& sessionId, quint64 sequence, const QVariantMap& changes);
     void progressChanged();
     void playingChanged();
     void scrubbingChanged();
@@ -662,6 +675,9 @@ private:
     bool isValidSavedLoopIndex(int index) const;
     void activateLoopRange(double inSec, double outSec, bool jumpToIn);
     void loadMainCueForCurrentTrack();
+    [[nodiscard]] QVariantMap usbCueSnapshot() const;
+    void queueUsbEdits();
+    void setUsbEditStatus(const QString& message);
     void savePerformanceExtras();
     void loadPerformanceExtras();
     void serviceArmedLoops();
@@ -731,6 +747,14 @@ private:
     bool m_currentLoadHasReusableAnalysis = false;
     QVariantList m_currentSegments;
     QVariantList m_memoryCues;
+    QVariantMap m_usbInitialCues;
+    bool m_usbCuesModified = false;
+    QString m_usbEditSession;
+    QString m_usbEditStatus;
+    quint64 m_usbEditSequence = 0;
+    bool m_usbEditsPending = false;
+    qint64 m_usbGridOffsetMs = 0;
+    QHash<int, int> m_usbLoopHotCueSlots;
     QString m_externalSourceId;
     bool m_readOnlyExternalTrack = false;
     AudioCacheHandle m_externalCacheHandle;

@@ -192,6 +192,14 @@ void DjEngine::resetTrackLoadState()
     m_performanceKey.clear();
     m_lastActiveLoopPosition = -1;
     m_externalSourceId.clear();
+    m_usbEditSession.clear();
+    m_usbInitialCues.clear();
+    m_usbCuesModified = false;
+    m_usbEditStatus.clear();
+    m_usbEditsPending = false;
+    m_usbGridOffsetMs = 0;
+    m_usbLoopHotCueSlots.clear();
+    emit usbEditStateChanged();
     m_readOnlyExternalTrack = false;
     // Reset every cue/loop state under the new track generation, including
     // deferred quantized commands and any active loop.
@@ -739,7 +747,8 @@ void DjEngine::loadTrack(const QString& rawPath)
 
 void DjEngine::loadExternalTrack(const QVariantMap& request)
 {
-    if (!request.value(QStringLiteral("readOnlyExternal")).toBool()
+    if (!SettingsManager::getInstance().usbLibraryReadEnabled()
+        || !request.value(QStringLiteral("readOnlyExternal")).toBool()
         || request.value(QStringLiteral("sourceType")).toString()
             != QStringLiteral("rekordboxDevice")) {
         const QString error = QStringLiteral("Rejected untrusted external track request");
@@ -752,6 +761,7 @@ void DjEngine::loadExternalTrack(const QVariantMap& request)
 
     const QString path = request.value(QStringLiteral("filePath")).toString();
     ExternalTrackLoadSnapshot external;
+    external.usbEditSession = request.value("usbEditSession").toString();
     external.sourceId = request.value(QStringLiteral("sourceId")).toString();
     external.sourceAwareId = request.value(QStringLiteral("trackId")).toString();
     external.artworkPath = request.value(QStringLiteral("artworkPath")).toString();
@@ -1022,6 +1032,10 @@ void DjEngine::applyPreparedTrack(TrackLoadResult result)
     bool hasReusableAnalysis = false;
     if (result.external) {
         m_readOnlyExternalTrack = true;
+        m_usbEditSession = result.external->usbEditSession;
+        m_usbGridOffsetMs = 0;
+        m_usbEditStatus.clear();
+        emit usbEditStateChanged();
         m_externalSourceId = result.external->sourceId;
         beginExternalCache(preparedCacheHandle);
         m_currentTrackId.clear();
@@ -1048,6 +1062,7 @@ void DjEngine::applyPreparedTrack(TrackLoadResult result)
     }
     if (!result.external) m_performanceKey = QStringLiteral("local:") + m_currentTrackId;
     loadPerformanceExtras();
+    emit usbEditStateChanged();
     m_currentLoadHasReusableAnalysis = hasReusableAnalysis;
 
     if (result.autoCueSec > 0.0

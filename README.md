@@ -26,8 +26,8 @@ sequencer and Pioneer DDJ-FLX10 support.
 - **Waveforms and analysis:** GPU-rendered waveforms, BPM, key, beat grids and song parts.
 - **Local stems:** separate vocals, melody, bass and drums, with cached preanalysis.
 - **Sampler and sequencer:** four sample banks and patterns of up to 64 steps.
-- **Library and live use:** playlists, advanced search, Rekordbox USB browsing,
-  automix, set recording and Pioneer DDJ-FLX10 integration.
+- **Library and live use:** playlists, advanced search, [USB library compatibility](docs/usb.md)
+  with exports from rekordbox™, automix, set recording and Pioneer DDJ-FLX10 integration.
 
 Explore the [full feature overview](docs/features.md).
 

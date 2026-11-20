@@ -447,7 +447,12 @@ bool sourceReadOnlyAudit()
     QDirIterator it(root, {QStringLiteral("*.cpp"), QStringLiteral("*.h")},
                     QDir::Files, QDirIterator::Subdirectories);
     while (it.hasNext()) {
-        QFile file(it.next());
+        const auto path = it.next();
+        // The opt-in metadata writer is audited by mutation/recovery tests.
+        // Every reader and database accessor retains the strict read-only audit.
+        if (QFileInfo(path).fileName().startsWith("RekordboxAnalysisWriter.")
+            || QFileInfo(path).fileName().startsWith("RekordboxLibraryBpmWriter.")) continue;
+        QFile file(path);
         if (!file.open(QIODevice::ReadOnly))
             return false;
         const QString text = QString::fromUtf8(file.readAll());
@@ -467,6 +472,7 @@ bool sourceReadOnlyAudit()
 
 bool runRekordboxModernTests();
 bool runRekordboxPreviewTests();
+bool runRekordboxWriteTests(const QByteArray& indexFixture);
 
 int main(int argc, char** argv)
 {
@@ -813,7 +819,7 @@ int main(int argc, char** argv)
                     && device.value(QStringLiteral("libraryType"))
                            == QStringLiteral("genericUsb"));
             foundPlus = foundPlus
-                || (device.value(QStringLiteral("badge")) == QStringLiteral("REKORDBOX")
+                || (device.value(QStringLiteral("badge")) == QStringLiteral("LIBRARY")
                     && device.value(QStringLiteral("libraryType"))
                            == QStringLiteral("rekordboxDeviceLibraryPlus")
                     && !device.value(QStringLiteral("status")).toString().isEmpty());
@@ -833,7 +839,7 @@ int main(int argc, char** argv)
     manager.inspectTestMounts({mount});
     ok &= require(manager.devices().size() == 1
                       && manager.devices().at(0).toMap().value(QStringLiteral("badge"))
-                             == QStringLiteral("REKORDBOX"),
+                             == QStringLiteral("LIBRARY"),
                   "hotplug Rekordbox classification");
     QElapsedTimer wait;
     wait.start();
@@ -968,5 +974,8 @@ int main(int argc, char** argv)
     setTreeOwnerWritable(mount);
     ok &= runRekordboxModernTests();
     ok &= runRekordboxPreviewTests();
+    ok &= runRekordboxWriteTests(pdbFixture({TableFixture{0, {trackRow(1234,
+        QStringLiteral("USB edit test"), QStringLiteral("/Contents/test.wav"),
+        QStringLiteral("/PIONEER/USBANLZ/000/ANLZ0000.DAT"), QString{})}}}));
     return ok ? 0 : 1;
 }

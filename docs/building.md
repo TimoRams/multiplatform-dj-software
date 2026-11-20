@@ -189,7 +189,7 @@ when testing a specific display resolution and memory size. This affects only
 reusable rendered tiles; source analysis data and audio cache correctness are
 unchanged.
 
-## Read-only Rekordbox USB libraries
+## USB library compatibility
 
 Device browsing supports both legacy `PIONEER/rekordbox/export.pdb` and encrypted
 `PIONEER/rekordbox/exportLibrary.db` (OneLibrary, formerly Device Library Plus).
@@ -211,8 +211,11 @@ Missing audio remains visible but unavailable; paths cannot escape the USB root.
 Access is strictly read-only (`mode=ro&immutable=1`, `query_only`, in-memory SQL
 temporary storage); BrockDJ never updates the index or creates database sidecars
 on the USB. Mount only completed, quiescent exports: immutable reading assumes
-the exporter is not concurrently editing the library. This does not add USB
-export/write support. Nonempty WAL/recovery sidecars are rejected rather than
+the exporter is not concurrently editing the library. Optional cue and static-grid
+updates use a separate metadata writer. Static BPM changes synchronize matching
+library BPM fields through staged replacements; direct database reads stay read-only.
+See [USB settings and recovery](usb.md). New library export is not supported.
+Nonempty WAL/recovery sidecars are rejected rather than
 silently ignored; finish exporting and safely eject the medium first.
 The `rekordbox_read_only` CTest includes encrypted synthetic
 OneLibrary fixtures and verifies metadata, ordering, discovery, failure handling,

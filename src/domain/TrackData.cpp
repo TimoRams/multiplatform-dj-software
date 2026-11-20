@@ -252,12 +252,15 @@ void TrackData::setBpmData(double bpm, qint64 firstBeatSample, double sampleRate
 void TrackData::setBpmData(double bpm, qint64 firstBeatSample, double sampleRate,
                            std::vector<BeatMarker> beatGrid,
                            ConfidenceInfo confidence,
-                           BeatGridInfo beatGridInfo)
+                           BeatGridInfo beatGridInfo,
+                           bool allowLockedGridEdit)
 {
     bool beatgridUpdated = false;
     {
         QMutexLocker locker(&m_mutex);
-        if (m_beatGridInfo.lockedByUser)
+        // Background analysis must never replace a locked grid. An explicit,
+        // validated USB BPM edit replaces it while retaining the lock.
+        if (m_beatGridInfo.lockedByUser && !allowLockedGridEdit)
             return;
         m_bpm             = bpm;
         m_firstBeatSample = firstBeatSample;

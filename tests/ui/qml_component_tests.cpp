@@ -4222,6 +4222,9 @@ bool stemsSettingsRuntimeTests()
         QtObject {
             property bool stemsEnabled: true
             property bool stemsGpuAcceleration: false
+            property bool usbLibraryReadEnabled: true
+            property bool usbLibraryWriteEnabled: false
+            onUsbLibraryReadEnabledChanged: if (!usbLibraryReadEnabled) usbLibraryWriteEnabled = false
         }
     )", "stem settings fixture instantiates");
     auto controller = createQmlObject(engine, R"(
@@ -4285,6 +4288,24 @@ bool stemsSettingsRuntimeTests()
     controller->setProperty("supported", false);
     QCoreApplication::processEvents();
     ok &= require(!install->isVisible(), "builds without stems cannot start model installation");
+    panel->setProperty("selectedCategory", 8);
+    QCoreApplication::processEvents();
+    auto* usbRead = findVisualItem(root, "usbLibraryReadSwitch");
+    auto* usbWrite = findVisualItem(root, "usbLibraryWriteSwitch");
+    if (!require(usbRead && usbWrite, "USB compatibility controls exist")) return false;
+    ok &= require(usbRead->isVisible() && usbRead->property("checked").toBool()
+                      && !usbWrite->property("checked").toBool(),
+                  "USB settings start with reading enabled and writing disabled");
+    usbWrite->setProperty("checked", true);
+    QMetaObject::invokeMethod(usbWrite, "toggled");
+    ok &= require(settings->property("usbLibraryWriteEnabled").toBool(),
+                  "USB write switch explicitly enables metadata editing");
+    usbRead->setProperty("checked", false);
+    QMetaObject::invokeMethod(usbRead, "toggled");
+    QCoreApplication::processEvents();
+    ok &= require(!settings->property("usbLibraryReadEnabled").toBool()
+                      && !settings->property("usbLibraryWriteEnabled").toBool() && !usbWrite->isEnabled(),
+                  "disabling USB reading also disables write access");
     return ok;
 }
 

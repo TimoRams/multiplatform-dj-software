@@ -63,6 +63,8 @@ struct Track {
     QString audioPath;
     QString analysisPath;
     QString artworkPath;
+    // Validated absolute offset in a legacy export.pdb; zero for modern rows.
+    quint64 legacyBpmOffset = 0;
 };
 
 struct Playlist {
@@ -78,6 +80,9 @@ struct DeviceIndex {
     QString deviceId;
     QString mountPath;
     QString warning;
+    // Reading remains possible when a database carries authoritative cues or
+    // coexisting exports disagree about the analysis files.
+    QString metadataWriteRestriction;
     QVector<Track> tracks;
     QVector<Playlist> playlists;
     QHash<quint32, qsizetype> trackById;

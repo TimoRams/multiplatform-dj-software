@@ -189,6 +189,8 @@ target_sources(${PROJECT_NAME} PRIVATE
     library/devices/rekordbox/RekordboxTypes.h
     library/devices/rekordbox/RekordboxPdbReader.cpp
     library/devices/rekordbox/RekordboxAnalysisReader.cpp
+    library/devices/rekordbox/RekordboxAnalysisWriter.cpp
+    library/devices/rekordbox/RekordboxLibraryBpmWriter.cpp
     library/devices/rekordbox/RekordboxDeviceSource.h
     library/devices/rekordbox/RekordboxDeviceSource.cpp
 

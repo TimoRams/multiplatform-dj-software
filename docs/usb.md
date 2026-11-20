@@ -1,0 +1,112 @@
+# USB library compatibility
+
+[← Overview](../README.md) · [Installation](installation.md)
+
+BrockDJ can browse USB libraries exported by rekordbox™ using legacy DeviceSQL
+and OneLibrary / Device Library Plus exports. This is an independent
+compatibility feature, not a manufacturer certification or endorsement.
+
+## Settings
+
+Open **Settings → USB**.
+
+- **Read USB libraries exported by rekordbox™** is enabled by default. Switch
+  it off to stop export-library indexing and loading. Ordinary file browsing
+  remains available, and an already loaded track can keep playing.
+- **Allow cue and static-grid updates on USB** is disabled by default.
+  Enable it explicitly, then reload USB tracks before editing them. Disabling
+  reading also disables writing. Re-enabling reading does not enable writing.
+
+In read-only mode, performance edits remain local to BrockDJ. Enabling USB
+updates and reloading makes the device's cues authoritative; old local cue
+overrides are not copied to the USB automatically.
+
+## What can be saved
+
+Supported exports can save hot cues, memory cues and saved loops, including
+supported labels and colours. RGB colours are retained; a device's fixed colour
+palette can display an approximation. Labels and colours require an existing
+extended cue sidecar. Temporary transport cue positions and loop
+arming remain local. A static beat grid can be shifted uniformly, preserving
+its BPM, beat spacing and bar numbering. Its BPM can also be changed between
+20 and 300, including half/double commands within that range. BPM edits retain
+the first imported beat as the anchor and its bar phase, then regenerate a
+constant grid through the track. Cue and loop audio positions stay fixed;
+quantized loop-size hints are cleared so they cannot contradict those positions.
+
+Dynamic grids cannot be shifted or have their analysed BPM edited. The grid
+controls explain the restriction; the backend applies the same rules to
+controller commands. Performance pitch/tempo controls remain available.
+
+Cue edits change only cue-list sections. Grid shifts change only grid
+timestamps. Static BPM edits also update matching BPM records in coexisting
+legacy and OneLibrary indexes in the same transaction. Legacy edits patch the
+existing BPM field; OneLibrary is updated in a private temporary copy and
+integrity-checked before replacement. SQLite never opens the USB database for
+writing and creates no database recovery sidecars on the medium.
+
+Audio, artwork, waveform payloads, unrelated analysis sections, playlists and
+other track metadata are preserved. BrockDJ does not export new libraries or
+rebuild waveform files.
+
+The deck shows pending saves and failures. Wait for saves to finish before
+ejecting. The device manager blocks eject during queued or running metadata
+updates and flushes accepted saves during normal application shutdown.
+
+## Compatibility limits
+
+Writing requires readable, supported analysis files and a track path contained
+on the same device. Unsupported cue layouts, more than eight hot-cue slots,
+more than 32 memory cues or eight saved loops, malformed sidecars and invalid
+times are rejected rather than truncated. No missing waveform sidecar is
+generated. BPM editing requires supported library indexes of at most 128 MB.
+Unknown index structures, SQL triggers/generated columns and unsupported
+extended-grid flags prevent BPM edits instead of being guessed at.
+
+OneLibrary exports with authoritative cues in the database stay read-only,
+because changing only analysis files would leave conflicting cue sources.
+Coexisting legacy and OneLibrary indexes must agree about the analysis files.
+An unreadable coexisting library also prevents editing.
+
+Changes made by another program, another loaded deck's editing session or a
+different mount invalidate the saved revision. Reload the affected track
+instead of overwriting the newer metadata.
+
+Automated coverage uses generated legacy/OneLibrary fixtures, file-byte
+comparisons, worker/session tests, cancellation and recovery tests. It does
+not establish compatibility with every exporter, filesystem or player firmware.
+A round trip on actual exports and the intended hardware remains necessary
+before treating this as a verified performance workflow.
+
+## Interrupted saves
+
+Before publishing replacements, BrockDJ stores original files and a manifest
+under `PIONEER/.brockdj-usb-edit`. This includes the original library indexes
+when BPM changes are requested. Updates use atomic file replacement without
+an in-place-write fallback, verify the written bytes and synchronize directories
+on Unix platforms. The journal remains available if a multi-file update is
+interrupted; several files cannot be replaced as one filesystem operation.
+
+BrockDJ blocks new library-track loads and metadata edits while an active
+journal remains. Select the USB device in the library and use **Settings → USB →
+Restore interrupted edit on selected USB** with writing enabled. Recovery
+restores an incomplete update or finalizes an already committed one. It first
+checks every file and backup, and refuses to overwrite newer external changes.
+Reading a device never triggers recovery writes.
+
+Successful completion retires the journal atomically before removing backups.
+A `.done-*` backup directory can remain if cleanup was interrupted; it does not
+represent an incomplete metadata update. Unplugging during a write, controller
+firmware and storage hardware still require real-device validation.
+
+## Names and references
+
+rekordbox is a trademark or registered trademark of AlphaTheta Corporation.
+BrockDJ is not affiliated with or endorsed by AlphaTheta Corporation or Pioneer
+DJ. See [AlphaTheta's trademark notice](https://alphatheta.com/en/company/trademarks/).
+
+Format references:
+[ANLZ structure](https://djl-analysis.deepsymmetry.org/rekordbox-export-analysis/anlz.html),
+[legacy BPM fields](https://djl-analysis.deepsymmetry.org/rekordbox-export-analysis/exports.html),
+[extended grid layout](https://github.com/dylanljones/pyrekordbox/blob/master/pyrekordbox/anlz/structs.py)
+and [OneLibrary observations](https://github.com/v1vendi/onelibrary/blob/master/spec/ONELIBRARY.md).

@@ -1066,3 +1066,26 @@ void SettingsManager::setAutoCueThresholdDb(int value)
 { setUiState("autoCueThresholdDb", QString::number(std::clamp(value, -80, -20))); emit liveSettingsChanged(); }
 void SettingsManager::setEndWarningSeconds(int value)
 { setUiState("endWarningSeconds", QString::number(std::clamp(value, 0, 120))); emit liveSettingsChanged(); }
+
+bool SettingsManager::usbLibraryReadEnabled() const
+{
+    return getUiState("usbLibraryReadEnabled", "1") == "1";
+}
+void SettingsManager::setUsbLibraryReadEnabled(bool enabled)
+{
+    if (usbLibraryReadEnabled() == enabled) return;
+    setUiState("usbLibraryReadEnabled", enabled ? "1" : "0");
+    if (!enabled) setUiState("usbLibraryWriteEnabled", "0");
+    emit usbSettingsChanged();
+}
+bool SettingsManager::usbLibraryWriteEnabled() const
+{
+    return usbLibraryReadEnabled() && getUiState("usbLibraryWriteEnabled", "0") == "1";
+}
+void SettingsManager::setUsbLibraryWriteEnabled(bool enabled)
+{
+    enabled = enabled && usbLibraryReadEnabled();
+    if (usbLibraryWriteEnabled() == enabled) return;
+    setUiState("usbLibraryWriteEnabled", enabled ? "1" : "0");
+    emit usbSettingsChanged();
+}

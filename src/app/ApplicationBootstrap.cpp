@@ -442,6 +442,13 @@ int runApplication(int argc, char *argv[])
     runtime.libraryAnalysisManager = std::make_unique<LibraryAnalysisManager>();
     runtime.deviceLibraryManager = std::make_unique<DeviceLibraryManager>(
         !startupCloseSmoke, nullptr);
+    const auto applyUsbSettings = [&settingsManager, manager = runtime.deviceLibraryManager.get()] {
+        manager->setUsbLibraryAccess(settingsManager.usbLibraryReadEnabled(),
+                                     settingsManager.usbLibraryWriteEnabled());
+    };
+    applyUsbSettings();
+    QObject::connect(&settingsManager, &SettingsManager::usbSettingsChanged,
+                     runtime.deviceLibraryManager.get(), applyUsbSettings);
     runtime.fxManager = std::make_unique<FxManager>();
     runtime.fxManager->setSoundColorAdjustEnabled(settingsManager.soundColorAdjustEnabled());
     QObject::connect(&settingsManager, &SettingsManager::soundColorAdjustEnabledChanged,
@@ -768,6 +775,12 @@ int runApplication(int argc, char *argv[])
             for (DjEngine* deck : {runtime.deckA.get(), runtime.deckB.get(),
                                    runtime.deckC.get(), runtime.deckD.get()}) {
                 deck->setLibraryDatabase(runtime.libraryDb.get());
+                QObject::connect(deck, &DjEngine::usbEditsRequested,
+                    runtime.deviceLibraryManager.get(), &DeviceLibraryManager::requestUsbEdits);
+                QObject::connect(runtime.deviceLibraryManager.get(), &DeviceLibraryManager::usbEditsFinished,
+                    deck, &DjEngine::acceptUsbEditResult);
+                QObject::connect(&settingsManager, &SettingsManager::usbSettingsChanged,
+                    deck, &DjEngine::refreshUsbEditAccess);
                 deck->setLibraryCoverService(runtime.libraryCoverService.get());
                 QObject::connect(runtime.libraryAnalysisManager.get(),
                                  &LibraryAnalysisManager::waveformInvalidationStarted,

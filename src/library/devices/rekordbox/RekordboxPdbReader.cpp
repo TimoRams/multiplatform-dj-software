@@ -275,6 +275,7 @@ bool parseTrackRow(const QByteArray& data, qsizetype rowBase, qsizetype pageEnd,
         || !readU8(data, rowBase + 89, &rating)) {
         return false;
     }
+    result.track.legacyBpmOffset = static_cast<quint64>(rowBase + 56);
     result.track.bpm = static_cast<double>(tempo) / 100.0;
     result.track.durationSec = duration;
     result.track.bitrateKbps = bitrate > static_cast<quint32>(std::numeric_limits<int>::max())

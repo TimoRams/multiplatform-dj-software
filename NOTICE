@@ -18,6 +18,15 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 Project Source:
 [https://github.com/TimoRams/multiplatform-dj-software](https://github.com/TimoRams/multiplatform-dj-software)
 
+## Compatibility trademarks
+
+rekordbox is a trademark or registered trademark of AlphaTheta Corporation.
+USB library compatibility is an independent BrockDJ feature. BrockDJ is not
+affiliated with or endorsed by AlphaTheta Corporation or Pioneer DJ.
+Manufacturer names identify compatible exports or hardware.
+
+Reference: https://alphatheta.com/en/company/trademarks/
+
 ## Third-Party Components (Minimal)
 
 This project includes bundled third-party code:

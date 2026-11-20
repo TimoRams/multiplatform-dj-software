@@ -37,6 +37,8 @@ class SettingsManager : public QObject
     Q_PROPERTY(int endWarningSeconds READ endWarningSeconds WRITE setEndWarningSeconds NOTIFY liveSettingsChanged)
     Q_PROPERTY(bool tightDoubleSync READ tightDoubleSync WRITE setTightDoubleSync NOTIFY tightDoubleSyncChanged)
     Q_PROPERTY(bool instantDoubles READ instantDoubles WRITE setInstantDoubles NOTIFY instantDoublesChanged)
+    Q_PROPERTY(bool usbLibraryReadEnabled READ usbLibraryReadEnabled WRITE setUsbLibraryReadEnabled NOTIFY usbSettingsChanged)
+    Q_PROPERTY(bool usbLibraryWriteEnabled READ usbLibraryWriteEnabled WRITE setUsbLibraryWriteEnabled NOTIFY usbSettingsChanged)
     Q_PROPERTY(bool stemsEnabled READ stemsEnabled WRITE setStemsEnabled NOTIFY stemsEnabledChanged)
     Q_PROPERTY(bool stemsGpuAcceleration READ stemsGpuAcceleration WRITE setStemsGpuAcceleration NOTIFY stemsGpuAccelerationChanged)
     Q_PROPERTY(bool soundColorAdjustEnabled READ soundColorAdjustEnabled WRITE setSoundColorAdjustEnabled NOTIFY soundColorAdjustEnabledChanged)
@@ -166,6 +168,10 @@ public:
     bool tightDoubleSync() const;
     bool instantDoubles() const;
     void setInstantDoubles(bool enabled);
+    bool usbLibraryReadEnabled() const;
+    void setUsbLibraryReadEnabled(bool enabled);
+    bool usbLibraryWriteEnabled() const;
+    void setUsbLibraryWriteEnabled(bool enabled);
     bool stemsEnabled() const;
     void setStemsEnabled(bool enabled);
     bool stemsGpuAcceleration() const;
@@ -213,6 +219,7 @@ public:
     void setCrossfaderAssignD(const QString& assign);
 
 signals:
+    void usbSettingsChanged();
     void liveSettingsChanged();
     void analysisSettingsChanged();
     void audioSettingsChanged();

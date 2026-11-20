@@ -234,6 +234,7 @@ Item {
         { label: "Legal",           icon: "legal" },
         { label: "Live / Recording", icon: "audio" },
         { label: "Stems",           icon: "analysis" },
+        { label: "USB",             icon: "library" },
     ]
 
     readonly property bool isJackDeviceSelected: String(pendingAudioDeviceType).toLowerCase().indexOf("jack") >= 0
@@ -2664,6 +2665,88 @@ Item {
                                 text: stemsSection.ctl ? stemsSection.ctl.error : ""
                             }
                         }
+                    }
+                }
+            }
+
+            ScrollView {
+                id: usbSettingsPage
+                clip: true
+                readonly property var usbManager: typeof deviceLibraryManager !== "undefined" ? deviceLibraryManager : null
+                readonly property bool recoveryNeeded: {
+                    if (!usbManager) return false
+                    var devices = usbManager.devices
+                    for (var i = 0; i < devices.length; ++i)
+                        if (devices[i].id === usbManager.selectedDeviceId) return !!devices[i].recoveryRequired
+                    return false
+                }
+                ColumnLayout {
+                    width: usbSettingsPage.availableWidth
+                    spacing: 16
+                    Text {
+                        text: "USB library compatibility"
+                        color: UiTheme.textPrimary
+                        font.family: UiTheme.uiFontFamily
+                        font.pixelSize: 22
+                        font.bold: true
+                        Layout.topMargin: 24
+                        Layout.leftMargin: 24
+                    }
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        Layout.margins: 24
+                        spacing: 14
+                        RowLayout {
+                            Layout.fillWidth: true
+                            ClockLabel { text: "Read USB libraries exported by rekordbox™" }
+                            ClockSwitch {
+                                objectName: "usbLibraryReadSwitch"
+                                checked: settingsManager.usbLibraryReadEnabled
+                                Accessible.name: "Read compatible USB libraries"
+                                onToggled: settingsManager.usbLibraryReadEnabled = checked
+                            }
+                        }
+                        ClockStatus {
+                            text: "Browse exported playlists and load tracks, cues and beat grids directly from a compatible USB device. Ordinary USB file browsing remains available when this is off."
+                        }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            ClockLabel { text: "Allow cue and static-grid updates on USB" }
+                            ClockSwitch {
+                                objectName: "usbLibraryWriteSwitch"
+                                enabled: settingsManager.usbLibraryReadEnabled
+                                checked: settingsManager.usbLibraryWriteEnabled
+                                Accessible.name: "Allow USB metadata updates"
+                                onToggled: settingsManager.usbLibraryWriteEnabled = checked
+                            }
+                        }
+                        ClockStatus {
+                            text: "Off by default. When enabled, cue changes and saved loops are saved back to supported USB exports. Reload USB tracks after enabling updates. Static beat grids can be shifted or have their BPM changed. Dynamic-grid editing is not supported."
+                        }
+                        ClockStatus {
+                            text: "Audio and waveform data are preserved. BPM edits also update the matching library BPM entries; other library data is preserved. Unsupported files or changes made by another application are not overwritten. Wait for pending USB saves before ejecting."
+                        }
+                        ClockStatus {
+                            text: "Independent compatibility feature. BrockDJ is not affiliated with or endorsed by AlphaTheta Corporation or Pioneer DJ. rekordbox is a trademark or registered trademark of AlphaTheta Corporation."
+                        }
+                        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: UiTheme.borderSubtle }
+                        ClockLabel { text: "Interrupted USB edits" }
+                        ClockStatus {
+                            text: "An interrupted metadata update blocks new library loads and edits on that device until it is restored. Select the device in the library, enable USB updates, then restore it here."
+                        }
+                        Button {
+                            text: "Restore interrupted edit on selected USB"
+                            objectName: "usbRecoverEditsButton"
+                            enabled: settingsManager.usbLibraryWriteEnabled && usbSettingsPage.usbManager
+                                && usbSettingsPage.usbManager.selectedDeviceReady
+                                && !usbSettingsPage.usbManager.usbWritesPending && usbSettingsPage.recoveryNeeded
+                            onClicked: usbSettingsPage.usbManager.recoverUsbEdits(usbSettingsPage.usbManager.selectedDeviceId)
+                        }
+                        ClockStatus {
+                            objectName: "usbOperationStatus"
+                            text: usbSettingsPage.usbManager ? usbSettingsPage.usbManager.statusMessage : ""
+                        }
+                        Item { Layout.preferredHeight: 12 }
                     }
                 }
             }
