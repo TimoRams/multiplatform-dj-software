@@ -11,13 +11,18 @@
 namespace brockdj::stems {
 
 // Immutable per-frame view the waveform renderer uses to grey out muted stems.
-// Available at unity too, so renderers prepare energy data before the first mute.
 struct StemWaveformOverlay final {
     std::shared_ptr<const StemTrackData> data;
     std::array<float, kStemCount> gains { 1.0f, 1.0f, 1.0f, 1.0f };
+    std::uint64_t envelopeEpoch = 0;
     // Non-zero; changes with the gains or newly available envelope blocks so
     // cached waveform tiles are re-rasterised exactly when their look changes.
     std::uint64_t revision = 0;
+
+    [[nodiscard]] bool changesMix() const noexcept
+    {
+        return std::any_of(gains.begin(), gains.end(), [](float gain) { return gain != 1.0f; });
+    }
 };
 
 class StemWaveformTransition final {

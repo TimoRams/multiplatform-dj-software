@@ -219,7 +219,8 @@ void OverviewWaveformItem::onOverviewRgbUpdated()
 void OverviewWaveformItem::refreshStemOverlay()
 {
     auto next = m_engine ? m_engine->stemWaveformOverlay() : nullptr;
-    const bool polling = next && next->data && (!next->data->complete() || !next->data->envelopeComplete());
+    const bool polling = next && next->changesMix() && next->data
+        && (!next->data->complete() || !next->data->envelopeComplete());
     if (polling != m_stemOverlayPoll->isActive()) {
         if (polling)
             m_stemOverlayPoll->start();
@@ -231,10 +232,10 @@ void OverviewWaveformItem::refreshStemOverlay()
 
 float OverviewWaveformItem::stemAudibleRatio(int x, int w) const
 {
-    if (!m_stemOverlay || !m_stemOverlay->data || w <= 0)
+    if (!m_stemOverlay || !m_stemOverlay->data || !m_stemOverlay->changesMix() || w <= 0)
         return 1.0f;
     const auto data = m_stemOverlay->data;
-    const auto epoch = data->playbackEnvelopeEpoch();
+    const auto epoch = m_stemOverlay->envelopeEpoch;
     if (m_stemEnergyData != data || m_stemEnergyEpoch != epoch || m_stemEnergy.size() != w) {
         m_stemEnergyData = data;
         m_stemEnergyEpoch = epoch;

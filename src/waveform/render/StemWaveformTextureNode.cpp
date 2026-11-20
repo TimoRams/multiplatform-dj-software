@@ -183,37 +183,15 @@ void StemWaveformTextureNode::setStems(
     const std::shared_ptr<const brockdj::stems::StemWaveformOverlay>& overlay,
     const QColor& background)
 {
-    if (!accelerated())
+    if (!accelerated() || m_rect.isEmpty() || !texture())
         return;
-    const auto data = overlay ? overlay->data : nullptr;
-    const auto epoch = data ? data->playbackEnvelopeEpoch() : 0;
+    const auto* data = overlay ? overlay->data.get() : nullptr;
     const auto gains = overlay ? overlay->gains : brockdj::stems::StemWaveformTransition::Gains {1, 1, 1, 1};
-    const bool unity = std::all_of(gains.begin(), gains.end(), [](float gain) { return gain == 1.0f; });
-    // Partial envelopes publish many blocks per inference window. At unity the
-    // shader's result is independent of energy, so defer these rebuilds until
-    // separation finishes or a mute actually needs the new envelope.
-    const bool prepareEnergy = !unity || !data || data->envelopeComplete();
-    if (prepareEnergy && (data != m_data || epoch != m_epoch || m_energy.empty())) {
-        m_data = data;
-        m_epoch = epoch;
-        m_energy.assign(static_cast<std::size_t>(m_span.physicalWidth()), {});
-        if (data && m_rasterScale > 0.0 && m_linesPerSecond > 0.0) {
-            const double samplesPerPixel = data->sampleRate() / (m_linesPerSecond * m_rasterScale);
-            for (std::size_t column = 0; column < m_energy.size(); ++column) {
-                const auto pixel = m_span.physicalBegin + static_cast<std::int64_t>(column);
-                auto& energy = m_energy[column];
-                if (!data->playbackEnvelopeEnergy(
-                        static_cast<std::int64_t>(std::floor(pixel * samplesPerPixel)),
-                        static_cast<std::int64_t>(std::ceil((pixel + 1) * samplesPerPixel)), energy))
-                    continue;
-                const float total = std::accumulate(energy.begin(), energy.end(), 0.0f);
-                if (total > 1e-12f)
-                    for (auto& value : energy)
-                        value /= total;
-                else
-                    energy.fill(0.0f);
-            }
-        }
+    if (data && overlay->changesMix()) {
+        refreshStemEnergy(*overlay);
+    } else if (m_data && data != m_data.get()) {
+        m_data.reset();
+        m_energy.clear();
         rebuildGeometry();
     }
     auto* material = static_cast<StemMaterial*>(m_shaderNode->material());
@@ -226,12 +204,63 @@ void StemWaveformTextureNode::setStems(
     }
 }
 
+void StemWaveformTextureNode::refreshStemEnergy(const brockdj::stems::StemWaveformOverlay& overlay)
+{
+    const auto& data = overlay.data;
+    const bool sameTrack = data == m_data;
+    if ((sameTrack && overlay.envelopeEpoch == m_epoch) || m_rasterScale <= 0.0
+        || m_linesPerSecond <= 0.0 || m_span.physicalWidth() <= 0)
+        return;
+
+    const double samplesPerPixel = data->sampleRate() / (m_linesPerSecond * m_rasterScale);
+    const auto first = std::max<std::int64_t>(0, std::floor(m_span.physicalBegin * samplesPerPixel));
+    const auto end = std::min<std::int64_t>(data->length(), std::ceil(m_span.physicalEnd * samplesPerPixel));
+    std::size_t readyBlocks = 0;
+    if (first < end) {
+        constexpr auto blockSize = brockdj::stems::kReadyBlockSamples;
+        for (auto sample = first - first % blockSize; sample < end; sample += blockSize)
+            readyBlocks += data->isReady(sample) && data->envelopeReady(sample);
+    }
+    m_data = data;
+    m_epoch = overlay.envelopeEpoch;
+    // Readiness only increases within a StemTrackData instance. Progress
+    // elsewhere on the track cannot change this tile's per-column energy.
+    if (sameTrack && readyBlocks == m_readyEnergyBlocks)
+        return;
+    m_readyEnergyBlocks = readyBlocks;
+    if (readyBlocks == 0) {
+        if (!m_energy.empty()) {
+            m_energy.clear();
+            rebuildGeometry();
+        }
+        return;
+    }
+
+    m_energy.assign(static_cast<std::size_t>(m_span.physicalWidth()), {});
+    for (std::size_t column = 0; column < m_energy.size(); ++column) {
+        const auto pixel = m_span.physicalBegin + static_cast<std::int64_t>(column);
+        auto& energy = m_energy[column];
+        if (!data->playbackEnvelopeEnergy(
+                static_cast<std::int64_t>(std::floor(pixel * samplesPerPixel)),
+                static_cast<std::int64_t>(std::ceil((pixel + 1) * samplesPerPixel)), energy))
+            continue;
+        const float total = std::accumulate(energy.begin(), energy.end(), 0.0f);
+        if (total > 1e-12f)
+            for (auto& value : energy)
+                value /= total;
+        else
+            energy.fill(0.0f);
+    }
+    rebuildGeometry();
+}
+
 void StemWaveformTextureNode::rebuildGeometry()
 {
     if (!m_shaderNode)
         return;
     auto* geometry = m_shaderNode->geometry();
-    const int columns = m_rect.isEmpty() ? 0 : static_cast<int>(m_span.physicalWidth());
+    const int columns = m_rect.isEmpty() || !texture() ? 0
+        : m_energy.empty() ? 1 : static_cast<int>(m_energy.size());
     geometry->allocate(columns * 6);
     auto* vertices = static_cast<Vertex*>(geometry->vertexData());
     if (columns > 0 && texture()) {

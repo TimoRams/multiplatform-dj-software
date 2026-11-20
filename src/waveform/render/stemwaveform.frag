@@ -15,6 +15,11 @@ void main()
     float total = dot(stemEnergy, vec4(1.0));
     float ratio = total > 0.000001
         ? clamp(sqrt(dot(stemEnergy, gains * gains) / total), 0.0, 1.0) : 1.0;
+    vec4 bg = vec4(background.rgb * background.a, background.a);
+    if (ratio >= 1.0) {
+        fragColor = (fullMix + bg * (1.0 - fullMix.a)) * qt_Opacity;
+        return;
+    }
     float ghostAlpha = fullMix.a * (150.0 / 255.0) * clamp((1.0 - ratio) * 8.0, 0.0, 1.0);
     vec4 ghost = vec4(vec3(92.0, 95.0, 104.0) / 255.0 * ghostAlpha, ghostAlpha);
     vec4 audible = vec4(0.0);
@@ -24,6 +29,5 @@ void main()
             audible = texture(source, vec2(uv.x, y));
     }
     vec4 waveform = audible + ghost * (1.0 - audible.a);
-    vec4 bg = vec4(background.rgb * background.a, background.a);
     fragColor = (waveform + bg * (1.0 - waveform.a)) * qt_Opacity;
 }

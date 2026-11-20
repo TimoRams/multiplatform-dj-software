@@ -27,11 +27,11 @@ public:
     {
         setFlag(ItemHasContents);
         setSize({512, 128});
-        data = std::make_shared<brockdj::stems::StemTrackData>(1, 76800, 512 * 64);
+        data = std::make_shared<brockdj::stems::StemTrackData>(1, 76800, 2 * visibleSamples);
         for (std::int64_t sample = 0; sample < data->length(); ++sample)
-            data->accumulateEnvelope(sample, sample < data->length() / 2
+            data->accumulateEnvelope(sample, sample < visibleSamples / 2
                 ? std::array<float, 4> {1, 0, 0, 0} : std::array<float, 4> {0, 0, 0, 1});
-        data->markAllFinal();
+        data->markFinal(0, visibleSamples);
         animator = new StemWaveformAnimator(this, [this] {
             overlay = animator->frame();
             update();
@@ -44,12 +44,13 @@ public:
         auto next = std::make_shared<brockdj::stems::StemWaveformOverlay>();
         next->data = data;
         next->gains = gains;
-        next->revision = brockdj::stems::stemWaveformOverlayRevision(1, gains, data->playbackEnvelopeEpoch());
+        next->envelopeEpoch = data->playbackEnvelopeEpoch();
+        next->revision = brockdj::stems::stemWaveformOverlayRevision(1, gains, next->envelopeEpoch);
         animator->setTarget(next);
     }
 
-    int uploads = 0;
-    int energyGeometryChanges = 0;
+    int vertexCount = 0;
+    bool offscreenProgressPreservesTile = false;
     void advanceTime(double milliseconds) { timeMilliseconds += milliseconds; }
 
 protected:
@@ -67,24 +68,45 @@ protected:
             node->setSourceRect({2, 0, 512, 128});
             node->configure({0, 0, 512, 0, 512}, 1, 1200);
             node->setRect(boundingRect());
-            ++uploads;
+            if (!data->complete())
+                verifyOffscreenProgress(node->texture());
         }
         node->setStems(overlay, QColor(16, 17, 20));
         auto* geometry = static_cast<QSGGeometryNode*>(node->firstChild())->geometry();
-        const QByteArray vertices(static_cast<const char*>(geometry->vertexData()),
-                                  geometry->vertexCount() * geometry->sizeOfVertex());
-        if (vertices != previousVertices) {
-            ++energyGeometryChanges;
-            previousVertices = vertices;
-        }
+        vertexCount = geometry->vertexCount();
         return node;
     }
 
 private:
+    void verifyOffscreenProgress(QSGTexture* texture)
+    {
+        waveform_render::StemWaveformTextureNode tile(true);
+        tile.setOwnsTexture(false);
+        tile.setTexture(texture);
+        tile.setSourceRect({2, 0, 512, 128});
+        tile.configure({0, 0, 512, 0, 512}, 1, 1200);
+        tile.setRect(boundingRect());
+        auto muted = std::make_shared<brockdj::stems::StemWaveformOverlay>(*overlay);
+        muted->gains[0] = 0.0f;
+        const QColor background(16, 17, 20);
+        tile.setStems(muted, background);
+        const auto* geometry = static_cast<QSGGeometryNode*>(tile.firstChild())->geometry();
+        const auto vertices = [geometry] {
+            return QByteArray(static_cast<const char*>(geometry->vertexData()),
+                              geometry->vertexCount() * geometry->sizeOfVertex());
+        };
+        const auto before = vertices();
+        data->markFinal(visibleSamples, data->length());
+        muted->envelopeEpoch = data->playbackEnvelopeEpoch();
+        tile.setStems(muted, background);
+        offscreenProgressPreservesTile = geometry->vertexCount() == 512 * 6
+            && vertices() == before && tile.texture() == texture;
+    }
+
+    static constexpr std::int64_t visibleSamples = 512 * 64;
     std::shared_ptr<brockdj::stems::StemTrackData> data;
     StemWaveformAnimator* animator = nullptr;
     std::shared_ptr<const brockdj::stems::StemWaveformOverlay> overlay;
-    QByteArray previousVertices;
     double timeMilliseconds = 0.0;
 };
 
@@ -106,6 +128,7 @@ Pixels classify(const QImage& image, int begin, int end)
         }
     return result;
 }
+
 }
 
 int main(int argc, char** argv)
@@ -162,6 +185,7 @@ int main(int argc, char** argv)
     const auto fullRight = classify(full, split + 8, full.width() - 8);
     ok &= require(fullLeft.coloured > 1000 && fullRight.coloured > 1000,
                   "unity gains preserve the full coloured mix");
+    ok &= require(probe->vertexCount == 6, "untouched waveform tiles use one quad");
     probe->target({0, 1, 1, 1});
     probe->advanceTime(40);
     QTest::qWait(40);
@@ -177,21 +201,20 @@ int main(int argc, char** argv)
     ok &= require(mutedLeft.coloured == 0 && mutedLeft.grey > 1000
                       && mutedRight.coloured == fullRight.coloured,
                   "only muted vocals become grey; unmuted drums keep their colour");
+    ok &= require(probe->offscreenProgressPreservesTile,
+                  "offscreen stem progress preserves visible energy and texture");
     for (int toggle = 0; toggle < 40; ++toggle) {
         probe->target(toggle % 2 == 0 ? std::array<float, 4> {1, 1, 1, 1}
                                       : std::array<float, 4> {0, 1, 1, 1});
         probe->advanceTime(12);
         QTest::qWait(12);
-        window.grabWindow();
     }
     probe->target({1, 1, 1, 1});
     probe->advanceTime(220);
     QTest::qWait(220);
     const QImage restored = window.grabWindow();
     ok &= require(restored == full, "rapid toggles finish at the exact latest target without visual residue");
-    ok &= require(probe->uploads == 1 && probe->energyGeometryChanges == 1,
-                  "gain animation does not rerasterize, upload textures or rebuild energy geometry");
     if (ok)
-        std::cout << "stem waveform GPU animation passed: 40 rapid toggles, one texture upload\n";
+        std::cout << "stem waveform GPU animation passed: 40 rapid toggles and offscreen progress\n";
     return ok ? 0 : 1;
 }

@@ -29,6 +29,7 @@ public:
 
 private:
     void rebuildGeometry();
+    void refreshStemEnergy(const brockdj::stems::StemWaveformOverlay& overlay);
 
     QSGGeometryNode* m_shaderNode = nullptr;
     QSGSimpleTextureNode* m_plainNode = nullptr;
@@ -41,6 +42,7 @@ private:
     double m_linesPerSecond = 1200.0;
     std::shared_ptr<const brockdj::stems::StemTrackData> m_data;
     std::uint64_t m_epoch = 0;
+    std::size_t m_readyEnergyBlocks = 0;
     std::vector<std::array<float, brockdj::stems::kStemCount>> m_energy;
 };
 

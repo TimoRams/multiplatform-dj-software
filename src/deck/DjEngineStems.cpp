@@ -134,7 +134,8 @@ std::shared_ptr<const brockdj::stems::StemWaveformOverlay> DjEngine::stemWavefor
     if (!data || data->trackId() != m_stemHandle.id())
         return {};
     auto overlay = std::make_shared<brockdj::stems::StemWaveformOverlay>();
-    overlay->revision = brockdj::stems::stemWaveformOverlayRevision(data->trackId(), gains, data->playbackEnvelopeEpoch());
+    overlay->envelopeEpoch = data->playbackEnvelopeEpoch();
+    overlay->revision = brockdj::stems::stemWaveformOverlayRevision(data->trackId(), gains, overlay->envelopeEpoch);
     overlay->gains = gains;
     overlay->data = std::move(data);
     return overlay;

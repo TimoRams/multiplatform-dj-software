@@ -1315,7 +1315,8 @@ void ScrollingWaveformItem::onTrackEjected()
 void ScrollingWaveformItem::refreshStemOverlay()
 {
     auto next = m_engine ? m_engine->stemWaveformOverlay() : nullptr;
-    const bool polling = next && next->data && (!next->data->complete() || !next->data->envelopeComplete());
+    const bool polling = next && next->changesMix() && next->data
+        && (!next->data->complete() || !next->data->envelopeComplete());
     if (polling != m_stemOverlayPoll->isActive()) {
         if (polling)
             m_stemOverlayPoll->start();
@@ -1478,7 +1479,9 @@ QSGNode* ScrollingWaveformItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNod
     const auto stemOverlay = m_stemOverlay;
     const bool acceleratedStems = window()
         && window()->rendererInterface()->graphicsApi() != QSGRendererInterface::Software;
-    const std::uint64_t stemRevision = !acceleratedStems && stemOverlay ? stemOverlay->revision : 0;
+    const auto rasterStems = !acceleratedStems && stemOverlay && stemOverlay->changesMix()
+        ? stemOverlay : nullptr;
+    const std::uint64_t stemRevision = rasterStems ? rasterStems->revision : 0;
     const bool configurationChanged = staticConfigurationChanged
         || rasterScaleChanged
         || scene->dataGeneration != snapshot->dataGeneration
@@ -1749,7 +1752,7 @@ QSGNode* ScrollingWaveformItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNod
                         bounds.height(),
                         dpr,
                         std::abs(tileCentre - playheadPhysical),
-                        acceleratedStems ? nullptr : stemOverlay
+                        rasterStems
                     });
                 }
                 preparedTiles.push_back(std::move(prepared));
