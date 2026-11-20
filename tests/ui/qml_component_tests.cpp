@@ -5283,18 +5283,18 @@ int main(int argc, char** argv)
                   "development mixer reserves enough height above the crossfader");
     ok &= require(enlargedWaveform.find("FrameAnimation {") != std::string::npos
                       && turntableIndicator.find("FrameAnimation {") != std::string::npos
-                      && enlargedWaveform.find("waveformMotionIntervalMs <= 17")
+                      && enlargedWaveform.find("running: root.waveformMotionActive")
                           != std::string::npos
                       && turntableIndicator.find("motionIntervalMs <= 17")
                           != std::string::npos,
                   "moving deck visuals use the presentation clock at full quality");
     ok &= require(enlargedWaveform.find("waveformRasterWorkEnabled")
                           != std::string::npos
-                      && enlargedWaveform.find("waveformMotionIntervalMs > 17")
-                          != std::string::npos
+                      && enlargedWaveform.find("reducedWaveUpdateTimer")
+                          == std::string::npos
                       && turntableIndicator.find("motionIntervalMs > 17")
                           != std::string::npos,
-                  "audio pressure can reduce animation and suspend tile raster work");
+                  "audio pressure can suspend raster work while waveform motion stays frame-driven");
     ok &= require(performancePads.find("[\"HOT CUE\", \"PAD FX\", \"BEATJUMP\", \"SAMPLER\", \"BEAT LOOP\", \"SLIP LOOP\", \"STEMS\"]")
                       != std::string::npos
                   && performancePads.find("selectPerformancePadMode(root.deckId, index >= 4 ? index + 1 : index)")

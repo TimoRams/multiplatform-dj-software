@@ -26,19 +26,13 @@ Item {
     readonly property bool waveformMotionActive:
         root.visible && root.engine !== null
         && (root.engine.isPlaying || root.engine.scratchVisualActive)
+        && (typeof renderPressurePolicy === "undefined" || !renderPressurePolicy
+            || renderPressurePolicy.tier !== "suspended")
     readonly property bool slipPreviewActive:
         root.engine !== null && root.engine.slipPreviewActive
     readonly property bool slipRendererReady:
         root.slipPreviewActive && slipWaveLoader.item !== null
         && slipWaveLoader.item.contentReady
-    readonly property int waveformMotionIntervalMs: {
-        if (typeof renderPressurePolicy === "undefined" || !renderPressurePolicy)
-            return 16
-        return root.engine && root.engine.scratchVisualActive
-            ? renderPressurePolicy.interactiveWaveformUpdateIntervalMs
-            : renderPressurePolicy.waveformUpdateIntervalMs
-    }
-
     component BeatgridEditorPanel: Rectangle {
         id: root
 
@@ -456,28 +450,10 @@ Item {
             }
         }
 
-        // Normal motion is driven by Qt Quick's animation clock, so the
-        // playhead snapshot is sampled exactly once for the frame the scene
-        // graph is about to render. A free-running 16 ms timer slowly beats
-        // against 59.94/90/120/144 Hz presentation and produces duplicate and
-        // skipped waveform positions. Moderate pressure suspends raster/blur
-        // work first; only critical pressure switches motion to the timer.
+        // Keep the timeline on the presentation clock under audio pressure.
+        // Raster work has its own pressure gate and can yield independently.
         FrameAnimation {
             running: root.waveformMotionActive
-                     && root.waveformMotionIntervalMs <= 17
-            onTriggered: {
-                waveItem.requestUpdate()
-                if (slipWaveLoader.item)
-                    slipWaveLoader.item.requestUpdate()
-            }
-        }
-
-        Timer {
-            id: reducedWaveUpdateTimer
-            interval: root.waveformMotionIntervalMs
-            repeat: true
-            running: root.waveformMotionActive
-                     && root.waveformMotionIntervalMs > 17
             onTriggered: {
                 waveItem.requestUpdate()
                 if (slipWaveLoader.item)

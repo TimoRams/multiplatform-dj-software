@@ -420,8 +420,7 @@ struct WaveformSceneNode final : QSGClipNode {
     // updateDownbeatCounterNode).
     std::array<QString, kDownbeatLabelNodePoolSize> downbeatLabelTexts{};
     std::array<QColor, kDownbeatLabelNodePoolSize> downbeatLabelColors{};
-    // Unsnapped timeline-local rects; screen-pixel alignment is applied per
-    // frame once the shared sub-pixel translation is known.
+    // Local rectangles move with the shared sub-pixel timeline transform.
     std::array<QRectF, kDownbeatLabelNodePoolSize> downbeatLabelRects{};
     QSGGeometryNode* loopEdges = nullptr;
     QSGGeometryNode* cueLines = nullptr;
@@ -1395,21 +1394,21 @@ QSGNode* ScrollingWaveformItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNod
         m_forceRebuild = true;
     }
 
-    const QRectF bounds = boundingRect();
-    if (scene->clipBounds != bounds) {
-        scene->setClipRect(bounds);
-        scene->clipBounds = bounds;
+    const QRectF viewportBounds = boundingRect();
+    if (scene->clipBounds != viewportBounds) {
+        scene->setClipRect(viewportBounds);
+        scene->clipBounds = viewportBounds;
         scene->markDirty(QSGNode::DirtyGeometry);
     }
     m_frameCount.fetch_add(1, std::memory_order_relaxed);
 
-    // Qt reports every drag step as a size change. Rebuilding tile geometry at
-    // that cadence can consume the audio callback's CPU budget, so preserve the
-    // last valid scene until the resize has been quiet for a short interval.
-    if (m_resizeDeferred && scene->hasWindow) {
+    // Keep moving the last layout while the clip follows the resize. Rebuild
+    // size-dependent textures once the drag has been quiet for a short interval.
+    const bool reuseLayout = m_resizeDeferred && scene->hasWindow;
+    if (reuseLayout)
         m_deferredResizeFrameCount.fetch_add(1, std::memory_order_relaxed);
-        return scene;
-    }
+    const QRectF bounds = reuseLayout
+        ? QRectF(viewportBounds.topLeft(), scene->renderedSize) : viewportBounds;
 
     DjEngine* engine = m_engine.data();
     TrackData* trackData = engine ? engine->getTrackData() : nullptr;
@@ -1463,16 +1462,15 @@ QSGNode* ScrollingWaveformItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNod
         || !qFuzzyCompare(scene->playheadPosition, playheadPosition())
         || scene->trackGeneration != snapshot->trackGeneration
         || !qFuzzyCompare(scene->pixelsPerLine, pixelsPerLine)
-        // Settling from the ladder back onto the exact scale re-cuts every
-        // tile without pixels-per-line having moved, so it needs its own
-        // rebuild trigger.
-        || !qFuzzyCompare(scene->rasterScale, rasterScale)
         || !qFuzzyCompare(scene->devicePixelRatio, dpr)
         || scene->renderedSize != bounds.size();
+    // The raster ladder can settle at the same display scale. Only the
+    // waveform textures need replacing in that case.
+    const bool rasterScaleChanged = !qFuzzyCompare(scene->rasterScale, rasterScale);
     const bool zoomScaleChanged = scene->hasWindow
         && scene->trackGeneration == snapshot->trackGeneration
         && (!qFuzzyCompare(scene->pixelsPerLine, pixelsPerLine)
-            || !qFuzzyCompare(scene->rasterScale, rasterScale));
+            || rasterScaleChanged);
     if (zoomScaleChanged)
         scene->beginZoomTransition();
     // Read once: m_stemOverlay is only replaced on the GUI thread, which is
@@ -1482,6 +1480,7 @@ QSGNode* ScrollingWaveformItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNod
         && window()->rendererInterface()->graphicsApi() != QSGRendererInterface::Software;
     const std::uint64_t stemRevision = !acceleratedStems && stemOverlay ? stemOverlay->revision : 0;
     const bool configurationChanged = staticConfigurationChanged
+        || rasterScaleChanged
         || scene->dataGeneration != snapshot->dataGeneration
         || scene->stemRevision != stemRevision;
     const bool tilesReady = m_tilesReady.exchange(false, std::memory_order_acq_rel);
@@ -2138,20 +2137,6 @@ QSGNode* ScrollingWaveformItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNod
     transform.translate(static_cast<float>(timelineTranslation), 0.0f);
     scene->timeline->setMatrix(transform);
     scene->timeline->markDirty(QSGNode::DirtyMatrix);
-    const auto alignLabel = [&](QSGSimpleTextureNode* node, const QRectF& localRect) {
-        if (!node || localRect.isEmpty())
-            return;
-        QRectF aligned = localRect;
-        aligned.moveLeft(waveform_render::screenPixelAlignedLocalX(
-            localRect.left(), timelineTranslation, dpr));
-        if (node->rect() != aligned)
-            node->setRect(aligned);
-    };
-    for (std::size_t index = 0; index < scene->downbeatLabels.size(); ++index)
-        alignLabel(scene->downbeatLabels[index], scene->downbeatLabelRects[index]);
-    for (std::size_t index = 0; index < scene->cueLabels.size(); ++index)
-        alignLabel(scene->cueLabels[index], scene->cueLabelRects[index]);
-
     m_transformUpdateCount.fetch_add(1, std::memory_order_relaxed);
     if (waveform_render::rasterScaleSettlePending(scene->rasterScaleTracker,
                                                   pixelsPerLine * dpr)) {
