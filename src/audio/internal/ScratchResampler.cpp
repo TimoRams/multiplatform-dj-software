@@ -286,7 +286,7 @@ std::uint64_t ScratchResampler::currentStemSignature() const noexcept
     if (!m_stems)
         return 0;
     const auto targets = m_stems->targetGains();
-    if (brockdj::stems::isUnity(targets))
+    if (brockdj::stems::isUnity(targets) && m_stems->effectMask() == 0)
         return 0;
     std::uint64_t ready = 0;
     {

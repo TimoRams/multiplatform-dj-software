@@ -1923,6 +1923,9 @@ bool performancePadsThemeRuntimeTests()
             property bool stemsPlayheadReady: false
             property string stemsError: ""
             property var stemGains: [1, 1, 1, 1]
+            property var stemEffects: [false, false, false, false]
+            property var stemBaseGains: [1, 1, 1, 1]
+            property var stemFxMembers: [0, 0, 0, 0]
             property int stemRetries: 0
             property string appliedFx: ""
             property real seekPosition: -1
@@ -1939,18 +1942,41 @@ bool performancePadsThemeRuntimeTests()
             function clearPadFx() { ++fxReleases; appliedFx = "" }
             function startEchoOut() { appliedFx = "EchoOut" }
             function stopEchoOut() { appliedFx = "" }
-            function toggleStemMute(index) {
-                var gains = stemGains.slice()
-                gains[index] = gains[index] > 0.5 ? 0 : 1
+            function refreshStemPads() {
+                var gains = stemBaseGains.slice()
+                for (var fx = 0; fx < 4; ++fx)
+                    if (stemEffects[fx])
+                        for (var stem = 0; stem < 4; ++stem)
+                            if (stemFxMembers[fx] & (1 << stem)) gains[stem] = 0
                 stemGains = gains
             }
-            function soloStem(index) {
-                var alreadySolo = stemGains.every(function(gain, stem) {
-                    return gain === (stem === index ? 1 : 0)
-                })
-                var gains = alreadySolo ? [1, 1, 1, 1] : [0, 0, 0, 0]
-                if (!alreadySolo) gains[index] = 1
-                stemGains = gains
+            function toggleStemMute(index) {
+                var next = stemGains[index] > 0.5 ? 0 : 1
+                var base = stemBaseGains.slice()
+                var members = stemFxMembers.slice()
+                var effects = stemEffects.slice()
+                base[index] = next
+                for (var fx = 0; fx < 4; ++fx) {
+                    members[fx] &= ~(1 << index)
+                    if (!members[fx]) effects[fx] = false
+                }
+                stemBaseGains = base; stemFxMembers = members; stemEffects = effects
+                refreshStemPads()
+            }
+            function toggleStemEffect(index) {
+                var effects = stemEffects.slice()
+                var members = stemFxMembers.slice()
+                if (!effects[index]) {
+                    var group = [1, 14, 14, 8][index]
+                    members[index] = 0
+                    for (var stem = 0; stem < 4; ++stem)
+                        if (stemBaseGains[stem] > 0) members[index] |= group & (1 << stem)
+                    if (!members[index]) return
+                    if (index !== 0) { effects[1] = false; effects[2] = false; effects[3] = false }
+                }
+                effects[index] = !stemEffects[index]
+                stemFxMembers = members; stemEffects = effects
+                refreshStemPads()
             }
             function separateStems() { ++stemRetries; stemsState = 2; return true }
             signal playingChanged()
@@ -2111,21 +2137,67 @@ bool performancePadsThemeRuntimeTests()
     ok &= require(stemOverlay && !stemOverlay->isVisible() && stemTab
                       && stemTab->property("text").toString().contains(QStringLiteral("WAIT")),
                   "unseparated audio at the playhead is shown as waiting");
-    auto* melodySolo = findVisualItem(item, QStringLiteral("performancePad5"));
-    auto* melodySoloLabel = findVisualItem(item, QStringLiteral("padLabel5"));
-    ok &= clickItem(window, melodySolo, "melody solo can be selected before separation is ready");
-    ok &= require(pads->property("stemsSelectionPending").toBool() && melodySoloLabel
-                      && melodySoloLabel->property("text").toString() == QStringLiteral("MEL WAIT"),
-                  "pending melody solo shows WAIT instead of claiming solo is already audible");
+    auto* vocalEcho = findVisualItem(item, QStringLiteral("performancePad4"));
+    auto* vocalEchoLabel = findVisualItem(item, QStringLiteral("padLabel4"));
+    ok &= clickItem(window, vocalEcho, "vocal echo can be selected before separation is ready");
+    ok &= require(pads->property("stemsSelectionPending").toBool() && vocalEchoLabel
+                      && vocalEchoLabel->property("text").toString() == QStringLiteral("VOCAL ECHO WAIT"),
+                  "pending stem FX show WAIT");
+    auto* mixNotice = findVisualItem(item, QStringLiteral("stemsOriginalMixNotice"));
+    auto* vocalLabel = findVisualItem(item, QStringLiteral("padLabel0"));
+    ok &= require(mixNotice && mixNotice->isVisible()
+                      && mixNotice->property("text").toString().contains("ORIGINAL MIX")
+                      && cue->property("stemPending").toBool()
+                      && vocalLabel->property("text").toString() == QStringLiteral("VOCALS WAIT"),
+                  "pending mutes explain the audible original mix instead of claiming the part is already silent");
     deck->setProperty("stemsPlayheadReady", true);
     QCoreApplication::processEvents();
     ok &= require(stemTab->property("text").toString().contains(QStringLiteral("25%")),
                   "the stems page shows progress when the playhead is ready");
     ok &= require(!pads->property("stemsSelectionPending").toBool()
-                      && melodySoloLabel->property("text").toString() == QStringLiteral("MEL SOLO")
-                      && melodySolo->property("padActive").toBool(),
-                  "the selected solo becomes ready without another pad press");
-    ok &= clickItem(window, melodySolo, "pressing the selected solo again restores all stems");
+                      && vocalEchoLabel->property("text").toString() == QStringLiteral("VOCAL ECHO")
+                      && vocalEcho->property("padActive").toBool(),
+                  "the selected FX becomes ready without another pad press");
+    ok &= require(!mixNotice->isVisible() && !cue->property("stemPending").toBool()
+                      && vocalLabel->property("text").toString() == QStringLiteral("VOCALS"),
+                  "pending indicators clear automatically when the current section becomes ready");
+    deck->setProperty("stemsPlayheadReady", false);
+    QCoreApplication::processEvents();
+    ok &= require(mixNotice->isVisible() && cue->property("stemPending").toBool(),
+                  "seeking into an unready section restores the original-mix notice");
+    deck->setProperty("stemsPlayheadReady", true);
+    QCoreApplication::processEvents();
+    ok &= clickItem(window, vocalEcho, "pressing the selected FX again restores dry playback");
+    const QStringList names {"VOCALS", "MELODY", "BASS", "DRUMS",
+                             "VOCAL ECHO", "INST ECHO", "INST BRAKER", "DRUMS ECHO"};
+    for (int i = 0; i < 8; ++i) {
+        auto* pad = findVisualItem(item, QStringLiteral("performancePad%1").arg(i));
+        auto* label = findVisualItem(item, QStringLiteral("padLabel%1").arg(i));
+        ok &= require(label && label->property("text").toString() == names[i]
+                          && pad->property("padAccent").value<QColor>() == QColor(i < 4 ? "#89b8f5" : "#e9b16c"),
+                      "stems pads have the requested order and blue/orange colours");
+        if (i >= 4) {
+            ok &= clickItem(window, pad, "each stem FX pad is clickable");
+            ok &= require(deck->property("stemEffects").toList().value(i - 4).toBool()
+                              && deck->property("stemGains").toList() == (i == 4 ? QVariantList({0, 1, 1, 1})
+                                  : i == 7 ? QVariantList({1, 1, 1, 0}) : QVariantList({1, 0, 0, 0})),
+                          "FX pads switch off their corresponding top-row stems");
+            for (int stem = 0; stem < 4; ++stem) {
+                auto* topPad = findVisualItem(item, QStringLiteral("performancePad%1").arg(stem));
+                ok &= require(topPad->property("padActive").toBool()
+                                  == (deck->property("stemGains").toList()[stem].toInt() != 0),
+                              "top-row pad lights follow the FX mute state");
+            }
+            ok &= clickItem(window, pad, "each stem FX pad can be switched off");
+        }
+    }
+    auto* instEcho = findVisualItem(item, QStringLiteral("performancePad5"));
+    ok &= clickItem(window, instEcho, "instrumental echo mutes the instrument group");
+    ok &= clickItem(window, empty, "melody can be restored while the other instruments echo out");
+    ok &= require(deck->property("stemGains").toList() == QVariantList({1, 1, 0, 0})
+                      && instEcho->property("padActive").toBool(),
+                  "restoring melody does not restore bass/drums or clear their FX");
+    ok &= clickItem(window, instEcho, "switching off the group FX restores the remaining instruments");
     ok &= clickItem(window, cue, "the vocals stem pad is clickable");
     ok &= require(!cue->property("padActive").toBool()
                       && deck->property("stemGains").toList().value(0).toInt() == 0,

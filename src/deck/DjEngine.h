@@ -146,6 +146,7 @@ class DjEngine : public QObject
     Q_PROPERTY(QString stemsError READ stemsError NOTIFY stemsStateChanged)
     // Gains in order VOCALS, MELODY, BASS, DRUMS (0..1).
     Q_PROPERTY(QVariantList stemGains READ stemGains NOTIFY stemGainsChanged)
+    Q_PROPERTY(QVariantList stemEffects READ stemEffects NOTIFY stemGainsChanged)
 
 public:
     static constexpr double WAVEFORM_POINTS_PER_SECOND = 1200.0;
@@ -513,6 +514,8 @@ public slots:
     [[nodiscard]] bool stemsPlayheadReady() const { return m_stemsPlayheadReady; }
     [[nodiscard]] QString stemsError() const { return m_stemsError; }
     [[nodiscard]] QVariantList stemGains() const;
+    [[nodiscard]] QVariantList stemEffects() const;
+    Q_INVOKABLE void toggleStemEffect(int effect);
     Q_INVOKABLE void setStemGain(int stem, double gain);
     Q_INVOKABLE void toggleStemMute(int stem);
     // Only `stem` audible; pressing the same solo again restores all stems.

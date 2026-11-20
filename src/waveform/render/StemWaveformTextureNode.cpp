@@ -186,7 +186,7 @@ void StemWaveformTextureNode::setStems(
     if (!accelerated())
         return;
     const auto data = overlay ? overlay->data : nullptr;
-    const auto epoch = data ? data->envelopeEpoch() : 0;
+    const auto epoch = data ? data->playbackEnvelopeEpoch() : 0;
     const auto gains = overlay ? overlay->gains : brockdj::stems::StemWaveformTransition::Gains {1, 1, 1, 1};
     const bool unity = std::all_of(gains.begin(), gains.end(), [](float gain) { return gain == 1.0f; });
     // Partial envelopes publish many blocks per inference window. At unity the
@@ -202,7 +202,7 @@ void StemWaveformTextureNode::setStems(
             for (std::size_t column = 0; column < m_energy.size(); ++column) {
                 const auto pixel = m_span.physicalBegin + static_cast<std::int64_t>(column);
                 auto& energy = m_energy[column];
-                if (!data->envelopeEnergy(
+                if (!data->playbackEnvelopeEnergy(
                         static_cast<std::int64_t>(std::floor(pixel * samplesPerPixel)),
                         static_cast<std::int64_t>(std::ceil((pixel + 1) * samplesPerPixel)), energy))
                     continue;

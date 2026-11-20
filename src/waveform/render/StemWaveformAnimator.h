@@ -51,7 +51,7 @@ private:
             auto frame = std::make_shared<Overlay>(*m_target);
             frame->gains = m_transition.value(time);
             frame->revision = brockdj::stems::stemWaveformOverlayRevision(
-                frame->data->trackId(), frame->gains, frame->data->envelopeEpoch());
+                frame->data->trackId(), frame->gains, frame->data->playbackEnvelopeEpoch());
             m_frame = std::move(frame);
         } else {
             m_frame.reset();

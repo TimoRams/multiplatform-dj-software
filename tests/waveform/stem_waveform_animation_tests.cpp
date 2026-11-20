@@ -31,6 +31,7 @@ public:
         for (std::int64_t sample = 0; sample < data->length(); ++sample)
             data->accumulateEnvelope(sample, sample < data->length() / 2
                 ? std::array<float, 4> {1, 0, 0, 0} : std::array<float, 4> {0, 0, 0, 1});
+        data->markAllFinal();
         animator = new StemWaveformAnimator(this, [this] {
             overlay = animator->frame();
             update();
@@ -43,7 +44,7 @@ public:
         auto next = std::make_shared<brockdj::stems::StemWaveformOverlay>();
         next->data = data;
         next->gains = gains;
-        next->revision = brockdj::stems::stemWaveformOverlayRevision(1, gains, data->envelopeEpoch());
+        next->revision = brockdj::stems::stemWaveformOverlayRevision(1, gains, data->playbackEnvelopeEpoch());
         animator->setTarget(next);
     }
 

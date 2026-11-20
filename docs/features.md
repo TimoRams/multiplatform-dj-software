@@ -50,6 +50,6 @@
 
 ## Stems
 
-Local separation into vocals, melody, bass and drums, with mute and solo pads,
+Local separation into vocals, melody, bass and drums, with stem toggles and echo/braker FX pads,
 waveform feedback and cached preanalysis for prepared tracks.
 See the [stems guide](stems.md) for setup and usage.

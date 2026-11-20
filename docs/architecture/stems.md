@@ -2,15 +2,17 @@
 
 With the optional model installed, BrockDJ separates a loaded track into
 **VOCALS, MELODY, BASS and DRUMS** in the background. On the deck's **STEMS**
-pad page, pads 1-4 mute/unmute and pads 5-8 solo the corresponding stem; press
-the active solo again to restore all four. An FLX10's physical pad banks use
+pad page, blue pads 1-4 mute/unmute the four stems. Orange pads 5-8 toggle
+vocal echo, instrumental echo, instrumental brake and drums echo. A second
+press restores dry playback. Instrumental means melody, bass and drums;
+overlapping instrumental/drums effects replace each other. An FLX10's physical pad banks use
 the same actions while the STEMS page is selected in the UI. A physical
 pad-mode button switches back to its normal mode.
 
 Separation is local background processing, not instant streaming inference. While the
 playhead's data is unavailable, the original mix remains audible and the
-page shows `WAIT`: a mute or solo takes effect once that section is ready.
-Seeking may briefly return to the original mix. A selected solo pad shows
+page shows `WAIT`: a mute or FX takes effect once that section is ready.
+Seeking may briefly return to the original mix. A selected FX pad shows
 `WAIT` until it can take effect; the stems-tab tooltip explains that the
 original mix is playing. Status and errors are shown on
 the page; a failed job can be retried there.
@@ -177,6 +179,10 @@ normal colours, so muted vocals or drums are visible at a glance.
 - The separation worker accumulates a per-stem RMS envelope with one value
   per 64 samples, directly from each stored model output. Blocks of
   4096 samples are published atomically and independently of audio readiness.
+  Renderers require both envelope and audio readiness for every displayed
+  range. Their cache revisions include both publication epochs, and polling
+  continues until both are complete. Unready ranges retain the original mix
+  appearance; pending pad edits explicitly show `WAIT` and `ORIGINAL MIX`.
 - The v4 cache stores and checksums all four audio stems and their envelopes.
   Library preanalysis prepares both, and cache hits publish them together.
   Earlier v2/v3 caches contain only three model outputs and cannot supply the
@@ -255,3 +261,20 @@ because it was unstable with the installed provider/model combination.
 Provider configuration follows the [OpenVINO plugin documentation](https://github.com/onnxruntime/onnxruntime-ep-openvino/blob/main/docs/QuickStart.md#provider-options):
 cache and latency settings are supplied through `load_config` using OpenVINO
 properties, rather than the ignored legacy `cache_dir` provider option.
+
+## Stem pad effects
+
+`StemMixState` publishes four FX toggles and beat timing through atomics.
+`StemReadScope` remixes the selected stems before resampling/time stretching,
+so cached playback, read-ahead and scratching share the same FX path. Echo
+repeats the preceding beat with an exponential decay; the instrumental brake
+reads a progressively slower, interpolated source position. Other stems keep
+their normal source positions. FX start on ready audio, retain the original
+mix while waiting, and never read unpublished stem samples. Toggle transitions
+ramp over 15 ms. The audio callback allocates no buffers and takes no locks.
+A completed tail stays muted until disengaged. Pad indicators reflect the
+FX state. Effective top-row gains and waveform grey-out include FX mutes.
+The audio path retains the underlying user gains so tails remain audible.
+Each FX owns a subset of its stem group: manual upper-pad edits detach only
+that stem, with per-stem 15 ms transitions; restoring the last affected part
+clears the FX. Disengaging an FX preserves pre-existing manual mutes.

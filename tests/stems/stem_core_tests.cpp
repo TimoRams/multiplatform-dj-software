@@ -183,6 +183,141 @@ bool testChunkPlan()
     return ok;
 }
 
+bool testStemPadEffects()
+{
+    bool ok = true;
+    constexpr double rate = 1000.0;
+    auto data = std::make_shared<StemTrackData>(77, rate, 12000);
+    const std::array<StoredStem, 4> stored {StoredStem::Vocals, StoredStem::Melody,
+                                          StoredStem::Bass, StoredStem::Drums};
+    const std::array<float, 4> values {0.125f, 0.25f, 0.0625f, 0.5f};
+    constexpr float mix = 0.9375f;
+    for (int i = 0; i < 12000; ++i)
+        for (int stem = 0; stem < 4; ++stem)
+            for (int ch = 0; ch < 2; ++ch)
+                data->write(stored[stem], ch, i, values[stem]);
+    data->markFinal(0, 12000);
+    const std::array<float, 4> untouched {0.8125f, 0.125f, 0.125f, 0.4375f};
+    for (int effect = 0; effect < 4; ++effect) {
+        StemMixState state;
+        state.publish(data);
+        state.toggleEffect(effect, 0.5);
+        StemGainSmoother smoother;
+        smoother.prepare(rate);
+        {
+            StemReadScope scope(&state, smoother, 77);
+            scope.snapToTargets();
+            ok &= require(scope.active(), "FX activate remixing at unity stem gains");
+            (void)scope.apply(3000, 0, mix); // starts on the first ready audio frame
+            const float during = scope.apply(3125, 0, mix);
+            const float expected = untouched[effect] + (mix - untouched[effect])
+                * (effect == 2 ? std::sqrt(0.875f) : std::exp(-0.125f / 0.9f));
+            ok &= require(std::abs(during - expected) < 1e-4f,
+                          "each FX affects only its assigned stems and retains the other parts");
+            ok &= require(std::abs(scope.apply(3125, 1, mix) - during) < 1e-6f,
+                          "stem FX preserve stereo timing");
+            ok &= require(std::abs(scope.apply(9000, 0, mix) - untouched[effect]) < 1e-5f,
+                          "echo/brake tails finish without stopping the untouched stems");
+        }
+        state.toggleEffect(effect, 0.5);
+        {
+            StemReadScope scope(&state, smoother, 77);
+            scope.snapToTargets();
+            ok &= require(scope.apply(9000, 0, mix) == mix, "second FX press restores the original mix");
+        }
+    }
+    StemMixState state;
+    state.publish(data);
+    state.toggleEffect(0, 0.5); state.toggleEffect(1, 0.5); state.toggleEffect(2, 0.5);
+    ok &= require(state.effectMask() == 5, "instrumental brake replaces instrumental echo and retains vocal echo");
+    state.toggleEffect(3, 0.5);
+    ok &= require(state.effectMask() == 9, "drums echo replaces overlapping instrumental FX");
+    state.resetGains();
+    ok &= require(state.effectMask() == 0, "track/reset clears all stem FX");
+    state.setGain(Stem::Bass, 0.0f);
+    state.toggleEffect(1, 0.5, 3.0);
+    ok &= require(state.audibleGains() == std::array<float, 4>{1, 0, 0, 0}
+                      && state.targetGains() == std::array<float, 4>{1, 1, 0, 1},
+                  "instrumental FX mute the top-row indicators without silencing their effect tails");
+    state.setGain(Stem::Melody, 1.0f);
+    ok &= require(state.audibleGains() == std::array<float, 4>{1, 1, 0, 0}
+                      && state.effectMask() == 2 && state.effectMembers(1) == 8,
+                  "restoring melody leaves drums in the FX group and a previously muted bass off");
+    {
+        StemGainSmoother individual;
+        StemReadScope scope(&state, individual, 77);
+        scope.snapToTargets();
+        ok &= require(std::abs(scope.apply(9000, 0, mix) - (values[0] + values[1])) < 1e-5f,
+                      "restored melody is audible while drums remain FX-muted and bass stays manually muted");
+    }
+    state.setGain(Stem::Drums, 1.0f);
+    ok &= require(state.effectMask() == 0
+                      && state.audibleGains() == std::array<float, 4>{1, 1, 0, 1},
+                  "restoring the last affected stem clears its FX pad without changing other manual mutes");
+    state.toggleEffect(1, 0.5); state.toggleEffect(1, 0.5);
+    ok &= require(state.audibleGains() == std::array<float, 4>{1, 1, 0, 1},
+                  "disengaging FX restores only the prior on/off states");
+    state.setGain(Stem::Vocals, 0.0f); state.toggleEffect(0, 0.5);
+    ok &= require(state.effectMask() == 0, "FX on an already muted group do not turn it back on");
+    state.resetGains(); state.toggleEffect(0, 0.5);
+    ok &= require(state.audibleGains() == std::array<float, 4>{0, 1, 1, 1},
+                  "vocal echo switches off the vocal top pad");
+    state.setGain(Stem::Vocals, 1.0f);
+    ok &= require(state.effectMask() == 0 && isUnity(state.audibleGains()),
+                  "restoring vocals clears vocal echo");
+    state.toggleEffect(3, 0.5);
+    ok &= require(state.audibleGains() == std::array<float, 4>{1, 1, 1, 0},
+                  "drums echo switches off only the drums top pad");
+    state.resetGains();
+    state.toggleEffect(0, 0.5, 3.0);
+    {
+        StemGainSmoother timed;
+        StemReadScope scope(&state, timed, 77);
+        scope.snapToTargets();
+        ok &= require(scope.apply(2900, 0, mix) == mix,
+                      "prefetched audio before the FX trigger remains untouched");
+        ok &= require(scope.apply(3125, 0, mix) < mix,
+                      "FX use the actual playhead trigger instead of the prefetched window start");
+    }
+    state.resetGains();
+
+    auto pending = std::make_shared<StemTrackData>(78, rate, 12000);
+    state.publish(pending);
+    state.toggleEffect(0, 0.5);
+    StemGainSmoother smoother;
+    smoother.prepare(rate);
+    {
+        StemReadScope scope(&state, smoother, 78);
+        scope.snapToTargets();
+        ok &= require(scope.apply(3000, 0, mix) == mix, "pending FX retain original audio until stems are ready");
+    }
+    for (int i = 0; i < 12000; ++i)
+        for (int stem = 0; stem < 4; ++stem)
+            pending->write(stored[stem], 0, i, values[stem]);
+    pending->markFinal(0, 12000);
+    {
+        StemReadScope scope(&state, smoother, 78);
+        scope.snapToTargets();
+        (void)scope.apply(6000, 0, mix);
+        ok &= require(scope.apply(6125, 0, mix) > untouched[0],
+                      "a pending FX starts its audible tail when ready, not during the wait");
+    }
+    // A rising melody signal exposes the brake's source position: after 0.5s
+    // of a 1s stop, only 0.375s of source audio should have elapsed.
+    for (int i = 0; i < 12000; ++i)
+        pending->write(StoredStem::Melody, 0, i, i / 40000.0f);
+    state.resetGains(); state.toggleEffect(2, 0.5);
+    {
+        StemReadScope scope(&state, smoother, 78);
+        scope.snapToTargets();
+        (void)scope.apply(3000, 0, mix);
+        const float expected = values[0] + (3375 / 40000.0f + values[2] + values[3]) * std::sqrt(0.5f);
+        ok &= require(std::abs(scope.apply(3500, 0, mix) - expected) < 1e-4f,
+                      "instrumental brake slows source playback while vocals continue in real time");
+    }
+    return ok;
+}
+
 bool testRemixAndReadScope()
 {
     bool ok = true;
@@ -1170,6 +1305,15 @@ bool testWaveformEnvelope()
                       && std::abs(energy[0] - 0.16f) < 1e-3f && std::abs(energy[1] - 0.09f) < 1e-3f
                       && std::abs(energy[2] - 0.04f) < 1e-3f && energy[3] < 1e-6f,
                   "envelope energy returns the mean per-stem energy");
+    ok &= require(!data.playbackEnvelopeEnergy(0, kReadyBlockSamples, energy),
+                  "an available envelope cannot claim muted audio before its stems are ready");
+    const auto playbackEpoch = data.playbackEnvelopeEpoch();
+    const auto envelopeEpoch = data.envelopeEpoch();
+    data.markFinal(0, kReadyBlockSamples);
+    ok &= require(data.playbackEnvelopeEnergy(0, kReadyBlockSamples, energy)
+                      && data.playbackEnvelopeEpoch() != playbackEpoch
+                      && data.envelopeEpoch() == envelopeEpoch,
+                  "audio readiness alone refreshes waveform energy and invalidates pending visuals");
     ok &= require(!data.envelopeEnergy(kReadyBlockSamples - 10, kReadyBlockSamples + 10, energy),
                   "ranges touching unanalysed blocks are not reported");
     for (std::int64_t s = kReadyBlockSamples; s < length; ++s)
@@ -1177,6 +1321,11 @@ bool testWaveformEnvelope()
     ok &= require(data.envelopeComplete() && data.envelopeEnergy(length - 5, length, energy)
                       && std::abs(energy[0] - 0.08f) < 1e-3f,
                   "short final bins and blocks complete the envelope");
+    ok &= require(!data.playbackEnvelopeEnergy(kReadyBlockSamples - 10, kReadyBlockSamples + 10, energy),
+                  "mixed ready/unready pixels keep the original waveform even with a complete envelope");
+    data.markFinal(kReadyBlockSamples, length);
+    ok &= require(data.playbackEnvelopeEnergy(0, length, energy),
+                  "fully ready audio enables the selected stem waveform across the track");
 
     const std::array<float, kStemCount> muteVocals { 0.0f, 1.0f, 1.0f, 1.0f };
     const std::array<float, kStemCount> unity { 1.0f, 1.0f, 1.0f, 1.0f };
@@ -1388,6 +1537,7 @@ int main()
     ok &= testChunkPlan();
     ok &= testCacheIdentity();
     ok &= testRemixAndReadScope();
+    ok &= testStemPadEffects();
     ok &= testPendingMelodySolo();
     ok &= testWaveformEnvelope();
     ok &= testWaveformTransition();

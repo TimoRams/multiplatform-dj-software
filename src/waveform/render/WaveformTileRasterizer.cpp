@@ -757,7 +757,7 @@ WaveformTileRasterizer::rasterize(const RenderTileRequest& request)
         if (stemData && linesPerSecond > 0.0) {
             const double samplesPerLine = stemData->sampleRate() / linesPerSecond;
             std::array<float, brockdj::stems::kStemCount> energy{};
-            if (stemData->envelopeEnergy(
+            if (stemData->playbackEnvelopeEnergy(
                     static_cast<std::int64_t>(std::floor(sourceBeginExact * samplesPerLine)),
                     static_cast<std::int64_t>(std::ceil(sourceEndExact * samplesPerLine)),
                     energy)) {

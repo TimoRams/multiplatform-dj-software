@@ -897,19 +897,11 @@ void MidiControllerManager::refreshPerformancePadLeds(QChar deck, DjEngine* engi
     const int status = hotCueStatusForDeck(deck);
     if (padModeForDeck(deck) == MidiPadMode::Stems) {
         const auto gains = engine ? engine->stemGains() : QVariantList {};
-        int audibleCount = 0;
-        int solo = -1;
-        for (int i = 0; i < gains.size(); ++i) {
-            if (gains[i].toDouble() > 0.5) {
-                ++audibleCount;
-                solo = i;
-            }
-        }
-        static constexpr std::array<int, 4> colors { 0x35, 0x11, 0x25, 0x15 };
+        const auto effects = engine ? engine->stemEffects() : QVariantList {};
         for (int i = 0; i < 8; ++i) {
             const int value = i < 4
-                ? (i < gains.size() && gains[i].toDouble() > 0.5 ? colors[i] : 0)
-                : (audibleCount == 1 && solo == i - 4 ? 0x7F : 0);
+                ? (i < gains.size() && gains[i].toDouble() > 0.5 ? 0x01 : 0)
+                : (effects.value(i - 4).toBool() ? 0x27 : 0x25);
             for (const int bank : { 0x00, 0x10, 0x20, 0x30, 0x70, 0x78 }) {
                 sendMidiNoteLed(status, bank + i, value);
                 sendMidiNoteLed(status + 1, bank + i, value);
@@ -1600,7 +1592,7 @@ void MidiControllerManager::handlePerformancePad(QChar deck,
         if (padIndex < 4)
             engine->toggleStemMute(padIndex);
         else
-            engine->soloStem(padIndex - 4);
+            engine->toggleStemEffect(padIndex - 4);
         return;
     }
 

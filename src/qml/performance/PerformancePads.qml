@@ -23,16 +23,28 @@ Item {
 
     readonly property var tabs: hotCueOnly ? ["HOT CUE"] : ["HOT CUE", "PAD FX", "BEATJUMP", "SAMPLER", "BEAT LOOP", "SLIP LOOP", "STEMS"]
     readonly property real tabBarHeight: 28
-    readonly property real padsContentHeight: Math.max(0, root.height - tabBarHeight - 9)
+    readonly property real padsContentHeight: Math.max(0, root.height - tabBarHeight - 9 - (root.activeTab === 6 && root.stemsSelectionPending ? 18 : 0))
     readonly property var beatJumpPads: [-16, -8, -4, -2, 2, 4, 8, 16]
     // CDJ-3000 BEAT LOOP / SLIP LOOP lengths in beats (mirrors the C++ router).
     readonly property var beatLoopPads: [0.25, 0.5, 1, 2, 4, 8, 16, 32]
     readonly property var slipLoopPads: [1 / 32, 1 / 16, 1 / 8, 1 / 4, 1 / 2, 1, 2, 4]
     property int slipLoopHeld: -1
-    // Serato-style STEMS page: pads 1-4 mute, 5-8 solo VOCALS/MELODY/BASS/DRUMS.
+    // Top row: stem toggles. Bottom row: stem-specific echo outs and brake.
     readonly property var stemNames: ["VOCALS", "MELODY", "BASS", "DRUMS"]
     readonly property var stemShortNames: ["VOC", "MEL", "BASS", "DRUM"]
-    readonly property var stemAccents: [UiTheme.cue, UiTheme.sync, UiTheme.blue, UiTheme.deckC]
+    readonly property var stemEffects: root.engine && root.engine.stemEffects !== undefined
+        ? root.engine.stemEffects : [false, false, false, false]
+    readonly property var stemFxNames: ["VOCAL ECHO", "INST ECHO", "INST BRAKER", "DRUMS ECHO"]
+    readonly property var stemDescriptions: [
+        "Vocal Stem: toggle vocals on/off.",
+        "Melody Stem: toggle instruments, synths and melodic elements on/off.",
+        "Bass Stem: toggle the bassline on/off.",
+        "Drums Stem: toggle percussion and drums on/off.",
+        "Vocal Echo: echo out vocals while the instrumental keeps playing. Press again to restore.",
+        "Instrumental Echo: echo out melody, bass and drums while vocals continue. Press again to restore.",
+        "Instrumental Braker: vinyl stop on melody, bass and drums while vocals continue. Press again to restore.",
+        "Drums Echo: echo out drums while vocals, melody and bass continue. Press again to restore."
+    ]
     readonly property var stemGains: root.engine && root.engine.stemGains !== undefined
         ? root.engine.stemGains : [1, 1, 1, 1]
     readonly property int stemsState: root.engine && root.engine.stemsState !== undefined ? root.engine.stemsState : 0
@@ -44,12 +56,8 @@ Item {
     readonly property bool stemsWaiting: root.stemsState === 1
         || (root.stemsState === 2 && !root.stemsPlayheadReady)
     readonly property bool stemsSelectionPending: root.stemsWaiting
-        && root.stemGains.some(function(gain) { return gain !== 1 })
-    function stemSoloed(stem) {
-        for (var i = 0; i < 4; ++i)
-            if ((i === stem) !== (root.stemGains[i] > 0.5)) return false
-        return true
-    }
+        && (root.stemGains.some(function(gain) { return gain !== 1 })
+            || root.stemEffects.some(function(active) { return active }))
     readonly property var compactTabs: ["CUE", "FX", "JUMP", "SMPL", "LOOP", "SLIP", "STEM"]
     function stemsTabLabel(compact) {
         var name = compact ? "STEM" : "STEMS"
@@ -402,7 +410,7 @@ Item {
         }
         else if (root.activeTab === 6) {
             if (index < 4) root.engine.toggleStemMute(index)
-            else root.engine.soloStem(index - 4)
+            else root.engine.toggleStemEffect(index - 4)
         }
     }
 
@@ -548,8 +556,8 @@ Item {
 
                     ToolTip.visible: index === 6 && tabMouse.containsMouse
                     ToolTip.text: root.stemsWaiting
-                        ? "Preparing this section. Original mix is playing; mute and solo will apply when ready."
-                        : "Mute or solo vocals, melody, bass and drums."
+                        ? "Preparing this section. Original mix is playing; stem toggles and FX will apply when ready."
+                        : "Toggle vocals, melody, bass and drums. Bottom row: Vocal Echo, Instrumental Echo, Instrumental Braker and Drums Echo."
 
                     TapHandler {
                         acceptedDevices: PointerDevice.TouchScreen | PointerDevice.Stylus
@@ -565,6 +573,20 @@ Item {
             Layout.preferredHeight: 1
             Layout.minimumHeight: 1
             Layout.maximumHeight: 1
+        }
+
+        Text {
+            objectName: "stemsOriginalMixNotice"
+            visible: root.activeTab === 6 && root.stemsSelectionPending
+            Layout.fillWidth: true
+            Layout.preferredHeight: 18
+            Layout.leftMargin: 6
+            text: "ORIGINAL MIX · stem changes pending"
+            color: UiTheme.warning
+            font.family: UiTheme.uiFontFamily
+            font.pixelSize: 10
+            elide: Text.ElideRight
+            verticalAlignment: Text.AlignVCenter
         }
 
         RowLayout {
@@ -623,7 +645,7 @@ Item {
                             if (isBeatJumpTab) return UiTheme.cue
                             if (isBeatLoopTab) return UiTheme.play
                             if (isSlipLoopTab) return UiTheme.sync
-                            if (isStemsTab)    return root.stemAccents[stemIndex]
+                            if (isStemsTab)    return index < 4 ? UiTheme.blue : UiTheme.orange
                             if (isPadFxTab)    return root.padFxDefs[index].accent
                             return root.accentColor
                         }
@@ -633,14 +655,22 @@ Item {
                             || (isKeyShiftTab && root.keyShiftPadSelected(index))
                             || (isBeatLoopTab && root.beatLoopPadActive(index))
                             || (isSlipLoopTab && root.slipLoopHeld === index)
-                            || (isStemsTab && (index < 4 ? root.stemGains[stemIndex] > 0.5 : root.stemSoloed(stemIndex)))
+                            || (isStemsTab && (index < 4 ? root.stemGains[stemIndex] > 0.5 : root.stemEffects[index - 4]))
+                        readonly property bool stemPending: isStemsTab && root.stemsSelectionPending
+                            && (index < 4 ? root.stemGains[stemIndex] < 1 : root.stemEffects[index - 4])
                         readonly property bool populated: padSet || isPadFxTab || isBeatJumpTab || isKeyShiftTab
                             || isBeatLoopTab || isSlipLoopTab || isStemsTab || (isSamplerTab && !!sample.loaded)
 
+                        ToolTip.visible: isStemsTab && padMouse.containsMouse
+                        ToolTip.text: stemPending
+                            ? "Original mix is playing here. This change starts when the section is separated."
+                            : isStemsTab ? root.stemDescriptions[index] : ""
+
                         radius: 0
-                        color: UiTheme.padBackground(padAccent, populated, padActive, padMouse.containsMouse)
+                        color: UiTheme.padBackground(stemPending ? UiTheme.warning : padAccent,
+                                                     populated, stemPending || padActive, padMouse.containsMouse)
                         border.width: 1
-                        border.color: padActive ? padAccent
+                        border.color: stemPending ? UiTheme.warning : padActive ? padAccent
                                       : (padMouse.containsMouse ? UiTheme.borderHover : UiTheme.padBorder)
 
                         Rectangle {
@@ -706,29 +736,17 @@ Item {
                                 if (isBeatLoopTab) return root.loopLengthLabel(root.beatLoopPads[index])
                                 if (isSlipLoopTab) return root.loopLengthLabel(root.slipLoopPads[index])
                                 if (isStemsTab) {
-                                    if (root.stemsSelectionPending && index >= 4 && root.stemSoloed(stemIndex))
-                                        return root.stemShortNames[stemIndex] + " WAIT"
-                                    return index < 4 ? root.stemNames[stemIndex] : root.stemShortNames[stemIndex] + " SOLO"
+                                    var name = index < 4 ? root.stemNames[stemIndex] : root.stemFxNames[index - 4]
+                                    return name + (stemPending ? " WAIT" : "")
                                 }
                                 return "—"
                             }
                             color: populated || padActive ? UiTheme.textPrimary : UiTheme.textSecondary
                             font.pixelSize: 10
+                            fontSizeMode: isStemsTab ? Text.HorizontalFit : Text.FixedSize
+                            minimumPixelSize: 8
                             font.weight: Font.Medium
                             font.family: UiTheme.numericFontFamily
-                            renderType: Text.QtRendering
-                        }
-
-                        Text {
-                            visible: isStemsTab && root.stemsSelectionPending && index < 4
-                                && root.stemGains[stemIndex] < 1 && parent.height >= 38
-                            anchors.top: parent.top
-                            anchors.right: parent.right
-                            anchors.margins: 4
-                            text: "WAIT"
-                            color: UiTheme.textSecondary
-                            font.pixelSize: 9
-                            font.family: UiTheme.uiFontFamily
                             renderType: Text.QtRendering
                         }
 

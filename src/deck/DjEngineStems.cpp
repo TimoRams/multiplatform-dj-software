@@ -46,13 +46,35 @@ QVariantList DjEngine::stemGains() const
     return gains;
 }
 
+QVariantList DjEngine::stemEffects() const
+{
+    const auto state = m_audioPipeline ? m_audioPipeline->stemMixState() : nullptr;
+    const unsigned mask = state ? state->effectMask() : 0;
+    return {bool(mask & 1), bool(mask & 2), bool(mask & 4), bool(mask & 8)};
+}
+
+void DjEngine::toggleStemEffect(int effect)
+{
+    if (effect < 0 || effect >= 4 || !m_audioPipeline) return;
+    const auto state = m_audioPipeline->stemMixState();
+    if (!state) return;
+    if (!(state->effectMask() & (1u << effect)) && !ensureStemsRequested()) return;
+    const double bpm = m_trackData ? m_trackData->getBpm() : 120.0;
+    const auto data = state->current();
+    const double position = std::max(0.0, m_transport->positionSeconds());
+    const bool ready = data && data->isReady(static_cast<std::int64_t>(position * data->sampleRate()));
+    state->toggleEffect(effect, bpm > 0 ? 60.0 / bpm : 0.5, ready ? position : -1.0);
+    emit stemGainsChanged();
+}
+
 void DjEngine::setStemGain(int stem, double gain)
 {
     if (stem < 0 || stem >= brockdj::stems::kStemCount || !m_audioPipeline || !std::isfinite(gain))
         return;
     const auto state = m_audioPipeline->stemMixState();
     const auto clamped = static_cast<float>(std::clamp(gain, 0.0, 1.0));
-    if (!state || state->gain(static_cast<Stem>(stem)) == clamped)
+    if (!state || (state->gain(static_cast<Stem>(stem)) == clamped
+        && state->targetGains()[stem] == clamped))
         return;
     if (clamped != 1.0f && !ensureStemsRequested())
         return;
@@ -107,12 +129,12 @@ std::shared_ptr<const brockdj::stems::StemWaveformOverlay> DjEngine::stemWavefor
     const auto state = m_audioPipeline ? m_audioPipeline->stemMixState() : nullptr;
     if (!state || !m_hasTrack || !m_stemHandle.isValid())
         return {};
-    const auto gains = state->targetGains();
+    const auto gains = state->audibleGains();
     auto data = state->current();
     if (!data || data->trackId() != m_stemHandle.id())
         return {};
     auto overlay = std::make_shared<brockdj::stems::StemWaveformOverlay>();
-    overlay->revision = brockdj::stems::stemWaveformOverlayRevision(data->trackId(), gains, data->envelopeEpoch());
+    overlay->revision = brockdj::stems::stemWaveformOverlayRevision(data->trackId(), gains, data->playbackEnvelopeEpoch());
     overlay->gains = gains;
     overlay->data = std::move(data);
     return overlay;

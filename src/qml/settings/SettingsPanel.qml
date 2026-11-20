@@ -2553,7 +2553,7 @@ Item {
 
                             ClockStatus {
                                 color: UiTheme.textSecondary
-                                text: "Separates every loaded track into VOCALS, MELODY, BASS and DRUMS in the background, starting at the playhead. Use the STEMS pad page to mute or solo parts. Not-yet-separated sections play unchanged. Results are cached on disk."
+                                text: "Separates every loaded track into VOCALS, MELODY, BASS and DRUMS in the background, starting at the playhead. Use the STEMS pad page to toggle parts and apply stem echo/braker effects. Not-yet-separated sections play unchanged. Results are cached on disk."
                             }
 
                             ClockStatus {

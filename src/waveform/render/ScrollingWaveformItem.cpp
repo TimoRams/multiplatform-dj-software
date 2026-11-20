@@ -1316,7 +1316,7 @@ void ScrollingWaveformItem::onTrackEjected()
 void ScrollingWaveformItem::refreshStemOverlay()
 {
     auto next = m_engine ? m_engine->stemWaveformOverlay() : nullptr;
-    const bool polling = next && next->data && !next->data->envelopeComplete();
+    const bool polling = next && next->data && (!next->data->complete() || !next->data->envelopeComplete());
     if (polling != m_stemOverlayPoll->isActive()) {
         if (polling)
             m_stemOverlayPoll->start();

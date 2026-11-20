@@ -5,14 +5,32 @@
 
 BrockDJ splits a track into **vocals, melody, bass and drums** with the
 HT-Demucs model running locally through ONNX Runtime. On the deck's **STEMS**
-pad page, pads 1–4 mute a stem and pads 5–8 solo it. Muted parts fade to grey
-in the waveform, so you can see what is still audible.
+pad page, blue pads 1–4 toggle vocals, melody, bass and drums. Orange pads
+5–8 toggle Vocal Echo, Instrumental Echo, Instrumental Braker and Drums Echo.
+Press an FX pad again to restore dry playback. Instrumental FX affect melody,
+bass and drums together, leaving vocals playing; drums echo leaves the other
+three stems playing. Overlapping instrumental/drums FX replace each other;
+vocal echo can run alongside them. The brake slows and fades only the
+instrumental, without stopping the deck. Echo tails fade over eight beats;
+the brake stops over two beats (0.3–2 seconds). A finished tail leaves its
+selected part muted until restored. FX switch off their corresponding top-row
+pads and grey those parts in the waveform. Switching an upper pad back on
+restores only that stem and removes it from the FX group; other affected stems
+remain off. The FX pad clears automatically when its last stem is restored.
+Switching the FX pad off restores the remaining parts to their previous states;
+parts manually muted before the FX stay muted. FX on an entirely muted group
+do nothing. Resetting stems or loading a new track clears FX.
 
 Separation runs in the background and starts at the playhead when a track is
 loaded. Sections that are not separated yet play the normal mix. The pad tab
 shows `STEMS WAIT` until the playhead is covered, then the progress in percent.
-A selected solo pad also shows `WAIT` while it is pending. Track progress does
-not mean that the section currently playing is ready; a mute or solo starts
+While a change is pending, the pad page explicitly says **ORIGINAL MIX**;
+affected pads have an amber pending state and a `WAIT` label. These are queued
+selections, not a claim that the corresponding audio is already silent.
+Waveforms retain the original appearance wherever audio stems are not ready,
+even if their display envelope has already been analysed.
+A selected FX pad also shows `WAIT` while it is pending. Track progress does
+not mean that the section currently playing is ready; a mute or FX starts
 automatically once that section is prepared. On a modern laptop CPU the
 first separated audio is usually ready a few seconds after loading, while a
 full track can take a few minutes, depending on the hardware.

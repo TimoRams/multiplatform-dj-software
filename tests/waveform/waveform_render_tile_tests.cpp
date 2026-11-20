@@ -134,7 +134,7 @@ int main(int argc, char** argv)
         overlay->data = stemData;
         overlay->gains = {0.0f, 0.0f, 0.0f, 0.0f};
         overlay->revision = brockdj::stems::stemWaveformOverlayRevision(
-            77, overlay->gains, stemData->envelopeEpoch());
+            77, overlay->gains, stemData->playbackEnvelopeEpoch());
 
         waveform_render::WaveformTileRasterizer stemRasterizer([&] {
             readyCondition.notify_all();
@@ -144,7 +144,7 @@ int main(int argc, char** argv)
             populatedChunkIndex, 1.0, totalLines);
         const auto plainKey = waveform_render::WaveformTileRasterizer::makeKey(
             *snapshot, populatedChunkIndex, span, 1.0, 128, 1.0);
-        const auto stemKey = waveform_render::WaveformTileRasterizer::makeKey(
+        auto stemKey = waveform_render::WaveformTileRasterizer::makeKey(
             *snapshot, populatedChunkIndex, span, 1.0, 128, 1.0,
             0, 0xff101114u, waveform_visual::kDefaultRenderStyle, overlay->revision);
         ok &= require(!(plainKey == stemKey)
@@ -162,6 +162,25 @@ int main(int argc, char** argv)
                                   return plainTile && stemTile;
                               }),
                           "muted-stem tile did not rasterize");
+        }
+        if (plainTile && stemTile)
+            ok &= require(plainTile->image == stemTile->image,
+                          "pending stem audio retains the original waveform even when envelope data is complete");
+        stemData->markAllFinal();
+        overlay = std::make_shared<brockdj::stems::StemWaveformOverlay>(*overlay);
+        overlay->revision = brockdj::stems::stemWaveformOverlayRevision(
+            77, overlay->gains, stemData->playbackEnvelopeEpoch());
+        stemKey = waveform_render::WaveformTileRasterizer::makeKey(
+            *snapshot, populatedChunkIndex, span, 1.0, 128, 1.0,
+            0, 0xff101114u, waveform_visual::kDefaultRenderStyle, overlay->revision);
+        stemTile.reset();
+        stemRasterizer.request({stemKey, span, snapshot, 1.0, 128.0, 1.0, 2.0, overlay});
+        {
+            std::unique_lock lock(readyMutex);
+            ok &= require(readyCondition.wait_for(lock, std::chrono::seconds(2), [&] {
+                stemTile = stemRasterizer.find(stemKey);
+                return static_cast<bool>(stemTile);
+            }), "audio-ready waveform did not refresh after envelope publication");
         }
         if (plainTile && stemTile) {
             int plainColoured = 0, stemColoured = 0, stemGrey = 0;

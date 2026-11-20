@@ -9,7 +9,7 @@
 | [Installation](installation.md) | Linux and macOS dependencies, build commands, updates and tests |
 | [Features](features.md) | Decks, mixing, performance, library, sampler and hardware |
 | [USB compatibility](usb.md) | Export-library reading, optional cue updates and safe grid shifts |
-| [Stems](stems.md) | Model setup, mute/solo pads, preanalysis and experimental GPU support |
+| [Stems](stems.md) | Model setup, stem toggles and FX pads, preanalysis and experimental GPU support |
 | [Detailed build guide](building.md) | Advanced setup, FLX10 configuration and CI presets |
 
 ## Development and technical notes

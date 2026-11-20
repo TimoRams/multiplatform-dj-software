@@ -254,6 +254,24 @@ public:
         return true;
     }
 
+    // Waveforms must reflect audio readiness, not just the independently
+    // published envelope. Unready ranges still play the untouched mix.
+    [[nodiscard]] bool playbackEnvelopeEnergy(std::int64_t first, std::int64_t end,
+                                              std::array<float, kStemCount>& energy) const noexcept
+    {
+        first = std::max<std::int64_t>(0, first);
+        end = std::min(end, m_length);
+        if (end <= first) return false;
+        if (!complete())
+            for (auto block = first / kReadyBlockSamples; block <= (end - 1) / kReadyBlockSamples; ++block)
+                if (!isReady(block * kReadyBlockSamples)) return false;
+        return envelopeEnergy(first, end, energy);
+    }
+    [[nodiscard]] std::uint64_t playbackEnvelopeEpoch() const noexcept
+    {
+        return envelopeEpoch() + readyEpoch();
+    }
+
     // Raw planar storage for the disk cache: [stem][channel][sample].
     [[nodiscard]] const std::vector<std::int16_t>& rawSamples() const noexcept { return m_samples; }
     [[nodiscard]] std::vector<std::int16_t>& rawSamplesForLoad() noexcept { return m_samples; }

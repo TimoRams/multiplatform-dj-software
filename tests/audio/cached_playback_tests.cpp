@@ -91,6 +91,19 @@ bool checkStemPlayback(AudioPageCache& cache, const AudioCacheHandle& handle,
     render();
     ok &= require(!differsFrom(0.5f, 0.00004f), "vocal mute removes vocals in normal playback");
 
+    state.resetGains();
+    state.toggleEffect(2, 0.2, 0.0);
+    reference.setNextReadPosition(24000);
+    stemmed.setNextReadPosition(24000);
+    render(); render(); render();
+    ok &= require(!differsFrom(0.5f, 0.00004f),
+                  "instrumental brake leaves vocals playing through the real cached audio callback");
+    state.resetGains();
+    render(); render(); render();
+    ok &= require(!differsFrom(1.0f, 0.0f), "disabling stem FX restores the original callback audio");
+    state.setGain(Stem::Vocals, 0.0f);
+    render(); render(); render();
+
     for (auto* source : {&reference, &stemmed}) {
         source->setLoopRangeSamples(15000, 16000, 48000);
         source->setReverse(true);

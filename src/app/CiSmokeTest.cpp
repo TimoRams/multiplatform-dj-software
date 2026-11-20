@@ -346,6 +346,23 @@ bool testLiveDeckFeatures(QString& error)
                 if (stemController.supported())
                     require(deck.stemGains().first().toDouble() == 0.0,
                             "physical pad did not mute the expected stem");
+                deck.resetStemGains();
+                for (int effect = 0; effect < 4; ++effect) {
+                    sendMidi(juce::MidiMessage::noteOn(8, note + 4 + effect, static_cast<juce::uint8>(127)));
+                    sendMidi(juce::MidiMessage::noteOff(8, note + 4 + effect));
+                    require(deck.stemEffects()[effect].toBool() == stemController.supported(),
+                            "physical lower-row pad did not select its assigned stem FX");
+                    const QVariantList expectedGains = !stemController.supported()
+                        ? QVariantList({1.0, 1.0, 1.0, 1.0})
+                        : effect == 0 ? QVariantList({0.0, 1.0, 1.0, 1.0})
+                        : effect == 3 ? QVariantList({1.0, 1.0, 1.0, 0.0})
+                                      : QVariantList({1.0, 0.0, 0.0, 0.0});
+                    require(deck.stemGains() == expectedGains,
+                            "physical stem FX pad did not mute the matching upper pads");
+                    sendMidi(juce::MidiMessage::noteOn(8, note + 4 + effect, static_cast<juce::uint8>(127)));
+                    sendMidi(juce::MidiMessage::noteOff(8, note + 4 + effect));
+                    require(!deck.stemEffects()[effect].toBool(), "second stem FX press did not restore dry playback");
+                }
             }
             if (stemController.supported()) {
                 require(wait([&] {
