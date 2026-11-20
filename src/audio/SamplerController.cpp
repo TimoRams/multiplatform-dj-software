@@ -415,10 +415,10 @@ void SamplerController::load(int index, const QString& path, double start, doubl
             const QString name = QUuid::createUuid().toString(QUuid::Id128) + ".wav";
             const QString final = QDir(directory).filePath(name), temp = final + ".tmp";
             juce::WavAudioFormat wav;
-            std::unique_ptr<juce::FileOutputStream> stream(juce::File(temp.toStdString()).createOutputStream());
-            std::unique_ptr<juce::AudioFormatWriter> writer(stream ? wav.createWriterFor(stream.get(), sample.sampleRate, 2, 24, {}, 0) : nullptr);
-            if (!writer) { r->error = "Cannot write sampler asset"; QFile::remove(temp); return r; }
-            stream.release();
+            std::unique_ptr<juce::OutputStream> stream(juce::File(temp.toStdString()).createOutputStream());
+            auto writer = stream ? wav.createWriterFor(stream, juce::AudioFormatWriterOptions{}
+                .withSampleRate(sample.sampleRate).withNumChannels(2).withBitsPerSample(24)) : nullptr;
+            if (!writer) { stream.reset(); r->error = "Cannot write sampler asset"; QFile::remove(temp); return r; }
             const bool written = writer->writeFromAudioSampleBuffer(sample.pcm, 0, frames);
             writer.reset();
             if (!written || !QFile::rename(temp, final)) { r->error = "Sampler asset write failed"; QFile::remove(temp); return r; }
