@@ -13,6 +13,7 @@
 #include "app/ControlClock.h"
 #include "app/SettingsManager.h"
 #include "library/LibraryDatabase.h"
+#include "library/LibraryPreviewPlayer.h"
 #include "stems/StemTrackData.h"
 #include "stems/StemSeparationService.h"
 #include "stems/Utf8Path.h"
@@ -129,6 +130,35 @@ bool testLiveDeckFeatures(QString& error)
         deck.setLibraryDatabase(&database);
         deck.loadTrack(fixture.filePath());
         if (!require(wait([&] { return deck.hasTrack(); }), "local deck fixture did not load")) return false;
+        {
+            LibraryPreviewPlayer preview(clock, cache);
+            preview.prepareToPlay(512, 44100);
+            const int master = AudioEngine::masterFirstChannel();
+            const int booth = AudioEngine::boothFirstChannel();
+            const int headphones = AudioEngine::headphonesFirstChannel();
+            AudioEngine::setOutputRouting(1, 3, 5);
+            const double deckPosition = deck.getPosition();
+            const auto cancelled = preview.beginMomentaryPreview(fixture.filePath(), 0.25);
+            preview.endMomentaryPreview(cancelled);
+            const auto current = preview.beginMomentaryPreview(fixture.filePath(), 0.5);
+            preview.endMomentaryPreview(cancelled);
+            require(current > cancelled && wait([&] { return preview.isPlaying(); })
+                        && std::abs(preview.progress() - 0.5) < 1e-5,
+                    "momentary preview must follow the current request and selected track position");
+            require(preview.destination() == AuxAudioDestination::Headphones
+                        && std::abs(deck.getPosition() - deckPosition) < 1e-5,
+                    "momentary preview must leave the main transport untouched");
+            juce::AudioBuffer<float> headphoneBuffer(2, 512);
+            juce::AudioBuffer<float> scratch(2, 512);
+            headphoneBuffer.clear();
+            const double startPosition = preview.positionSec();
+            preview.mixIntoOutputs(headphoneBuffer, scratch, 0, 512);
+            require(std::abs(preview.positionSec() - startPosition - 512.0 / 44100.0) < 0.0002,
+                    "preview position must advance at the headphone device rate");
+            preview.endMomentaryPreview(current);
+            require(!preview.isPlaying(), "releasing momentary preview must stop it");
+            AudioEngine::setOutputRouting(master, booth, headphones);
+        }
         const QString samplerDirectory = directory.filePath("Sampler");
         const QString sourceSample = directory.filePath("sample-source.wav");
         require(QFile::copy(fixture.filePath(), sourceSample), "sampler source fixture copy failed");

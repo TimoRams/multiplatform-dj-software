@@ -50,6 +50,7 @@
 #include "library/MediaIoScheduler.h"
 #include "library/LibraryCoverService.h"
 #include "library/LibraryPreviewPlayer.h"
+#include <QQuickImageProvider>
 #include "fx/FxManager.h"
 #include "link/LinkManager.h"
 #include "platform/SystemMonitor.h"
@@ -597,6 +598,7 @@ int runApplication(int argc, char *argv[])
                          applyRuntimeBackgroundProfile(app.applicationState());
                      });
 
+    engine.addImageProvider("trackpreview", LibraryPreviewPlayer::createWaveformImageProvider());
     engine.addImageProvider("coverart", runtime.coverProvider.release());
     logStartupStep("Cover art provider installed");
 
@@ -829,6 +831,8 @@ int runApplication(int argc, char *argv[])
                              [preview = runtime.libraryPreviewPlayer.get()](const QString&) {
                                  preview->stop();
                              });
+            QObject::connect(runtime.deviceLibraryManager.get(), &DeviceLibraryManager::deviceRemoved,
+                             runtime.libraryPreviewPlayer.get(), &LibraryPreviewPlayer::stop);
             ApplicationLifecycle::setQmlContextProperty(engine, QmlContextProperty::SetRecorder,
                                                        &runtime.audioEngine->recorder());
             runtime.mixTracklist = std::make_unique<MixTracklistController>(

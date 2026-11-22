@@ -5278,7 +5278,7 @@ int main(int argc, char** argv)
     ok &= require(engineHeader.find("Q_PROPERTY(bool seekPreviewActive") != std::string::npos
                      && deckTrackInfoPanel.find("beginSeekPreview") != std::string::npos
                      && deckTrackInfoPanel.find("commitSeekPreview") != std::string::npos
-                     && deckTrackInfoPanel.find("onReleased: root.engine.commitSeekPreview()")
+                     && deckTrackInfoPanel.find("else root.engine.commitSeekPreview()")
                          != std::string::npos,
                   "overview drag previews a quantized target and commits only on release");
     ok &= require(engineHeader.find("m_quantizedOverviewSeekPending") != std::string::npos

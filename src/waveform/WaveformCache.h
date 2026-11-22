@@ -52,7 +52,7 @@ public:
     static bool invalidateForFile(const QString& filePath, int pointsPerSecond);
     static bool loadForFile(const QString& filePath, int pointsPerSecond, Payload* out);
     static bool inspectRenderCache(const QString& filePath, int pointsPerSecond,
-                                   RenderInfo* out);
+                                   RenderInfo* out, bool discardInvalid = true);
     static bool streamRenderCache(
         const QString& filePath, int pointsPerSecond,
         const std::function<bool()>& shouldCancel,

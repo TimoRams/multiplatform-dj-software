@@ -12,6 +12,7 @@
 
 #include <juce_audio_basics/juce_audio_basics.h>
 
+class QQuickImageProvider;
 class AudioPageCache;
 class CachedPlaybackAudioSource;
 
@@ -29,6 +30,7 @@ public:
                                   AudioPageCache& cache,
                                   QObject* parent = nullptr);
     ~LibraryPreviewPlayer() override;
+    static QQuickImageProvider* createWaveformImageProvider();
 
     [[nodiscard]] bool isPlaying() const { return m_playing.load(std::memory_order_relaxed); }
     [[nodiscard]] QString currentPath() const;
@@ -44,6 +46,8 @@ public:
     AuxAudioDestination destination() const noexcept override { return AuxAudioDestination::Headphones; }
     Q_INVOKABLE void preview(const QString& filePath);
     Q_INVOKABLE void stop();
+    Q_INVOKABLE double beginMomentaryPreview(const QString& filePath, double progress);
+    Q_INVOKABLE void endMomentaryPreview(double token);
     Q_INVOKABLE void togglePreview(const QString& filePath);
     Q_INVOKABLE void seekSeconds(double positionSec);
     Q_INVOKABLE void seekProgress(double progress);
@@ -69,6 +73,8 @@ signals:
     void positionChanged();
 
 private:
+    double startPreview(const QString& filePath, double progress);
+    void prepareReaderLocked();
     void finishPreviewLocked();
     void waitForAudioReaders() const noexcept;
     void startPositionTimer();
@@ -78,6 +84,10 @@ private:
     AudioPageCache& m_cache;
     AudioCacheHandle m_cacheHandle;
     std::unique_ptr<CachedPlaybackAudioSource> m_readerSource;
+    std::unique_ptr<juce::ResamplingAudioSource> m_resampler;
+    int m_blockSize = 0;
+    double m_outputSampleRate = 0.0;
+    std::atomic<juce::int64> m_pendingSeek { -1 };
     std::atomic<CachedPlaybackAudioSource*> m_audioReader { nullptr };
     mutable std::atomic<std::uint32_t> m_activeAudioReaders { 0 };
     std::atomic<std::uint64_t> m_loadGeneration { 0 };

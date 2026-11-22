@@ -279,7 +279,7 @@ bool WaveformCache::invalidateForFile(const QString& filePath, int pointsPerSeco
 
 bool WaveformCache::inspectRenderCache(const QString& filePath,
                                        int pointsPerSecond,
-                                       RenderInfo* out)
+                                       RenderInfo* out, bool discardInvalid)
 {
     if (!out)
         return false;
@@ -288,7 +288,7 @@ bool WaveformCache::inspectRenderCache(const QString& filePath,
         return false;
     const auto discard = [&](const char* reason) {
         file.close();
-        discardUnusableCache(filePath, pointsPerSecond, reason);
+        if (discardInvalid) discardUnusableCache(filePath, pointsPerSecond, reason);
         return false;
     };
 

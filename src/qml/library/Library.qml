@@ -27,6 +27,54 @@ Rectangle {
     property string librarySubTab:     "allSongs"
     property string searchText:        ""
     property string currentPlaylistId: ""
+    property var playlistBank: [null, null, null, null]
+    readonly property var bankPlaylist: {
+        if (activeTab === "playlist" && currentPlaylistId)
+            return { id: currentPlaylistId, name: currentPlaylistName, device: "" }
+        if (activeTab === "usb" && usbPreviewPlaylist && deviceLibraryManager)
+            return { id: usbPreviewPlaylist.id, name: usbPreviewPlaylist.name,
+                     device: deviceLibraryManager.selectedDeviceId }
+        return null
+    }
+
+    function storePlaylistBank(index) {
+        if (!bankPlaylist || !settingsManager)
+            return
+        const slots = playlistBank.slice()
+        slots[index] = bankPlaylist
+        playlistBank = slots
+        settingsManager.setUiState("playlistBank", JSON.stringify(slots))
+    }
+
+    function bankSlotAvailable(slot) {
+        if (!slot)
+            return false
+        if (slot.device)
+            return deviceLibraryManager && deviceLibraryManager.devices.some(function(device) {
+                return device.id === slot.device && device.ready
+            })
+        return allPlaylists.some(function(playlist) { return playlist.id === slot.id })
+    }
+
+    function openPlaylistBank(index) {
+        const slot = playlistBank[index]
+        if (!slot) {
+            storePlaylistBank(index)
+            return
+        }
+        if (!bankSlotAvailable(slot))
+            return
+        if (!slot.device) {
+            const playlist = allPlaylists.find(function(entry) { return entry.id === slot.id })
+            aioOpenPlaylist(playlist.id, playlist.name)
+            return
+        }
+        activeTab = "usb"
+        if (deviceLibraryManager.selectedDeviceId !== slot.device)
+            deviceLibraryManager.chooseDevice(slot.device)
+        openUsbPlaylistTracks(usbPlaylistById(slot.id), "source")
+    }
+
     property string currentPlaylistName: ""
     property string usbBrowseMode: "source" // source | tracks | playlists | playlistTracks
     property string usbFocusArea: "source" // source | primary | tracks
@@ -1335,7 +1383,8 @@ Rectangle {
     // titleFraction is dragged via the header resize handle.
     property real titleFraction: 0.52
     function flexWidth(viewWidth) {
-        return Math.max(0, viewWidth - colStatus - colTime - colBpm - colKey - colKbps - colPad)
+        const trackActions = viewWidth >= 520 ? 55 : 0
+        return Math.max(0, viewWidth - colStatus - colTime - colBpm - colKey - colKbps - colPad - trackActions)
     }
     function colTitle(viewWidth) {
         return Math.max(80, Math.round(flexWidth(viewWidth) * titleFraction))
@@ -2006,6 +2055,15 @@ Rectangle {
     }
 
     Component.onCompleted: {
+        if (typeof settingsManager !== "undefined" && settingsManager) {
+            try {
+                const slots = JSON.parse(settingsManager.getUiState("playlistBank", "[]"))
+                if (Array.isArray(slots) && slots.length === 4)
+                    playlistBank = slots
+            } catch (error) {
+                console.warn("Unable to restore playlist bank", error)
+            }
+        }
         loadPlaylists()
         loadAllTags()
         loadSmartCollections()
@@ -3546,6 +3604,77 @@ Rectangle {
             }
         }
 
+            Row {
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: 3
+                z: 4
+                visible: !!tr.rowFilePath && tr.swipeX === 0 && tr.viewWidth >= 520
+
+                Rectangle {
+                    width: 68
+                    height: Math.min(24, tr.height)
+                    color: Design.UiTheme.panelInset
+
+                    Image {
+                        id: previewWaveform
+                        anchors.fill: parent
+                        anchors.margins: 2
+                        asynchronous: true
+                        source: parent.visible && tr.rowFilePath
+                            ? "image://trackpreview/" + encodeURIComponent(tr.rowFilePath) : ""
+                    }
+
+                    Text {
+                        anchors.centerIn: parent
+                        visible: previewWaveform.status !== Image.Ready
+                        text: "Preview"
+                        color: libraryRoot.textSecond
+                        font.pixelSize: window.sp(10)
+                    }
+
+                    MouseArea {
+                        id: rowPreviewArea
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        preventStealing: true
+                        property real token: 0
+                        readonly property string trackPath: tr.rowFilePath
+                        readonly property var player: typeof libraryPreview !== "undefined" ? libraryPreview : null
+
+                        function endPreview() {
+                            if (player && token > 0)
+                                player.endMomentaryPreview(token)
+                            token = 0
+                        }
+
+                        onTrackPathChanged: endPreview()
+                        Component.onDestruction: endPreview()
+                        onPressed: (mouse) => {
+                            if (player)
+                                token = player.beginMomentaryPreview(trackPath, mouse.x / width)
+                        }
+                        onReleased: endPreview()
+                        onCanceled: endPreview()
+                    }
+                }
+
+                Button {
+                    visible: tr.rowSourceTab !== "usb" && !!tr.rowTrackId
+                    width: 28
+                    height: Math.min(24, tr.height)
+                    text: "+"
+                    Accessible.name: "Add to play queue"
+                    ToolTip.visible: hovered
+                    ToolTip.text: "Add to play queue"
+                    onClicked: {
+                        if (libraryDb)
+                            libraryDb.enqueueTrack(tr.rowTrackId)
+                        libraryRoot.loadQueue()
+                    }
+                }
+            }
+
             } // trContent
 
             Row {
@@ -4413,6 +4542,37 @@ Rectangle {
             Layout.fillWidth: true
             Layout.fillHeight: true
             spacing: 0
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 4
+                Repeater {
+                    model: 4
+                    Button {
+                        id: bankButton
+                        required property int index
+                        readonly property var slot: libraryRoot.playlistBank[index]
+                        readonly property bool available: libraryRoot.bankSlotAvailable(slot)
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: 1
+                        Layout.preferredHeight: 26
+                        contentItem: Text {
+                            text: bankButton.text
+                            color: bankButton.enabled ? libraryRoot.textPrimary : libraryRoot.textDim
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
+                            elide: Text.ElideRight
+                        }
+                        text: slot ? slot.name + (available ? "" : " (offline)") : "Bank " + (index + 1)
+                        enabled: available || libraryRoot.bankPlaylist !== null
+                        onClicked: libraryRoot.openPlaylistBank(index)
+                        onPressAndHold: libraryRoot.storePlaylistBank(index)
+                        ToolTip.visible: hovered
+                        ToolTip.text: libraryRoot.bankPlaylist
+                            ? "Hold to save the current playlist here" : "Open saved playlist"
+                    }
+                }
+            }
 
             // ── Toolbar ────────────────────────────────────────────────────
             Rectangle {

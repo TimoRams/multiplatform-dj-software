@@ -816,6 +816,14 @@ Item {
                     ctx.fill()
                 }
             }
+            Rectangle {
+                visible: overviewSeekArea.previewToken > 0
+                width: 3
+                anchors.top: parent.top
+                anchors.bottom: parent.bottom
+                x: Math.min(parent.width - width, overviewSeekArea.cuePosition * parent.width)
+                color: root.functionOrange
+            }
             MouseArea {
                 id: overviewSeekArea
                 anchors.fill: parent
@@ -823,21 +831,50 @@ Item {
                 cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
                 preventStealing: true
 
+                readonly property var preview: typeof libraryPreview !== "undefined" ? libraryPreview : null
+                readonly property string trackPath: root.engine && root.engine.trackFilePath || ""
+                property real previewToken: 0
+                property bool cueGesture: false
+                property real cuePosition: 0.0
+
                 function normalizedPosition(mouseX) {
                     return Math.max(0.0, Math.min(1.0, mouseX / width))
                 }
 
+                function endCue() {
+                    if (preview && previewToken > 0)
+                        preview.endMomentaryPreview(previewToken)
+                    previewToken = 0
+                }
+
+                onTrackPathChanged: endCue()
+                onEnabledChanged: if (!enabled) endCue()
+                Component.onDestruction: endCue()
+
                 onPressed: (mouse) => {
-                    root.engine.beginSeekPreview(normalizedPosition(mouse.x))
+                    cueGesture = touchCueMode.checked
+                    const position = normalizedPosition(mouse.x)
+                    if (cueGesture) {
+                        cuePosition = position
+                        if (preview)
+                            previewToken = preview.beginMomentaryPreview(trackPath, position)
+                    } else {
+                        root.engine.beginSeekPreview(position)
+                    }
                 }
                 onPositionChanged: (mouse) => {
-                    if (pressed)
+                    if (pressed && !cueGesture)
                         root.engine.updateSeekPreview(normalizedPosition(mouse.x))
                 }
-                onReleased: root.engine.commitSeekPreview()
-                onCanceled: root.engine.cancelSeekPreview()
+                onReleased: {
+                    if (cueGesture) endCue()
+                    else root.engine.commitSeekPreview()
+                }
+                onCanceled: {
+                    if (cueGesture) endCue()
+                    else if (root.engine) root.engine.cancelSeekPreview()
+                }
             }
-
 
             Row {
                 anchors.top: parent.top
@@ -903,6 +940,17 @@ Item {
                     }
                     ToolTip.visible: hovered && cueBankMenu.status.length > 0
                     ToolTip.text: cueBankMenu.status
+                }
+                Button {
+                    id: touchCueMode
+                    visible: root.hasTrack && overviewSeekArea.preview !== null
+                    checkable: true
+                    text: checked ? "TOUCH CUE ON" : "TOUCH CUE"
+                    ToolTip.visible: hovered
+                    ToolTip.text: overviewSeekArea.preview && overviewSeekArea.preview.error
+                        ? overviewSeekArea.preview.error
+                        : "Hold a point on the overview to preview it in headphones."
+                    height: Math.min(overviewArea.height, 22)
                 }
             }
         }

@@ -1,17 +1,62 @@
 #include "LibraryPreviewPlayer.h"
 
 #include "audio/cache/AudioPageCache.h"
+#include "deck/DjEngine.h"
+#include "waveform/WaveformCache.h"
 #include "audio/cache/CachedPlaybackAudioSource.h"
 
 #include <juce_audio_formats/juce_audio_formats.h>
 
 #include <QtConcurrent/QtConcurrent>
 #include <QFutureWatcher>
+#include <QPainter>
+#include <QQuickImageProvider>
+#include <QUrl>
 #include <algorithm>
 #include <cmath>
 #include <thread>
 
 namespace {
+
+class PreviewWaveformImages final : public QQuickImageProvider
+{
+public:
+    PreviewWaveformImages()
+        : QQuickImageProvider(QQuickImageProvider::Image, ForceAsynchronousImageLoading) {}
+
+    QImage requestImage(const QString& id, QSize* size, const QSize&) override
+    {
+        WaveformCache::RenderInfo info;
+        const QString path = QUrl::fromPercentEncoding(id.toUtf8());
+        const bool hasOverview = WaveformCache::inspectRenderCache(
+            path, DjEngine::WAVEFORM_POINTS_PER_SECOND, &info, false);
+
+        constexpr int width = 128;
+        constexpr int height = 24;
+        QImage image(width, height, QImage::Format_ARGB32_Premultiplied);
+        image.fill(Qt::transparent);
+        QPainter painter(&image);
+        painter.setPen(QColor(123, 190, 225));
+        if (size)
+            *size = image.size();
+        if (!hasOverview) {
+            painter.drawText(image.rect(), Qt::AlignCenter, QStringLiteral("Preview"));
+            return image;
+        }
+
+        const auto count = info.overview.size();
+        for (int x = 0; x < width; ++x) {
+            const auto first = x * count / width;
+            const auto end = std::max(first + 1, (x + 1) * count / width);
+            float peak = 0.0f;
+            for (auto index = first; index < end; ++index)
+                peak = std::max(peak, info.overview[index].peak);
+            const int amplitude = std::clamp(qRound(peak * (height / 2 - 1)), 1, height / 2 - 1);
+            painter.drawLine(x, height / 2 - amplitude, x, height / 2 + amplitude);
+        }
+        return image;
+    }
+};
 
 struct LoadedPreview
 {
@@ -48,6 +93,11 @@ LoadedPreview loadPreviewFile(const QString& filePath)
 
 } // namespace
 
+QQuickImageProvider* LibraryPreviewPlayer::createWaveformImageProvider()
+{
+    return new PreviewWaveformImages;
+}
+
 LibraryPreviewPlayer::LibraryPreviewPlayer(ControlClock& controlClock,
                                            AudioPageCache& cache,
                                            QObject* parent)
@@ -83,12 +133,30 @@ double LibraryPreviewPlayer::progress() const
 
 void LibraryPreviewPlayer::prepareToPlay(int samplesPerBlockExpected, double sampleRate)
 {
-    (void) samplesPerBlockExpected;
-    (void) sampleRate;
     std::lock_guard lock(m_mutex);
-    if (m_readerSource)
-        m_readerSource->prepareToPlay(samplesPerBlockExpected, sampleRate);
+    m_audioReader.store(nullptr, std::memory_order_release);
+    waitForAudioReaders();
+    m_blockSize = samplesPerBlockExpected;
+    m_outputSampleRate = sampleRate;
+    prepareReaderLocked();
     m_prepared.store(true, std::memory_order_release);
+    m_audioReader.store(m_readerSource.get(), std::memory_order_release);
+}
+
+void LibraryPreviewPlayer::prepareReaderLocked()
+{
+    m_resampler.reset();
+    if (!m_readerSource || m_blockSize <= 0 || m_outputSampleRate <= 0.0)
+        return;
+
+    const double ratio = m_cacheHandle.sampleRate() / m_outputSampleRate;
+    if (std::abs(ratio - 1.0) > 1e-6) {
+        m_resampler = std::make_unique<juce::ResamplingAudioSource>(m_readerSource.get(), false, 2);
+        m_resampler->setResamplingRatio(ratio);
+        m_resampler->prepareToPlay(m_blockSize, m_outputSampleRate);
+    } else {
+        m_readerSource->prepareToPlay(m_blockSize, m_outputSampleRate);
+    }
 }
 
 void LibraryPreviewPlayer::releaseResources()
@@ -96,6 +164,8 @@ void LibraryPreviewPlayer::releaseResources()
     stopPositionTimer();
     std::lock_guard lock(m_mutex);
     finishPreviewLocked();
+    m_blockSize = 0;
+    m_outputSampleRate = 0.0;
     m_prepared.store(false, std::memory_order_release);
 }
 
@@ -163,9 +233,13 @@ void LibraryPreviewPlayer::finishPreviewLocked()
     m_playing.store(false, std::memory_order_release);
     m_audioReader.store(nullptr, std::memory_order_release);
     waitForAudioReaders();
-    if (m_readerSource)
+    if (m_resampler)
+        m_resampler->releaseResources();
+    else if (m_readerSource)
         m_readerSource->releaseResources();
+    m_resampler.reset();
     m_readerSource.reset();
+    m_pendingSeek.store(-1, std::memory_order_relaxed);
     m_cache.releaseTrack(m_cacheHandle);
     m_cacheHandle = {};
     m_currentPath.clear();
@@ -188,37 +262,46 @@ void LibraryPreviewPlayer::setLevel(double value)
 
 void LibraryPreviewPlayer::preview(const QString& filePath)
 {
+    if (!filePath.isEmpty() && currentPath() == filePath && isPlaying()) {
+        stop();
+        return;
+    }
+    startPreview(filePath, -1.0);
+}
+
+double LibraryPreviewPlayer::beginMomentaryPreview(const QString& filePath, double progress)
+{
+    if (!std::isfinite(progress))
+        return 0;
+    return startPreview(filePath, std::clamp(progress, 0.0, 1.0));
+}
+
+void LibraryPreviewPlayer::endMomentaryPreview(double token)
+{
+    if (token > 0 && token == static_cast<double>(m_loadGeneration.load(std::memory_order_acquire)))
+        stop();
+}
+
+double LibraryPreviewPlayer::startPreview(const QString& filePath, double progress)
+{
     m_error.clear();
     if (AudioEngine::headphonesFirstChannel() <= 0
         || (AudioEngine::masterFirstChannel() > 0 && std::abs(AudioEngine::headphonesFirstChannel() - AudioEngine::masterFirstChannel()) < 2)
         || (AudioEngine::boothFirstChannel() > 0 && std::abs(AudioEngine::headphonesFirstChannel() - AudioEngine::boothFirstChannel()) < 2)) {
         m_error = QStringLiteral("Assign a separate headphone output before previewing");
         emit errorChanged();
-        return;
+        return 0;
     }
     emit errorChanged();
     if (filePath.isEmpty())
-        return;
-
-    {
-        std::lock_guard lock(m_mutex);
-        if (m_currentPath == filePath && m_playing.load(std::memory_order_relaxed)) {
-            finishPreviewLocked();
-            stopPositionTimer();
-            emit playingChanged();
-            emit currentPathChanged();
-            emit durationChanged();
-            emit positionChanged();
-            return;
-        }
-    }
+        return 0;
 
     stop();
     const auto loadGeneration = m_loadGeneration.fetch_add(1, std::memory_order_acq_rel) + 1;
 
     auto* watcher = new QFutureWatcher<LoadedPreview>(this);
     connect(watcher, &QFutureWatcher<LoadedPreview>::finished, this,
-            [this, watcher, loadGeneration]() {
+            [this, watcher, loadGeneration, progress]() {
         const LoadedPreview loaded = watcher->result();
         watcher->deleteLater();
 
@@ -232,19 +315,23 @@ void LibraryPreviewPlayer::preview(const QString& filePath)
             m_error = QStringLiteral("Preview could not prepare this track"); emit errorChanged(); return;
         }
         auto readerSource = std::make_unique<CachedPlaybackAudioSource>(m_cache, cacheHandle);
+        const double duration = static_cast<double>(cacheHandle.lengthInSamples())
+            / std::max(1.0, cacheHandle.sampleRate());
+        const double start = progress >= 0.0 ? progress * duration : loaded.startSec;
         readerSource->setCommandedReadPosition(static_cast<juce::int64>(
-            std::llround(loaded.startSec * cacheHandle.sampleRate())));
+            std::llround(start * cacheHandle.sampleRate())));
 
         {
             std::lock_guard lock(m_mutex);
             finishPreviewLocked();
             m_cacheHandle = cacheHandle;
             m_readerSource = std::move(readerSource);
+            prepareReaderLocked();
             m_currentPath = loaded.path;
             m_durationSec.store(static_cast<double>(m_cacheHandle.lengthInSamples())
                                     / std::max(1.0, m_cacheHandle.sampleRate()),
                                 std::memory_order_relaxed);
-            m_positionSec.store(loaded.startSec, std::memory_order_relaxed);
+            m_positionSec.store(start, std::memory_order_relaxed);
             m_audioReader.store(m_readerSource.get(), std::memory_order_release);
             m_playing.store(true, std::memory_order_release);
         }
@@ -257,6 +344,7 @@ void LibraryPreviewPlayer::preview(const QString& filePath)
     });
 
     watcher->setFuture(QtConcurrent::run(loadPreviewFile, filePath));
+    return static_cast<double>(loadGeneration);
 }
 
 void LibraryPreviewPlayer::togglePreview(const QString& filePath)
@@ -298,8 +386,9 @@ void LibraryPreviewPlayer::seekSeconds(double positionSec)
             return;
 
         positionSec = std::clamp(positionSec, 0.0, len);
-        m_readerSource->setCommandedReadPosition(static_cast<juce::int64>(
-            std::llround(positionSec * m_cacheHandle.sampleRate())));
+        const auto sample = static_cast<juce::int64>(std::llround(positionSec * m_cacheHandle.sampleRate()));
+        m_readerSource->prefetchForSeek(sample);
+        m_pendingSeek.store(sample, std::memory_order_release);
 
         m_positionSec.store(positionSec, std::memory_order_relaxed);
         moved = true;
@@ -339,7 +428,16 @@ void LibraryPreviewPlayer::mixIntoOutputs(juce::AudioBuffer<float>& headphoneBuf
     scratch.clear(0, 0, numSamples);
     scratch.clear(1, 0, numSamples);
     juce::AudioSourceChannelInfo info(&scratch, 0, numSamples);
-    reader->getNextAudioBlock(info);
+    const auto seek = m_pendingSeek.exchange(-1, std::memory_order_acq_rel);
+    if (seek >= 0) {
+        reader->setCommandedReadPosition(seek);
+        if (m_resampler)
+            m_resampler->flushBuffers();
+    }
+    if (m_resampler)
+        m_resampler->getNextAudioBlock(info);
+    else
+        reader->getNextAudioBlock(info);
     m_positionSec.store(static_cast<double>(reader->getNextReadPosition())
                             / std::max(1.0, m_cacheHandle.sampleRate()),
                         std::memory_order_relaxed);
