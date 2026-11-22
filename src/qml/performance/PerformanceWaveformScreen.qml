@@ -28,7 +28,6 @@ Item {
     readonly property real handleWidth: UiTheme.touchTarget
     readonly property bool wideLayout: UiTheme.layoutProfile(width,
         Window.window ? Window.window.height : height, UiTheme.scale) === "wide"
-    readonly property bool dockPanels: wideLayout && width - 2 * panelWidth - 2 * handleWidth >= UiTheme.px(900)
     property real leftPanelReveal: leftPanel === "closed" ? 0.0 : 1.0
     property real rightPanelReveal: rightPanelOpen ? 1.0 : 0.0
     readonly property var selectedEngine: selectedDeck === "A" ? deckAEngine : deckBEngine
@@ -1133,8 +1132,6 @@ Item {
         id: waveformBacking
         objectName: "waveformBacking"
         anchors.fill: parent
-        anchors.leftMargin: root.dockPanels ? (root.panelWidth + root.handleWidth) * root.leftPanelReveal : 0
-        anchors.rightMargin: root.dockPanels ? (root.panelWidth + root.handleWidth) * root.rightPanelReveal : 0
         Rectangle { anchors.fill: parent; color: UiTheme.displayBackground }
 
         EnlargedWaveform {
@@ -1266,7 +1263,7 @@ Item {
             anchors.fill: parent
             sourceItem: waveformBacking
             sourceOrigin: Qt.point(leftHost.x, leftHost.y)
-            requested: root.leftPanel !== "closed" && !root.dockPanels
+            requested: leftHost.visible
         }
         PerformanceBeatgridPanel {
             id: gridPanel
@@ -1311,7 +1308,7 @@ Item {
     Rectangle {
         id: leftHandle
         width: root.handleWidth; height: UiTheme.touchTarget
-        anchors.left: root.leftPanel === "closed" ? parent.left : leftHost.right
+        anchors.left: leftHost.right
         anchors.top: parent.top
         anchors.topMargin: 4
         color: UiTheme.panelRaised; border.color: UiTheme.borderSubtle; border.width: 1; radius: 0; z: 32
@@ -1336,7 +1333,7 @@ Item {
             anchors.fill: parent
             sourceItem: waveformBacking
             sourceOrigin: Qt.point(rightHost.x, rightHost.y)
-            requested: root.rightPanelOpen && !root.dockPanels
+            requested: rightHost.visible
         }
         PerformanceBeatFxPanel {
             id: fxPanel
@@ -1350,7 +1347,7 @@ Item {
     Rectangle {
         id: rightHandle
         width: root.handleWidth; height: UiTheme.touchTarget
-        anchors.right: root.rightPanelOpen ? rightHost.left : parent.right
+        anchors.right: rightHost.left
         anchors.top: parent.top
         anchors.topMargin: 4
         color: UiTheme.panelRaised; border.color: UiTheme.borderSubtle; border.width: 1; radius: 0; z: 32

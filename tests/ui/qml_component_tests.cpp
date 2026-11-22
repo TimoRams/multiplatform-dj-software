@@ -3367,15 +3367,17 @@ bool qmlMergeRuntimeTests()
     for (const QSize viewport : {QSize(1280, 800), QSize(1920, 720), QSize(2560, 1080), QSize(1024, 600)}) {
         performanceWindow.resize(viewport);
         performanceItem->setSize(viewport);
-        performance->setProperty("leftPanel", "deck");
-        performance->setProperty("rightPanelOpen", true);
-        QTest::qWait(220);
         auto* waveformArea = performance->findChild<QQuickItem*>("waveformBacking");
-        const bool docked = performance->property("dockPanels").toBool();
-        ok &= require(docked == (viewport.width() >= 1600 && viewport.height() >= 700),
-                      "wide panels dock and compact panels return to overlay on live resize");
-        ok &= require(waveformArea && waveformArea->width() >= (docked ? 900 : viewport.width()) - 1,
-                      "docked panels preserve the waveform reading area");
+        for (const bool open : {false, true}) {
+            performance->setProperty("leftPanel", open ? "deck" : "closed");
+            performance->setProperty("rightPanelOpen", open);
+            for (const int delay : {60, 160}) {
+                QTest::qWait(delay);
+                ok &= require(waveformArea && waveformArea->x() == 0.0
+                                  && waveformArea->width() == viewport.width(),
+                              "sidebar animation leaves waveform position and width unchanged");
+            }
+        }
         const QString captureDir = qEnvironmentVariable("BROCKDJ_UI_CAPTURE_DIR");
         if (!captureDir.isEmpty()) {
             QDir().mkpath(captureDir);
