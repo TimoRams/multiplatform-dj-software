@@ -322,7 +322,7 @@ void MidiControllerManager::runControllerHousekeeping(double monotonicSeconds)
         const bool inputOpen = hasActiveMidiInput();
         const bool inputJustClosed = m_lastHousekeepingInputOpen && !inputOpen;
         if (inputJustClosed) {
-            cancelBeatJumpSearch();
+            releaseMomentaryControllerActions();
             resetFlx10InputOwnership();
         }
         const bool outputOpen =

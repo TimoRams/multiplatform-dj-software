@@ -407,6 +407,7 @@ private:
     void armBeatJumpGraceTimeout(std::size_t deckIndex);
     void endBeatJumpGraceSearch(std::size_t deckIndex);
     void cancelBeatJumpSearch();
+    void releaseMomentaryControllerActions();
     flx10::RealtimeIngressResult ingestNativeFlx10ScratchMessage(
         std::uint8_t status,
         std::uint8_t data1,

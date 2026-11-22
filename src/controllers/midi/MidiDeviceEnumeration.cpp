@@ -596,6 +596,7 @@ void MidiControllerManager::stopAlsaInputMonitor()
 
 void MidiControllerManager::openMidiInputByIdentifier(const juce::String& identifier)
 {
+    releaseMomentaryControllerActions();
     resetHighResolutionControlState();
     stopAlsaInputMonitor();
 #if defined(Q_OS_LINUX)

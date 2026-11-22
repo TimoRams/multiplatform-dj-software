@@ -2063,6 +2063,38 @@ void MidiControllerManager::cancelBeatJumpSearch()
     m_scratchAbsoluteLastByMsgId.clear();
 }
 
+void MidiControllerManager::releaseMomentaryControllerActions()
+{
+    for (auto* deck : {m_deckA, m_deckB, m_deckC, m_deckD})
+        if (deck) deck->releaseGateCuePad(-1);
+    cancelBeatJumpSearch();
+    for (const QChar deck : {QLatin1Char('A'), QLatin1Char('B')}) {
+        const bool left = deck == QLatin1Char('A');
+        auto* engine = engineForDeck(deck);
+        auto& cueHeld = left ? m_cueAHeld : m_cueBHeld;
+        auto& loopPad = left ? m_deckASlipLoopPad : m_deckBSlipLoopPad;
+        auto& fxPad = left ? m_deckAPadFxMomentary : m_deckBPadFxMomentary;
+        auto& reverseHeld = left ? m_deckASlipReverseHeld : m_deckBSlipReverseHeld;
+        if (engine) {
+            if (cueHeld) engine->cueButtonRelease();
+            if (loopPad >= 0) engine->endSlipLoop();
+            if (fxPad >= 0) engine->clearPadFx();
+            if (reverseHeld) {
+                engine->setReverse(left ? m_deckAReverseBeforeSlip : m_deckBReverseBeforeSlip);
+                engine->setSlip(left ? m_deckASlipBeforeReverse : m_deckBSlipBeforeReverse);
+            }
+        }
+        cueHeld = false;
+        loopPad = -1;
+        fxPad = -1;
+        reverseHeld = false;
+        releaseHeldHotCue(deck, engine);
+        emit performancePadStateChanged(performanceDeckId(deck));
+    }
+    m_deckAShiftHeld = false;
+    m_deckBShiftHeld = false;
+}
+
 void MidiControllerManager::connectDecks(DjEngine* deckA, DjEngine* deckB,
                                          DjEngine* deckC, DjEngine* deckD)
 {
