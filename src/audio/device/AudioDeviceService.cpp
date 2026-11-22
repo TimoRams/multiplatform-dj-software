@@ -32,6 +32,7 @@ AudioDeviceService::~AudioDeviceService()
 }
 
 
+
 bool AudioDeviceService::applySettings(int sampleRate, int bufferSize)
 {
     const auto routing = unpackRouting(m_outputRoutingPacked.load(std::memory_order_relaxed));
@@ -314,6 +315,16 @@ std::expected<void, QString> AudioDeviceService::applySettingsExpected(const QSt
         setup.outputChannels = selectedOutputChannels;
     }
 
+    if (m_microphoneChannel > 0 && type != nullptr) {
+        const auto inputs = type->getDeviceNames(true);
+        if (inputs.contains(setup.outputDeviceName)) {
+            setup.inputDeviceName = setup.outputDeviceName;
+            setup.useDefaultInputChannels = false;
+            setup.inputChannels.clear();
+            setup.inputChannels.setBit(m_microphoneChannel - 1);
+        }
+    }
+
     auto* currentDevice = manager.getCurrentAudioDevice();
     // JACK's sample rate and period are server-owned. A period mismatch is
     // expected and must not turn a harmless Apply click into a graph teardown.
@@ -329,6 +340,13 @@ std::expected<void, QString> AudioDeviceService::applySettingsExpected(const QSt
     // Apply exactly the selected device and routing. Failure means silence; the
     // service never substitutes a different device or channel layout.
     juce::String error = manager.setAudioDeviceSetup(setup, true);
+    if (error.isNotEmpty() && setup.inputDeviceName.isNotEmpty()) {
+        setup.inputDeviceName.clear();
+        setup.inputChannels.clear();
+        error = manager.setAudioDeviceSetup(setup, true);
+        if (error.isEmpty())
+            setFallbackMessage(QStringLiteral("Microphone input unavailable. Output was restored."));
+    }
 
     auto* activeDevice = manager.getCurrentAudioDevice();
     bool deviceReady = activeDevice != nullptr && activeDevice->isOpen();

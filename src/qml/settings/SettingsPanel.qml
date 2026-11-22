@@ -2397,6 +2397,57 @@ Item {
                     x: 16; y: 16
                     width: Math.max(0, parent.width - 32)
                     spacing: 12
+                    GroupBox {
+                        title: "Microphone"
+                        Layout.fillWidth: true
+                        visible: !!settingsManager && !!settingsManager.applyMicrophoneSettings
+                        function save(key, value) {
+                            settingsManager.setUiState(key, String(value))
+                            settingsManager.applyMicrophoneSettings()
+                        }
+                        id: microphone
+                        ColumnLayout {
+                            RowLayout {
+                                Label { text: "Mono input (0 = off)" }
+                                SpinBox {
+                                    from: 0; to: 64
+                                    value: microphone.visible ? Number(settingsManager.getUiState("micChannel", "0")) : 0
+                                    onValueModified: microphone.save("micChannel", value)
+                                }
+                                Label { text: "Apply the audio setup after changing the input." }
+                            }
+                            RowLayout {
+                                Label { text: "Gain (%)" }
+                                SpinBox {
+                                    from: 0; to: 400; stepSize: 5
+                                    value: microphone.visible ? Number(settingsManager.getUiState("micGain", "100")) : 100
+                                    onValueModified: microphone.save("micGain", value)
+                                }
+                                ProgressBar {
+                                    id: micMeter
+                                    from: 0; to: 1
+                                    Timer {
+                                        interval: 100; repeat: true; running: microphone.visible
+                                        onTriggered: micMeter.value = settingsManager.microphonePeak()
+                                    }
+                                }
+                            }
+                            RowLayout {
+                                Repeater {
+                                    model: [{key: "micMute", label: "Mute", initial: "1"},
+                                            {key: "micTalkover", label: "Talkover", initial: "0"},
+                                            {key: "micBooth", label: "Booth", initial: "0"},
+                                            {key: "micRecording", label: "Recording", initial: "0"}]
+                                    CheckBox {
+                                        required property var modelData
+                                        text: modelData.label
+                                        checked: microphone.visible && settingsManager.getUiState(modelData.key, modelData.initial) === "1"
+                                        onClicked: microphone.save(modelData.key, checked ? 1 : 0)
+                                    }
+                                }
+                            }
+                        }
+                    }
                     Text { text: "LIVE SAFETY & MONITORING"; color: UiTheme.textPrimary; font.family: UiTheme.uiFontFamily; font.pixelSize: 16 }
                     CheckBox {
                         text: "Load lock — stop a deck before replacing or ejecting its track"

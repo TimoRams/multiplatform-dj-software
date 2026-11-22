@@ -57,6 +57,7 @@ public:
     [[nodiscard]] QStringList availableOutputDevices(const QString& deviceType = {}) const;
     [[nodiscard]] bool hasAvailableOutputDevices(const QString& deviceType = {}) const;
     void refreshDeviceLists();
+    void setMicrophoneChannel(int channel) noexcept { m_microphoneChannel = channel; }
     [[nodiscard]] QStringList availableOutputChannelPairs(const QString& deviceType = {},
                                                           const QString& outputDevice = {}) const;
     [[nodiscard]] QString currentDeviceType() const;
@@ -115,6 +116,7 @@ private:
     QString m_lastError;
     QString m_fallbackMessage;
     ConfigurationSnapshot m_configuration;
+    int m_microphoneChannel = 0;
     mutable std::mutex m_deviceListCacheMutex;
     mutable QHash<QString, DeviceListCacheEntry> m_deviceListCache;
 };

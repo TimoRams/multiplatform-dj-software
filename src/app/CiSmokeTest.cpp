@@ -90,6 +90,32 @@ bool testLiveDeckFeatures(QString& error)
         if (!condition) { error = QString::fromLatin1(message); ok = false; }
         return condition;
     };
+    {
+        const int master = AudioEngine::masterFirstChannel();
+        const int booth = AudioEngine::boothFirstChannel();
+        const int headphones = AudioEngine::headphonesFirstChannel();
+        AudioEngine::setOutputRouting(1, 3, 5);
+        juce::AudioBuffer<float> output(6, 512);
+        std::array<float, 512> microphone;
+        microphone.fill(0.2f);
+        AudioEngine::setMicrophone(1.0f, false, false, false, false);
+        bus.renderWithMicrophone({&output, 0, 512}, microphone.data());
+        require(output.getMagnitude(0, 0, 512) > 0.19f
+                    && output.getMagnitude(2, 0, 512) < 1e-6f,
+                "Microphone must reach Master independently of Booth");
+        AudioEngine::setMicrophone(1.0f, false, true, true, false);
+        bus.renderWithMicrophone({&output, 0, 512}, microphone.data());
+        require(output.getMagnitude(2, 0, 512) > 0.19f,
+                "Enabling the microphone Booth route must pass input");
+        AudioEngine::setMicrophone(1.0f, true, false, false, false);
+        bus.renderWithMicrophone({&output, 0, 512}, microphone.data());
+        require(output.getMagnitude(0, 0, 512) < 1e-6f,
+                "Muted microphone must stay silent");
+        bus.renderWithMicrophone({&output, 0, 512}, nullptr);
+        require(AudioEngine::microphonePeak() == 0.0f,
+                "Missing microphone input must reset the meter");
+        AudioEngine::setOutputRouting(master, booth, headphones);
+    }
     const auto wait = [&](auto predicate) {
         QElapsedTimer timer; timer.start();
         while (!predicate() && timer.elapsed() < 8000) { QCoreApplication::processEvents(); QThread::msleep(1); }

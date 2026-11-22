@@ -32,6 +32,11 @@ constexpr int kCacheMissResumeCrossfadeMaxSamples = 128;
 
 // Canonical topology is documented in docs/architecture/audio-routing-target.md.
 struct AudioParameters {
+    float microphoneGain = 1.0f;
+    bool microphoneMuted = true;
+    bool microphoneTalkover = false;
+    bool microphoneToBooth = false;
+    bool microphoneToRecording = false;
     float masterGain = 1.0f;
     bool limiterEnabled = false;
     int masterFxBandMask = 7;

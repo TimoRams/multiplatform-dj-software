@@ -141,6 +141,8 @@ public:
                                          int sampleRate,
                                          int bufferSize);
     void setAudioDeviceService(AudioDeviceService* service);
+    Q_INVOKABLE float microphonePeak() const;
+    Q_INVOKABLE void applyMicrophoneSettings();
 
     int getAudioSampleRate() const;
     void setAudioSampleRate(int sampleRate);

@@ -8,12 +8,12 @@ void AudioOutputRouter::write(const juce::AudioBuffer<float>& masterTap,
                               const AudioParameters& parameters,
                               juce::AudioBuffer<float>& hardwareOutput,
                               int outputStart,
-                              int samples) const noexcept
+                              int samples, const juce::AudioBuffer<float>* boothTap) const noexcept
 {
     // Booth follows the post-limiter Master Tap. Its separate level is hardware-only.
     writeStereo(masterTap, hardwareOutput, outputStart, samples,
                 parameters.masterFirstChannel);
-    writeStereo(masterTap, hardwareOutput, outputStart, samples,
+    writeStereo(boothTap ? *boothTap : masterTap, hardwareOutput, outputStart, samples,
                 parameters.boothFirstChannel);
     writeStereo(headphones, hardwareOutput, outputStart, samples,
                 parameters.headphonesFirstChannel);

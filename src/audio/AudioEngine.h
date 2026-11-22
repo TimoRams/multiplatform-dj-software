@@ -80,6 +80,8 @@ public:
     void prepareToPlay(int samplesPerBlockExpected, double sampleRate) override;
     void releaseResources() override;
     void getNextAudioBlock(const juce::AudioSourceChannelInfo& bufferToFill) override;
+    void renderWithMicrophone(const juce::AudioSourceChannelInfo& bufferToFill,
+                              const float* monoInput);
 
     void registerCallback(juce::AudioDeviceManager& adm);
     void unregisterCallback(juce::AudioDeviceManager& adm);
@@ -102,6 +104,8 @@ public:
     [[nodiscard]] static platform::AudioThreadSchedulingStatus
         realtimeThreadSchedulingStatus() noexcept;
 
+    static void setMicrophone(float gain, bool muted, bool talkover, bool booth, bool recording);
+    static float microphonePeak() noexcept;
     static void setOutputRouting(int masterFirstCh, int boothFirstCh, int headphonesFirstCh);
     static int masterFirstChannel();
     static int boothFirstChannel();
@@ -189,7 +193,18 @@ private:
     MasterMixer m_masterMixer;
     HeadphoneBus m_headphoneBus;
     AudioOutputRouter m_outputRouter;
-    juce::AudioSourcePlayer m_sourcePlayer;
+    struct InputSourcePlayer final : juce::AudioSourcePlayer {
+        const float* input = nullptr;
+        void audioDeviceIOCallbackWithContext(const float* const* inputs, int inputCount,
+            float* const* outputs, int outputCount, int samples,
+            const juce::AudioIODeviceCallbackContext& context) override;
+    };
+    InputSourcePlayer m_sourcePlayer;
+    juce::AudioBuffer<float> m_microphoneMix;
+    std::array<float, kProcessingChunkSize> m_microphone {};
+    float m_microphoneEnvelope = 0.0f;
+    float m_microphoneDuck = 1.0f;
+    static std::atomic<float> s_microphonePeak;
 
     std::atomic<std::uint64_t> m_allocationsRt { 0 };
     std::atomic<std::uint64_t> m_bufferGrowthsRt { 0 };

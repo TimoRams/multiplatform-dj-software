@@ -87,7 +87,7 @@ public:
                const AudioParameters& parameters,
                juce::AudioBuffer<float>& hardwareOutput,
                int outputStart,
-               int samples) const noexcept;
+               int samples, const juce::AudioBuffer<float>* boothTap = nullptr) const noexcept;
 
 private:
     static void writeStereo(const juce::AudioBuffer<float>& source,

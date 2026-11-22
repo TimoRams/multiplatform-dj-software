@@ -1,4 +1,5 @@
 #include "SettingsManager.h"
+#include "audio/AudioEngine.h"
 #include "UiPreferences.h"
 #include "audio/device/AudioDeviceService.h"
 #include "audio/device/AudioDeviceUtils.h"
@@ -562,6 +563,25 @@ void SettingsManager::persistActiveAudioConfiguration(const QString& deviceType,
 void SettingsManager::setAudioDeviceService(AudioDeviceService* service)
 {
     m_audioDeviceService = service;
+    if (service)
+        service->setMicrophoneChannel(std::clamp(getUiState("micChannel", "0").toInt(), 0, 64));
+    applyMicrophoneSettings();
+}
+
+
+float SettingsManager::microphonePeak() const
+{
+    return AudioEngine::microphonePeak();
+}
+
+void SettingsManager::applyMicrophoneSettings()
+{
+    if (m_audioDeviceService)
+        m_audioDeviceService->setMicrophoneChannel(std::clamp(getUiState("micChannel", "0").toInt(), 0, 64));
+    AudioEngine::setMicrophone(
+        std::clamp(getUiState("micGain", "100").toInt(), 0, 400) / 100.0f,
+        getUiState("micMute", "1") != "0", getUiState("micTalkover", "0") == "1",
+        getUiState("micBooth", "0") == "1", getUiState("micRecording", "0") == "1");
 }
 
 int SettingsManager::getAudioSampleRate() const

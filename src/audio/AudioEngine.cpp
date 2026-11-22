@@ -108,6 +108,36 @@ void AudioEngine::AuxRegistration::reset() noexcept
     m_generation = 0;
 }
 
+std::atomic<float> AudioEngine::s_microphonePeak {0.0f};
+
+void AudioEngine::setMicrophone(float gain, bool muted, bool talkover, bool booth, bool recording)
+{
+    s_parameterStore.update([=](AudioParameters& p) {
+        p.microphoneGain = gain;
+        p.microphoneMuted = muted;
+        p.microphoneTalkover = talkover;
+        p.microphoneToBooth = booth;
+        p.microphoneToRecording = recording;
+    });
+}
+
+float AudioEngine::microphonePeak() noexcept
+{
+    return s_microphonePeak.load(std::memory_order_relaxed);
+}
+
+void AudioEngine::InputSourcePlayer::audioDeviceIOCallbackWithContext(
+    const float* const* inputs, int inputCount, float* const* outputs, int outputCount,
+    int samples, const juce::AudioIODeviceCallbackContext& context)
+{
+    for (int i = 0; i < inputCount && !input; ++i)
+        input = inputs[i];
+    // Keep hardware input separate from the output buffers passed to the mixer.
+    juce::AudioSourcePlayer::audioDeviceIOCallbackWithContext(
+        nullptr, 0, outputs, outputCount, samples, context);
+    input = nullptr;
+}
+
 AudioEngine::AudioEngine(AudioPageCache& cache)
 {
     for (auto& pipeline : m_decks)
@@ -207,6 +237,10 @@ void AudioEngine::prepareToPlay(int, double sampleRate)
     for (auto& buffer : m_deckBuffers)
         buffer.setSize(2, kProcessingChunkSize, false, true, true);
     m_masterBuf.setSize(2, kProcessingChunkSize, false, true, true);
+    m_microphoneMix.setSize(2, kProcessingChunkSize, false, true, true);
+    m_microphoneEnvelope = 0.0f;
+    m_microphoneDuck = 1.0f;
+    s_microphonePeak.store(0.0f, std::memory_order_relaxed);
     m_masterCueTap.setSize(2, kProcessingChunkSize, false, true, true);
     m_headphoneBuf.setSize(2, kProcessingChunkSize, false, true, true);
     m_previewScratch.setSize(2, kProcessingChunkSize, false, true, true);
@@ -228,6 +262,7 @@ void AudioEngine::prepareToPlay(int, double sampleRate)
 
 void AudioEngine::releaseResources()
 {
+    s_microphonePeak.store(0.0f, std::memory_order_relaxed);
     m_sampler.release();
     m_recorder.configure(0);
     m_isPrepared.store(false, std::memory_order_release);
@@ -246,6 +281,12 @@ void AudioEngine::releaseResources()
 
 void AudioEngine::getNextAudioBlock(const juce::AudioSourceChannelInfo& bufferToFill)
 {
+    renderWithMicrophone(bufferToFill, m_sourcePlayer.input);
+}
+
+void AudioEngine::renderWithMicrophone(const juce::AudioSourceChannelInfo& bufferToFill,
+                                       const float* monoInput)
+{
     const juce::ScopedNoDenormals noDenormals;
     s_audioThreadScheduling.observeCallbackThread();
     const auto callbackStartTicks = juce::Time::getHighResolutionTicks();
@@ -257,10 +298,10 @@ void AudioEngine::getNextAudioBlock(const juce::AudioSourceChannelInfo& bufferTo
         || totalSamples > output->getNumSamples() - start)
         return;
 
-    for (int channel = 0; channel < output->getNumChannels(); ++channel)
-        output->clear(channel, start, totalSamples);
-    if (!m_isPrepared.load(std::memory_order_acquire))
+    if (!m_isPrepared.load(std::memory_order_acquire)) {
+        bufferToFill.clearActiveBufferRegion();
         return;
+    }
 
     if (totalSamples > kProcessingChunkSize)
         m_oversizedCallbacks.fetch_add(1, std::memory_order_relaxed);
@@ -285,6 +326,12 @@ void AudioEngine::getNextAudioBlock(const juce::AudioSourceChannelInfo& bufferTo
     const double sampleRate = m_sampleRate.load(std::memory_order_relaxed);
     for (int offset = 0; offset < totalSamples; offset += kProcessingChunkSize) {
         const int chunkSamples = std::min(kProcessingChunkSize, totalSamples - offset);
+        if (monoInput)
+            std::copy_n(monoInput + offset, chunkSamples, m_microphone.begin());
+        else
+            std::fill_n(m_microphone.begin(), chunkSamples, 0.0f);
+        for (int channel = 0; channel < output->getNumChannels(); ++channel)
+            output->clear(channel, start + offset, chunkSamples);
         processChunk(*output, start + offset, chunkSamples,
                      callbackTime + (offset + chunkSamples) / sampleRate,
                      endpoints, aux, parameters,
@@ -408,12 +455,43 @@ void AudioEngine::processChunk(
                      blockEndTimeSeconds - samples / m_sampleRate.load(std::memory_order_relaxed));
     if (privateHeadphones)
         for (int ch = 0; ch < 2; ++ch) m_previewBus.addFrom(ch, 0, m_samplerCue, ch, 0, samples);
+    float micPeak = 0.0f;
+    const double sampleRate = m_sampleRate.load(std::memory_order_relaxed);
+    const auto smoothing = [sampleRate](double seconds) {
+        return static_cast<float>(-std::expm1(-1.0 / (sampleRate * seconds)));
+    };
+    const float attack = smoothing(0.015);
+    const float release = smoothing(0.25);
+    for (int i = 0; i < samples; ++i) {
+        const float input = std::isfinite(m_microphone[i]) ? m_microphone[i] : 0.0f;
+        micPeak = std::max(micPeak, std::abs(input));
+        const float mic = parameters.microphoneMuted ? 0.0f
+            : std::clamp(input * parameters.microphoneGain, -1.0f, 1.0f);
+        m_microphone[i] = mic;
+        const float magnitude = std::abs(mic);
+        m_microphoneEnvelope += (magnitude - m_microphoneEnvelope)
+            * (magnitude > m_microphoneEnvelope ? attack : release);
+        const float target = parameters.microphoneTalkover && m_microphoneEnvelope > 0.025f
+            ? 0.25f : 1.0f;
+        m_microphoneDuck += (target - m_microphoneDuck)
+            * (target < m_microphoneDuck ? attack : release);
+        for (int channel = 0; channel < 2; ++channel)
+            m_masterBuf.getWritePointer(channel)[i] *= m_microphoneDuck;
+    }
+    s_microphonePeak.store(micPeak, std::memory_order_relaxed);
     sanitizeStereo(m_masterBuf, samples);
     // The master cue tap is refreshed unconditionally: the headphone bus fades
     // it in and out across a block, and fading through a buffer that stopped
     // being written the moment MASTER CUE was switched off would click.
     m_masterMixer.finalize(parameters, m_masterBuf, samples, &m_masterCueTap);
-    m_recorder.capture(m_masterBuf, samples);
+    for (int channel = 0; channel < 2; ++channel) {
+        const float* music = m_masterBuf.getReadPointer(channel);
+        float* combined = m_microphoneMix.getWritePointer(channel);
+        for (int i = 0; i < samples; ++i)
+            combined[i] = m_microphone[i] == 0.0f ? music[i]
+                : std::clamp(music[i] + m_microphone[i], -1.0f, 1.0f);
+    }
+    m_recorder.capture(parameters.microphoneToRecording ? m_microphoneMix : m_masterBuf, samples);
     // Loudness is measured on what actually leaves the master (after the limiter).
     m_loudnessMeter.process(m_masterBuf.getReadPointer(0), m_masterBuf.getReadPointer(1), samples,
                             [](double energy) { s_loudnessBlocks.push(static_cast<float>(energy)); });
@@ -426,8 +504,9 @@ void AudioEngine::processChunk(
 
     m_headphoneBus.mix(pfl, m_masterCueTap, parameters,
                        m_headphoneBuf, samples, &m_previewBus);
-    m_outputRouter.write(m_masterBuf, m_headphoneBuf, parameters,
-                         output, outputStart, samples);
+    m_outputRouter.write(m_microphoneMix, m_headphoneBuf, parameters,
+                         output, outputStart, samples,
+                         parameters.microphoneToBooth ? nullptr : &m_masterBuf);
 }
 
 void AudioEngine::setMasterVolume(float value)
