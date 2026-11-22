@@ -21,13 +21,39 @@ Item {
     property bool hotCueHoldHadCue: false
     property bool hotCueHoldReturnOnRelease: false
 
-    readonly property var tabs: hotCueOnly ? ["HOT CUE"] : ["HOT CUE", "PAD FX", "BEATJUMP", "SAMPLER", "BEAT LOOP", "SLIP LOOP", "STEMS"]
+    readonly property var tabs: hotCueOnly ? ["HOT CUE"] : ["HOT CUE", "PAD FX", "BEATJUMP", "SAMPLER", "BEAT LOOP", "SLIP LOOP", "STEMS", "GATE CUE"]
     readonly property real tabBarHeight: 28
     readonly property real padsContentHeight: Math.max(0, root.height - tabBarHeight - 9 - (root.activeTab === 6 && root.stemsSelectionPending ? 18 : 0))
     readonly property var beatJumpPads: [-16, -8, -4, -2, 2, 4, 8, 16]
     // CDJ-3000 BEAT LOOP / SLIP LOOP lengths in beats (mirrors the C++ router).
     readonly property var beatLoopPads: [0.25, 0.5, 1, 2, 4, 8, 16, 32]
     readonly property var slipLoopPads: [1 / 32, 1 / 16, 1 / 8, 1 / 4, 1 / 2, 1, 2, 4]
+    property var gateCueEngine: null
+    property string gateCueTrackPath: ""
+    property real gateCuePosition: 0
+    property int gateCuePad: -1
+
+    function releaseGateCue() {
+        const target = gateCueEngine
+        const index = gateCuePad
+        gateCueEngine = null
+        gateCuePad = -1
+        if (!target || (target.trackFilePath || "") !== gateCueTrackPath)
+            return
+        if (target.releaseGateCuePad) {
+            target.releaseGateCuePad(index)
+            return
+        }
+        target.pause()
+        const duration = target.getDuration()
+        if (duration > 0)
+            target.setPosition(gateCuePosition / duration)
+    }
+
+    onEngineChanged: releaseGateCue()
+    onVisibleChanged: if (!visible) releaseGateCue()
+    Component.onDestruction: releaseGateCue()
+
     property int slipLoopHeld: -1
     // Top row: stem toggles. Bottom row: stem-specific echo outs and brake.
     readonly property var stemNames: ["VOCALS", "MELODY", "BASS", "DRUMS"]
@@ -88,6 +114,7 @@ Item {
         if (index === 3 && root.samplerController)
             return (compact ? "SMP " : "SAMPLER ") + "ABCD"[root.samplerController.bank]
         if (index === 6) return root.stemsTabLabel(compact)
+        if (index === 7) return compact ? "GATE" : "GATE CUE"
         return compact ? root.compactTabs[index] : root.tabs[index]
     }
     readonly property bool usesSharedPadRouter:
@@ -140,7 +167,7 @@ Item {
         if (index < 0 || index >= root.tabs.length)
             return
         root.activeTab = index
-        if (root.usesSharedPadRouter)
+        if (index !== 7 && root.usesSharedPadRouter)
             midiManager.selectPerformancePadMode(root.deckId, index >= 4 ? index + 1 : index)
     }
 
@@ -185,6 +212,10 @@ Item {
     }
 
     onActiveTabChanged: {
+        if (root.activeTab !== 7) releaseGateCue()
+        if (!root.usesSharedPadRouter && root.hotCueHoldPressedIndex >= 0
+                && root.engine && root.engine.endSlipHotCue)
+            root.engine.endSlipHotCue(root.hotCueHoldPressedIndex)
         if (root.usesSharedPadRouter)
             root.syncSharedPadState()
         else {
@@ -280,6 +311,12 @@ Item {
     }
 
     function consumeHotCueHoldPlayLatch() {
+        if (root.gateCueEngine) {
+            if (root.gateCueEngine.latchGateCue) root.gateCueEngine.latchGateCue()
+            root.gateCueEngine = null
+            root.gateCuePad = -1
+            return true
+        }
         if (root.usesSharedPadRouter)
             return midiManager.consumePerformancePadPlayLatch(root.deckId)
         if (root.hotCueHoldPressedIndex < 0 || !root.hotCueHoldReturnOnRelease)
@@ -352,6 +389,32 @@ Item {
         if (!root.engine || index < 0 || index >= 8)
             return
 
+        if (root.activeTab === 7) {
+            if (gateCuePad === index)
+                return
+            releaseGateCue()
+            const kind = root.padKind(index)
+            if (kind === "empty")
+                return
+            if (!root.engine.isPlaying) {
+                gateCueEngine = root.engine
+                gateCueTrackPath = root.engine.trackFilePath || ""
+                gateCuePosition = kind === "loop" ? root.savedLoopAt(index).inSec
+                                                   : root.hotCueAt(index).positionSec
+                gateCuePad = index
+                if (root.engine.pressGateCuePad) {
+                    if (!root.engine.pressGateCuePad(index)) {
+                        gateCueEngine = null
+                        gateCuePad = -1
+                    }
+                } else {
+                    root.engine.triggerCuePad(index)
+                    root.engine.play()
+                }
+            }
+            return
+        }
+
         if (root.usesSharedPadRouter) {
             midiManager.setPerformancePadPressed(root.deckId, index, true)
             root.syncSharedPadState()
@@ -369,9 +432,13 @@ Item {
                 root.hotCueHoldCuePosition = kind === "loop"
                     ? root.savedLoopAt(index).inSec
                     : root.hotCueAt(index).positionSec
-                root.hotCueHoldReturnOnRelease = !root.hotCueHoldWasPlaying
-                root.engine.triggerCuePad(index)
-                if (!root.hotCueHoldWasPlaying) root.engine.play()
+                root.hotCueHoldReturnOnRelease = false
+                if (root.engine.pressHotCuePad) {
+                    root.engine.pressHotCuePad(index)
+                } else {
+                    root.engine.triggerCuePad(index)
+                    if (!root.hotCueHoldWasPlaying) root.engine.play()
+                }
             } else if (root.activeTab === 0) {
                 root.hotCueHoldReturnOnRelease = false
                 root.engine.storeCuePad(index)
@@ -415,6 +482,11 @@ Item {
     }
 
     function endPadPress(index) {
+        if (root.activeTab === 7) {
+            if (root.gateCuePad === index)
+                root.releaseGateCue()
+            return
+        }
         if (root.activeTab === 3 && !root.keyShiftMode) return
         if (index < 0 || index >= 8)
             return
@@ -427,6 +499,8 @@ Item {
         if (root.activeTab === 0 || root.activeTab === 3) {
             if (root.hotCueHoldPressedIndex !== index)
                 return
+            if (root.engine && root.engine.endSlipHotCue)
+                root.engine.endSlipHotCue(index)
             if (root.hotCueHoldReturnOnRelease && root.engine) {
                 root.engine.pause()
                 const trackLen = root.engine.getDuration()
@@ -617,7 +691,7 @@ Item {
                         Layout.row:    Math.floor(index / 4)
                         Layout.column: index % 4
 
-                        readonly property bool isHotCueTab:   root.activeTab === 0
+                        readonly property bool isHotCueTab:   root.activeTab === 0 || root.activeTab === 7
                         readonly property bool isPadFxTab:    root.activeTab === 1
                         readonly property bool isBeatJumpTab: root.activeTab === 2
                         readonly property bool isKeyShiftTab: root.activeTab === 3 && root.keyShiftMode
@@ -651,6 +725,7 @@ Item {
                         }
                         readonly property bool padHeld: padMouse.pressed || padTouch.pressed
                             || (isCuePlaybackTab && root.hotCueHoldPressedIndex === index)
+                            || (root.activeTab === 7 && root.gateCuePad === index)
                         readonly property bool padActive: padHeld || padFxLit || (isSamplerTab && (sample.state === "PLAYING" || sample.state === "QUEUED"))
                             || (isKeyShiftTab && root.keyShiftPadSelected(index))
                             || (isBeatLoopTab && root.beatLoopPadActive(index))

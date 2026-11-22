@@ -53,6 +53,8 @@ public:
         double targetSec = 0.0;
         double lastPositionSec = 0.0;
         std::uint64_t trackGeneration = 0;
+        bool waitForWrap = false;
+        bool watchLoopWrap = false;
     };
 
     struct BeatGridSnapshot {
@@ -92,7 +94,8 @@ public:
     bool deactivateLoop() noexcept;
     bool reactivateLoop() noexcept;
 
-    void scheduleCueJump(double targetSec, double fireSec, double currentPosition) noexcept;
+    void scheduleCueJump(double targetSec, double fireSec, double currentPosition,
+                         bool waitForWrap = false) noexcept;
     void cancelCueJump() noexcept;
     [[nodiscard]] std::optional<double> serviceCueJump(double currentPosition) noexcept;
 
@@ -101,6 +104,9 @@ public:
     [[nodiscard]] static double beatDurationAround(double sec, const BeatGridSnapshot& grid) noexcept;
     [[nodiscard]] static double beatJumpTarget(double positionSec, double beats,
                                                const BeatGridSnapshot& grid) noexcept;
+    [[nodiscard]] static std::optional<ActiveLoopState> shiftedLoop(
+        const ActiveLoopState& loop, double beats, double trackLength,
+        const BeatGridSnapshot& grid) noexcept;
     [[nodiscard]] static QString defaultHotCueColor(int index);
     [[nodiscard]] static QString defaultSavedLoopColor(int index);
 

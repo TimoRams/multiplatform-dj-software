@@ -587,6 +587,26 @@ bool testLiveDeckFeatures(QString& error)
         request["beats"] = usbBeats;
         deck.loadExternalTrack(request);
         if (!require(wait([&] { return deck.trackTitle() == "USB static grid"; }), "static USB grid fixture did not load")) return false;
+        deck.setQuantizeEnabled(false);
+        deck.setPosition(0.2 / deck.getDuration());
+        deck.setBeatLoop(1.0);
+        const double loopStart = deck.loopInPosition();
+        const double loopEnd = deck.loopOutPosition();
+        deck.beatJump(1.0);
+        require(deck.loopActive() && std::abs(deck.loopInPosition() - loopStart - 0.5) < 0.001
+                    && std::abs(deck.loopOutPosition() - loopEnd - 0.5) < 0.001,
+                "Beat Jump must move both boundaries of an active loop");
+        deck.clearLoop();
+        deck.setPosition(0.65);
+        require(!deck.testEmergencyLoop(), "Emergency Loop must reject a window before the track start");
+        deck.setPosition(0.9);
+        deck.doubleBpm();
+        require(deck.testEmergencyLoop() && deck.emergencyLoopActive() && deck.isPlaying(),
+                "Emergency Loop must play the previous four cached beats");
+        deck.pause();
+        deck.clearLoop();
+        require(!deck.emergencyLoopActive(), "clearing the loop must clear Emergency Loop state");
+        deck.halveBpm();
         const auto staticBefore = deck.getTrackData()->getBeatGrid();
         require(deck.externalGridShiftAllowed(), "authorized static USB grid is not shiftable");
         deck.doubleBpm();

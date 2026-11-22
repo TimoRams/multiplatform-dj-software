@@ -534,7 +534,11 @@ void DjEngine::onTransportControlTick(const ControlTickContext& context)
          m_cueLoopController.activeLoop().inSec,
          m_cueLoopController.activeLoop().outSec},
         false,
-        m_cueLoopController.mainCue().previewActive);
+        m_cueLoopController.mainCue().previewActive, m_slipHotCuePad >= 0);
+    if (transportUpdate.reachedTrackEnd && m_replacementLoadFailed) {
+        m_replacementLoadFailed = false;
+        startEmergencyLoop(m_transport->trackLengthSeconds());
+    }
     if (transportUpdate.positionChanged)
         notifyProgressIfNeeded();
 

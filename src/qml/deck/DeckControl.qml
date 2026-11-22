@@ -932,6 +932,15 @@ Item {
                             fbActiveText: deck.accent
                             onClicked: { if (deck.engine) deck.engine.quantizeEnabled = !deck.engine.quantizeEnabled }
                         }
+                        ComboBox {
+                            visible: deck.engine && deck.engine.quantizeEnabled
+                            model: ["1", "½", "¼", "⅛"]
+                            readonly property var beatValues: [1, 0.5, 0.25, 0.125]
+                            currentIndex: deck.engine ? Math.max(0, beatValues.indexOf(deck.engine.quantizeBeats)) : 0
+                            Layout.preferredWidth: deck.wBtn
+                            onActivated: if (deck.engine) deck.engine.quantizeBeats = beatValues[currentIndex]
+                            Accessible.name: "Quantize beat value"
+                        }
                         FlatBtn {
                             btnText: "KL"
                             Layout.preferredWidth: deck.wBtnSm

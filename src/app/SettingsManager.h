@@ -32,6 +32,7 @@ class SettingsManager : public QObject
     Q_PROPERTY(QString recordingDirectory READ recordingDirectory WRITE setRecordingDirectory NOTIFY liveSettingsChanged)
     Q_PROPERTY(bool splitCue READ splitCue WRITE setSplitCue NOTIFY liveSettingsChanged)
     Q_PROPERTY(bool masterMono READ masterMono WRITE setMasterMono NOTIFY liveSettingsChanged)
+    Q_PROPERTY(bool smartCue READ smartCue WRITE setSmartCue NOTIFY liveSettingsChanged)
     Q_PROPERTY(bool autoCueEnabled READ autoCueEnabled WRITE setAutoCueEnabled NOTIFY liveSettingsChanged)
     Q_PROPERTY(int autoCueThresholdDb READ autoCueThresholdDb WRITE setAutoCueThresholdDb NOTIFY liveSettingsChanged)
     Q_PROPERTY(int endWarningSeconds READ endWarningSeconds WRITE setEndWarningSeconds NOTIFY liveSettingsChanged)
@@ -156,6 +157,8 @@ public:
     bool loadLock() const { return getUiState("loadLock", "1") != "0"; }
     bool splitCue() const { return getUiState("splitCue", "0") == "1"; }
     bool masterMono() const { return getUiState("masterMono", "0") == "1"; }
+    bool smartCue() const { return getUiState("smartCue", "0") == "1"; }
+    void setSmartCue(bool enabled) { setUiState("smartCue", enabled ? "1" : "0"); emit liveSettingsChanged(); }
     bool autoCueEnabled() const { return getUiState("autoCueEnabled", "1") != "0"; }
     int autoCueThresholdDb() const;
     int endWarningSeconds() const;

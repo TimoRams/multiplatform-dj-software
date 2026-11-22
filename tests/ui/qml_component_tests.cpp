@@ -2055,9 +2055,9 @@ bool performancePadsThemeRuntimeTests()
                       && deck->property("cueTriggers").toInt() == 1,
                   "a pad press immediately changes its themed state and still triggers its cue");
     QTest::mouseRelease(&window, Qt::LeftButton, Qt::NoModifier, point);
-    ok &= require(!cue->property("padActive").toBool() && !deck->property("isPlaying").toBool()
-                      && std::abs(deck->property("seekPosition").toDouble() - 0.25) < 1e-6,
-                  "cue release clears the highlight and preserves stopped-deck preview behavior");
+    ok &= require(!cue->property("padActive").toBool() && deck->property("isPlaying").toBool(),
+                  "Hot Cue continues playback when the pad is released");
+    deck->setProperty("isPlaying", false);
     ok &= clickItem(window, empty, "the empty themed pad remains clickable");
     ok &= require(deck->property("cueStores").toInt() == 1,
                   "an empty themed pad still stores a cue");
@@ -2078,14 +2078,26 @@ bool performancePadsThemeRuntimeTests()
     ok &= clickItem(window, toggle, "the latched FX can be switched off");
     ok &= require(toggle && !toggle->property("padFxLit").toBool(),
                   "switching off a latched FX clears its highlight");
+    pads->setProperty("activeTab", 7);
+    QCoreApplication::processEvents();
+    ok &= clickItem(window, empty, "empty Gate Cue pad is clickable");
+    ok &= require(deck->property("cueStores").toInt() == 1,
+                  "Gate Cue leaves empty pads unchanged");
+    QTest::mousePress(&window, Qt::LeftButton, Qt::NoModifier, point);
+    ok &= require(deck->property("isPlaying").toBool(), "Gate Cue plays while held");
+    pads->setProperty("activeTab", 0);
+    QTest::mouseRelease(&window, Qt::LeftButton, Qt::NoModifier, point);
+    ok &= require(!deck->property("isPlaying").toBool()
+                      && std::abs(deck->property("seekPosition").toDouble() - 0.25) < 1e-6,
+                  "changing the pad page releases a held Gate Cue");
     for (const QSizeF size : {QSizeF(420, 100), QSizeF(537, 100), QSizeF(720, 160)}) {
         item->setSize(size);
         window.resize(size.toSize());
-        for (int page = 0; page < 7; ++page) {
+        for (int page = 0; page < 8; ++page) {
             pads->setProperty("activeTab", page);
             QCoreApplication::processEvents();
             auto* bar = findVisualItem(item, QStringLiteral("padModeBar"));
-            for (int tabIndex = 0; tabIndex < 7; ++tabIndex) {
+            for (int tabIndex = 0; tabIndex < 8; ++tabIndex) {
                 auto* tab = findVisualItem(item, QStringLiteral("padTab%1").arg(tabIndex));
                 auto* tabLabel = findVisualItem(item, QStringLiteral("padTabLabel%1").arg(tabIndex));
                 auto* previous = tabIndex > 0
@@ -2094,7 +2106,7 @@ bool performancePadsThemeRuntimeTests()
                                   && tab->x() == std::round(tab->x())
                                   && tab->width() == std::round(tab->width())
                                   && (!previous || tab->x() == previous->x() + previous->width())
-                                  && (tabIndex != 6 || tab->x() + tab->width() == bar->width() - 1),
+                                  && (tabIndex != 7 || tab->x() + tab->width() == bar->width() - 1),
                               "mode tabs share a continuous frame with integer-aligned adjoining cells");
                 ok &= require(tabLabel && !tabLabel->property("truncated").toBool(),
                               "mode captions remain readable without truncation");
@@ -5297,7 +5309,7 @@ int main(int argc, char** argv)
                       && turntableIndicator.find("motionIntervalMs > 17")
                           != std::string::npos,
                   "audio pressure can suspend raster work while waveform motion stays frame-driven");
-    ok &= require(performancePads.find("[\"HOT CUE\", \"PAD FX\", \"BEATJUMP\", \"SAMPLER\", \"BEAT LOOP\", \"SLIP LOOP\", \"STEMS\"]")
+    ok &= require(performancePads.find("[\"HOT CUE\", \"PAD FX\", \"BEATJUMP\", \"SAMPLER\", \"BEAT LOOP\", \"SLIP LOOP\", \"STEMS\", \"GATE CUE\"]")
                       != std::string::npos
                   && performancePads.find("selectPerformancePadMode(root.deckId, index >= 4 ? index + 1 : index)")
                       != std::string::npos,

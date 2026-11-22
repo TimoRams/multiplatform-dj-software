@@ -837,6 +837,74 @@ Item {
                 onReleased: root.engine.commitSeekPreview()
                 onCanceled: root.engine.cancelSeekPreview()
             }
+
+
+            Row {
+                anchors.top: parent.top
+                anchors.right: parent.right
+                spacing: 3
+
+                Text {
+                    readonly property var loops: root.engine && root.engine.savedLoops || []
+                    visible: !!(root.engine && root.engine.emergencyLoopActive) || loops.some(function(loop) { return loop.armed })
+                    text: root.engine && root.engine.emergencyLoopActive ? "EMERGENCY LOOP" : "LOOP ARMED"
+                    color: root.functionOrange
+                    anchors.verticalCenter: parent.verticalCenter
+                    font.pixelSize: 9
+                }
+                ComboBox {
+                    id: quantizeGridSize
+                    visible: root.hasTrack && root.engine && root.engine.quantizeEnabled === true
+                    readonly property var beatValues: [1, 0.5, 0.25, 0.125]
+                    model: ["Q 1", "Q ½", "Q ¼", "Q ⅛"]
+                    currentIndex: root.engine ? Math.max(0, beatValues.indexOf(root.engine.quantizeBeats)) : 0
+                    width: 54
+                    height: Math.min(overviewArea.height, 22)
+                    onActivated: root.engine.quantizeBeats = beatValues[currentIndex]
+                    Accessible.name: "Quantize beat value"
+                }
+                Button {
+                    visible: root.hasTrack && !!root.engine && !!root.engine.saveHotCueBank
+                    text: "BANK"
+                    height: Math.min(overviewArea.height, 22)
+                    onClicked: cueBankMenu.open()
+                    Popup {
+                        id: cueBankMenu
+                        property string status: ""
+                        contentItem: ColumnLayout {
+                            Repeater {
+                                model: 4
+                                RowLayout {
+                                    required property int index
+                                    Label { text: "Bank " + (parent.index + 1) }
+                                    Button {
+                                        text: "Recall"
+                                        onClicked: {
+                                            cueBankMenu.status = root.engine.recallHotCueBank(parent.index)
+                                                ? "" : "Bank unavailable for this track"
+                                            if (!cueBankMenu.status) cueBankMenu.close()
+                                        }
+                                    }
+                                    Button {
+                                        text: "Save"
+                                        onClicked: {
+                                            cueBankMenu.status = root.engine.saveHotCueBank(parent.index)
+                                                ? "" : "Bank could not be saved"
+                                            if (!cueBankMenu.status) cueBankMenu.close()
+                                        }
+                                    }
+                                }
+                            }
+                            Label {
+                                visible: !!cueBankMenu.status
+                                text: cueBankMenu.status
+                            }
+                        }
+                    }
+                    ToolTip.visible: hovered && cueBankMenu.status.length > 0
+                    ToolTip.text: cueBankMenu.status
+                }
+            }
         }
 
         // Song-part strip (Intro / Build / Drop / Breakdown / Outro), click jumps to the part.

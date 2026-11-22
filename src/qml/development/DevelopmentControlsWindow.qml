@@ -100,6 +100,21 @@ Window {
 
                         RowLayout {
                             Layout.fillWidth: true
+                            property string result: ""
+                            ComboBox { id: emergencyDeck; model: ["A", "B", "C", "D"] }
+                            Button {
+                                text: "Test Emergency Loop"
+                                onClicked: {
+                                    const deck = [deckA, deckB, deckC, deckD][emergencyDeck.currentIndex]
+                                    parent.result = deck && deck.testEmergencyLoop()
+                                        ? "Emergency Loop active" : "Play at least four cached beats first"
+                                }
+                            }
+                            Label { text: parent.result }
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
                             Layout.preferredHeight: mixerAB.minimumUsableHeight
                             Layout.minimumHeight: mixerAB.minimumUsableHeight
                             Layout.maximumHeight: mixerAB.minimumUsableHeight

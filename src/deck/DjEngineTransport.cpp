@@ -176,6 +176,10 @@ TrackData* DjEngine::getTrackData() const
 
 void DjEngine::resetTrackLoadState()
 {
+    m_emergencyLoop = false;
+    m_slipHotCuePad = -1;
+    m_gateCuePad = -1;
+    m_replacementLoadFailed = false;
     m_waveformDemand = {};
     m_primaryWaveformDemand = {};
     m_previewWaveformDemand = {};
@@ -295,6 +299,7 @@ void DjEngine::ejectTrack()
 
 void DjEngine::togglePlay()
 {
+    if (latchGateCue()) return;
     if (m_transport->playRequested())
         pause();
     else
@@ -319,6 +324,9 @@ void DjEngine::play()
 
 void DjEngine::pause()
 {
+    if (m_slipHotCuePad >= 0) endSlipHotCue(m_slipHotCuePad);
+    if (m_pendingLoopMove || m_pendingBeatJump)
+        cancelQuantizedCueJump();
     const bool scratchActive = m_scratch.scrubbing() || m_scratch.releaseGlide();
     if (!m_transport->playRequested() && !m_transport->audioRunning()
         && !m_transport->preRollActive() && !scratchActive) {
@@ -430,7 +438,8 @@ void DjEngine::setPosition(float progress)
     setPositionInternal(progress, false);
 }
 
-void DjEngine::setPositionInternal(double progress, bool resetSlipPosition)
+void DjEngine::setPositionInternal(double progress, bool resetSlipPosition,
+                                   const DeckCueLoopController::ActiveLoopState* movedLoop, double sourceReference)
 {
     cancelQuantizedCueJump();
     double len = m_transport->trackLengthSeconds();
@@ -439,12 +448,20 @@ void DjEngine::setPositionInternal(double progress, bool resetSlipPosition)
                                          -PRE_ROLL_SECONDS,
                                          len);
         const double previousPos = getVisualPosition();
+        DeckTransport::LoopRegion region;
+        if (movedLoop && !m_transport->reverse())
+            region = {true, movedLoop->inSec, movedLoop->outSec};
+        if (!m_transport->seekToSeconds(newPos, resetSlipPosition, region.active ? &region : nullptr, sourceReference))
+            return;
+        if (movedLoop) {
+            m_cueLoopController.activeLoop() = *movedLoop;
+            emit loopChanged();
+        }
         if (m_playLogged && (newPos < previousPos - 15.0 || newPos <= len * 0.10)) {
             m_playLogged = false;
             m_playedAccumSec = 0.0;
             m_playHistoryClock.restart();
         }
-        m_transport->seekToSeconds(newPos, resetSlipPosition);
         ensureTransportRunningForPlayIntent();
         const double waveformPosition = std::max(0.0, newPos);
         m_trackLoader.setWaveformSeekHint(waveformPosition);
@@ -572,7 +589,7 @@ bool DjEngine::slipActive() const { return m_transport->slipEnabled(); }
 bool DjEngine::isSlipDiverted() const
 {
     return m_transport->slipDiverted(
-        m_cueLoopController.activeLoop().active,
+        m_cueLoopController.activeLoop().active || m_slipHotCuePad >= 0,
         m_scratch.scrubbing() || m_scratch.releaseGlide());
 }
 
@@ -705,6 +722,8 @@ void DjEngine::setQuantizeEnabled(bool enabled)
 {
     if (m_quantizeEnabled == enabled)
         return;
+    if (!enabled && (m_pendingLoopMove || m_pendingBeatJump))
+        cancelQuantizedCueJump();
     m_quantizeEnabled = enabled;
     persistPerformanceToggle("quantize", enabled);
     emit quantizeEnabledChanged();
@@ -726,6 +745,7 @@ void DjEngine::setReverse(bool on)
 
 void DjEngine::setSlip(bool on)
 {
+    if (!on && m_slipHotCuePad >= 0) endSlipHotCue(m_slipHotCuePad);
     const bool wasSlipDiverted = isSlipDiverted();
     if (!m_transport->setSlipEnabled(on))
         return;
@@ -877,10 +897,14 @@ void DjEngine::externalSourceUnavailable(const QString& sourceId)
 {
     if (!m_readOnlyExternalTrack || sourceId != m_externalSourceId)
         return;
-    if (!m_externalCacheReady) pause();
+    const bool looping = !m_externalCacheReady && isPlaying()
+        && (emergencyLoopActive() || startEmergencyLoop(getPosition()));
+    if (!m_externalCacheReady && !looping)
+        pause();
     const QString error = m_externalCacheReady
         ? QStringLiteral("USB device removed; this track is fully cached and will continue playing")
-        : QStringLiteral("USB device removed; uncached deck stopped safely");
+        : looping ? QStringLiteral("USB device removed; Emergency Loop active")
+                  : QStringLiteral("USB device removed; uncached deck stopped safely");
     if (m_trackLoadError != error) {
         m_trackLoadError = error;
         emit trackLoadErrorChanged();
@@ -898,7 +922,7 @@ void DjEngine::beginTrackLoad(
 {
     // Any newer load supersedes a pending Instant Double.
     m_instantDoubleSource.clear();
-    if (m_hasTrack && isPlaying() && SettingsManager::getInstance().loadLock()) {
+    if (m_hasTrack && isPlaying() && !emergencyLoopActive() && SettingsManager::getInstance().loadLock()) {
         m_trackLoadError = QStringLiteral("Load lock: stop this deck before loading another track");
         emit trackLoadErrorChanged();
         return;
@@ -972,13 +996,14 @@ void DjEngine::applyPreparedTrack(TrackLoadResult result)
         return;
     }
     // A paused deck may have been started while the worker was loading.
-    if (m_hasTrack && isPlaying() && SettingsManager::getInstance().loadLock()) {
+    if (m_hasTrack && isPlaying() && !emergencyLoopActive() && SettingsManager::getInstance().loadLock()) {
         m_audioPageCache.releaseTrack(result.cacheHandle);
         m_trackLoadError = QStringLiteral("Load lock: deck started while the track was loading");
         emit trackLoadErrorChanged();
         return;
     }
     if (!result.succeeded()) {
+        m_replacementLoadFailed = m_hasTrack;
         qWarning() << "[DeckTrackLoader] load failed:" << result.errorMessage;
         if (m_trackLoadError != result.errorMessage) {
             m_trackLoadError = result.errorMessage;

@@ -154,9 +154,10 @@ bool DeckCueLoopController::reactivateLoop() noexcept
 }
 
 void DeckCueLoopController::scheduleCueJump(double targetSec, double fireSec,
-                                            double currentPosition) noexcept
+                                            double currentPosition, bool waitForWrap) noexcept
 {
-    m_pendingCueJump = {true, fireSec, targetSec, currentPosition, m_trackGeneration};
+    m_pendingCueJump = {true, fireSec, targetSec, currentPosition, m_trackGeneration,
+                        waitForWrap, waitForWrap};
 }
 
 void DeckCueLoopController::cancelCueJump() noexcept { m_pendingCueJump.active = false; }
@@ -165,10 +166,15 @@ std::optional<double> DeckCueLoopController::serviceCueJump(double currentPositi
 {
     if (!m_pendingCueJump.active || m_pendingCueJump.trackGeneration != m_trackGeneration)
         return std::nullopt;
-    const bool reached = currentPosition + 1e-4 >= m_pendingCueJump.fireSec;
-    const bool wrapped = currentPosition < m_pendingCueJump.lastPositionSec - 0.02;
+    const double wrapTolerance = m_pendingCueJump.watchLoopWrap ? 1e-6 : 0.02;
+    const bool wrapped = currentPosition < m_pendingCueJump.lastPositionSec - wrapTolerance;
     m_pendingCueJump.lastPositionSec = currentPosition;
-    if (!reached && !wrapped) return std::nullopt;
+    if (wrapped)
+        m_pendingCueJump.waitForWrap = false;
+    const bool reached = !m_pendingCueJump.waitForWrap
+        && currentPosition + 1e-4 >= m_pendingCueJump.fireSec;
+    if (!reached && (!wrapped || m_pendingCueJump.watchLoopWrap))
+        return std::nullopt;
     m_pendingCueJump.active = false;
     return m_pendingCueJump.targetSec;
 }
@@ -241,17 +247,15 @@ double DeckCueLoopController::beatJumpTarget(double positionSec, double beats,
         const double sourceBeat = static_cast<double>(sourceIndex)
             + (positionSec - *source) / sourceDuration;
         const double targetBeat = sourceBeat + beats;
-        const auto targetIndex = static_cast<std::ptrdiff_t>(std::floor(targetBeat));
-        const double targetFraction = targetBeat - std::floor(targetBeat);
-
-        if (targetIndex < 0) {
+        if (targetBeat < 0.0) {
             const double firstDuration = grid.beats[1] - grid.beats[0];
             return grid.beats.front() + targetBeat * firstDuration;
         }
 
         const auto lastIndex = static_cast<std::ptrdiff_t>(grid.beats.size() - 1);
-        if (targetIndex < lastIndex) {
-            const auto index = static_cast<std::size_t>(targetIndex);
+        if (targetBeat < static_cast<double>(lastIndex)) {
+            const auto index = static_cast<std::size_t>(std::floor(targetBeat));
+            const double targetFraction = targetBeat - static_cast<double>(index);
             const double duration = grid.beats[index + 1] - grid.beats[index];
             return grid.beats[index] + targetFraction * duration;
         }
@@ -265,4 +269,23 @@ double DeckCueLoopController::beatJumpTarget(double positionSec, double beats,
     if (!std::isfinite(grid.bpm) || grid.bpm <= 0.0)
         return positionSec;
     return positionSec + beats * (60.0 / grid.bpm);
+}
+
+std::optional<DeckCueLoopController::ActiveLoopState> DeckCueLoopController::shiftedLoop(
+    const ActiveLoopState& loop, double beats, double trackLength,
+    const BeatGridSnapshot& grid) noexcept
+{
+    if (!loop.active || !std::isfinite(beats) || beats == 0.0
+        || (grid.beats.size() < 2 && (!std::isfinite(grid.bpm) || grid.bpm <= 0.0)))
+        return std::nullopt;
+
+    auto destination = loop;
+    destination.inSec = beatJumpTarget(loop.inSec, beats, grid);
+    destination.outSec = beatJumpTarget(loop.outSec, beats, grid);
+    if (!std::isfinite(destination.inSec) || !std::isfinite(destination.outSec)
+        || destination.inSec < 0.0 || destination.outSec > trackLength
+        || destination.outSec - destination.inSec < kMinLoopSeconds
+        || destination.inSec == loop.inSec)
+        return std::nullopt;
+    return destination;
 }

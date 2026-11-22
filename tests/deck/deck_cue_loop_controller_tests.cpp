@@ -107,6 +107,21 @@ int main()
                   "local beat duration follows the dynamic grid");
     ok &= require(near(DeckCueLoopController::nextBeatBoundaryAfter(1.1, dynamicGrid), 1.8),
                   "next boundary skips the current marker");
+    const DeckCueLoopController::ActiveLoopState loop {true, true, 0.0, 0.5, 1};
+    const auto moved = DeckCueLoopController::shiftedLoop(loop, 2.0, 2.5, dynamicGrid);
+    ok &= require(moved && near(moved->inSec, 1.1) && near(moved->outSec, 1.8)
+                      && near(moved->lengthBeats, 1.0),
+                  "loop move translates both endpoints through a variable beat grid");
+    if (moved) {
+        const auto reversed = DeckCueLoopController::shiftedLoop(*moved, -2.0, 2.5, dynamicGrid);
+        ok &= require(reversed && near(reversed->inSec, loop.inSec)
+                          && near(reversed->outSec, loop.outSec),
+                      "moving back restores both endpoints");
+    }
+    ok &= require(!DeckCueLoopController::shiftedLoop(loop, 2.0, 1.5, dynamicGrid)
+                      && !DeckCueLoopController::shiftedLoop(loop, -2.0, 2.5, dynamicGrid)
+                      && !DeckCueLoopController::shiftedLoop(loop, 2.0, 2.5, {}),
+                  "loop move rejects out-of-track endpoints and missing grids");
     const double dynamicJump = DeckCueLoopController::beatJumpTarget(0.25, 2.0, dynamicGrid);
     ok &= require(near(dynamicJump, 1.45),
                   "beat jump preserves phase across non-uniform grid intervals");
@@ -129,6 +144,10 @@ int main()
     controller.scheduleCueJump(5.0, 2.0, 1.0);
     ok &= require(!controller.serviceCueJump(1.5), "pending cue waits for its beat boundary");
     ok &= require(controller.serviceCueJump(2.0) == 5.0, "pending cue fires at its boundary");
+    controller.scheduleCueJump(6.0, 1.005, 1.017, true);
+    ok &= require(!controller.serviceCueJump(1.019), "loop move waits for the next traversal");
+    ok &= require(!controller.serviceCueJump(1.001), "short loop wrap does not fire before the raster point");
+    ok &= require(controller.serviceCueJump(1.006) == 6.0, "wrapped loop move fires at the next raster point");
     controller.scheduleCueJump(9.0, 4.0, 3.0);
     controller.beginTrack(8);
     ok &= require(!controller.serviceCueJump(5.0), "track change invalidates old cue command");

@@ -164,12 +164,16 @@ bool DeckTransport::setJogNudgeRatio(double ratio) noexcept
     return true;
 }
 
-bool DeckTransport::seekToSeconds(double seconds, bool resetSlipPosition) noexcept
+bool DeckTransport::seekToSeconds(double seconds, bool resetSlipPosition,
+                                  const LoopRegion* movedLoop, double sourceReference) noexcept
 {
     if (!m_hasTrack || !std::isfinite(seconds))
         return false;
     const double clamped = std::clamp(seconds, -TransportLimits::kPreRollSeconds,
                                       m_trackLengthSeconds);
+    if (movedLoop && !m_audioPipeline.moveLoop(movedLoop->startSeconds,
+                                               movedLoop->endSeconds, clamped, sourceReference))
+        return false;
     m_preRollActive = false;
     m_atTrackEnd = clamped >= m_trackLengthSeconds - kEndEpsilonSeconds;
     m_audiblePositionSeconds = clamped;
@@ -184,7 +188,8 @@ bool DeckTransport::seekToSeconds(double seconds, bool resetSlipPosition) noexce
         if (m_playRequested)
             startPreRoll(clamped);
     } else {
-        m_audioPipeline.seekToSeconds(clamped);
+        if (!movedLoop)
+            m_audioPipeline.seekToSeconds(clamped, sourceReference);
         setSnapAnchor(clamped, true);
         armVisualSeekSettle();
         ensureAudioRunning();
@@ -263,7 +268,7 @@ void DeckTransport::cancelPreRoll() noexcept
 }
 
 DeckTransport::ControlUpdate DeckTransport::updateControlState(
-    const LoopRegion& loop, bool scratchActive, bool cuePreviewActive) noexcept
+    const LoopRegion& loop, bool scratchActive, bool cuePreviewActive, bool slipCueActive) noexcept
 {
     ControlUpdate result;
     auto graph = m_audioPipeline.transportSnapshot();
@@ -291,7 +296,7 @@ DeckTransport::ControlUpdate DeckTransport::updateControlState(
         m_audiblePositionSeconds = graph.positionSeconds;
         m_heldPositionSeconds = graph.positionSeconds;
         m_audioPlayhead.store(m_audiblePositionSeconds, std::memory_order_release);
-        if (slipDiverted(loop.active))
+        if (slipDiverted(loop.active || slipCueActive))
             m_backgroundPositionSeconds = std::min(
                 m_backgroundPositionSeconds + elapsed * m_playbackRate, m_trackLengthSeconds);
         else
@@ -407,12 +412,12 @@ void DeckTransport::stopAudio() noexcept
     publishSnapshot();
 }
 
-void DeckTransport::seekAudioToSeconds(double seconds) noexcept
+void DeckTransport::seekAudioToSeconds(double seconds, double sourceReference) noexcept
 {
     if (!std::isfinite(seconds))
         return;
     const double clamped = std::clamp(seconds, 0.0, m_trackLengthSeconds);
-    m_audioPipeline.seekToSeconds(clamped);
+    m_audioPipeline.seekToSeconds(clamped, sourceReference);
     m_audiblePositionSeconds = clamped;
     m_heldPositionSeconds = clamped;
     if (!m_slipEnabled)

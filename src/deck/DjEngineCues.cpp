@@ -1,3 +1,4 @@
+#include <utility>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonArray>
@@ -60,6 +61,7 @@ void DjEngine::activateLoopRange(double inSec, double outSec, bool jumpToIn)
     if (out <= in + 0.001)
         return;
 
+    m_emergencyLoop = false;
     m_cueLoopController.activeLoop().inSec = in;
     m_cueLoopController.activeLoop().outSec = out;
     m_cueLoopController.activeLoop().inSet = true;
@@ -137,6 +139,16 @@ void DjEngine::updateFxBeatSyncPosition()
 }
 
 
+void DjEngine::setQuantizeBeats(double beats)
+{
+    if ((beats != 0.125 && beats != 0.25 && beats != 0.5 && beats != 1.0)
+        || m_quantizeBeats == beats)
+        return;
+    m_quantizeBeats = beats;
+    cancelQuantizedCueJump();
+    emit quantizeBeatsChanged();
+}
+
 double DjEngine::quantizedBeatAt(double sec) const
 {
     if (!m_trackData)
@@ -153,6 +165,11 @@ double DjEngine::quantizedBeatAt(double sec) const
         if (it == grid.end())
             return grid.back().positionSec;
         const auto prev  = std::prev(it);
+        if (m_quantizeBeats < 1.0) {
+            const double step = (it->positionSec - prev->positionSec) * m_quantizeBeats;
+            if (step > 0.0)
+                return prev->positionSec + std::round((sec - prev->positionSec) / step) * step;
+        }
         const double dPrev = sec - prev->positionSec;
         const double dNext = it->positionSec - sec;
         return (dPrev <= dNext) ? prev->positionSec : it->positionSec;
@@ -163,7 +180,7 @@ double DjEngine::quantizedBeatAt(double sec) const
     if (bpm <= 0.0 || sr <= 0.0)
         return sec;
 
-    const double beatDur   = 60.0 / bpm;
+    const double beatDur   = 60.0 / bpm * m_quantizeBeats;
     const double firstBeat = static_cast<double>(m_trackData->getFirstBeatSample()) / sr;
     const double beatIndex = std::round((sec - firstBeat) / beatDur);
     return firstBeat + beatIndex * beatDur;
@@ -181,11 +198,19 @@ double DjEngine::nextBeatBoundaryAfter(double sec) const
     if (!grid.empty()) {
         const auto it = std::upper_bound(grid.begin(), grid.end(), sec + kEps,
             [](double v, const TrackData::BeatMarker& m) { return v < m.positionSec; });
-        if (it != grid.end())
+        if (it != grid.end()) {
+            if (m_quantizeBeats < 1.0 && it != grid.begin()) {
+                const double previous = std::prev(it)->positionSec;
+                const double step = (it->positionSec - previous) * m_quantizeBeats;
+                if (step > kEps)
+                    return std::min(it->positionSec,
+                                    previous + (std::floor((sec + kEps - previous) / step) + 1.0) * step);
+            }
             return it->positionSec;
+        }
 
         // Past the last grid line: extrapolate using the local beat length.
-        const double beatDur = beatDurationAround(sec);
+        const double beatDur = beatDurationAround(sec) * m_quantizeBeats;
         const double last = grid.back().positionSec;
         if (beatDur > 1e-4) {
             const double n = std::floor((sec - last) / beatDur) + 1.0;
@@ -199,7 +224,7 @@ double DjEngine::nextBeatBoundaryAfter(double sec) const
     if (bpm <= 0.0 || sr <= 0.0)
         return sec;
 
-    const double beatDur   = 60.0 / bpm;
+    const double beatDur   = 60.0 / bpm * m_quantizeBeats;
     const double firstBeat = static_cast<double>(m_trackData->getFirstBeatSample()) / sr;
     const double idx       = std::floor((sec - firstBeat) / beatDur + kEps) + 1.0;
     return firstBeat + idx * beatDur;
@@ -242,8 +267,36 @@ double DjEngine::beatCountBetween(double startSec, double endSec) const
         - beatgrid::beatPosition(*grid, startSec, bpm);
 }
 
+bool DjEngine::testEmergencyLoop()
+{
+    return startEmergencyLoop(getPosition());
+}
+
+bool DjEngine::startEmergencyLoop(double end)
+{
+    if (!m_hasTrack || isReverse() || slipLoopActive() || m_slipHotCuePad >= 0 || fastSearchActive())
+        return false;
+
+    const double beat = beatDurationAround(end);
+    const double start = end - 4.0 * beat;
+    if (end < 0.0 || end > m_transport->trackLengthSeconds()
+        || !m_audioPipeline->isRangeCached(start, end))
+        return false;
+
+    const DeckCueLoopController::ActiveLoopState loop {true, true, start, end, 4.0};
+    setPositionInternal(start / m_transport->trackLengthSeconds(), false, &loop);
+    if (!loopActive() || std::abs(loopInPosition() - start) > 1e-5
+        || std::abs(loopOutPosition() - end) > 1e-5)
+        return false;
+    m_emergencyLoop = true;
+    emit loopChanged();
+    play();
+    return true;
+}
+
 void DjEngine::startLoopAt(double startSec, double lengthBeats)
 {
+    if (m_pendingLoopMove || m_pendingBeatJump) cancelQuantizedCueJump();
     const double trackLen = m_transport->trackLengthSeconds();
     if (trackLen <= 0.0)
         return;
@@ -457,6 +510,8 @@ void DjEngine::doubleLoopLength()
 
 void DjEngine::clearLoop()
 {
+    if (m_pendingLoopMove || m_pendingBeatJump) cancelQuantizedCueJump();
+    m_emergencyLoop = false;
     if (!m_cueLoopController.activeLoop().active && !m_cueLoopController.activeLoop().inSet && m_cueLoopController.activeLoop().lengthBeats == 0.0)
         return;
     const bool wasSlipDiverted = isSlipDiverted();
@@ -474,6 +529,8 @@ void DjEngine::clearLoop()
 
 void DjEngine::deactivateLoop()
 {
+    if (m_pendingLoopMove || m_pendingBeatJump) cancelQuantizedCueJump();
+    m_emergencyLoop = false;
     if (!m_cueLoopController.activeLoop().active)
         return;
     const bool wasSlipDiverted = isSlipDiverted();
@@ -487,6 +544,7 @@ void DjEngine::deactivateLoop()
 
 void DjEngine::reactivateLoop()
 {
+    m_emergencyLoop = false;
     if (m_cueLoopController.activeLoop().active || m_cueLoopController.activeLoop().inSec >= m_cueLoopController.activeLoop().outSec)
         return;
     m_cueLoopController.activeLoop().active = true;
@@ -514,26 +572,72 @@ void DjEngine::beatJump(double beats)
                                &TrackData::BeatMarker::positionSec);
     }
 
-    const double current = getPosition();
-    double jumpOrigin = current;
-    if (m_quantizeEnabled) {
-        jumpOrigin = m_transport->audioRunning() && !m_transport->preRollActive()
-            ? nextBeatBoundaryAfter(current)
-            : DeckCueLoopController::quantizedBeatAt(current, grid);
-    }
-
-    const double target = DeckCueLoopController::beatJumpTarget(jumpOrigin, beats, grid);
-    if (!std::isfinite(target))
+    if (beats == 0.0 || (grid.beats.size() < 2 && (!std::isfinite(grid.bpm) || grid.bpm <= 0.0)))
         return;
 
-    const double next = std::clamp(target, -PRE_ROLL_SECONDS, trackLen);
-    if (m_quantizeEnabled && m_transport->audioRunning()
-        && !m_transport->preRollActive() && next >= 0.0) {
-        scheduleQuantizedCueJump(next);
+    const double current = m_transport->audioRunning()
+        ? m_transport->audioPositionSeconds() : getPosition();
+    const bool schedule = m_quantizeEnabled && m_transport->audioRunning()
+        && !m_transport->preRollActive() && !m_transport->reverse();
+    const auto& loop = m_cueLoopController.activeLoop();
+    if (schedule && (m_pendingLoopMove || m_pendingBeatJump))
+        beats += m_pendingBeatJumpBeats;
+    if (beats == 0.0) {
+        cancelQuantizedCueJump();
         return;
     }
 
-    setPositionInternal(next / trackLen, false);
+    if (loop.active) {
+        const auto destination = DeckCueLoopController::shiftedLoop(loop, beats, trackLen, grid);
+        if (!destination)
+            return;
+        PendingLoopMove move {loop, *destination, beats, std::move(grid)};
+        if (schedule) {
+            double boundary = nextBeatBoundaryAfter(current);
+            const bool wrap = boundary >= loop.outSec;
+            if (wrap) {
+                const double first = nextBeatBoundaryAfter(loop.inSec - 0.001);
+                boundary = first >= loop.inSec && first < loop.outSec ? first : loop.inSec;
+            }
+            cancelQuantizedCueJump();
+            m_cueLoopController.scheduleCueJump(destination->inSec, boundary, current, wrap);
+            m_pendingLoopMove = std::move(move);
+            m_pendingBeatJumpBeats = beats;
+        } else {
+            cancelQuantizedCueJump();
+            applyLoopMove(move, current);
+        }
+        return;
+    }
+
+    const double origin = schedule ? nextBeatBoundaryAfter(current)
+        : m_quantizeEnabled ? quantizedBeatAt(current) : current;
+    const double target = DeckCueLoopController::beatJumpTarget(origin, beats, grid);
+    if (!std::isfinite(target) || target < -PRE_ROLL_SECONDS || target >= trackLen)
+        return;
+
+    cancelQuantizedCueJump();
+    if (schedule && target >= 0.0) {
+        m_cueLoopController.scheduleCueJump(target, origin, current);
+        m_pendingBeatJump = true;
+        m_pendingBeatJumpBeats = beats;
+    } else {
+        setPositionInternal(target / trackLen, false, nullptr, m_transport->audioRunning() ? current : -1.0);
+    }
+}
+
+void DjEngine::applyLoopMove(const PendingLoopMove& move, double position)
+{
+    const auto& loop = m_cueLoopController.activeLoop();
+    if (!loop.active || loop.inSec != move.original.inSec || loop.outSec != move.original.outSec)
+        return;
+
+    const auto& destination = move.destination;
+    const double origin = position >= loop.inSec && position < loop.outSec ? position : loop.inSec;
+    const double target = std::clamp(DeckCueLoopController::beatJumpTarget(origin, move.beats, move.grid),
+        destination.inSec, std::nextafter(destination.outSec, destination.inSec));
+    setPositionInternal(target / m_transport->trackLengthSeconds(), false, &destination,
+                        m_transport->audioRunning() ? position : -1.0);
 }
 
 void DjEngine::setBeatJumpBeats(double beats)
@@ -837,6 +941,7 @@ void DjEngine::storeHotCue(int index)
         slot.label = QStringLiteral("HOT CUE %1").arg(index + 1);
 
     persistHotCueSlot(index);
+    updateSmartCue(cuePos);
     emit hotCuesChanged();
 }
 
@@ -859,14 +964,14 @@ void DjEngine::storeCuePad(int index)
 }
 
 
-void DjEngine::performCueJump(double targetSec)
+void DjEngine::performCueJump(double targetSec, double sourceReference)
 {
     const double trackLen = m_transport->trackLengthSeconds();
     if (trackLen <= 0.0)
         return;
 
     const double pos = std::clamp(targetSec, -PRE_ROLL_SECONDS, trackLen);
-    m_transport->seekAudioToSeconds(std::max(0.0, pos));
+    m_transport->seekAudioToSeconds(std::max(0.0, pos), sourceReference);
     m_transport->setHeldPosition(pos);
     if (m_transport->playRequested() && pos < 0.0) {
         m_transport->beginPreRoll(pos);
@@ -891,6 +996,9 @@ void DjEngine::scheduleQuantizedCueJump(double targetSec)
 
 void DjEngine::cancelQuantizedCueJump()
 {
+    m_pendingLoopMove.reset();
+    m_pendingBeatJump = false;
+    m_pendingBeatJumpBeats = 0.0;
     m_cueLoopController.cancelCueJump();
     if (m_quantizedOverviewSeekPending) {
         m_quantizedOverviewSeekPending = false;
@@ -905,9 +1013,17 @@ void DjEngine::cancelQuantizedCueJump()
 bool DjEngine::serviceQuantizedCueJump()
 {
     const double cur = m_transport->audioPositionSeconds();
+    const double boundary = m_cueLoopController.pendingCueJump().fireSec;
     const auto target = m_cueLoopController.serviceCueJump(cur);
     if (!target)
         return false;
+
+    if (m_pendingLoopMove) {
+        const auto move = *m_pendingLoopMove;
+        m_pendingLoopMove.reset();
+        applyLoopMove(move, cur);
+        return true;
+    }
 
     if (m_quantizedOverviewSeekPending) {
         m_quantizedOverviewSeekPending = false;
@@ -919,10 +1035,49 @@ bool DjEngine::serviceQuantizedCueJump()
         return true;
     }
 
-    performCueJump(*target);
+    if (m_pendingBeatJump) {
+        m_pendingBeatJump = false;
+        m_pendingBeatJumpBeats = 0.0;
+        performCueJump(*target + std::max(0.0, cur - boundary), cur);
+    } else {
+        performCueJump(*target);
+    }
     return true;
 }
 
+
+void DjEngine::updateSmartCue(double position)
+{
+    if (!SettingsManager::getInstance().smartCue() || m_cueLoopController.mainCue().positionSec == position)
+        return;
+    m_cueLoopController.mainCue().positionSec = position;
+    persistMainCuePoint();
+    emit mainCueChanged();
+}
+
+bool DjEngine::beginSlipHotCue(int index)
+{
+    if (!slipActive() || !isPlaying() || isReverse() || loopActive()
+        || !isValidHotCueIndex(index) || !isHotCuePad(index))
+        return false;
+
+    if (m_slipHotCuePad >= 0)
+        endSlipHotCue(m_slipHotCuePad);
+    m_slipHotCuePad = index;
+    triggerHotCueJump(index);
+    emit slipPreviewChanged();
+    return true;
+}
+
+void DjEngine::endSlipHotCue(int index)
+{
+    if (m_slipHotCuePad < 0 || m_slipHotCuePad != index)
+        return;
+    m_slipHotCuePad = -1;
+    cancelQuantizedCueJump();
+    returnToSlipPosition();
+    emit slipPreviewChanged();
+}
 
 void DjEngine::triggerHotCueJump(int index)
 {
@@ -935,6 +1090,7 @@ void DjEngine::triggerHotCueJump(int index)
         return;
 
     const double pos = std::clamp(slot.positionSec, -PRE_ROLL_SECONDS, trackLen);
+    updateSmartCue(pos);
 
     // CDJ-3000 quantize: while playing, defer the jump to the next beat so it
     // lands phase-locked on the grid instead of wherever the finger landed.
@@ -966,6 +1122,53 @@ void DjEngine::triggerCuePad(int index)
     storeCuePad(index);
 }
 
+
+bool DjEngine::pressGateCuePad(int index)
+{
+    if (!m_hasTrack || !isValidHotCueIndex(index) || index == m_gateCuePad)
+        return false;
+    if (m_gateCuePad >= 0)
+        releaseGateCuePad(m_gateCuePad);
+    if (isPlaying() || (!isLoopCuePad(index) && !isHotCuePad(index)))
+        return false;
+    m_gateCuePosition = isLoopCuePad(index) ? savedLoopAt(index).inSec : slotAt(index).positionSec;
+    m_gateCuePad = index;
+    triggerCuePad(index);
+    play();
+    return true;
+}
+
+void DjEngine::releaseGateCuePad(int index)
+{
+    if (m_gateCuePad < 0 || (index >= 0 && index != m_gateCuePad))
+        return;
+    m_gateCuePad = -1;
+    pause();
+    const double length = m_transport->trackLengthSeconds();
+    if (length > 0.0)
+        setPositionInternal(m_gateCuePosition / length, false);
+}
+
+bool DjEngine::latchGateCue()
+{
+    return std::exchange(m_gateCuePad, -1) >= 0;
+}
+
+void DjEngine::pressHotCuePad(int index)
+{
+    if (!isValidHotCueIndex(index) || !m_hasTrack)
+        return;
+    const bool occupied = isLoopCuePad(index) || isHotCuePad(index);
+    if (!beginSlipHotCue(index))
+        triggerCuePad(index);
+    if (occupied && !isPlaying())
+        play();
+}
+
+void DjEngine::releaseHotCuePad(int index)
+{
+    endSlipHotCue(index);
+}
 
 void DjEngine::triggerHotCue(int index)
 {
@@ -1357,6 +1560,7 @@ void DjEngine::storeSavedLoop(int index)
         slot.label = QStringLiteral("LOOP %1").arg(index + 1);
 
     persistSavedLoopSlot(index);
+    updateSmartCue(inSec);
     emit savedLoopsChanged();
 }
 
@@ -1372,6 +1576,7 @@ void DjEngine::triggerSavedLoop(int index)
         return;
     }
 
+    updateSmartCue(slot.inSec);
     activateLoopRange(slot.inSec, slot.outSec, true);
     ensureTransportRunningForPlayIntent();
 }
@@ -1392,6 +1597,54 @@ void DjEngine::clearSavedLoop(int index)
 
     persistSavedLoopSlot(index);
     emit savedLoopsChanged();
+}
+
+bool DjEngine::saveHotCueBank(int bank)
+{
+    if (!m_libraryDb || m_performanceKey.isEmpty() || bank < 0 || bank >= 4)
+        return false;
+
+    const QJsonObject data {
+        {"hotCues", QJsonArray::fromVariantList(hotCues())},
+        {"loops", QJsonArray::fromVariantList(savedLoops())}
+    };
+    m_libraryDb->setSetting(QStringLiteral("hotCueBank/%1/%2").arg(m_performanceKey).arg(bank),
+        QString::fromUtf8(QJsonDocument(data).toJson(QJsonDocument::Compact)));
+    return true;
+}
+
+bool DjEngine::recallHotCueBank(int bank)
+{
+    if (!m_libraryDb || m_performanceKey.isEmpty() || bank < 0 || bank >= 4
+        || (m_readOnlyExternalTrack && SettingsManager::getInstance().usbLibraryWriteEnabled()))
+        return false;
+
+    const auto key = QStringLiteral("hotCueBank/%1/%2").arg(m_performanceKey).arg(bank);
+    const auto data = QJsonDocument::fromJson(m_libraryDb->getSetting(key).toUtf8()).object();
+    if (!data.contains("hotCues") || !data.contains("loops"))
+        return false;
+
+    const double length = m_transport->trackLengthSeconds();
+    clearHotCueState();
+    clearSavedLoopState();
+    for (const auto& value : data["hotCues"].toArray()) {
+        const auto cue = value.toObject();
+        const auto position = cue["positionSec"].toDouble(-PRE_ROLL_SECONDS - 1.0);
+        if (cue["set"].toBool() && position >= -PRE_ROLL_SECONDS && position <= length)
+            m_cueLoopController.setHotCue(cue["index"].toInt(-1), position,
+                                          cue["label"].toString(), cue["color"].toString());
+    }
+    for (const auto& value : data["loops"].toArray()) {
+        const auto loop = value.toObject();
+        const double start = loop["inSec"].toDouble(-PRE_ROLL_SECONDS - 1.0);
+        const double end = loop["outSec"].toDouble(-PRE_ROLL_SECONDS - 1.0);
+        if (loop["set"].toBool() && start >= -PRE_ROLL_SECONDS && end <= length && end > start)
+            m_cueLoopController.setSavedLoop(loop["index"].toInt(-1), start, end,
+                beatCountBetween(start, end), loop["label"].toString(), loop["color"].toString());
+    }
+    emit hotCuesChanged();
+    emit savedLoopsChanged();
+    return true;
 }
 
 void DjEngine::savePerformanceExtras()

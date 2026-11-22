@@ -19,6 +19,14 @@ constexpr int clampMidi7bit(int value) noexcept
     return std::clamp(value, 0, 127);
 }
 
+inline bool isGateCueParam(const QString& paramId)
+{
+    return paramId.startsWith(QStringLiteral("deckA_gatecue"))
+        || paramId.startsWith(QStringLiteral("deckB_gatecue"))
+        || paramId.startsWith(QStringLiteral("deckC_gatecue"))
+        || paramId.startsWith(QStringLiteral("deckD_gatecue"));
+}
+
 inline bool isHotCueParam(const QString& paramId)
 {
     return paramId.startsWith(QStringLiteral("deckA_hotcue"))
@@ -67,6 +75,7 @@ inline MidiInteractionType defaultInteractionTypeForParam(const QString& paramId
         || paramId.startsWith(QStringLiteral("deckB_keyshift_pad"))
         || paramId.startsWith(QStringLiteral("deckC_keyshift_pad"))
         || paramId.startsWith(QStringLiteral("deckD_keyshift_pad"))
+        || isGateCueParam(paramId)
         || (isPerformancePadParam(paramId)
             && !paramId.contains(QStringLiteral("_pad_mode_"))
             && !paramId.endsWith(QStringLiteral("_clear")))) {

@@ -61,6 +61,7 @@ class DjEngine : public QObject
     Q_PROPERTY(double currentBpm READ getCurrentBpm NOTIFY currentBpmChanged)
     Q_PROPERTY(double tempoRatio READ getTempoRatio NOTIFY tempoChanged)
     Q_PROPERTY(TrackData* trackData READ getTrackData CONSTANT)
+    Q_PROPERTY(double quantizeBeats READ quantizeBeats WRITE setQuantizeBeats NOTIFY quantizeBeatsChanged)
     Q_PROPERTY(bool quantizeEnabled READ quantizeEnabled WRITE setQuantizeEnabled NOTIFY quantizeEnabledChanged)
     Q_PROPERTY(bool syncEnabled READ syncEnabled WRITE setSyncEnabled NOTIFY syncChanged)
     Q_PROPERTY(bool syncMaster READ isSyncMaster NOTIFY syncMasterChanged)
@@ -261,6 +262,18 @@ public:
     Q_INVOKABLE void halveLoopLength();
     Q_INVOKABLE void doubleLoopLength();
     Q_INVOKABLE void clearLoop();
+    Q_INVOKABLE bool testEmergencyLoop();
+    Q_INVOKABLE bool saveHotCueBank(int bank);
+    Q_INVOKABLE bool recallHotCueBank(int bank);
+    Q_INVOKABLE bool pressGateCuePad(int index);
+    Q_INVOKABLE void releaseGateCuePad(int index);
+    Q_INVOKABLE bool latchGateCue();
+    Q_INVOKABLE void pressHotCuePad(int index);
+    Q_INVOKABLE void releaseHotCuePad(int index);
+    Q_INVOKABLE bool beginSlipHotCue(int index);
+    Q_INVOKABLE void endSlipHotCue(int index);
+    Q_PROPERTY(bool emergencyLoopActive READ emergencyLoopActive NOTIFY loopChanged)
+    bool emergencyLoopActive() const { return m_emergencyLoop && loopActive(); }
     Q_INVOKABLE void deactivateLoop();
     Q_INVOKABLE void reactivateLoop();
     Q_INVOKABLE void beatJump(double beats);
@@ -482,6 +495,8 @@ public slots:
     Q_INVOKABLE void setMasterCueEnabled(bool value);
     Q_INVOKABLE void setHeadphoneMix(double value);
     void setQuantizeEnabled(bool enabled);
+    double quantizeBeats() const noexcept { return m_quantizeBeats; }
+    void setQuantizeBeats(double beats);
     void setSyncEnabled(bool enabled);
     // Re-aligns the beat phase with the sync master using a tempo nudge (no seek).
     // Intended for "press SYNC again while already synced" — turns off nothing.
@@ -596,6 +611,7 @@ signals:
     void masterCueEnabledChanged();
     void headphoneMixChanged();
     void quantizeEnabledChanged();
+    void quantizeBeatsChanged();
     void syncChanged();
     void syncMasterChanged();
     void loopChanged();
@@ -648,7 +664,8 @@ private:
 
     void resetTrackLoadState();
     void publishCombinedWaveformDemand();
-    void setPositionInternal(double progress, bool resetSlipPosition);
+    void setPositionInternal(double progress, bool resetSlipPosition,
+                             const DeckCueLoopController::ActiveLoopState* movedLoop = nullptr, double sourceReference = -1.0);
     void applyInstantDouble(DjEngine& source);
     void beginExternalCache(AudioCacheHandle handle);
     void updateExternalCache();
@@ -775,6 +792,7 @@ private:
     double m_jogNudgeCommandPercent = 0.0;
     QElapsedTimer m_lastJogNudgeClock;
     double m_lastJogNudgeEventSeconds = 0.0;
+    double m_quantizeBeats = 1.0;
     double m_beatJumpBeats = 4.0;
     std::atomic<bool> m_fastSearchActive { false };
     std::atomic<double> m_fastSearchPublishedPositionSeconds { 0.0 };
@@ -840,10 +858,20 @@ private:
     // Quantized cue trigger: when quantize is on and the deck is playing, a hot
     // cue / cue press is deferred to the next beat so the jump lands exactly on
     // the grid (CDJ-style). The deferred jump is serviced by the ControlClock.
+    struct PendingLoopMove {
+        DeckCueLoopController::ActiveLoopState original;
+        DeckCueLoopController::ActiveLoopState destination;
+        double beats = 0.0;
+        DeckCueLoopController::BeatGridSnapshot grid;
+    };
+    std::optional<PendingLoopMove> m_pendingLoopMove;
+    void applyLoopMove(const PendingLoopMove& move, double position);
+    bool m_pendingBeatJump = false;
+    double m_pendingBeatJumpBeats = 0.0;
     void   scheduleQuantizedCueJump(double targetSec);
     void   cancelQuantizedCueJump();
     bool   serviceQuantizedCueJump();
-    void   performCueJump(double targetSec);
+    void   performCueJump(double targetSec, double sourceReference = -1.0);
     double nextBeatBoundaryAfter(double sec) const;
 
     struct BeatInterval { double prevSec; double lengthSec; };
@@ -851,6 +879,13 @@ private:
     double quantizedBeatAt(double sec) const;
     double beatDurationAround(double sec) const;
     double beatCountBetween(double startSec, double endSec) const;
+    void updateSmartCue(double position);
+    int m_slipHotCuePad = -1;
+    int m_gateCuePad = -1;
+    double m_gateCuePosition = 0.0;
+    bool startEmergencyLoop(double end);
+    bool m_emergencyLoop = false;
+    bool m_replacementLoadFailed = false;
     void startLoopAt(double startSec, double lengthBeats);
     void applyLoopRangeToAudioSource();
     void clearLoopRangeOnAudioSource();

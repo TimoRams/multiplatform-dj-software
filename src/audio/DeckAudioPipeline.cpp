@@ -34,6 +34,7 @@ struct DeckAudioPipeline::Impl {
     std::atomic<bool> transportRequestedRunning { false };
     std::atomic<bool> hasEverHadTrack { false };
     std::atomic<double> commandedPositionSeconds { 0.0 };
+    std::atomic<double> commandedSourceReference { -1.0 };
     std::atomic<std::uint64_t> seekGeneration { 0 };
     std::atomic<std::uint64_t> appliedSeekGeneration { 0 };
     // This gate owns the lifetime boundary for the complete deck callback,
@@ -87,6 +88,23 @@ struct DeckAudioPipeline::Impl {
         Impl& owner;
     };
 
+    void applySeek(double seconds) noexcept
+    {
+        presentationSeconds = seconds;
+        timeStretch->notifyInputDiscontinuity();
+        if (playback) {
+            playback->setCommandedReadPosition(static_cast<std::int64_t>(
+                std::llround(seconds * handle.sampleRate())));
+        }
+        // Harmless to arm while paused: the router clears this pending
+        // flag on its silence path instead of consuming it, so only a
+        // seek applied while actually rendering normal playback (a hot
+        // cue or loop jump mid-track) triggers the declick blend.
+        renderModeRouter->armNormalSeekDeclick();
+        transport.setPosition(seconds);
+        renderModeRouter->resetNormalPlaybackAfterSeek();
+    }
+
     void consumeCommands() noexcept
     {
         const auto settings = playbackSettings.snapshot();
@@ -131,7 +149,16 @@ struct DeckAudioPipeline::Impl {
                 // even when a controller floods the bounded command queue.
                 break;
             }
-            case AudioCommandType::SetLoop: {
+            case AudioCommandType::SetLoop:
+            case AudioCommandType::MoveLoop: {
+                double advance = command.sourceReference >= 0.0 && presentationRunning
+                    ? presentationSeconds - command.sourceReference : 0.0;
+                if (advance < 0.0 && loopEnd > loopStart)
+                    advance += loopEnd - loopStart;
+                const double target = command.valueB > command.valueA
+                    ? command.valueA + std::fmod(command.position - command.valueA + std::max(0.0, advance),
+                                                 command.valueB - command.valueA)
+                    : command.position;
                 timeStretch->notifyTransportDiscontinuity();
                 loopStart = command.valueA;
                 loopEnd = command.valueB;
@@ -144,6 +171,10 @@ struct DeckAudioPipeline::Impl {
                 }
                 renderModeRouter->setLoopRangeSeconds(command.valueA, command.valueB,
                                                       true, sampleRate);
+                if (command.type == AudioCommandType::MoveLoop) {
+                    applySeek(target);
+                    appliedSeekGeneration.store(command.seekGeneration, std::memory_order_release);
+                }
                 break;
             }
             case AudioCommandType::ClearLoop:
@@ -166,19 +197,10 @@ struct DeckAudioPipeline::Impl {
         const auto pendingSeek = seekGeneration.load(std::memory_order_acquire);
         if (pendingSeek != appliedSeekGeneration.load(std::memory_order_relaxed)) {
             const double seconds = commandedPositionSeconds.load(std::memory_order_acquire);
-            presentationSeconds = seconds;
-            timeStretch->notifyInputDiscontinuity();
-            if (playback) {
-                playback->setCommandedReadPosition(static_cast<std::int64_t>(
-                    std::llround(seconds * handle.sampleRate())));
-            }
-            // Harmless to arm while paused: the router clears this pending
-            // flag on its silence path instead of consuming it, so only a
-            // seek applied while actually rendering normal playback (a hot
-            // cue or loop jump mid-track) triggers the declick blend.
-            renderModeRouter->armNormalSeekDeclick();
-            transport.setPosition(seconds);
-            renderModeRouter->resetNormalPlaybackAfterSeek();
+            const double reference = commandedSourceReference.load(std::memory_order_acquire);
+            const double advance = reference >= 0.0 && presentationRunning
+                ? std::max(0.0, presentationSeconds - reference) : 0.0;
+            applySeek(std::min(seconds + advance, transport.getLengthInSeconds()));
             appliedSeekGeneration.store(pendingSeek, std::memory_order_release);
         }
     }
@@ -305,15 +327,46 @@ void DeckAudioPipeline::setTransportRunning(bool running) noexcept
     (void) m_impl->commands.push(command);
 }
 
-void DeckAudioPipeline::seekToSeconds(double seconds) noexcept
+void DeckAudioPipeline::seekToSeconds(double seconds, double sourceReference) noexcept
 {
     const double commanded = std::max(0.0, seconds);
     if (m_impl->playback && m_impl->handle.sampleRate() > 0.0) {
         m_impl->playback->prefetchForSeek(static_cast<juce::int64>(
             std::llround(commanded * m_impl->handle.sampleRate())));
     }
+    m_impl->commandedSourceReference.store(sourceReference, std::memory_order_release);
     m_impl->commandedPositionSeconds.store(commanded, std::memory_order_release);
     m_impl->seekGeneration.fetch_add(1, std::memory_order_acq_rel);
+}
+
+bool DeckAudioPipeline::isRangeCached(double start, double end) const noexcept
+{
+    const auto& handle = m_impl->handle;
+    const double rate = handle.sampleRate();
+    if (!handle.isValid() || rate <= 0.0 || start < 0.0 || end <= start)
+        return false;
+    const auto first = AudioPage::pageIndexForSample(static_cast<std::int64_t>(start * rate));
+    const auto lastSample = std::min(handle.lengthInSamples() - 1,
+        static_cast<std::int64_t>(std::ceil(end * rate)) - 1);
+    const auto last = AudioPage::pageIndexForSample(lastSample);
+    if (last < first)
+        return false;
+    for (auto page = first; page <= last; ++page) {
+        if (!m_impl->cache.tryGetPage(handle, page))
+            return false;
+    }
+    return true;
+}
+
+bool DeckAudioPipeline::moveLoop(double start, double end, double position, double sourceReference) noexcept
+{
+    if (m_impl->playback && m_impl->handle.sampleRate() > 0.0) {
+        m_impl->playback->prefetchForSeek(static_cast<juce::int64>(
+            std::llround(position * m_impl->handle.sampleRate())));
+    }
+    return m_impl->commands.push({AudioCommandType::MoveLoop, start, end,
+                                 m_impl->trackGeneration, position,
+                                 m_impl->seekGeneration.load(std::memory_order_acquire), sourceReference});
 }
 
 void DeckAudioPipeline::setReverse(bool enabled) noexcept

@@ -1450,6 +1450,7 @@ void MidiControllerManager::releaseHeldHotCue(QChar deck, DjEngine* engine)
     HotCueHoldState& hold = deck == QLatin1Char('A')
         ? m_deckAHotCueHold
         : m_deckBHotCueHold;
+    if (engine && hold.padIndex >= 0) engine->endSlipHotCue(hold.padIndex);
     const bool returnOnRelease = hold.returnOnRelease;
     const double returnPositionSeconds = hold.returnPositionSeconds;
     hold = {};
@@ -1498,10 +1499,7 @@ void MidiControllerManager::handleCuePadHold(QChar deck,
 
     hold.padIndex = padIndex;
     hold.returnPositionSeconds = cue.positionSeconds;
-    hold.returnOnRelease = !engine->isPlaying();
-    engine->triggerCuePad(padIndex);
-    if (hold.returnOnRelease)
-        engine->play();
+    engine->pressHotCuePad(padIndex);
 }
 
 void MidiControllerManager::handlePerformancePad(QChar deck,
@@ -2353,9 +2351,17 @@ void MidiControllerManager::connectDecks(DjEngine* deckA, DjEngine* deckB,
                     b->cueButtonRelease();
             }
         }
+        else if (midi::isGateCueParam(id)) {
+            QChar deck;
+            int index = -1;
+            if (parseDirectPadParam(id, QStringLiteral("gatecue"), deck, index)) {
+                if (auto* engine = engineForDeck(deck)) {
+                    if (value >= 0.5f) engine->pressGateCuePad(index);
+                    else engine->releaseGateCuePad(index);
+                }
+            }
+        }
         else if (midi::isHotCueParam(id)) {
-            if (value < 0.5f)
-                return;
 
             QChar deck;
             int hotCueIndex = -1;
@@ -2367,10 +2373,13 @@ void MidiControllerManager::connectDecks(DjEngine* deckA, DjEngine* deckB,
             if (!deckEngine)
                 return;
 
-            if (clear)
-                deckEngine->clearCuePad(hotCueIndex);
-            else
-                deckEngine->triggerCuePad(hotCueIndex);
+            if (clear) {
+                if (value >= 0.5f) deckEngine->clearCuePad(hotCueIndex);
+            } else if (value >= 0.5f) {
+                deckEngine->pressHotCuePad(hotCueIndex);
+            } else {
+                deckEngine->releaseHotCuePad(hotCueIndex);
+            }
         }
         else {
             QChar deck;

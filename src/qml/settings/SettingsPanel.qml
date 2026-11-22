@@ -2405,6 +2405,7 @@ Item {
                     }
                     CheckBox { text: "Split cue — cue left, master right"; checked: settingsManager ? settingsManager.splitCue : false; onClicked: settingsManager.splitCue = checked }
                     CheckBox { text: "Mono master"; checked: settingsManager ? settingsManager.masterMono : false; onClicked: settingsManager.masterMono = checked }
+                    CheckBox { text: "Smart Cue — use the Hot Cue as the main cue"; checked: settingsManager ? settingsManager.smartCue : false; onClicked: settingsManager.smartCue = checked }
                     CheckBox { text: "Auto Cue — skip leading silence on load"; checked: settingsManager ? settingsManager.autoCueEnabled : true; onClicked: settingsManager.autoCueEnabled = checked }
                     RowLayout {
                         Text { text: "Auto Cue threshold (dB)"; color: UiTheme.textSecondary }

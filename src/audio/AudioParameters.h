@@ -123,6 +123,7 @@ enum class AudioCommandType : std::uint8_t {
     Pause,
     Seek,
     SetLoop,
+    MoveLoop,
     ClearLoop,
     BeginScratch,
     EndScratch,
@@ -134,6 +135,9 @@ struct AudioCommand {
     double valueA = 0.0;
     double valueB = 0.0;
     std::uint64_t generation = 0;
+    double position = 0.0;
+    std::uint64_t seekGeneration = 0;
+    double sourceReference = -1.0;
 };
 
 // SPSC control-to-audio queue. Overflow deliberately drops the newest command:

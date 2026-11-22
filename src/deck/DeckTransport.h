@@ -70,7 +70,8 @@ public:
     void returnToSlipPosition() noexcept;
     bool setPlaybackRate(double rate) noexcept;
     bool setJogNudgeRatio(double ratio) noexcept;
-    bool seekToSeconds(double seconds, bool resetSlipPosition = false) noexcept;
+    bool seekToSeconds(double seconds, bool resetSlipPosition = false,
+                       const LoopRegion* movedLoop = nullptr, double sourceReference = -1.0) noexcept;
     bool seekNormalized(double progress) noexcept;
     void freezeAt(double seconds) noexcept;
     void ensureAudioRunning(bool blockedByScratch = false) noexcept;
@@ -78,7 +79,7 @@ public:
     void beginPreRoll(double seconds) noexcept;
     void cancelPreRoll() noexcept;
     ControlUpdate updateControlState(const LoopRegion& loop, bool scratchActive,
-                                     bool cuePreviewActive) noexcept;
+                                     bool cuePreviewActive, bool slipCueActive = false) noexcept;
 
     void setLoopRegion(const LoopRegion& loop) noexcept;
     void setPlaybackReadPositionSamples(std::int64_t samplePosition) noexcept;
@@ -88,7 +89,7 @@ public:
     void startAudio() noexcept;
     void startAudioPreservingScratchPosition() noexcept;
     void stopAudio() noexcept;
-    void seekAudioToSeconds(double seconds) noexcept;
+    void seekAudioToSeconds(double seconds, double sourceReference = -1.0) noexcept;
     void adoptScratchHandoffPosition(double seconds) noexcept;
 
     [[nodiscard]] DeckTransportSnapshot snapshot() const noexcept;

@@ -91,7 +91,9 @@ public:
         AudioCacheReleaseMode releaseMode = AudioCacheReleaseMode::Deferred);
     void setAudioPlayheadSink(std::atomic<double>* sink) noexcept;
     void setTransportRunning(bool running) noexcept;
-    void seekToSeconds(double seconds) noexcept;
+    void seekToSeconds(double seconds, double sourceReference = -1.0) noexcept;
+    bool isRangeCached(double start, double end) const noexcept;
+    bool moveLoop(double start, double end, double position, double sourceReference = -1.0) noexcept;
     void setReverse(bool enabled) noexcept;
     void setPlaybackRate(double rate) noexcept;
     void setJogNudgeRatio(double ratio) noexcept;
