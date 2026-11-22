@@ -23,3 +23,8 @@ DDJ-FLX10 rule lives at `packaging/linux/udev/70-brockdj-controllers.rules`.
 The DDJ-FLX10 keeps normal control input on the existing MIDI mapping system.
 Its bundled map uses BrockDJ's native XML format. HID display support remains
 separate in `flx10/`.
+
+
+Generic MIDI mappings can bind `deckA_gatecue_1` through `deckD_gatecue_8` as
+momentary actions. Gate Cue returns to the saved position when released.
+The transport Play action can latch playback while a Gate Cue is held.

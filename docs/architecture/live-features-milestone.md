@@ -97,3 +97,31 @@ Hardware acceptance still requires real USB removal/eject on Linux, headphone
 routing on the target audio interface, extended four-deck recording to removable
 storage, and measured render/audio timing. No hardware performance guarantee is
 inferred from software-only tests.
+
+
+## XDJ-AZ live acceptance
+
+Run a 90-minute performance session on each target OS with the FLX10, an
+interface with separate master, booth and headphones, and a real rekordbox USB
+export. Log the hardware and driver, sample rate and buffer size. Launch the app
+with `BROCKDJ_LIVE_AUDIO_STATS=1` and capture its log. The control thread reports
+driver XRuns, callback overruns, average and worst callback times, and recent
+callback load as a fraction of the buffer budget. Some drivers do not report
+XRuns. Check the recorded mix and listen to the physical outputs as well.
+
+- Mix four decks with key lock and Beat FX. Record the set while loading USB
+  tracks and running background analysis and waveforms. Require no reported
+  XRuns or audible dropouts during regular operation.
+- Move a running loop both ways with Quantize on and off. Check fractional
+  Quantize and repeat the moves with a variable grid and near track boundaries.
+- Hold Touch Cue on a running deck and Touch Preview in the library. Listen
+  on headphones and confirm that master, booth, recording and the main
+  playhead are unaffected. Release during load and switch tracks while held.
+- Switch FX among all decks. Test MID/HIGH echo with a prominent bass line,
+  close the channel fader during a delay and check that the captured return
+  decays. Verify Tap BPM and the return to Auto.
+- Change deck layers while a pad is held. Disconnect and reconnect the FLX10
+  during a held action and check transport, pad LEDs and mixer state.
+- In separate fault trials, unplug a USB device during playback and stop the
+  recording via a destination write failure. Verify continuity on the other
+  decks. Check a cue/grid edit round trip on the actual export and player.

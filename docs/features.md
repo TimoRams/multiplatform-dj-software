@@ -7,15 +7,17 @@
 
 - Up to four decks with FLAC, WAV, OGG and MP3 playback
 - Three-band EQ, filter, crossfader curve and A / THRU / B assignment
-- Two FX units plus Touch FX
+- Two Beat FX units with deck or master routing, LOW/MID/HIGH selection, Tap BPM and Touch FX
 - Key lock via Signalsmith Stretch or Rubber Band
 - Sync, Ableton Link, MIDI clock in/out and a LUFS meter on the master
 
 ### CDJ-style performance
 
-- Hot cues, memory cues and saved loops
+- Hot cues, memory cues, saved loops and four local cue banks per track
 - Beat loops from 1/4 to 32 beats, slip loops (rolls) while a pad is held
-- Slip mode, quantize and Key Sync
+- Slip mode, momentary Slip Hot Cue, optional Smart Cue, adjustable deck quantize and Key Sync
+- Beat Jump with Loop Move and momentary Gate Cue pads
+- Emergency Loop uses the preceding four cached beats when recovery is possible. Development Controls includes a manual trigger.
 - Vinyl-style scratching on the jog wheel and directly on the waveform
 
 ### Waveforms and analysis
@@ -31,7 +33,9 @@
 - Search syntax such as `bpm:120-128`, `artist:x` or `~key:8A` for
   harmonically compatible tracks
 - [USB library compatibility](usb.md) with exports from rekordbox™ (legacy and OneLibrary); optional cue updates, static-grid shifts and static BPM edits, off by default
+- Four saved Playlist Bank shortcuts for local and USB playlists
 - Automix, a tracklist of what was actually played and headphone preview
+- Touch Cue from a loaded deck and Touch Preview from the track list. Mini waveforms use cached overview data.
 
 ### Sampler and sequencer
 
@@ -44,6 +48,7 @@
 ### Live and hardware
 
 - Set recording to 24-bit WAV with track markers
+- Optional microphone input with gain, mute, talkover and independent Booth and recording sends. Select the mono input in Live / Recording and apply the audio setup.
 - MIDI learn and controller mappings
 - Pioneer DDJ-FLX10 integration, including the jog wheel displays
 - Desktop layout and a compact all-in-one (AIO) layout for small screens

@@ -3,6 +3,8 @@
 #include "audio/AudioEngine.h"
 #include "audio/device/AudioDeviceService.h"
 
+#include <QDebug>
+
 #include <algorithm>
 #include <utility>
 
@@ -109,6 +111,15 @@ void RenderPressurePolicy::sampleAudioLoad()
                 / static_cast<double>(sampleRate);
             callbackLoad = budgetUsec > 0.0 ? averageUsec / budgetUsec : 0.0;
         }
+    }
+
+    static const bool reportTiming = qEnvironmentVariableIntValue("BROCKDJ_LIVE_AUDIO_STATS") == 1;
+    if (reportTiming && (callbacks / 1024 != m_lastCallbackCount / 1024
+                        || overruns != m_lastCallbackOverruns || xruns != m_lastHardwareXruns)) {
+        qInfo() << "[Live audio]" << "callbacks" << callbacks << "XRuns" << xruns
+                << "overruns" << overruns << "load" << callbackLoad
+                << "average us" << AudioEngine::callbackAverageUsec()
+                << "worst us" << AudioEngine::callbackWorstUsec();
     }
 
     const Sample sample{
