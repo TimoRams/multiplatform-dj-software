@@ -124,6 +124,8 @@ public:
     static void setCrossfaderCurve(CrossfaderCurve curve);
     static void setCrossfaderAssignment(int deckIndex, CrossfaderAssignment assignment);
     static void setMasterFx(EffectType type, float amount);
+    static void configureMasterFx(EffectType type, float amount, float seconds, float parameter, int bandMask);
+    static void setMasterFxBeatGrid(bool enabled, double position, double duration);
     static void setMasterFxTiming(float externalDelaySeconds, float primaryParameter);
 
     // Lock-free snapshots published by the canonical audio graph. ON AIR is a

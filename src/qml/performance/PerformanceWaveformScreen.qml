@@ -720,8 +720,7 @@ Item {
             var bpm = fx && fx.displayBpm1 > 0 ? fx.displayBpm1 : 0
             return bpm > 0 ? divisions[currentDivIndex].value * 60000 / bpm : 0
         }
-        readonly property bool routedA: fx ? fx.deck1A : false
-        readonly property bool routedB: fx ? fx.deck1B : false
+        readonly property int bandMask: fx ? (fx.bandMask1 ?? 7) : 7
         // The unit's own engage flag, not a guess derived from the mix amount.
         // Reading it off wetDry1 meant a mix of zero — the resting position of the
         // hardware LEVEL knob — looked identical to "off", so pressing ON appeared
@@ -894,7 +893,7 @@ Item {
                         border.width: 1
                         PerformanceText {
                             anchors.centerIn: parent
-                            text: root.fx && root.fx.syncEnabled1 ? "AUTO" : "MAN"
+                            text: root.fx && root.fx.manualBpm1 ? "TAP" : "AUTO"
                             color: root.fx && root.fx.syncEnabled1 ? root.activeColor : root.mutedText
                             font.pixelSize: 9; font.weight: Font.DemiBold
                         }
@@ -1047,29 +1046,68 @@ Item {
                 Layout.rightMargin: 0
                 Layout.topMargin: 0
                 Layout.bottomMargin: 0
-                Rectangle {
-                    Layout.fillWidth: true; Layout.fillHeight: true
-                    color: root.routedA ? Qt.rgba(UiTheme.deckA.r, UiTheme.deckA.g, UiTheme.deckA.b, 0.16) : root.rowColor
-                    border.color: root.routedA ? UiTheme.deckA : root.lineColor
-                    border.width: 1
-                    PerformanceText {
-                        anchors.centerIn: parent; text: "DECK A"
-                        color: root.routedA ? UiTheme.deckA : root.mutedText
-                        font.pixelSize: 11; font.weight: Font.DemiBold
+                Repeater {
+                    model: ["A", "B", "C", "D", "M"]
+                    Rectangle {
+                        required property int index
+                        required property string modelData
+                        readonly property bool routed: !!root.fx && (index === 4 ? root.fx.masterFxUnit === 1 : root.fx["deck1" + modelData])
+                        readonly property color accent: index === 4 ? root.activeColor : UiTheme.deckColor(modelData)
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        color: routed ? Qt.rgba(accent.r, accent.g, accent.b, 0.16) : root.rowColor
+                        border.color: routed ? accent : root.lineColor
+                        border.width: 1
+                        PerformanceText {
+                            anchors.centerIn: parent
+                            text: parent.modelData
+                            color: parent.routed ? parent.accent : root.mutedText
+                            font.pixelSize: 11
+                            font.weight: Font.DemiBold
+                        }
+                        MouseArea {
+                            anchors.fill: parent
+                            onClicked: {
+                                if (!root.fx) return
+                                if (parent.index === 4) root.fx.setMasterAssignment(1, !parent.routed)
+                                else root.fx.setDeckAssignment(1, parent.index + 1, !parent.routed)
+                            }
+                        }
                     }
-                    MouseArea { anchors.fill: parent; onClicked: if (root.fx) root.fx.setDeckAssignment(1, 1, !root.routedA) }
                 }
-                Rectangle {
-                    Layout.fillWidth: true; Layout.fillHeight: true
-                    color: root.routedB ? Qt.rgba(UiTheme.deckB.r, UiTheme.deckB.g, UiTheme.deckB.b, 0.16) : root.rowColor
-                    border.color: root.routedB ? UiTheme.deckB : root.lineColor
-                    border.width: 1
-                    PerformanceText {
-                        anchors.centerIn: parent; text: "DECK B"
-                        color: root.routedB ? UiTheme.deckB : root.mutedText
-                        font.pixelSize: 11; font.weight: Font.DemiBold
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 2
+                Repeater {
+                    model: ["LOW", "MID", "HI"]
+                    Button {
+                        required property int index
+                        required property string modelData
+                        text: modelData
+                        checked: (root.bandMask & (1 << index)) !== 0
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: 1
+                        Layout.preferredHeight: 23
+                        onClicked: if (root.fx) root.fx.setBandMask(1, root.bandMask ^ (1 << index))
                     }
-                    MouseArea { anchors.fill: parent; onClicked: if (root.fx) root.fx.setDeckAssignment(1, 2, !root.routedB) }
+                }
+                Button {
+                    text: "TAP"
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 1
+                    Layout.preferredHeight: 23
+                    enabled: root.timingRelevant
+                    onClicked: if (root.fx) root.fx.tapBpm(1)
+                }
+                Button {
+                    text: "AUTO"
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 1
+                    Layout.preferredHeight: 23
+                    enabled: root.fx && root.fx.manualBpm1
+                    onClicked: if (root.fx) root.fx.useAutoBpm(1)
                 }
             }
 

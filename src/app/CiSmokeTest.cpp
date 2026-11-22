@@ -1154,7 +1154,7 @@ bool testBeatFxFirstHardwareEngage(QString& error)
         return false;
     send("beat_fx_channel_master", 1.0f);
     send("beat_fx_level_depth", 0.4f);
-    if (!require(fx.enabled1() && !fx.deck1A() && !fx.deck1B()
+    if (!require(fx.enabled1() && fx.masterFxUnit() == 1 && !fx.deck1A() && !fx.deck1B()
                      && !fx.deck1C() && !fx.deck1D(),
                  QStringLiteral("Master FX also left per-deck instances assigned")))
         return false;

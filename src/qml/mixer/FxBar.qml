@@ -41,8 +41,9 @@ Rectangle {
     component FxAssignBtn: Rectangle {
         id: ab
         required property string label
-        property bool  active: false
+        required property bool active
         required property color accent
+        signal toggled(bool active)
 
         implicitWidth:  26
         implicitHeight: 22
@@ -71,7 +72,7 @@ Rectangle {
         MouseArea {
             anchors.fill: parent
             cursorShape:  Qt.PointingHandCursor
-            onClicked:    ab.active = !ab.active
+            onClicked:    ab.toggled(!ab.active)
         }
     }
 
@@ -79,14 +80,12 @@ Rectangle {
         id: root
         objectName: "fxUnit" + unitId
 
-        property int   unitId:      1
-        property bool  deck1Active: btnDeck1.active
-        property bool  deck2Active: btnDeck2.active
-        property alias wetDry:      mixKnob.value
-        property color accentColor: unitId === 1 ? UiTheme.deckB : UiTheme.deckA
-
+        readonly property int bandMask: fxManager ? (fxManager["bandMask" + unitId] ?? 7) : 7
         signal deck1Toggled(bool active)
         signal deck2Toggled(bool active)
+        property int   unitId:      1
+        property alias wetDry:      mixKnob.value
+        property color accentColor: unitId === 1 ? UiTheme.deckB : UiTheme.deckA
 
         color: UiTheme.panelDeep
 
@@ -192,27 +191,29 @@ Rectangle {
                     opacity: 0.7
                 }
 
-                FxAssignBtn {
-                    id: btnDeck1
-                    label:  "1"
-                    accent: root.accentColor
-                    Layout.alignment: Qt.AlignVCenter
-                    onActiveChanged: {
-                        root.deck1Toggled(active)
-                        if (fxManager != null)
-                            fxManager.setDeckAssignment(root.unitId, 1, active)
+                Repeater {
+                    model: ["A", "B", "C", "D"]
+                    FxAssignBtn {
+                        required property int index
+                        required property string modelData
+                        label: String(index + 1)
+                        active: fxManager ? fxManager["deck" + root.unitId + modelData] : false
+                        accent: root.accentColor
+                        Layout.alignment: Qt.AlignVCenter
+                        onToggled: (enabled) => {
+                            if (fxManager)
+                                fxManager.setDeckAssignment(root.unitId, index + 1, enabled)
+                            if (index === 0) root.deck1Toggled(enabled)
+                            if (index === 1) root.deck2Toggled(enabled)
+                        }
                     }
                 }
+
                 FxAssignBtn {
-                    id: btnDeck2
-                    label:  "2"
+                    label: "M"
+                    active: !!fxManager && fxManager.masterFxUnit === root.unitId
                     accent: root.accentColor
-                    Layout.alignment: Qt.AlignVCenter
-                    onActiveChanged: {
-                        root.deck2Toggled(active)
-                        if (fxManager != null)
-                            fxManager.setDeckAssignment(root.unitId, 2, active)
-                    }
+                    onToggled: (enabled) => { if (fxManager) fxManager.setMasterAssignment(root.unitId, enabled) }
                 }
 
                 // Effect selector combo
@@ -374,6 +375,36 @@ Rectangle {
                                 fxManager.setUnitEnabled(root.unitId, true)
                         }
                     }
+                }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 3
+
+                Repeater {
+                    model: ["LOW", "MID", "HIGH"]
+                    Button {
+                        required property int index
+                        required property string modelData
+                        text: modelData
+                        checked: (root.bandMask & (1 << index)) !== 0
+                        Layout.preferredHeight: 18
+                        onClicked: if (fxManager)
+                            fxManager.setBandMask(root.unitId, root.bandMask ^ (1 << index))
+                    }
+                }
+                Button {
+                    text: fxManager && fxManager["manualBpm" + root.unitId] ? "TAP ✓" : "TAP"
+                    Layout.preferredHeight: 18
+                    enabled: root.hasBpmSync
+                    onClicked: if (fxManager) fxManager.tapBpm(root.unitId)
+                }
+                Button {
+                    text: "AUTO"
+                    Layout.preferredHeight: 18
+                    enabled: root.hasBpmSync
+                    onClicked: if (fxManager) fxManager.useAutoBpm(root.unitId)
                 }
             }
 

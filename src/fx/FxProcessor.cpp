@@ -155,12 +155,29 @@ FxProcessor::FxProcessor()
 // Defined here so the compiler sees the complete PitchShifterImpl definition
 FxProcessor::~FxProcessor() = default;
 
+float FxProcessor::BandSplit::select(float input, int mask, float lowCoefficient,
+                                     float upperCoefficient) noexcept
+{
+    low += lowCoefficient * (input - low);
+    upper += upperCoefficient * (input - upper);
+    return ((mask & 1) ? low : 0.0f)
+        + ((mask & 2) ? upper - low : 0.0f)
+        + ((mask & 4) ? input - upper : 0.0f);
+}
+
 void FxProcessor::prepare(double sampleRate, int maxBlockSize, int numChannels)
 {
     m_sampleRate   = sampleRate;
     m_maxBlockSize = maxBlockSize;
     m_numChannels  = numChannels;
     m_wetScratch.setSize(m_numChannels, m_maxBlockSize, false, true, true);
+
+    m_selectedInput.setSize(numChannels, maxBlockSize);
+    m_selectedReturn.setSize(numChannels, maxBlockSize);
+    m_inputBands.assign(static_cast<size_t>(numChannels), {});
+    m_returnBands.assign(static_cast<size_t>(numChannels), {});
+    m_lowCoefficient = static_cast<float>(-std::expm1(-juce::MathConstants<double>::twoPi * 250.0 / sampleRate));
+    m_upperCoefficient = static_cast<float>(-std::expm1(-juce::MathConstants<double>::twoPi * 2500.0 / sampleRate));
 
     // Smoothed wet/dry: ~20 ms ramp time to eliminate clicks
     m_wetSmooth.reset(sampleRate, 0.020);
@@ -249,8 +266,21 @@ void FxProcessor::process(juce::AudioBuffer<float>& buffer, int startSample, int
     }
 
     copyToWet(buffer, m_wetScratch, startSample, numSamples);
+    const int mask = m_bandMask.load(std::memory_order_relaxed);
+    if (mask != 7) {
+        for (int channel = 0; channel < m_numChannels; ++channel) {
+            auto* wet = m_wetScratch.getWritePointer(channel);
+            auto* selected = m_selectedInput.getWritePointer(channel);
+            for (int sample = 0; sample < numSamples; ++sample) {
+                selected[sample] = m_inputBands[channel].select(
+                    wet[sample], mask, m_lowCoefficient, m_upperCoefficient);
+                wet[sample] = selected[sample];
+            }
+        }
+    }
     processWetEffect(type, m_wetScratch, numSamples, amount);
-    mixWetDrySmoothed(buffer, m_wetScratch, startSample, numSamples);
+    mixWetDrySmoothed(buffer, m_wetScratch, startSample, numSamples,
+                      mask == 7 ? nullptr : &m_selectedInput);
     advanceBeatSyncBlock(numSamples);
     finishProfile();
 }
@@ -290,6 +320,7 @@ void FxProcessor::processWetReturn(juce::AudioBuffer<float>& input,
         return;
     beginBeatSyncBlock();
 
+    const int mask = m_bandMask.load(std::memory_order_relaxed);
     const int inputChannels = input.getNumChannels();
     const bool validInput = startSample >= 0 && startSample <= input.getNumSamples()
         && numSamples <= input.getNumSamples() - startSample;
@@ -298,8 +329,22 @@ void FxProcessor::processWetReturn(juce::AudioBuffer<float>& input,
             m_wetScratch.copyFrom(channel, 0, input,
                                   std::min(channel, inputChannels - 1),
                                   startSample, numSamples);
-            if (previousReturn)
-                m_wetScratch.addFrom(channel, 0, *previousReturn, channel, 0, numSamples);
+            if (mask == 7) {
+                if (previousReturn)
+                    m_wetScratch.addFrom(channel, 0, *previousReturn, channel, 0, numSamples);
+            } else {
+                auto* wet = m_wetScratch.getWritePointer(channel);
+                auto* selected = m_selectedInput.getWritePointer(channel);
+                auto* selectedReturn = m_selectedReturn.getWritePointer(channel);
+                for (int sample = 0; sample < numSamples; ++sample) {
+                    selected[sample] = m_inputBands[channel].select(
+                        wet[sample], mask, m_lowCoefficient, m_upperCoefficient);
+                    selectedReturn[sample] = previousReturn ? m_returnBands[channel].select(
+                        previousReturn->getSample(channel, sample), mask,
+                        m_lowCoefficient, m_upperCoefficient) : 0.0f;
+                    wet[sample] = selected[sample] + selectedReturn[sample];
+                }
+            }
         } else {
             m_wetScratch.clear(channel, 0, numSamples);
         }
@@ -315,10 +360,14 @@ void FxProcessor::processWetReturn(juce::AudioBuffer<float>& input,
         for (int channel = 0; channel < m_numChannels; ++channel) {
             wetReturn.setSample(channel, sample,
                                 m_wetScratch.getSample(channel, sample) * wetGain);
-            if (validInput && channel < inputChannels)
-                input.getWritePointer(channel, startSample)[sample] *= dryGain;
-            if (previousReturn)
-                previousReturn->getWritePointer(channel)[sample] *= dryGain;
+            if (validInput && channel < inputChannels) {
+                auto& dry = input.getWritePointer(channel, startSample)[sample];
+                dry += (mask == 7 ? dry : m_selectedInput.getSample(channel, sample)) * (dryGain - 1.0f);
+            }
+            if (previousReturn && validInput && inputChannels > 0) {
+                auto& dry = previousReturn->getWritePointer(channel)[sample];
+                dry += (mask == 7 ? dry : m_selectedReturn.getSample(channel, sample)) * (dryGain - 1.0f);
+            }
         }
     }
     advanceBeatSyncBlock(numSamples);
@@ -519,7 +568,8 @@ bool FxProcessor::processSoundColorEffect(EffectType type,
 void FxProcessor::mixWetDrySmoothed(juce::AudioBuffer<float>& buffer,
                                     const juce::AudioBuffer<float>& wetBuf,
                                     int start,
-                                    int n)
+                                    int n,
+                                    const juce::AudioBuffer<float>* selectedInput)
 {
     const int numChannels = std::min(buffer.getNumChannels(), m_numChannels);
     for (int i = 0; i < n; ++i)
@@ -529,7 +579,11 @@ void FxProcessor::mixWetDrySmoothed(juce::AudioBuffer<float>& buffer,
         for (int ch = 0; ch < numChannels; ++ch)
         {
             float* mainPtr = buffer.getWritePointer(ch) + start + i;
-            *mainPtr = (*mainPtr) * dry + wetBuf.getReadPointer(ch)[i] * wet;
+            if (selectedInput)
+                *mainPtr += selectedInput->getSample(ch, i) * (dry - 1.0f)
+                    + wetBuf.getSample(ch, i) * wet;
+            else
+                *mainPtr = *mainPtr * dry + wetBuf.getSample(ch, i) * wet;
         }
     }
 }

@@ -4,6 +4,7 @@
 #include "fx/FxTypes.h"
 
 #include <QObject>
+#include <QElapsedTimer>
 #include <QPointer>
 #include <QString>
 #include <QVariantList>
@@ -20,6 +21,11 @@ class DjEngine;
 class FxManager : public QObject
 {
     Q_OBJECT
+    Q_PROPERTY(int masterFxUnit READ masterFxUnit NOTIFY masterFxUnitChanged)
+    Q_PROPERTY(int bandMask1 READ bandMask1 NOTIFY bandMask1Changed)
+    Q_PROPERTY(int bandMask2 READ bandMask2 NOTIFY bandMask2Changed)
+    Q_PROPERTY(bool manualBpm1 READ manualBpm1 NOTIFY displayBpm1Changed)
+    Q_PROPERTY(bool manualBpm2 READ manualBpm2 NOTIFY displayBpm2Changed)
     Q_PROPERTY(QVariantList reverbSizeSteps READ reverbSizeSteps CONSTANT)
 
     // ── Per-unit properties (unit 1) ─────────────────────────────────────────
@@ -142,6 +148,15 @@ public:
     // ── QML-callable API ─────────────────────────────────────────────────────
     Q_INVOKABLE void setEffectType(int unitId, const QString& type);
     Q_INVOKABLE void setWetDry(int unitId, float amount);
+    int masterFxUnit() const noexcept { return m_masterFxUnit; }
+    Q_INVOKABLE void setMasterAssignment(int unitId, bool active);
+    int bandMask1() const noexcept { return m_bandMasks[0]; }
+    int bandMask2() const noexcept { return m_bandMasks[1]; }
+    bool manualBpm1() const noexcept { return m_manualBpm[0] > 0.0; }
+    bool manualBpm2() const noexcept { return m_manualBpm[1] > 0.0; }
+    Q_INVOKABLE void tapBpm(int unitId);
+    Q_INVOKABLE void useAutoBpm(int unitId);
+    Q_INVOKABLE void setBandMask(int unitId, int mask);
     Q_INVOKABLE void setDeckAssignment(int unitId, int deck, bool active);
     /// Toggle BPM sync on/off for a unit. When enabled, delay time is locked
     /// to beatDiv beats of the assigned deck's BPM.
@@ -154,6 +169,9 @@ public:
     Q_INVOKABLE void stepReverbSize(int unitId, int direction);
 
 signals:
+    void masterFxUnitChanged();
+    void bandMask1Changed();
+    void bandMask2Changed();
     void effectType1Changed();
     void wetDry1Changed();
     void deck1AChanged();
@@ -235,6 +253,10 @@ private:
     [[nodiscard]] float effectiveWetDry(int unitId) const;
 
     // ── BPM sync state ────────────────────────────────────────────────────────
+    int m_masterFxUnit = 0;
+    int m_bandMasks[2] { 7, 7 };
+    QElapsedTimer m_lastTap[2];
+    double m_manualBpm[2] {};
     bool m_quantizeEnabled[2] { false, false };
     bool   m_syncEnabled[2]   { false, false };
     float  m_beatDiv[2]       { 0.25f, 0.25f }; // default 1/4 note
@@ -248,5 +270,7 @@ private:
     // Passes -1 to the engine when sync is off to restore amount-driven timing.
     void pushSyncedDelay(int unitId);
     // Returns the relevant deck's BPM for unitId (primary deck first).
+    DjEngine* masterTempoDeck() const;
+    void updateMasterBeatGrid();
     double bpmForUnit(int unitId) const;
 };

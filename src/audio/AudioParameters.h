@@ -34,6 +34,10 @@ constexpr int kCacheMissResumeCrossfadeMaxSamples = 128;
 struct AudioParameters {
     float masterGain = 1.0f;
     bool limiterEnabled = false;
+    int masterFxBandMask = 7;
+    bool masterFxQuantize = false;
+    double masterFxBeatPosition = 0.0;
+    double masterFxBeatDuration = 0.0;
     int masterFxType = 0;
     float masterFxAmount = 0.0f;
     float masterFxExternalDelaySeconds = -1.0f;

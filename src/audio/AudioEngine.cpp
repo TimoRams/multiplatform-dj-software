@@ -634,6 +634,27 @@ void AudioEngine::setMasterFx(EffectType type, float amount)
     });
 }
 
+void AudioEngine::configureMasterFx(EffectType type, float amount, float seconds,
+                                    float parameter, int bandMask)
+{
+    s_parameterStore.update([=](AudioParameters& parameters) {
+        parameters.masterFxType = static_cast<int>(type);
+        parameters.masterFxAmount = std::clamp(amount, 0.0f, 1.0f);
+        parameters.masterFxExternalDelaySeconds = seconds;
+        parameters.masterFxPrimaryParameter = std::clamp(parameter, 0.0f, 1.0f);
+        parameters.masterFxBandMask = bandMask & 7;
+    });
+}
+
+void AudioEngine::setMasterFxBeatGrid(bool enabled, double position, double duration)
+{
+    s_parameterStore.update([=](AudioParameters& parameters) {
+        parameters.masterFxQuantize = enabled;
+        parameters.masterFxBeatPosition = position;
+        parameters.masterFxBeatDuration = duration;
+    });
+}
+
 void AudioEngine::setMasterFxTiming(float externalDelaySeconds, float primaryParameter)
 {
     s_parameterStore.update([externalDelaySeconds, primaryParameter](AudioParameters& parameters) {

@@ -63,6 +63,12 @@ public:
     /// override and falls back to amount-derived timing. Affects all timing-
     /// based effects (Echo, Flanger, Phaser, Tremolo, Roll, Mobius, etc.).
     void setExternalDelayTime(float seconds);
+    void setBandMask(int mask) noexcept { m_bandMask.store(mask & 7, std::memory_order_relaxed); }
+    void setPostFaderSend(bool enabled) noexcept { m_postFaderSend.store(enabled, std::memory_order_relaxed); }
+    bool hasPostFaderSend() const noexcept {
+        return m_postFaderSend.load(std::memory_order_relaxed)
+            && placementForType(m_activeType) == FxPlacement::PostFaderTail;
+    }
     /// Align modulation phase and roll capture to the beatgrid, independently of tempo sync.
     void setQuantizeEnabled(bool enabled) noexcept { m_quantizeEnabled.store(enabled, std::memory_order_relaxed); }
     /// Current deck beatgrid position. beatPosition is in beats relative to the
@@ -93,6 +99,19 @@ public:
     static FxPlacement placementForType(EffectType type) noexcept;
 
 private:
+    struct BandSplit {
+        float low = 0.0f;
+        float upper = 0.0f;
+        float select(float input, int mask, float lowCoefficient, float upperCoefficient) noexcept;
+    };
+    std::atomic<int> m_bandMask { 7 };
+    std::atomic<bool> m_postFaderSend { false };
+    std::vector<BandSplit> m_inputBands;
+    std::vector<BandSplit> m_returnBands;
+    float m_lowCoefficient = 0.0f;
+    float m_upperCoefficient = 0.0f;
+    juce::AudioBuffer<float> m_selectedInput;
+    juce::AudioBuffer<float> m_selectedReturn;
     // ── Shared state ─────────────────────────────────────────────────────────
     std::atomic<std::uint64_t> m_pendingTypeCommand { 0 };
     std::uint64_t m_appliedTypeCommand = 0;
@@ -348,7 +367,8 @@ private:
     void mixWetDrySmoothed(juce::AudioBuffer<float>& buffer,
                            const juce::AudioBuffer<float>& wetBuf,
                            int start,
-                           int n);
+                           int n,
+                           const juce::AudioBuffer<float>* selectedInput);
 
     // Copies [start, start+n) from src into a temporary buffer starting at 0,
     // or fills wet buffer with silence for "no-op" bypass.

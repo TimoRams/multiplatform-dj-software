@@ -1222,7 +1222,9 @@ void MidiControllerManager::connectFxManager(FxManager* fxManager)
         const int assignedCount = static_cast<int>(std::count(assigned.begin(), assigned.end(), true));
         // Several per-deck instances are not a master-bus effect: adding a
         // master instance here would process the same audio a second time.
-        if (assignedCount > 0) {
+        if (m_fxManager->masterFxUnit() == 1) {
+            m_beatFxTarget = MidiBeatFxTarget::Master;
+        } else if (assignedCount > 0) {
             const auto selected = std::find(assigned.begin(), assigned.end(), true);
             m_beatFxTarget = static_cast<MidiBeatFxTarget>(
                 std::distance(assigned.begin(), selected));
@@ -1230,6 +1232,7 @@ void MidiControllerManager::connectFxManager(FxManager* fxManager)
         pushBeatFxTiming();
         refreshFxLeds();
     };
+    QObject::connect(m_fxManager, &FxManager::masterFxUnitChanged, this, syncBeatFxDeck);
     QObject::connect(m_fxManager, &FxManager::deck1AChanged, this, syncBeatFxDeck);
     QObject::connect(m_fxManager, &FxManager::deck1BChanged, this, syncBeatFxDeck);
     QObject::connect(m_fxManager, &FxManager::deck1CChanged, this, syncBeatFxDeck);
@@ -1312,6 +1315,7 @@ void MidiControllerManager::applyBeatFxState(BeatFxEngage engage)
             m_fxManager->setDeckAssignment(1, deck,
                 targetDeck == deck);
         }
+        m_fxManager->setMasterAssignment(1, target == MidiBeatFxTarget::Master);
         m_applyingBeatFxRouting = false;
         // Engage state and mix amount are pushed separately. Only a knob that
         // has actually reported a position gets to dictate the amount; before
@@ -1354,44 +1358,8 @@ void MidiControllerManager::applyBeatFxState(BeatFxEngage engage)
 
 void MidiControllerManager::pushBeatFxTiming()
 {
-    // Without an FX manager there is no tempo to derive from, so the effects
-    // keep their own default times.
-    float seconds = -1.0f;
-    if (m_fxManager) {
+    if (m_fxManager)
         m_fxManager->setBeatDivision(1, m_beatFxDivision);
-        double bpm = m_fxManager->displayBpm1();
-        if (m_beatFxTarget == MidiBeatFxTarget::Master) {
-            // Master has no per-deck assignments. Use the first playing deck,
-            // then a loaded deck, rather than retaining the old channel time.
-            bpm = 0.0;
-            for (const bool playingOnly : {true, false}) {
-                for (const auto* engine : {m_deckA, m_deckB, m_deckC, m_deckD}) {
-                    if (engine && engine->hasTrack()
-                        && (!playingOnly || engine->isPlaying())
-                        && engine->getCurrentBpm() > 0.0) {
-                        bpm = engine->getCurrentBpm();
-                        break;
-                    }
-                }
-                if (bpm > 0.0)
-                    break;
-            }
-        }
-        if (m_fxManager->syncEnabled1() && bpm > 0.0)
-            seconds = static_cast<float>((60.0 / bpm) * static_cast<double>(m_beatFxDivision));
-        const int position = beatFxPositionForName(m_fxManager->effectType1());
-        AudioEngine::setMasterFx(
-            m_beatFxTarget == MidiBeatFxTarget::Master && m_fxManager->enabled1()
-                && position > 0 ? beatFxTypeForPosition(position) : EffectType::None,
-            m_beatFxTarget == MidiBeatFxTarget::Master && m_fxManager->enabled1()
-                ? m_fxManager->wetDry1() : 0.0f);
-    }
-
-    // The master bus keeps its own copy of the timing — pushSyncedDelay only
-    // reaches the per-channel FX slots.
-    AudioEngine::setMasterFxTiming(seconds,
-        m_fxManager && m_fxManager->effectType1() == QStringLiteral("Reverb")
-            ? m_fxManager->primaryParam1() : m_beatFxLevelDepth);
 }
 
 void MidiControllerManager::stepBeatFxDivision(int direction)

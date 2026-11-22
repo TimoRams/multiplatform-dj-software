@@ -35,6 +35,55 @@ private:
     std::atomic<float> amplitude { 0.2f };
 };
 bool finite(const juce::AudioBuffer<float>&b){for(int c=0;c<b.getNumChannels();++c)for(int i=0;i<b.getNumSamples();++i)if(!std::isfinite(b.getSample(c,i)))return false;return true;}
+void testFxBandMask(bool& ok)
+{
+    auto fx = std::make_unique<FxProcessor>();
+    fx->prepare(48000.0, 64, 2);
+    fx->setEffectType(EffectType::Echo);
+    fx->setBandMask(6);
+    fx->setAmount(1.0f);
+    fx->setQuantizeEnabled(false);
+    fx->setExternalDelayTime(0.01f);
+    fx->applyPendingCommandAtBlockBoundary();
+    juce::AudioBuffer<float> input(2, 64), tail(2, 64);
+    for (int block = 0; block < 64; ++block) {
+        for (int channel = 0; channel < 2; ++channel)
+            std::fill_n(input.getWritePointer(channel), 64, 0.2f);
+        fx->processWetReturn(input, tail, 0, 64);
+    }
+    ok &= require(std::abs(input.getSample(0, 63) - 0.2f) < 1.0e-4f
+                      && tail.getMagnitude(0, 0, 64) < 1.0e-3f,
+                  "mid/high echo preserves unselected low-frequency dry signal");
+
+    input.clear();
+    input.setSample(0, 0, 0.5f);
+    fx->processWetReturn(input, tail, 0, 64);
+    float tailPeak = 0.0f;
+    for (int block = 0; block < 12; ++block) {
+        input.clear();
+        fx->processWetReturn(input, tail, 0, 64);
+        tailPeak = std::max(tailPeak, tail.getMagnitude(0, 0, 64));
+    }
+    ok &= require(tailPeak > 0.05f, "mid/high echo produces a delayed return");
+
+    Sine tone(1200.0);
+    auto mixer = std::make_unique<DeckChannelProcessor>(&tone);
+    mixer->prepareToPlay(64, 48000.0);
+    mixer->setFxSlotBandMask(1, 6);
+    mixer->setFxSlotEffectType(1, EffectType::Echo);
+    mixer->setFxSlotAmount(1, 0.8f);
+    mixer->setFxSlotExternalDelayTime(1, 0.1f);
+    mixer->setFxSlotQuantizeEnabled(1, false);
+    for (int block = 0; block < 120; ++block)
+        mixer->getNextAudioBlock({&input, 0, 64});
+    mixer->setFader(0.0f);
+    for (int block = 0; block < 32; ++block)
+        mixer->getNextAudioBlock({&input, 0, 64});
+    ok &= require(input.getMagnitude(0, 0, 64) < 1.0e-4f
+                      && mixer->getPostFaderTailBuffer().getMagnitude(0, 0, 64) > 1.0e-3f,
+                  "Beat FX preserve the captured return after a channel fader cut");
+}
+
 void testFxQuantize(bool& ok)
 {
     // A 128-sample roll requested halfway through its division must capture
@@ -363,6 +412,7 @@ double eqResponseDb(MixerFilterTargets t,double hz,double sr=48000.0){
 }
 int main(){bool ok=true;
  testFxQuantize(ok);
+ testFxBandMask(ok);
  testFxPrimitives(ok);
  testColorCrushLeftTexture(ok);
  testEffectMixEndpoints(ok);

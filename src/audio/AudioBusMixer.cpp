@@ -144,6 +144,9 @@ void MasterMixer::finalize(const AudioParameters& parameters,
     const auto requestedFx = static_cast<EffectType>(parameters.masterFxType);
     if (m_masterFx.getRequestedEffectType() != requestedFx)
         m_masterFx.setEffectType(requestedFx);
+    m_masterFx.setBandMask(parameters.masterFxBandMask);
+    m_masterFx.setQuantizeEnabled(parameters.masterFxQuantize);
+    m_masterFx.setBeatSyncPosition(parameters.masterFxBeatPosition, parameters.masterFxBeatDuration);
     m_masterFx.setAmount(parameters.masterFxAmount);
     m_masterFx.setExternalDelayTime(parameters.masterFxExternalDelaySeconds);
     m_masterFx.setPrimaryParam(parameters.masterFxPrimaryParameter);

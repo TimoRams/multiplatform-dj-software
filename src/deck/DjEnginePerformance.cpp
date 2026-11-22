@@ -529,6 +529,11 @@ void DjEngine::setFxSlotExternalDelayTime(int slot, float seconds)
 }
 
 
+void DjEngine::setFxSlotBandMask(int slot, int mask)
+{
+    if (m_audioPipeline->mixerPtr()) m_audioPipeline->mixer().setFxSlotBandMask(slot, mask);
+}
+
 void DjEngine::setFxSlotQuantizeEnabled(int slot, bool enabled)
 {
     if (m_audioPipeline->mixerPtr()) m_audioPipeline->mixer().setFxSlotQuantizeEnabled(slot, enabled);

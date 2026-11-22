@@ -24,12 +24,14 @@ Rectangle {
     readonly property real mix: manager ? manager["wetDry" + selectedUnit] : 0
     readonly property real parameter: manager ? manager["primaryParam" + selectedUnit] : 0.5
     readonly property real division: manager ? manager["beatDiv" + selectedUnit] : 0.25
+    readonly property int bandMask: manager ? (manager["bandMask" + selectedUnit] ?? 7) : 7
+    readonly property bool manualBpm: manager ? (manager["manualBpm" + selectedUnit] ?? false) : false
     readonly property real bpm: manager ? manager["displayBpm" + selectedUnit] : 0
     readonly property bool synced: manager ? manager["syncEnabled" + selectedUnit] : false
     readonly property bool quantized: manager ? manager["quantizeEnabled" + selectedUnit] : false
     readonly property bool reverb: effect === "Reverb"
     readonly property bool timed: ["Echo", "Low Cut Echo", "MT Delay", "Multi-Tap Delay", "Roll", "Roll Out", "Slip Roll", "Mobius Saw", "Mobius Tri", "Trans", "Tremolo", "Flanger", "Phaser", "Spiral", "Enigma Jet"].indexOf(effect) >= 0
-    readonly property bool routed: assigned(0) || assigned(1) || assigned(2) || assigned(3)
+    readonly property bool routed: (manager && manager.masterFxUnit === selectedUnit) || assigned(0) || assigned(1) || assigned(2) || assigned(3)
     readonly property bool touchAvailable: !!manager && routed && (reverb || (timed && bpm > 0))
     readonly property color accent: UiTheme.blue
     color: UiTheme.panel
@@ -148,7 +150,38 @@ Rectangle {
                         onClicked: root.manager.setDeckAssignment(root.selectedUnit, index + 1, !root.assigned(index))
                     }
                 }
+                Button {
+                    text: "MASTER"
+                    checked: !!root.manager && root.manager.masterFxUnit === root.selectedUnit
+                    enabled: !!root.manager && !root.touching
+                    onClicked: root.manager.setMasterAssignment(root.selectedUnit, !checked)
+                }
                 Text { text: root.bpm > 0 ? root.bpm.toFixed(1) + " BPM" : "— BPM"; color: UiTheme.textSecondary; font.family: UiTheme.numericFontFamily; font.pixelSize: 12 }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                Repeater {
+                    model: ["LOW", "MID", "HIGH"]
+                    Button {
+                        required property int index
+                        required property string modelData
+                        text: modelData
+                        checked: (root.bandMask & (1 << index)) !== 0
+                        enabled: !!root.manager && !root.touching
+                        onClicked: root.manager.setBandMask(root.selectedUnit, root.bandMask ^ (1 << index))
+                    }
+                }
+                Item { Layout.fillWidth: true }
+                Button {
+                    text: root.manualBpm ? "TAP ✓" : "TAP"
+                    enabled: !!root.manager && root.timed && !root.touching
+                    onClicked: root.manager.tapBpm(root.selectedUnit)
+                }
+                Button {
+                    text: "AUTO"
+                    enabled: root.manualBpm && !root.touching
+                    onClicked: root.manager.useAutoBpm(root.selectedUnit)
+                }
             }
             RowLayout {
                 Layout.fillWidth: true

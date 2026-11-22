@@ -232,6 +232,14 @@ void DeckChannelProcessor::setFxPrimaryParam(float v) { m_colorFx.setPrimaryPara
 void DeckChannelProcessor::setFxSlotEffectType(int slot, EffectType type) { if (auto* fx = fxChainSlot(slot)) fx->setEffectType(type); }
 void DeckChannelProcessor::setFxSlotAmount(int slot, float amount) { if (auto* fx = fxChainSlot(slot)) fx->setAmount(amount); }
 void DeckChannelProcessor::setFxSlotExternalDelayTime(int slot, float seconds) { if (auto* fx = fxChainSlot(slot)) fx->setExternalDelayTime(seconds); }
+void DeckChannelProcessor::setFxSlotBandMask(int slot, int mask)
+{
+    if (auto* fx = fxChainSlot(slot)) {
+        fx->setPostFaderSend(true);
+        fx->setBandMask(mask);
+    }
+}
+
 void DeckChannelProcessor::setFxSlotQuantizeEnabled(int slot, bool enabled) { if (auto* fx = fxChainSlot(slot)) fx->setQuantizeEnabled(enabled); }
 void DeckChannelProcessor::setFxSlotPrimaryParam(int slot, float v) { if (auto* fx = fxChainSlot(slot)) fx->setPrimaryParam(v); }
 
@@ -574,7 +582,12 @@ void DeckChannelProcessor::getNextAudioBlock(const juce::AudioSourceChannelInfo&
         // cut their delay/reverb state. Both paths follow the channel fader below.
         m_postFaderTailReturn.clear(0, 0, bufferToFill.numSamples);
         m_postFaderTailReturn.clear(1, 0, bufferToFill.numSamples);
-        for (auto& fx : m_fxChain) {
+        std::array<bool, kFxChainSlots> postFaderSends {};
+        for (std::size_t slot = 0; slot < m_fxChain.size(); ++slot) {
+            auto& fx = m_fxChain[slot];
+            postFaderSends[slot] = fx.hasPostFaderSend();
+            if (postFaderSends[slot])
+                continue;
             if (FxProcessor::placementForType(fx.getEffectType())
                 == FxPlacement::PostFaderTail) {
                 fx.processWetReturn(*bufferToFill.buffer, m_tailScratch,
@@ -670,6 +683,20 @@ void DeckChannelProcessor::getNextAudioBlock(const juce::AudioSourceChannelInfo&
             }
         }
         m_channelFaderGain.store(m_faderSmooth.getCurrentValue(), std::memory_order_release);
+
+        // Beat FX delay input follows the fader, while the already captured
+        // return can ring out after the fader closes.
+        if (!m_searchMuted.load(std::memory_order_relaxed)) {
+            for (std::size_t slot = 0; slot < m_fxChain.size(); ++slot) {
+                if (!postFaderSends[slot])
+                    continue;
+                m_fxChain[slot].processWetReturn(*bufferToFill.buffer, m_tailScratch,
+                                               bufferToFill.startSample, bufferToFill.numSamples,
+                                               &m_postFaderTailReturn);
+                m_postFaderTailReturn.addFrom(0, 0, m_tailScratch, 0, 0, bufferToFill.numSamples);
+                m_postFaderTailReturn.addFrom(1, 0, m_tailScratch, 1, 0, bufferToFill.numSamples);
+            }
+        }
 
         applyClickFreeTransition(bufferToFill);
 

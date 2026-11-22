@@ -1,6 +1,7 @@
 #include "FxManager.h"
 #include "domain/DomainTypes.h"
 #include "deck/DjEngine.h"
+#include "audio/AudioEngine.h"
 
 #include <QDebug>
 
@@ -30,6 +31,18 @@ void FxManager::registerEngines(DjEngine* deckA, DjEngine* deckB,
         if (!engine) return;
         cachedBpm = engine->getCurrentBpm();
         const QPointer<DjEngine> guardedEngine = engine;
+        connect(engine.data(), &DjEngine::progressChanged, this, [this, guardedEngine] {
+            if (m_masterFxUnit != 0 && m_quantizeEnabled[m_masterFxUnit - 1]
+                && guardedEngine && guardedEngine == masterTempoDeck())
+                updateMasterBeatGrid();
+        });
+        connect(engine.data(), &DjEngine::playingChanged, this, [this] {
+            if (m_masterFxUnit == 0)
+                return;
+            pushSyncedDelay(m_masterFxUnit);
+            emit displayBpm1Changed();
+            emit displayBpm2Changed();
+        });
         connect(engine.data(), &DjEngine::currentBpmChanged, this, [this, guardedEngine, &cachedBpm]() {
             if (!guardedEngine) return;
             const double bpm = guardedEngine->getCurrentBpm();
@@ -170,11 +183,32 @@ void FxManager::setUnitEnabled(int unitId, bool enabled)
     pushSyncedDelay(unitId);
 }
 
+void FxManager::setMasterAssignment(int unitId, bool active)
+{
+    if (unitId < 1 || unitId > 2 || (active ? m_masterFxUnit == unitId : m_masterFxUnit != unitId))
+        return;
+    if (active) {
+        for (int deck = 1; deck <= 4; ++deck)
+            setDeckAssignment(unitId, deck, false);
+    }
+    m_masterFxUnit = active ? unitId : 0;
+    if (active)
+        pushSyncedDelay(unitId);
+    else
+        AudioEngine::configureMasterFx(EffectType::None, 0, -1, 0.5f, 7);
+    updateMasterBeatGrid();
+    emit masterFxUnitChanged();
+    emit displayBpm1Changed();
+    emit displayBpm2Changed();
+}
+
 void FxManager::setDeckAssignment(int unitId, int deck, bool active)
 {
     if (unitId < 1 || unitId > 2 || deck < 1 || deck > 4)
         return;
 
+    if (active && m_masterFxUnit == unitId)
+        setMasterAssignment(unitId, false);
     const auto deckId = domain::deckFromHardwareNumber(deck);
     if (!deckId)
         return;
@@ -360,10 +394,38 @@ void FxManager::applySoundColorToEngine(DjEngine* engine, const QString& mode, f
 
 // ── BPM sync ──────────────────────────────────────────────────────────────────
 
+DjEngine* FxManager::masterTempoDeck() const
+{
+    for (const bool playingOnly : {true, false}) {
+        for (auto* engine : {m_engineA.data(), m_engineB.data(), m_engineC.data(), m_engineD.data()}) {
+            if (engine && engine->hasTrack() && (!playingOnly || engine->isPlaying())
+                && engine->getCurrentBpm() > 0.0)
+                return engine;
+        }
+    }
+    return nullptr;
+}
+
+void FxManager::updateMasterBeatGrid()
+{
+    const auto* engine = m_masterFxUnit != 0 ? masterTempoDeck() : nullptr;
+    const bool quantized = engine && engine->isPlaying() && m_quantizeEnabled[m_masterFxUnit - 1];
+    AudioEngine::setMasterFxBeatGrid(quantized, quantized ? engine->getBeatPosition() : 0.0,
+                                    quantized ? 60.0 / engine->getCurrentBpm() : 0.0);
+}
+
 double FxManager::bpmForUnit(int unitId) const
 {
     if (unitId != 1 && unitId != 2)
         return 0.0;
+
+    if (m_manualBpm[unitId - 1] > 0.0)
+        return m_manualBpm[unitId - 1];
+
+    if (m_masterFxUnit == unitId) {
+        const auto* engine = masterTempoDeck();
+        return engine ? engine->getCurrentBpm() : 0.0;
+    }
 
     const auto cachedBpm = [this](domain::DeckId deck) {
         return domain::selectDeck(deck, m_cachedBpmA, m_cachedBpmB,
@@ -387,6 +449,48 @@ double FxManager::bpmForUnit(int unitId) const
 double FxManager::displayBpm1() const { return bpmForUnit(1); }
 double FxManager::displayBpm2() const { return bpmForUnit(2); }
 
+void FxManager::tapBpm(int unitId)
+{
+    if (unitId < 1 || unitId > 2)
+        return;
+    const int index = unitId - 1;
+    auto& timer = m_lastTap[index];
+    const auto interval = timer.isValid() ? timer.restart() : 0;
+    if (!timer.isValid())
+        timer.start();
+    if (interval < 200 || interval > 3000)
+        return;
+
+    m_manualBpm[index] = 60000.0 / interval;
+    setSyncEnabled(unitId, true);
+    pushSyncedDelay(unitId);
+    if (unitId == 1) emit displayBpm1Changed();
+    else emit displayBpm2Changed();
+}
+
+void FxManager::useAutoBpm(int unitId)
+{
+    if (unitId < 1 || unitId > 2)
+        return;
+    m_lastTap[unitId - 1].invalidate();
+    m_manualBpm[unitId - 1] = 0.0;
+    pushSyncedDelay(unitId);
+    if (unitId == 1) emit displayBpm1Changed();
+    else emit displayBpm2Changed();
+}
+
+void FxManager::setBandMask(int unitId, int mask)
+{
+    if (unitId < 1 || unitId > 2)
+        return;
+    if (m_bandMasks[unitId - 1] == (mask & 7))
+        return;
+    m_bandMasks[unitId - 1] = mask & 7;
+    pushSyncedDelay(unitId);
+    if (unitId == 1) emit bandMask1Changed();
+    else emit bandMask2Changed();
+}
+
 void FxManager::pushSyncedDelay(int unitId)
 {
     if (unitId < 1 || unitId > 2) return;
@@ -396,7 +500,15 @@ void FxManager::pushSyncedDelay(int unitId)
         : -1.f;
 
     const bool quantize = m_quantizeEnabled[unitId - 1];
-    forEachAssignedEngine(unitId, [seconds, quantize](DjEngine* engine, int slot) {
+    const int mask = m_bandMasks[unitId - 1];
+    if (m_masterFxUnit == unitId) {
+        const auto type = effectTypeFromString(unitId == 1 ? m_effectType1 : m_effectType2);
+        AudioEngine::configureMasterFx(type, effectiveWetDry(unitId), seconds,
+                                       m_primaryParam[unitId - 1], mask);
+        updateMasterBeatGrid();
+    }
+    forEachAssignedEngine(unitId, [seconds, quantize, mask](DjEngine* engine, int slot) {
+        engine->setFxSlotBandMask(slot, mask);
         engine->setFxSlotQuantizeEnabled(slot, quantize);
         engine->setFxSlotExternalDelayTime(slot, seconds);
     });
@@ -463,6 +575,7 @@ void FxManager::setPrimaryParam(int unitId, float v)
     const float clamped = std::clamp(v, 0.0f, 1.0f);
     if (qFuzzyCompare(m_primaryParam[idx], clamped)) return;
     m_primaryParam[idx] = clamped;
+    if (m_masterFxUnit == unitId) pushSyncedDelay(unitId);
     if (unitId == 1) emit primaryParam1Changed();
     else             emit primaryParam2Changed();
     forEachAssignedEngine(unitId, [clamped](DjEngine* engine, int slot) {
@@ -477,6 +590,7 @@ void FxManager::setEffectType1(const QString& type)
     if (m_effectType1 == type) return;
     m_effectType1 = type;
     emit effectType1Changed();
+    if (m_masterFxUnit == 1) pushSyncedDelay(1);
     routeToEngines(1, effectTypeFromString(type), effectiveWetDry(1));
 }
 
@@ -485,6 +599,7 @@ void FxManager::setWetDry1(float amount)
     if (qFuzzyCompare(m_wetDry1, amount)) return;
     m_wetDry1 = amount;
     emit wetDry1Changed();
+    if (m_masterFxUnit == 1) pushSyncedDelay(1);
     // The mix amount never engages the unit on its own. A hardware LEVEL knob
     // streams its resting position whenever the controller reports state, so an
     // implicit engage here made the unit switch itself on unasked — visible as
@@ -531,6 +646,7 @@ void FxManager::setEffectType2(const QString& type)
     if (m_effectType2 == type) return;
     m_effectType2 = type;
     emit effectType2Changed();
+    if (m_masterFxUnit == 2) pushSyncedDelay(2);
     routeToEngines(2, effectTypeFromString(type), effectiveWetDry(2));
 }
 
@@ -539,6 +655,7 @@ void FxManager::setWetDry2(float amount)
     if (qFuzzyCompare(m_wetDry2, amount)) return;
     m_wetDry2 = amount;
     emit wetDry2Changed();
+    if (m_masterFxUnit == 2) pushSyncedDelay(2);
     // See setWetDry1: the amount is never allowed to engage the unit.
     const float effectiveAmount = effectiveWetDry(2);
     forEachAssignedEngine(2, [effectiveAmount](DjEngine* engine, int slot) {
