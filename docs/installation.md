@@ -19,9 +19,9 @@ git clone --recurse-submodules https://github.com/TimoRams/multiplatform-dj-soft
 cd multiplatform-dj-software
 ```
 
-ONNX Runtime is built automatically from the pinned `libs/onnxruntime-src`
-submodule for the selected platform. The first build needs network access for
-its dependencies and takes longer; no runtime SDK download is needed.
+On first configuration, CMake downloads and verifies the pinned Microsoft
+ONNX Runtime package for the selected platform. For an offline configure,
+provide the matching package with `-DBROCKDJ_ONNXRUNTIME_ARCHIVE=/path/to/package.nupkg`.
 After starting BrockDJ, open **Settings → Stems → Install model** to install
 the separate 166 MB model. See [Stems](stems.md).
 
@@ -86,8 +86,9 @@ cmake --build build
 open build/bin/BrockDJ.app
 ```
 
-The app is built for your Mac's architecture (Apple Silicon or Intel) and needs
-macOS 13 or newer.
+With stems enabled, Apple Silicon builds require macOS 14 or newer, and Intel
+builds require macOS 13.4 or newer. Builds with
+`-DBROCKDJ_ENABLE_STEMS=OFF` can target macOS 13.0.
 
 ### Updating
 

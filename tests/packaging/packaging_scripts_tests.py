@@ -59,7 +59,8 @@ class PackagingScriptsTests(unittest.TestCase):
     def prepare_linux(self, soname="libsqlcipher.so.1", deploy=False):
         self.tool(self.bin / "uname", 'print("x86_64")')
         self.tool(self.bin / "ldd", 'print("statically linked")')
-        binary = self.root / "BrockDJ"
+        binary = self.root / "build/bin/BrockDJ"
+        binary.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(shutil.which("true"), binary)
         binary.chmod(0o755)
         library = self.root / "libsqlcipher.so"
@@ -124,6 +125,18 @@ class PackagingScriptsTests(unittest.TestCase):
                 self.assertIn(error, result.stderr)
                 self.assertFalse(self.log.exists())
 
+    def test_linux_passes_the_dynamic_onnx_provider_to_linuxdeploy(self):
+        binary, library = self.prepare_linux()
+        self.tool(self.bin / "ldd", 'print("libonnxruntime.so.1 => /build/libonnxruntime.so.1")')
+        provider = self.root / "build/onnxruntime/runtime/libonnxruntime_providers_shared.so"
+        provider.parent.mkdir(parents=True)
+        provider.touch()
+        result = self.run_script("package-appimage.sh", binary, self.root / "out.AppImage")
+        self.assertEqual(result.returncode, 77, result.stderr)
+        args = json.loads(self.log.read_text())
+        self.assertEqual([args[i + 1] for i, arg in enumerate(args) if arg == "--library"],
+                         [str(library), str(provider)])
+
     def test_linux_rejects_direct_sqlcipher_linkage(self):
         binary, _ = self.prepare_linux()
         self.tool(self.bin / "ldd", 'print("libsqlcipher.so.1 => /lib/libsqlcipher.so.1")')
@@ -148,7 +161,7 @@ class PackagingScriptsTests(unittest.TestCase):
     def test_macos_supplies_built_runtime_search_path_and_aborts_interactive_lookup(self):
         # An SDK left by an older checkout must never enter dependency lookup.
         (self.root / "libs/onnxruntime/lib").mkdir(parents=True)
-        source_lib = self.root / "build/onnxruntime/lib"
+        source_lib = self.root / "build/onnxruntime/runtime"
         source_lib.mkdir(parents=True)
         app = self.root / "build/bin/BrockDJ.app"
         binary = app / "Contents/MacOS/BrockDJ"

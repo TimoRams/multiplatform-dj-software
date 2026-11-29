@@ -1,98 +1,139 @@
-# Build ORT in an isolated CMake project: its compiler flags, dependencies and
-# install rules must not leak into the application or its packaging.
-include(ExternalProject)
-find_package(Python3 3.10 REQUIRED COMPONENTS Interpreter)
-if(NOT CMAKE_HOST_WIN32)
-    find_program(Patch_EXECUTABLE NAMES patch HINTS "$ENV{HOME}/.local/bin")
-    find_package(Patch REQUIRED)
+# Native SDK packages published by Microsoft. Keep the header and runtime
+# versions together and check the complete archive before extracting it.
+set(_ort_version 1.31.1)
+set(_ort_sha256 6871ccbc97f3d5bdb4095a1dcec33aa78d56f6ed8de5980ef5fa1d9f2e7c679a)
+set(_ort_arch "${CMAKE_SYSTEM_PROCESSOR}")
+if(APPLE AND CMAKE_OSX_ARCHITECTURES)
+    set(_ort_arch "${CMAKE_OSX_ARCHITECTURES}")
+elseif(MSVC AND CMAKE_CXX_COMPILER_ARCHITECTURE_ID)
+    set(_ort_arch "${CMAKE_CXX_COMPILER_ARCHITECTURE_ID}")
 endif()
-set(BROCKDJ_ONNXRUNTIME_BUILD_JOBS 2 CACHE STRING "Parallel jobs for the ONNX Runtime source build")
-set(_ort_source "${PROJECT_SOURCE_DIR}/libs/onnxruntime-src")
-if(NOT EXISTS "${_ort_source}/cmake/CMakeLists.txt")
-    message(FATAL_ERROR "ONNX Runtime submodule missing. Run git submodule update --init --recursive, or disable BROCKDJ_ENABLE_STEMS.")
+string(TOLOWER "${_ort_arch}" _ort_arch)
+if(_ort_arch MATCHES "^(x86_64|amd64|x64)$")
+    set(_ort_arch x64)
+elseif(_ort_arch MATCHES "^(aarch64|arm64)$")
+    set(_ort_arch arm64)
+else()
+    message(FATAL_ERROR "Unsupported ONNX Runtime target architecture: ${_ort_arch}")
 endif()
-if(CMAKE_VERSION VERSION_LESS 3.28)
-    message(FATAL_ERROR "Building bundled ONNX Runtime requires CMake 3.28 or newer")
-endif()
-set(_ort_prefix "${CMAKE_BINARY_DIR}/onnxruntime")
-set(_ort_lib_dir "${_ort_prefix}/lib")
-set(_ort_args
-    -DPython_EXECUTABLE:FILEPATH=${Python3_EXECUTABLE}
-    -DCMAKE_BUILD_TYPE=Release
-    -DCMAKE_CXX_STANDARD=20
-    -DCMAKE_INSTALL_PREFIX:PATH=${_ort_prefix}
-    -DCMAKE_INSTALL_LIBDIR=lib
-    -DCMAKE_C_COMPILER:FILEPATH=${CMAKE_C_COMPILER}
-    -DCMAKE_CXX_COMPILER:FILEPATH=${CMAKE_CXX_COMPILER}
-    -Donnxruntime_BUILD_SHARED_LIB=ON
-    -Donnxruntime_BUILD_UNIT_TESTS=OFF
-    -Donnxruntime_BUILD_BENCHMARKS=OFF
-    -Donnxruntime_ENABLE_PYTHON=OFF
-    -Donnxruntime_USE_CUDA=OFF
-    -Donnxruntime_USE_TENSORRT=OFF
-    -Donnxruntime_USE_VCPKG=OFF
-    -Donnxruntime_ENABLE_LTO=OFF)
-if(Patch_EXECUTABLE)
-    list(APPEND _ort_args -DPatch_EXECUTABLE:FILEPATH=${Patch_EXECUTABLE})
-endif()
-foreach(_var CMAKE_TOOLCHAIN_FILE CMAKE_OSX_ARCHITECTURES CMAKE_OSX_DEPLOYMENT_TARGET CMAKE_OSX_SYSROOT CMAKE_SYSROOT CMAKE_C_COMPILER_LAUNCHER CMAKE_CXX_COMPILER_LAUNCHER)
-    if(DEFINED ${_var} AND NOT "${${_var}}" STREQUAL "")
-        string(REPLACE ";" "|" _value "${${_var}}")
-        list(APPEND _ort_args "-D${_var}:STRING=${_value}")
-    endif()
-endforeach()
 if(APPLE)
-    list(APPEND _ort_args -Donnxruntime_USE_COREML=ON)
+    set(_ort_rid "osx-${_ort_arch}")
+    set(_ort_macos_minimum "14.0")
+    if(_ort_arch STREQUAL "x64")
+        set(_ort_version 1.23.2)
+        set(_ort_sha256 25fe172f7fcdf34f2b5b02c8b997f6b88abc282956849d4af4335af23d0c4e4a)
+        set(_ort_macos_minimum "13.4")
+    endif()
+    if(CMAKE_OSX_DEPLOYMENT_TARGET AND CMAKE_OSX_DEPLOYMENT_TARGET VERSION_LESS _ort_macos_minimum)
+        message(FATAL_ERROR "ONNX Runtime ${_ort_version} (${_ort_rid}) requires macOS ${_ort_macos_minimum} or newer. Set CMAKE_OSX_DEPLOYMENT_TARGET accordingly.")
+    endif()
+elseif(WIN32)
+    set(_ort_rid "win-${_ort_arch}")
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    set(_ort_rid "linux-${_ort_arch}")
+else()
+    message(FATAL_ERROR "Unsupported ONNX Runtime target system: ${CMAKE_SYSTEM_NAME}")
+endif()
+
+set(BROCKDJ_ONNXRUNTIME_ARCHIVE "" CACHE FILEPATH "Local copy of the pinned Microsoft ONNX Runtime NuGet package")
+set(_ort_prefix "${CMAKE_BINARY_DIR}/onnxruntime")
+set(_ort_lib_dir "${_ort_prefix}/runtime")
+set(_ort_notices "${_ort_prefix}/notices")
+set(_ort_extract "${_ort_prefix}/nuget-${_ort_version}-${_ort_rid}")
+set(_ort_archive "${_ort_prefix}/microsoft.ml.onnxruntime.${_ort_version}.nupkg")
+file(MAKE_DIRECTORY "${_ort_prefix}")
+if(BROCKDJ_ONNXRUNTIME_ARCHIVE)
+    set(_ort_archive "${BROCKDJ_ONNXRUNTIME_ARCHIVE}")
+elseif(NOT EXISTS "${_ort_archive}")
+    file(DOWNLOAD
+        "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/${_ort_version}/microsoft.ml.onnxruntime.${_ort_version}.nupkg"
+        "${_ort_archive}.part"
+        TLS_VERIFY ON TIMEOUT 300 INACTIVITY_TIMEOUT 60 STATUS _ort_download)
+    list(GET _ort_download 0 _ort_result)
+    if(NOT _ort_result EQUAL 0)
+        file(REMOVE "${_ort_archive}.part")
+        message(FATAL_ERROR "Unable to download Microsoft ONNX Runtime ${_ort_version}: ${_ort_download}")
+    endif()
+    file(SHA256 "${_ort_archive}.part" _ort_download_sha)
+    if(NOT _ort_download_sha STREQUAL _ort_sha256)
+        file(REMOVE "${_ort_archive}.part")
+        message(FATAL_ERROR "Downloaded ONNX Runtime ${_ort_version} archive SHA-256 mismatch")
+    endif()
+    file(RENAME "${_ort_archive}.part" "${_ort_archive}")
+endif()
+if(NOT EXISTS "${_ort_archive}")
+    message(FATAL_ERROR "ONNX Runtime archive missing: ${_ort_archive}")
+endif()
+file(SHA256 "${_ort_archive}" _ort_actual_sha)
+if(NOT _ort_actual_sha STREQUAL _ort_sha256)
+    message(FATAL_ERROR "ONNX Runtime ${_ort_version} archive SHA-256 mismatch: ${_ort_archive}")
+endif()
+
+set(_ort_native "${_ort_extract}/runtimes/${_ort_rid}/native")
+set(ONNXRUNTIME_INCLUDE_DIR "${_ort_extract}/build/native/include")
+set(_ort_extract_stamp "${_ort_extract}/.verified-${_ort_sha256}")
+if(NOT EXISTS "${_ort_extract_stamp}")
+    file(ARCHIVE_EXTRACT INPUT "${_ort_archive}" DESTINATION "${_ort_extract}"
+        PATTERNS "build/native/include/*" "runtimes/${_ort_rid}/native/*" "LICENSE" "ThirdPartyNotices.txt")
+    file(TOUCH "${_ort_extract_stamp}")
 endif()
 if(WIN32)
-    set(ONNXRUNTIME_LIBRARY "${_ort_lib_dir}/onnxruntime.lib")
-    set(ONNXRUNTIME_RUNTIME_DLL "${_ort_prefix}/bin/onnxruntime.dll")
+    set(_ort_link_file onnxruntime.lib)
+    set(_ort_runtime_file onnxruntime.dll)
+    set(_ort_provider_file "${_ort_native}/onnxruntime_providers_shared.dll")
+elseif(APPLE)
+    set(_ort_link_file libonnxruntime.dylib)
+    set(_ort_runtime_file libonnxruntime.dylib)
 else()
-    set(ONNXRUNTIME_LIBRARY "${_ort_lib_dir}/${CMAKE_SHARED_LIBRARY_PREFIX}onnxruntime${CMAKE_SHARED_LIBRARY_SUFFIX}")
+    set(_ort_link_file libonnxruntime.so)
+    set(_ort_runtime_file libonnxruntime.so)
+    set(_ort_provider_file "${_ort_native}/libonnxruntime_providers_shared.so")
 endif()
-ExternalProject_Add(brockdj_onnxruntime
-    SOURCE_DIR "${_ort_source}"
-    SOURCE_SUBDIR cmake
-    BINARY_DIR "${CMAKE_BINARY_DIR}/onnxruntime-build"
-    DOWNLOAD_COMMAND ""
-    UPDATE_COMMAND ""
-    USES_TERMINAL_CONFIGURE TRUE
-    USES_TERMINAL_BUILD TRUE
-    LIST_SEPARATOR |
-    CMAKE_ARGS --compile-no-warning-as-error ${_ort_args}
-    BUILD_COMMAND ${CMAKE_COMMAND} --build <BINARY_DIR> --config Release --parallel ${BROCKDJ_ONNXRUNTIME_BUILD_JOBS}
-    INSTALL_COMMAND ${CMAKE_COMMAND} --install <BINARY_DIR> --config Release
-    INSTALL_BYPRODUCTS "${ONNXRUNTIME_LIBRARY}" ${ONNXRUNTIME_RUNTIME_DLL})
-# ExternalProject stamps must depend on local sources, rather than forcing
-# build/install on every application build. The inner build system handles
-# recompilation and CMake regeneration once a source actually changes.
-file(GLOB_RECURSE _ort_inputs CONFIGURE_DEPENDS LIST_DIRECTORIES false
-    "${_ort_source}/cmake/*"
-    "${_ort_source}/include/*"
-    "${_ort_source}/onnxruntime/*"
-    "${_ort_source}/tools/*")
-list(APPEND _ort_inputs "${_ort_source}/VERSION_NUMBER")
-# A changed file list also invalidates the step when files are added/deleted.
-string(JOIN "\n" _ort_input_manifest ${_ort_inputs})
-set(_ort_manifest "${CMAKE_CURRENT_BINARY_DIR}/onnxruntime-source-files.txt")
-file(GENERATE OUTPUT "${_ort_manifest}" CONTENT "${_ort_input_manifest}\n")
-ExternalProject_Add_Step(brockdj_onnxruntime source_changes
-    COMMAND ${CMAKE_COMMAND} -E true
-    DEPENDEES configure
-    DEPENDERS build
-    DEPENDS ${_ort_inputs} "${_ort_manifest}")
-# Installation may preserve timestamps with coarser precision than Ninja.
-# Publish a revision only after an actual install, so consumers relink even
-# for rapid successive edits, while idle builds leave the revision untouched.
-set(_ort_revision "${CMAKE_CURRENT_BINARY_DIR}/onnxruntime-installed.stamp")
-ExternalProject_Add_Step(brockdj_onnxruntime published
-    COMMAND ${CMAKE_COMMAND} -E touch "${_ort_revision}"
-    DEPENDEES install
-    BYPRODUCTS "${_ort_revision}")
-# Public headers are already present in the submodule before ORT is built.
-set(ONNXRUNTIME_INCLUDE_DIR "${_ort_source}/include/onnxruntime/core/session")
+foreach(_ort_required "${ONNXRUNTIME_INCLUDE_DIR}/onnxruntime_cxx_api.h"
+        "${_ort_native}/${_ort_link_file}" "${_ort_native}/${_ort_runtime_file}"
+        ${_ort_provider_file} "${_ort_extract}/LICENSE" "${_ort_extract}/ThirdPartyNotices.txt")
+    if(NOT EXISTS "${_ort_required}")
+        message(FATAL_ERROR "ONNX Runtime ${_ort_version} (${_ort_rid}) is incomplete: ${_ort_required}")
+    endif()
+endforeach()
+
+file(MAKE_DIRECTORY "${_ort_lib_dir}" "${_ort_notices}")
+file(COPY "${_ort_extract}/LICENSE" "${_ort_extract}/ThirdPartyNotices.txt" DESTINATION "${_ort_notices}")
+file(COPY "${_ort_native}/" DESTINATION "${_ort_lib_dir}")
+set(ONNXRUNTIME_LIBRARY "${_ort_lib_dir}/${_ort_link_file}")
+if(WIN32)
+    file(GLOB ONNXRUNTIME_RUNTIME_DLLS "${_ort_lib_dir}/onnxruntime*.dll")
+elseif(APPLE)
+    # Microsoft records a versioned install name for the unversioned file.
+    if(_ort_arch STREQUAL "x64")
+        set(_ort_macho_arch x86_64)
+    else()
+        set(_ort_macho_arch arm64)
+    endif()
+    execute_process(COMMAND lipo -verify_arch "${_ort_macho_arch}" "${ONNXRUNTIME_LIBRARY}"
+        COMMAND_ERROR_IS_FATAL ANY)
+    execute_process(COMMAND otool -D "${ONNXRUNTIME_LIBRARY}"
+        OUTPUT_VARIABLE _ort_identity OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
+    string(REGEX REPLACE "^[^\n]*\n" "" _ort_install_name "${_ort_identity}")
+    cmake_path(GET _ort_install_name FILENAME _ort_loader_name)
+else()
+    if(NOT CMAKE_READELF)
+        find_program(CMAKE_READELF NAMES readelf llvm-readelf REQUIRED)
+    endif()
+    execute_process(COMMAND "${CMAKE_READELF}" -d "${ONNXRUNTIME_LIBRARY}"
+        OUTPUT_VARIABLE _ort_identity COMMAND_ERROR_IS_FATAL ANY)
+    string(REGEX MATCH "SONAME[^\n]*\\[([^]]+)\\]" _ort_id_line "${_ort_identity}")
+    set(_ort_loader_name "${CMAKE_MATCH_1}")
+endif()
+if(NOT WIN32)
+    if(NOT _ort_loader_name MATCHES "^libonnxruntime[.][a-zA-Z0-9.]+$")
+        message(FATAL_ERROR "Cannot read the ONNX Runtime loader name for ${_ort_rid}")
+    endif()
+    if(NOT _ort_loader_name STREQUAL _ort_link_file)
+        file(CREATE_LINK "${_ort_link_file}" "${_ort_lib_dir}/${_ort_loader_name}" SYMBOLIC COPY_ON_ERROR)
+    endif()
+endif()
+
 _rdbj_define_imported_binary_target(ThirdPartyOnnxRuntime "${ONNXRUNTIME_INCLUDE_DIR}" "${ONNXRUNTIME_LIBRARY}")
-add_dependencies(ThirdPartyOnnxRuntime brockdj_onnxruntime)
-set_property(TARGET ThirdPartyOnnxRuntime APPEND PROPERTY INTERFACE_LINK_DEPENDS "${_ort_revision}")
 set(BROCKDJ_HAS_ONNXRUNTIME 1)
-message(STATUS "Stems: building bundled ONNX Runtime from source")
+message(STATUS "Stems: Microsoft ONNX Runtime ${_ort_version} (${_ort_rid})")

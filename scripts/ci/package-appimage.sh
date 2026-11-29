@@ -8,6 +8,7 @@ fi
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 binary="$(realpath "$1")"
+ort_prefix="$(dirname "$(dirname "$binary")")/onnxruntime"
 output="$(realpath -m "$2")"
 runner_temp="${RUNNER_TEMP:-/tmp}"
 
@@ -144,9 +145,14 @@ export QMAKE="$repo_root/scripts/ci/qmake6-appimage-wrapper.sh"
 packaging_icon="$tools_dir/BrockDJ.png"
 cp "$repo_root/resources/icons/generated/256.png" "$packaging_icon"
 
+runtime_libraries=(--library "$sqlcipher_library")
+if grep -q 'libonnxruntime\.so' <<< "$binary_dependencies"; then
+    # ONNX Runtime loads this library dynamically, so ldd cannot discover it.
+    runtime_libraries+=(--library "$ort_prefix/runtime/libonnxruntime_providers_shared.so")
+fi
 "$linuxdeploy" --appdir "$appdir" \
     --executable "$binary" \
-    --library "$sqlcipher_library" \
+    "${runtime_libraries[@]}" \
     --desktop-file "$repo_root/resources/packaging/net.ramsbrock.BrockDJ.desktop" \
     --icon-file "$packaging_icon" \
     --plugin qt
@@ -271,7 +277,7 @@ if grep -q 'libonnxruntime\.so' <<< "$binary_dependencies"; then
         exit 1
     }
     mkdir -p "$appdir/usr/share/doc/BrockDJ/onnxruntime"
-    cp "$repo_root/libs/onnxruntime-src/LICENSE" "$repo_root/libs/onnxruntime-src/ThirdPartyNotices.txt" \
+    cp "$ort_prefix/notices/LICENSE" "$ort_prefix/notices/ThirdPartyNotices.txt" \
         "$appdir/usr/share/doc/BrockDJ/onnxruntime/"
 fi
 

@@ -57,7 +57,7 @@ after the configure check succeeds.
 | ALSA | Linux only, required | native audio/MIDI backend |
 | JACK | Linux only, optional when discovered | JACK audio backend |
 | libusb | Linux only, optional when discovered | direct FLX10 HID support |
-| ONNX Runtime 1.31.1 | pinned `libs/onnxruntime-src` submodule, built automatically | background stem separation (`docs/architecture/stems.md`); MIT |
+| ONNX Runtime | SHA-256-pinned Microsoft NuGet package: 1.31.1 for Linux x64/ARM64, Apple Silicon and Windows x64; 1.23.2 for Intel macOS | background stem separation (`docs/architecture/stems.md`); MIT |
 | OpenVINO execution-provider plugin 1.8.1 | optional per-user SHA-256-pinned wheel via `scripts/fetch-stems-openvino.py`; Linux/Windows x64, ORT 1.23+ | experimental Intel GPU stems; plugin MIT, OpenVINO/TBB Apache-2.0 and bundled third-party notices |
 
 The repository records the JUCE, Link and Signalsmith commits in Git. CI always
@@ -88,9 +88,11 @@ d015e31e90838a4c9dfa3eed45979bc70d9357fc  (vcpkg 2026.05.25)
 It resolves only `libkeyfinder`, `rubberband` and `taglib`; their transitive
 runtime DLLs are handled by vcpkg. Qt is deliberately supplied by the matching
 official MSVC Qt package, not by vcpkg, so one Qt ABI is used throughout.
-ONNX Runtime is built from the pinned `libs/onnxruntime-src` submodule on each
-platform. Its source dependencies are fetched during the first build (CMake
-3.28+, Python 3.10+ and `patch` required). The model is installed separately by the user
+ONNX Runtime comes from the Microsoft `Microsoft.ML.OnnxRuntime` package on
+NuGet. CMake verifies the package against the hash in `cmake/OnnxRuntime.cmake`
+and extracts the headers and native binaries for the target. Intel macOS uses
+1.23.2 because the 1.31.1 package contains only the Apple Silicon macOS binary.
+The model is installed separately by the user
 in **Settings → Stems → Install model**.
 
 Release CI requires stems with `BROCKDJ_REQUIRE_STEMS=ON`. Local builds can
@@ -106,7 +108,7 @@ default, with visible fallback diagnostics for experimental acceleration.
 
 ## Updating dependencies
 
-When updating Qt, a submodule or the vcpkg baseline:
+When updating Qt, ONNX Runtime, a submodule or the vcpkg baseline:
 
 1. Update the pin and this document together.
 2. Configure, build and run CTest on every native CI platform.

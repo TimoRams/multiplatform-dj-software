@@ -19,14 +19,13 @@ the page; a failed job can be retried there.
 
 ## Setup
 
-ONNX Runtime 1.31.1 is pinned as the `libs/onnxruntime-src` Git submodule.
-CMake builds it as an isolated external project and installs it under
-`<build>/onnxruntime` on Linux x64/ARM64, macOS Intel/Apple Silicon and Windows
-x64. CPU inference is always included; macOS also builds CoreML support.
-CMake 3.28+, Python 3.10+ and `patch` are required. The first build downloads runtime
-source dependencies; it does not download the separation model.
+The build uses SHA-256-pinned Microsoft ONNX Runtime packages. CMake stages
+version 1.31.1 for Linux x64/ARM64, Apple Silicon and Windows x64, and
+version 1.23.2 for Intel macOS under `<build>/onnxruntime`. CPU inference is
+available on every target. The macOS libraries also include CoreML and require
+macOS 14.0 on Apple Silicon or 13.4 on Intel. BrockDJ disables ONNX Runtime
+telemetry before initialization.
 
-Use `git submodule update --init --recursive` after updating the checkout.
 `BROCKDJ_ENABLE_STEMS=OFF` omits the runtime and separation entirely.
 `BROCKDJ_REQUIRE_STEMS=ON` rejects builds without stems support.
 

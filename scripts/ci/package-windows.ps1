@@ -23,10 +23,13 @@ $stagedExe = Join-Path $stage 'BrockDJ.exe'
 Copy-Item $Executable $stagedExe
 Copy-Item (Join-Path $repoRoot 'NOTICE') (Join-Path $stage 'NOTICE')
 if (Test-Path (Join-Path (Split-Path -Parent $Executable) 'onnxruntime.dll')) {
+    # Stage the dynamically loaded provider DLL as well as the imported runtime.
+    Copy-Item -Path (Join-Path (Split-Path -Parent $Executable) 'onnxruntime*.dll') -Destination $stage
     $runtimeNotices = Join-Path $stage 'onnxruntime'
     New-Item -ItemType Directory -Force $runtimeNotices | Out-Null
-    Copy-Item (Join-Path $repoRoot 'libs/onnxruntime-src/LICENSE') $runtimeNotices
-    Copy-Item (Join-Path $repoRoot 'libs/onnxruntime-src/ThirdPartyNotices.txt') $runtimeNotices
+    $ortNotices = Join-Path (Split-Path -Parent (Split-Path -Parent $Executable)) 'onnxruntime/notices'
+    Copy-Item (Join-Path $ortNotices 'LICENSE') $runtimeNotices
+    Copy-Item (Join-Path $ortNotices 'ThirdPartyNotices.txt') $runtimeNotices
 }
 
 $windeployqt = Join-Path $env:QT_ROOT_DIR 'bin\windeployqt.exe'

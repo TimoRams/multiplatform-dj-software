@@ -57,8 +57,9 @@ printf '[Paths]\nPrefix=%s\nPlugins=%s\n' "$qt_prefix" "$deployment_stage/plugin
 # individual libraries, unlike -od which deletes the entire Frameworks tree.
 mkdir -p "$app/Contents/Frameworks"
 native_search_paths=(-s "$qt_libs" -s "$app/Contents/Frameworks")
-# The build-local source installation is beside bin/BrockDJ.app.
-ort_build_lib="$(dirname "$(dirname "$app")")/onnxruntime/lib"
+# The staged ONNX Runtime SDK is beside the bin directory.
+ort_prefix="$(dirname "$(dirname "$app")")/onnxruntime"
+ort_build_lib="$ort_prefix/runtime"
 if [[ -d "$ort_build_lib" ]]; then
     native_search_paths+=(-s "$ort_build_lib")
 fi
@@ -102,7 +103,7 @@ if otool -L "$binary" | grep -qi 'onnxruntime'; then
         exit 1
     }
     mkdir -p "$app/Contents/Resources/onnxruntime"
-    cp "$repo_root/libs/onnxruntime-src/LICENSE" "$repo_root/libs/onnxruntime-src/ThirdPartyNotices.txt" \
+    cp "$ort_prefix/notices/LICENSE" "$ort_prefix/notices/ThirdPartyNotices.txt" \
         "$app/Contents/Resources/onnxruntime/"
 fi
 cp "$repo_root/NOTICE" "$app/Contents/Resources/NOTICE"

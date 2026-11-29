@@ -60,7 +60,7 @@
       "binaryDir": "${sourceDir}/build-ci-macos-arm64",
       "cacheVariables": {
         "CMAKE_OSX_ARCHITECTURES": "arm64",
-        "CMAKE_OSX_DEPLOYMENT_TARGET": "13.0"
+        "CMAKE_OSX_DEPLOYMENT_TARGET": "14.0"
       },
       "condition": {
         "type": "equals",
@@ -75,7 +75,7 @@
       "binaryDir": "${sourceDir}/build-ci-macos-x86_64",
       "cacheVariables": {
         "CMAKE_OSX_ARCHITECTURES": "x86_64",
-        "CMAKE_OSX_DEPLOYMENT_TARGET": "13.0"
+        "CMAKE_OSX_DEPLOYMENT_TARGET": "13.4"
       },
       "condition": {
         "type": "equals",

@@ -32,10 +32,10 @@ a missing or empty output before upload.
 
 ## Stems in CI and packages
 
-All native builds, including the Linux sanitizer build, compile the pinned
-ONNX Runtime source submodule and configure with
-`-DBROCKDJ_REQUIRE_STEMS=ON`. A missing runtime is an error, not a successful
-build with stems silently disabled. Linux x86_64 jobs install Qt Shader Tools
+All native builds, including the Linux sanitizer build, verify and extract
+the pinned Microsoft ONNX Runtime package during configuration with
+`-DBROCKDJ_REQUIRE_STEMS=ON`. A missing runtime fails configuration.
+Linux x86_64 jobs install Qt Shader Tools
 alongside the same Qt version used to build the application.
 
 The five native platform jobs also download the application's HT-Demucs model

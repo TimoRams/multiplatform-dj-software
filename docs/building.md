@@ -94,13 +94,11 @@ images. The pinned `libkeyfinder` 2.2.8 source is built against FFTW3 with:
 The script verifies the source archive SHA-256 before building and installing
 it under `/usr/local`.
 
-ONNX Runtime is built automatically from the pinned `libs/onnxruntime-src`
-submodule (CMake 3.28+, Python 3.10+, `patch`). Initialize it with
-`git submodule update --init --recursive` when updating an existing checkout.
-The first build downloads third-party source dependencies. Each build tree
-installs its own runtime under `<build>/onnxruntime`; no binary SDK fetch is
-needed. The runtime build uses two parallel jobs by default; adjust with
-`-DBROCKDJ_ONNXRUNTIME_BUILD_JOBS=4` if memory allows.
+On first configuration, CMake downloads the pinned Microsoft ONNX Runtime
+NuGet package, verifies its SHA-256 and stages the native SDK under
+`<build>/onnxruntime`. For an offline configure, pass
+`-DBROCKDJ_ONNXRUNTIME_ARCHIVE=/path/to/package.nupkg`; CMake verifies the same
+hash. See [Dependencies](dependencies.md) for platform versions.
 Use `-DBROCKDJ_ENABLE_STEMS=OFF` to omit stems.
 Install the model separately in **Settings → Stems → Install model**.
 
@@ -262,7 +260,9 @@ ctest --preset ci-macos-x86_64
 
 Both presets create a real `BrockDJ.app` bundle under the preset's `bin/`
 directory. The architecture is explicit through `CMAKE_OSX_ARCHITECTURES`, and
-the supported deployment baseline is macOS 13.0.
+the ONNX Runtime deployment baseline is macOS 14.0 on Apple Silicon and
+13.4 on Intel. When reusing an older build directory, update
+`CMAKE_OSX_DEPLOYMENT_TARGET` to at least the runtime's minimum.
 
 ### DDJ-FLX10 jog displays on macOS
 

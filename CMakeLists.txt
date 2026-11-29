@@ -1,8 +1,18 @@
 cmake_minimum_required(VERSION 3.25)
 
 set(PROJECT_NAME "BrockDJ")
+option(BROCKDJ_ENABLE_STEMS "Build real-time stem separation" ON)
 if(APPLE AND NOT DEFINED CMAKE_OSX_DEPLOYMENT_TARGET)
-    set(CMAKE_OSX_DEPLOYMENT_TARGET "13.0" CACHE STRING
+    set(_brockdj_macos_minimum "13.0")
+    if(BROCKDJ_ENABLE_STEMS)
+        if(CMAKE_OSX_ARCHITECTURES STREQUAL "x86_64" OR
+                (NOT CMAKE_OSX_ARCHITECTURES AND CMAKE_HOST_SYSTEM_PROCESSOR STREQUAL "x86_64"))
+            set(_brockdj_macos_minimum "13.4")
+        else()
+            set(_brockdj_macos_minimum "14.0")
+        endif()
+    endif()
+    set(CMAKE_OSX_DEPLOYMENT_TARGET "${_brockdj_macos_minimum}" CACHE STRING
         "Minimum supported macOS version")
 endif()
 project(${PROJECT_NAME} VERSION 0.0.1 LANGUAGES C CXX)
@@ -296,8 +306,7 @@ if(NOT _rubberband_found)
     message(FATAL_ERROR "RubberBand not found. Install rubberband development files for your platform.")
 endif()
 
-# ---- ONNX Runtime (built from the pinned submodule for stems) --------------
-option(BROCKDJ_ENABLE_STEMS "Build real-time stem separation" ON)
+# ---- ONNX Runtime (pinned Microsoft packages for stems) --------------
 option(BROCKDJ_REQUIRE_STEMS "Fail configuration if stems support is disabled" OFF)
 # Clear obsolete SDK cache entries when upgrading an existing build tree.
 foreach(_obsolete BROCKDJ_BUILD_ONNXRUNTIME ONNXRUNTIME_LIBRARY ONNXRUNTIME_INCLUDE_DIR ONNXRUNTIME_RUNTIME_DLL)
@@ -316,7 +325,7 @@ function(brockdj_link_onnxruntime target)
     if(WIN32)
         add_custom_command(TARGET ${target} POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                "${ONNXRUNTIME_RUNTIME_DLL}" "$<TARGET_FILE_DIR:${target}>"
+                ${ONNXRUNTIME_RUNTIME_DLLS} "$<TARGET_FILE_DIR:${target}>"
             VERBATIM)
     else()
         set_property(TARGET ${target} APPEND PROPERTY BUILD_RPATH "${_ort_lib_dir}")
@@ -547,6 +556,14 @@ endif()
 if(TARGET Qt6::Bluetooth)
     target_link_libraries(BrockDJ PRIVATE Qt6::Bluetooth)
     target_compile_definitions(BrockDJ PRIVATE BROCKDJ_HAS_QT_BLUETOOTH=1)
+endif()
+
+if(APPLE)
+    find_library(BROCKDJ_DISK_ARBITRATION DiskArbitration REQUIRED)
+    find_library(BROCKDJ_CORE_FOUNDATION CoreFoundation REQUIRED)
+    target_link_libraries(${PROJECT_NAME} PRIVATE "${BROCKDJ_DISK_ARBITRATION}" "${BROCKDJ_CORE_FOUNDATION}")
+elseif(WIN32)
+    target_link_libraries(${PROJECT_NAME} PRIVATE Setupapi Cfgmgr32)
 endif()
 
 if(UNIX AND NOT APPLE)
@@ -972,6 +989,7 @@ target_link_libraries(BrockDJ_analysis_lifetime_tests PRIVATE
 )
 target_compile_definitions(BrockDJ_analysis_lifetime_tests PRIVATE
     JUCE_USE_CURL=0 JUCE_WEB_BROWSER=0 JUCE_USE_MP3AUDIOFORMAT=1
+    BROCKDJ_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
 )
 target_compile_features(BrockDJ_analysis_lifetime_tests PRIVATE cxx_std_23)
 add_test(NAME analysis_lifetime COMMAND BrockDJ_analysis_lifetime_tests)
@@ -1080,7 +1098,12 @@ add_executable(BrockDJ_rekordbox_read_only_tests
 target_compile_definitions(BrockDJ_rekordbox_read_only_tests PRIVATE
     SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 target_include_directories(BrockDJ_rekordbox_read_only_tests PRIVATE src)
-target_link_libraries(BrockDJ_rekordbox_read_only_tests PRIVATE Qt6::Core ThirdParty::SQLCipher)
+target_link_libraries(BrockDJ_rekordbox_read_only_tests PRIVATE Qt6::Core ThirdParty::SQLCipher ThirdParty::TagLib)
+if(APPLE)
+    target_link_libraries(BrockDJ_rekordbox_read_only_tests PRIVATE "${BROCKDJ_DISK_ARBITRATION}" "${BROCKDJ_CORE_FOUNDATION}")
+elseif(WIN32)
+    target_link_libraries(BrockDJ_rekordbox_read_only_tests PRIVATE Qt6::Concurrent Setupapi Cfgmgr32)
+endif()
 if(TARGET PkgConfig::SQLCIPHER)
     # The test fixtures call SQLCipher directly to create encrypted databases.
     target_link_libraries(BrockDJ_rekordbox_read_only_tests PRIVATE PkgConfig::SQLCIPHER)

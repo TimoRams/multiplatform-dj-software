@@ -54,3 +54,6 @@ resources/icons/generated/
 /*.onnx.data
 __pycache__/
 *.py[cod]
+
+# Legacy ONNX Runtime source checkout left by an older clone.
+/libs/onnxruntime-src/
