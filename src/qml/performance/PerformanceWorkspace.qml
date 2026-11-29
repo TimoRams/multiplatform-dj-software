@@ -424,6 +424,52 @@ Item {
         }
 
         Rectangle {
+            id: libraryStatus
+            objectName: "libraryWorkspaceStatus"
+            visible: window.libraryWorkspaceActive === true
+            Layout.fillWidth: true
+            Layout.preferredHeight: 25
+            color: UiTheme.surfaceInset
+            border.color: UiTheme.borderSubtle
+            readonly property var analyzer: typeof libraryAnalyzer !== "undefined" ? libraryAnalyzer : null
+            readonly property var stemsJob: librarySection.stemsController
+
+            RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: 8
+                anchors.rightMargin: 8
+                spacing: 12
+
+                Text {
+                    visible: librarySection.workspaceVisibleTrackCount >= 0
+                    text: visible ? qsTr("%n Track(s)", "", librarySection.workspaceVisibleTrackCount) : ""
+                    color: UiTheme.textSecondary
+                    font.pixelSize: 11
+                }
+                Text {
+                    Layout.fillWidth: true
+                    visible: !!libraryStatus.analyzer && libraryStatus.analyzer.running
+                    text: visible ? qsTr("Analyse %1/%2 · %3% · %4")
+                        .arg(libraryStatus.analyzer.completed)
+                        .arg(libraryStatus.analyzer.total)
+                        .arg(Math.round(100 * libraryStatus.analyzer.progress))
+                        .arg(libraryStatus.analyzer.currentTitle) : ""
+                    textFormat: Text.PlainText
+                    elide: Text.ElideRight
+                    color: UiTheme.textPrimary
+                    font.pixelSize: 11
+                }
+                Item { Layout.fillWidth: true; visible: !libraryStatus.analyzer || !libraryStatus.analyzer.running }
+                Text {
+                    visible: !!libraryStatus.stemsJob && libraryStatus.stemsJob.preanalysisRunning
+                    text: visible ? qsTr("Stems %1%").arg(Math.round(100 * libraryStatus.stemsJob.preanalysisProgress)) : ""
+                    color: UiTheme.textSecondary
+                    font.pixelSize: 11
+                }
+            }
+        }
+
+        Rectangle {
             objectName: "aioDeckControlBar"
             readonly property bool shown: window.aioDeckControlsHeight > 0
             visible: shown

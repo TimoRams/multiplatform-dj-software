@@ -16,6 +16,7 @@
 // Qt Includes
 #include <QByteArray>
 #include <QGuiApplication>
+#include <QJSValue>
 #include <QLoggingCategory>
 #include <QQmlApplicationEngine>
 #include <QQuickStyle>
@@ -48,6 +49,7 @@
 #include <QtGlobal>
 
 #include "deck/DjEngine.h"
+#include "domain/TrackData.h"
 #include "audio/AudioEngine.h"
 #include "audio/RenderModeRouter.h"
 #include "audio/TimeStretchProcessor.h"
@@ -56,6 +58,7 @@
 #include "library/MediaIoScheduler.h"
 #include "library/LibraryCoverService.h"
 #include "library/LibraryPreviewPlayer.h"
+#include "waveform/WaveformCache.h"
 #include <QQuickImageProvider>
 #include "fx/FxManager.h"
 #include "link/LinkManager.h"
@@ -1061,13 +1064,33 @@ int runApplication(int argc, char *argv[])
                                 Q_RETURN_ARG(QVariant, tree), Q_ARG(QVariant, QVariant(playlists)),
                                 Q_ARG(QVariant, QVariant(expanded)));
                             const auto entries = tree.toList();
+                            const QVariantList favorites{
+                                QVariantMap{{"trackId", "first"}, {"title", "First"}, {"filePath", "/fixture/first.mp3"}},
+                                QVariantMap{{"trackId", "second"}, {"title", "Second"}, {"filePath", "/fixture/second.mp3"}}
+                            };
+                            browser->setProperty("activeTab", QStringLiteral("favorites"));
+                            browser->setProperty("favoriteTracks", favorites);
+                            browser->setProperty("browserCursorActive", true);
+                            browser->setProperty("browserCursorIndex", 1);
+                            browser->setProperty("activeTrackIndex", 0);
+                            browser->setProperty("activeTrackFilePath", QStringLiteral("/fixture/first.mp3"));
+                            const auto cursorValue = browser->property("workspaceTrack");
+                            const auto cursor = cursorValue.metaType() == QMetaType::fromType<QJSValue>()
+                                ? cursorValue.value<QJSValue>().toVariant().toMap() : cursorValue.toMap();
+                            browser->setProperty("favoriteTracks", QVariantList{});
+                            browser->setProperty("activeTab", QStringLiteral("library"));
+                            if (cursor.value("title").toString() != QStringLiteral("Second")
+                                || cursor.value("filePath").toString() != QStringLiteral("/fixture/second.mp3")) {
+                                std::fprintf(stderr, "[startup-smoke] Inspector did not read the current cursor row\n");
+                                return false;
+                            }
                             return compact && automatic && automatic->property("checked").toBool()
                                 && built && entries.size() == 4
                                 && entries.at(0).toMap().value("entry").toMap().value("id").toString() == "root"
                                 && entries.at(2).toMap().value("entry").toMap().value("id").toString() == "deep"
                                 && entries.at(2).toMap().value("guides").toList().size() == 2;
                         };
-                        const auto deliverLibraryDrop = [&runtime, window, libraryHeader] {
+                        const auto deliverLibraryDrop = [&runtime, window, libraryHeader, browser] {
                             auto* target = libraryHeader
                                 ? libraryHeader->findChild<QQuickItem*>(QStringLiteral("libraryTrackDrop")) : nullptr;
                             const auto* overview = libraryHeader
@@ -1195,6 +1218,42 @@ int runApplication(int argc, char *argv[])
                                 std::fprintf(stderr, "[startup-smoke] Library CUE and Hot Cue did not reach Deck 1\n");
                                 return false;
                             }
+                            auto* loopTab = libraryHeader->findChild<QQuickItem*>(QStringLiteral("libraryPreparationTab1"));
+                            auto* gridTab = libraryHeader->findChild<QQuickItem*>(QStringLiteral("libraryPreparationTab2"));
+                            auto* status = window->findChild<QQuickItem*>(QStringLiteral("libraryWorkspaceStatus"));
+                            if (!loopTab || !gridTab || !status || !status->isVisible()) {
+                                std::fprintf(stderr, "[startup-smoke] Library preparation tabs or status are missing\n");
+                                return false;
+                            }
+                            tap(loopTab);
+                            if (libraryHeader->property("preparationPage").toInt() != 1 || firstPad->isVisible()) {
+                                std::fprintf(stderr, "[startup-smoke] Library Loop tab did not open\n");
+                                return false;
+                            }
+                            tap(gridTab);
+                            auto* lock = libraryHeader->findChild<QQuickItem*>(QStringLiteral("libraryGridLock"));
+                            if (libraryHeader->property("preparationPage").toInt() != 2 || !lock || !lock->isVisible()) {
+                                std::fprintf(stderr, "[startup-smoke] Library Beatgrid tab did not open\n");
+                                return false;
+                            }
+                            auto* hotCueTab = libraryHeader->findChild<QQuickItem*>(QStringLiteral("libraryPreparationTab0"));
+                            if (!hotCueTab)
+                                return false;
+                            tap(hotCueTab);
+                            if (!firstPad->isVisible())
+                                return false;
+
+                            runtime.deckA->getTrackData()->setSegmentsData({
+                                {QStringLiteral("Intro"), 0.0f, 0.3f, QStringLiteral("#167da5"), 0.0f},
+                                {QStringLiteral("Drop"), 0.3f, 0.6f, QStringLiteral("#a54b16"), 0.0f}
+                            });
+                            QCoreApplication::processEvents();
+                            auto* parts = libraryHeader->findChild<QQuickItem*>(QStringLiteral("librarySongParts"));
+                            if (!parts || !parts->isVisible() || parts->width() <= 0.0) {
+                                std::fprintf(stderr, "[startup-smoke] Library song parts did not appear\n");
+                                return false;
+                            }
+
                             tap(play);
                             if (!runtime.deckA->isPlaying()) {
                                 std::fprintf(stderr, "[startup-smoke] Library Play did not start Deck 1\n");
@@ -1203,6 +1262,101 @@ int runApplication(int argc, char *argv[])
                             tap(play);
                             if (runtime.deckA->isPlaying())
                                 return false;
+                            auto* localSource = window->findChild<QQuickItem*>(QStringLiteral("workspaceLocalSource"));
+                            auto* usbSource = window->findChild<QQuickItem*>(QStringLiteral("workspaceUsbSource"));
+                            if (!localSource || !usbSource || localSource->width() <= 0
+                                || localSource->width() != localSource->height()
+                                || usbSource->width() != localSource->width() || usbSource->height() != localSource->height()) {
+                                std::fprintf(stderr, "[startup-smoke] Library source tiles are not square\n");
+                                return false;
+                            }
+                            const auto* overviewResize = libraryHeader->findChild<QQuickItem*>(QStringLiteral("libraryOverviewResize"));
+                            if (!overviewResize || !overviewResize->isVisible()
+                                || !overview->property("rectified").toBool() || overview->property("renderStyle").toInt() != 0) {
+                                std::fprintf(stderr, "[startup-smoke] Library overview is missing its RGB skyline or resize handle\n");
+                                return false;
+                            }
+                            const int previousHeight = libraryHeader->property("overviewHeight").toInt();
+                            const QPointF handle = overviewResize->mapToScene({overviewResize->width() / 2, overviewResize->height() / 2});
+                            const QPointF taller = handle + QPointF(0, 12);
+                            sendMouse(QEvent::MouseButtonPress, handle, Qt::LeftButton, Qt::LeftButton);
+                            sendMouse(QEvent::MouseMove, taller, Qt::NoButton, Qt::LeftButton);
+                            sendMouse(QEvent::MouseButtonRelease, taller, Qt::LeftButton, Qt::NoButton);
+                            if (libraryHeader->property("overviewHeight").toInt() != previousHeight + 12) {
+                                std::fprintf(stderr, "[startup-smoke] Library overview height did not follow the resize gesture\n");
+                                return false;
+                            }
+
+                            const auto headers = browser->findChildren<QQuickItem*>(QStringLiteral("libraryVisibleColumnHeaders"));
+                            auto* visibleHeaders = [&headers]() -> QQuickItem* {
+                                for (auto* repeater : headers) {
+                                    if (repeater->isVisible())
+                                        return repeater;
+                                }
+                                return nullptr;
+                            }();
+                            QQuickItem* titleColumn = nullptr;
+                            QQuickItem* artistColumn = nullptr;
+                            if (visibleHeaders) {
+                                QMetaObject::invokeMethod(visibleHeaders, "itemAt", Q_RETURN_ARG(QQuickItem*, titleColumn), Q_ARG(int, 1));
+                                QMetaObject::invokeMethod(visibleHeaders, "itemAt", Q_RETURN_ARG(QQuickItem*, artistColumn), Q_ARG(int, 2));
+                            }
+                            if (!titleColumn || !artistColumn)
+                                return false;
+                            const QPointF from = titleColumn->mapToScene({titleColumn->width() / 2, titleColumn->height() / 2});
+                            const QPointF to = artistColumn->mapToScene({artistColumn->width() / 2, artistColumn->height() / 2});
+                            sendMouse(QEvent::MouseButtonPress, from, Qt::LeftButton, Qt::LeftButton);
+                            sendMouse(QEvent::MouseMove, to, Qt::NoButton, Qt::LeftButton);
+                            sendMouse(QEvent::MouseButtonRelease, to, Qt::LeftButton, Qt::NoButton);
+                            const auto columnOrder = browser->property("columnOrder").value<QJSValue>().toVariant().toList();
+                            if (columnOrder.value(2).toString() != QStringLiteral("title")) {
+                                std::fprintf(stderr, "[startup-smoke] Library column drag did not change the order\n");
+                                return false;
+                            }
+
+                            auto* bpmButton = libraryHeader->findChild<QQuickItem*>(QStringLiteral("libraryTrackBpm"));
+                            auto* editor = libraryHeader->findChild<QObject*>(QStringLiteral("libraryBpmEditor"));
+                            if (!bpmButton || !editor)
+                                return false;
+                            tap(bpmButton);
+                            auto* field = editor->findChild<QQuickItem*>(QStringLiteral("libraryBpmField"));
+                            if (!editor->property("visible").toBool() || !field) {
+                                std::fprintf(stderr, "[startup-smoke] Library BPM editor did not open\n");
+                                return false;
+                            }
+                            field->setProperty("text", QStringLiteral("128"));
+                            if (!QMetaObject::invokeMethod(editor, "apply")
+                                || std::abs(runtime.deckA->getTrackData()->getBpm() - 128.0) > 0.01) {
+                                std::fprintf(stderr, "[startup-smoke] Library BPM edit did not update Deck 1\n");
+                                return false;
+                            }
+                            WaveformCache::Payload previewCache;
+                            previewCache.pointsPerSecond = DjEngine::WAVEFORM_POINTS_PER_SECOND;
+                            previewCache.spectralPointsPerSecond = previewCache.pointsPerSecond;
+                            previewCache.totalExpected = 64;
+                            previewCache.waveform.fill({-0.8f, 0.8f, 0.8f, 0.5f}, 64);
+                            previewCache.spectral.fill({0.8f, 0.5f, 1.0f, 0.0f, 0.0f}, 32);
+                            previewCache.spectral.append(QVector<TrackData::SpectralWaveformPoint>(
+                                32, {0.8f, 0.5f, 0.0f, 0.0f, 1.0f}));
+                            previewCache.overview = previewCache.spectral;
+                            if (!WaveformCache::saveForFile(audioFixture.filePath(), previewCache))
+                                return false;
+                            const std::unique_ptr<QQuickImageProvider> provider(
+                                LibraryPreviewPlayer::createWaveformImageProvider());
+                            const auto image = provider->requestImage(
+                                QString::fromUtf8(QUrl::toPercentEncoding(audioFixture.filePath())) + "/1",
+                                nullptr, {384, 0});
+                            if (image.size() != QSize(384, 32)) {
+                                std::fprintf(stderr, "[startup-smoke] Mini-waveform did not load the cached audio\n");
+                                return false;
+                            }
+                            const auto bass = image.pixelColor(40, 31);
+                            const auto treble = image.pixelColor(344, 31);
+                            if (bass.red() <= bass.blue() || treble.blue() <= treble.red()
+                                || image.pixelColor(40, 0).alpha() != 0) {
+                                std::fprintf(stderr, "[startup-smoke] Mini-waveform did not render a coloured skyline\n");
+                                return false;
+                            }
                             return true;
                         };
                         if (!window->property("workspaceChoicePending").toBool()

@@ -169,6 +169,12 @@ QString LibraryTableModel::sortColumnSql() const
         return "LOWER(t.key)";
     if (m_sortField == "kbps" || m_sortField == "bitrate")
         return "t.bitrate_kbps";
+    if (m_sortField == "album")
+        return "LOWER(COALESCE(t.album,''))";
+    if (m_sortField == "comment")
+        return "LOWER(COALESCE(t.comment,''))";
+    if (m_sortField == "filePath")
+        return "LOWER(COALESCE(l.file_path,''))";
     if (m_sortField == "genre")
         return "LOWER(COALESCE(t.genre,''))";
     if (m_sortField == "rating")

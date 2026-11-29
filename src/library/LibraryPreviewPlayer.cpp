@@ -3,6 +3,7 @@
 #include "audio/cache/AudioPageCache.h"
 #include "deck/DjEngine.h"
 #include "waveform/WaveformCache.h"
+#include "waveform/WaveformVisualStyle.h"
 #include "audio/cache/CachedPlaybackAudioSource.h"
 
 #include <juce_audio_formats/juce_audio_formats.h>
@@ -27,34 +28,51 @@ public:
     QImage requestImage(const QString& id, QSize* size, const QSize& requestedSize) override
     {
         WaveformCache::RenderInfo info;
-        const QString path = QUrl::fromPercentEncoding(id.toUtf8());
-        const bool hasOverview = WaveformCache::inspectRenderCache(
-            path, DjEngine::WAVEFORM_POINTS_PER_SECOND, &info, false);
+        const auto revision = id.lastIndexOf(QLatin1Char('/'));
+        const QString path = QUrl::fromPercentEncoding(id.left(revision).toUtf8());
+        if (!WaveformCache::inspectRenderCache(path, DjEngine::WAVEFORM_POINTS_PER_SECOND, &info, false)
+            || info.overview.isEmpty()) {
+            QImage empty(1, 1, QImage::Format_ARGB32_Premultiplied);
+            empty.fill(Qt::transparent);
+            if (size)
+                *size = empty.size();
+            return empty;
+        }
 
-        const bool widePreview = requestedSize.width() >= 400;
-        const int width = widePreview ? std::min(1024, requestedSize.width()) : 128;
-        constexpr int height = 24;
+        const int width = requestedSize.width() > 0 ? std::clamp(requestedSize.width(), 96, 576) : 384;
+        constexpr int height = 32;
         QImage image(width, height, QImage::Format_ARGB32_Premultiplied);
         image.fill(Qt::transparent);
-        QPainter painter(&image);
-        painter.setPen(QColor(123, 190, 225));
         if (size)
             *size = image.size();
-        if (!hasOverview || info.overview.isEmpty()) {
-            if (!widePreview)
-                painter.drawText(image.rect(), Qt::AlignCenter, QStringLiteral("Preview"));
-            return image;
-        }
+        QPainter painter(&image);
 
         const auto count = info.overview.size();
         for (int x = 0; x < width; ++x) {
             const auto first = x * count / width;
             const auto end = std::max(first + 1, (x + 1) * count / width);
             float peak = 0.0f;
-            for (auto index = first; index < end; ++index)
-                peak = std::max(peak, info.overview[index].peak);
-            const int amplitude = std::clamp(qRound(peak * (height / 2 - 1)), 1, height / 2 - 1);
-            painter.drawLine(x, height / 2 - amplitude, x, height / 2 + amplitude);
+            float rms = 0.0f;
+            float weight = 0.0f;
+            waveform_visual::BandEnergy bands;
+            for (auto index = first; index < end; ++index) {
+                const auto& frame = info.overview[index];
+                const float frameWeight = std::max(0.001f, frame.rms);
+                peak = std::max(peak, frame.peak);
+                rms += frame.rms;
+                weight += frameWeight;
+                bands.bass += frame.bass * frameWeight;
+                bands.mid += frame.mid * frameWeight;
+                bands.treble += frame.treble * frameWeight;
+            }
+            if (peak <= 0.001f)
+                continue;
+            const float energy = waveform_visual::foldedEnergy(rms / static_cast<float>(end - first), peak);
+            const auto color = waveform_visual::color({
+                bands.bass / weight, bands.mid / weight, bands.treble / weight, energy});
+            const int amplitude = std::max(1, qRound(waveform_visual::logarithmicAmplitude(energy) * (height - 2)));
+            painter.setPen(QColor(color[0], color[1], color[2]));
+            painter.drawLine(x, height - 1 - amplitude, x, height - 1);
         }
         return image;
     }

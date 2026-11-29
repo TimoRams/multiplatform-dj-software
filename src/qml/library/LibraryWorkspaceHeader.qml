@@ -23,8 +23,31 @@ Rectangle {
     readonly property string trackCredits: hasTrack
         ? [deck.trackArtist, deck.trackAlbum].filter(value => !!value).join(" · ") : ""
     readonly property real duration: hasTrack ? deck.trackDurationSec : 0
-    implicitHeight: headerLayout.implicitHeight + 20
-    color: UiTheme.surface
+    readonly property bool compact: width < 720
+    readonly property bool stacked: width < 480
+    readonly property real positionSec: hasTrack ? duration * deck.progress : 0
+    readonly property var songParts: hasTrack ? (deck.currentSegments || []) : []
+    readonly property bool gridReady: hasTrack && deck.trackData && deck.trackData.isBpmAnalyzed
+    readonly property bool gridEditable: gridReady && (!deck.readOnlyExternalTrack || deck.externalGridShiftAllowed)
+    property int preparationPage: 0
+    property bool remainingTime: false
+    property int overviewHeight: 46
+
+    Component.onCompleted: {
+        if (settingsManager)
+            overviewHeight = Math.max(24, Math.min(104,
+                Number(settingsManager.getUiState("libraryOverviewHeight", "46")) || 46))
+    }
+    implicitHeight: headerLayout.implicitHeight + 12
+    color: UiTheme.surfaceInset
+
+    Rectangle {
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        height: 1
+        color: UiTheme.borderSubtle
+    }
 
     function togglePlayback() {
         if (hasTrack)
@@ -33,7 +56,33 @@ Rectangle {
             browser.loadWorkspaceTrack(browser.getCursorFilePath(), browser.getCursorTrackId())
     }
 
-    component HeldDeckButton: Button {
+    Shortcut {
+        sequence: StandardKey.Find
+        enabled: header.visible && !!header.browser
+        onActivated: header.browser.setFocusedPanel("search")
+    }
+
+    component PrepButton: Button {
+        touchTarget: header.compact && !!hostWindow && hostWindow.allInOneMode
+        labelSize: 11
+        implicitHeight: touchTarget ? 34 : 26
+    }
+
+    component ToolButton: PrepButton {
+        Layout.fillWidth: true
+        Layout.minimumWidth: 0
+        Controls.ToolTip.visible: hovered && contentItem.truncated
+        Controls.ToolTip.text: text
+    }
+
+    component PreparationTab: PrepButton {
+        required property int page
+        objectName: "libraryPreparationTab" + page
+        emphasized: header.preparationPage === page
+        onClicked: header.preparationPage = page
+    }
+
+    component HeldDeckButton: PrepButton {
         id: heldControl
         property var heldDeck: null
         signal deckPressed(var target)
@@ -62,13 +111,19 @@ Rectangle {
     ColumnLayout {
         id: headerLayout
         anchors.fill: parent
-        anchors.margins: 10
-        spacing: 8
+        anchors.margins: 6
+        spacing: 5
 
         RowLayout {
             Layout.fillWidth: true
             spacing: 6
 
+            UiIcon {
+                kind: "library"
+                ink: UiTheme.blue
+                Layout.preferredWidth: 17
+                Layout.preferredHeight: 17
+            }
             Text {
                 Layout.fillWidth: true
                 text: qsTr("Library")
@@ -77,39 +132,106 @@ Rectangle {
                 font.pixelSize: 17
                 font.weight: Font.DemiBold
             }
-            Button {
-                text: qsTr("Ordner")
-                checkable: true
-                checked: header.browser && header.browser.workspaceTreeVisible
-                onClicked: if (header.browser) header.browser.workspaceTreeVisible = checked
+            RowLayout {
+                visible: !header.stacked
+                spacing: 2
+                PrepButton {
+                    objectName: "libraryCompactView"
+                    text: qsTr("Kompakt")
+                    emphasized: header.browser && header.browser.workspaceViewMode === "compact"
+                    onClicked: header.browser.setWorkspaceViewMode("compact")
+                }
+                PrepButton {
+                    objectName: "libraryLargeView"
+                    text: qsTr("Groß")
+                    emphasized: header.browser && header.browser.workspaceViewMode === "normal"
+                    onClicked: header.browser.setWorkspaceViewMode("normal")
+                }
             }
-            Button { text: qsTr("Performance"); onClicked: header.performanceRequested() }
-            Button { text: qsTr("Einstellungen"); onClicked: header.settingsRequested() }
+            PrepButton {
+                id: libraryActions
+                text: qsTr("Sammlung")
+                onClicked: collectionMenu.open()
+
+                Controls.Menu {
+                    id: collectionMenu
+                    y: libraryActions.height
+                    Controls.MenuItem {
+                        text: qsTr("Neue Playlist…")
+                        enabled: header.browser && header.browser.workspaceCanImport
+                        onTriggered: header.browser.openCreatePlaylist("", "")
+                    }
+                    Controls.MenuItem {
+                        text: header.browser && header.browser.workspaceViewMode === "compact"
+                            ? qsTr("Große Ansicht") : qsTr("Kompakte Ansicht")
+                        visible: header.stacked
+                        onTriggered: header.browser.setWorkspaceViewMode(
+                            header.browser.workspaceViewMode === "compact" ? "normal" : "compact")
+                    }
+                    Controls.MenuItem {
+                        text: qsTr("Playlist oder Rekordbox-XML importieren…")
+                        enabled: header.browser && header.browser.workspaceCanImport
+                        onTriggered: header.browser.openWorkspaceImport()
+                    }
+                    Controls.MenuItem {
+                        text: qsTr("Playlist exportieren…")
+                        enabled: header.browser && header.browser.workspaceCanExport
+                        onTriggered: header.browser.openWorkspacePlaylistExport()
+                    }
+                    Controls.MenuSeparator {}
+                    Controls.MenuItem {
+                        text: qsTr("Quellenbaum")
+                        checkable: true
+                        checked: header.browser && header.browser.workspaceTreeVisible
+                        onTriggered: header.browser.workspaceTreeVisible = checked
+                    }
+                    Controls.MenuItem {
+                        text: qsTr("Track-Details")
+                        checkable: true
+                        enabled: header.browser && header.browser.width >= 1120
+                        checked: header.browser && header.browser.workspaceInspectorVisible
+                        onTriggered: {
+                            header.browser.workspaceInspectorVisible = checked
+                            header.browser.saveWorkspacePanelSetting("libraryInspectorVisible", checked)
+                        }
+                    }
+                    Controls.MenuItem {
+                        text: qsTr("Einstellungen…")
+                        onTriggered: header.settingsRequested()
+                    }
+                }
+            }
+            PrepButton { text: qsTr("Performance"); onClicked: header.performanceRequested() }
         }
 
-        RowLayout {
+        GridLayout {
             Layout.fillWidth: true
-            spacing: 10
+            columns: header.stacked ? 1 : 2
+            columnSpacing: 6
+            rowSpacing: 4
 
             Rectangle {
-                Layout.preferredWidth: Math.max(234, Math.min(336, header.width * 0.27))
+                Layout.fillWidth: header.stacked
+                Layout.preferredWidth: header.stacked ? header.width : Math.max(162, Math.min(232, header.width * 0.23))
+                implicitHeight: trackInfo.implicitHeight + 12
                 Layout.fillHeight: true
-                color: UiTheme.surfaceInset
+                color: UiTheme.surface
                 border.color: UiTheme.borderSubtle
                 radius: UiTheme.radiusSmall
 
                 ColumnLayout {
+                    id: trackInfo
                     anchors.fill: parent
-                    anchors.margins: 10
-                    spacing: 7
+                    anchors.margins: 6
+                    spacing: 4
 
                     RowLayout {
                         Layout.fillWidth: true
                         spacing: 9
 
                         Rectangle {
-                            Layout.preferredWidth: 52
-                            Layout.preferredHeight: 52
+                            Layout.preferredWidth: 34
+                            Layout.preferredHeight: 34
                             color: UiTheme.surfaceRaised
                             border.color: UiTheme.borderSubtle
                             radius: UiTheme.radiusSmall
@@ -164,14 +286,14 @@ Rectangle {
                     }
                     RowLayout {
                         Layout.fillWidth: true
-                        spacing: 7
-                        Text {
-                            text: header.hasTrack && header.deck.currentBpm > 0
-                                ? header.deck.currentBpm.toFixed(1) + " BPM" : ""
-                            visible: text.length > 0
-                            color: UiTheme.textPrimary
-                            font.pixelSize: 11
-                            font.weight: Font.DemiBold
+                        spacing: 5
+                        PrepButton {
+                            objectName: "libraryTrackBpm"
+                            Layout.minimumWidth: 52
+                            text: header.gridReady ? Number(header.deck.trackData.bpm).toFixed(2) + " BPM" : "— BPM"
+                            enabled: header.hasTrack && (!header.deck.readOnlyExternalTrack || header.gridEditable)
+                            onClicked: bpmEditor.open()
+                            Accessible.name: qsTr("Beatgrid-Tempo bearbeiten")
                         }
                         Text {
                             text: header.hasTrack ? header.deck.trackKey : ""
@@ -182,13 +304,14 @@ Rectangle {
                             font.weight: Font.DemiBold
                         }
                         Item { Layout.fillWidth: true }
-                        Text {
-                            text: header.browser ? header.browser.formatPreviewTime(
-                                header.duration * (header.hasTrack ? header.deck.progress : 0))
-                                + " / " + header.browser.formatPreviewTime(header.duration) : ""
-                            color: UiTheme.textSecondary
-                            font.family: UiTheme.numericFontFamily
-                            font.pixelSize: 11
+                        PrepButton {
+                            text: header.browser
+                                ? (header.remainingTime ? "−" : "") + header.browser.formatPreviewTime(
+                                    Math.max(0, header.remainingTime ? header.duration - header.positionSec
+                                                                     : header.positionSec)) : ""
+                            Accessible.name: header.remainingTime ? qsTr("Restzeit") : qsTr("Spielzeit")
+                            enabled: header.hasTrack
+                            onClicked: header.remainingTime = !header.remainingTime
                         }
                     }
                     Item { Layout.fillHeight: true }
@@ -205,7 +328,7 @@ Rectangle {
                             onDeckPressed: target => target.cueButtonPress()
                             onDeckReleased: target => target.cueButtonRelease()
                         }
-                        Button {
+                        PrepButton {
                             objectName: "libraryWorkspacePlay"
                             Layout.fillWidth: true
                             Layout.preferredWidth: 1
@@ -229,14 +352,17 @@ Rectangle {
                 Layout.fillWidth: true
                 Layout.minimumWidth: 0
                 spacing: 5
-                Item {
+                Rectangle {
                     Layout.fillWidth: true
-                    Layout.preferredHeight: 76
+                    Layout.preferredHeight: header.stacked ? 40 : 68
+                    color: UiTheme.bgDisplay
+                    border.color: UiTheme.borderSubtle
                     clip: true
                     ScrollingWaveformItem {
                         id: scrollingWaveform
                         objectName: "libraryScrollingWaveform"
                         anchors.fill: parent
+                        anchors.margins: 1
                         engine: header.visible ? header.deck : null
                         pixelsPerPoint: header.waveformZoom
                         playheadPosition: header.playheadPosition
@@ -317,15 +443,25 @@ Rectangle {
 
                 Rectangle {
                     Layout.fillWidth: true
-                    Layout.preferredHeight: 26
+                    Layout.preferredHeight: header.overviewHeight
+                    border.color: UiTheme.borderSubtle
                     color: UiTheme.bgDisplay
                     clip: true
                     OverviewWaveformItem {
                         objectName: "libraryOverviewWaveform"
                         anchors.fill: parent
+                        anchors.topMargin: 3
+                        anchors.bottomMargin: 1
                         engine: header.visible ? header.deck : null
                         rectified: true
-                        renderStyle: header.renderStyle
+                        renderStyle: 0 // RGB frequency colours
+                    }
+                    Rectangle {
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.bottom: parent.bottom
+                        height: 1
+                        color: UiTheme.borderStrong
                     }
                     Rectangle {
                         visible: header.hasTrack
@@ -360,8 +496,137 @@ Rectangle {
                     }
                 }
 
+                MouseArea {
+                    id: overviewResize
+                    objectName: "libraryOverviewResize"
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 7
+                    Layout.topMargin: -4
+                    Layout.bottomMargin: -3
+                    hoverEnabled: true
+                    cursorShape: Qt.SplitVCursor
+                    Accessible.name: qsTr("Höhe der Übersichtswellenform")
+                    property real startY
+                    property real startHeight
+
+                    onPressed: mouse => {
+                        startY = mapToItem(header, 0, mouse.y).y
+                        startHeight = header.overviewHeight
+                    }
+                    onPositionChanged: mouse => {
+                        if (pressed)
+                            header.overviewHeight = Math.round(Math.max(24, Math.min(104,
+                                startHeight + mapToItem(header, 0, mouse.y).y - startY)))
+                    }
+                    onReleased: if (header.browser)
+                        header.browser.saveWorkspacePanelSetting("libraryOverviewHeight", header.overviewHeight)
+                    onDoubleClicked: {
+                        header.overviewHeight = 46
+                        if (header.browser)
+                            header.browser.saveWorkspacePanelSetting("libraryOverviewHeight", header.overviewHeight)
+                    }
+
+                    Rectangle {
+                        anchors.centerIn: parent
+                        width: 26
+                        height: 2
+                        radius: 1
+                        color: overviewResize.containsMouse || overviewResize.pressed ? UiTheme.blue : UiTheme.borderStrong
+                    }
+                }
+
                 RowLayout {
                     Layout.fillWidth: true
+                    visible: header.songParts.length > 0 && header.duration > 0
+                    spacing: 6
+
+                    Item {
+                        objectName: "librarySongParts"
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 16
+                        clip: true
+
+                        Repeater {
+                            model: header.songParts
+                            delegate: Controls.AbstractButton {
+                                id: part
+                                required property var modelData
+                                readonly property real startSec: Number(modelData.startTime)
+                                readonly property real endSec: Number(modelData.endTime)
+                                readonly property bool current: header.positionSec >= startSec && header.positionSec < endSec
+                                x: header.duration > 0 ? Math.round(startSec * parent.width / header.duration) : 0
+                                width: header.duration > 0
+                                    ? Math.max(0, Math.round(endSec * parent.width / header.duration) - x - 1) : 0
+                                height: parent.height
+                                text: String(modelData.label || "")
+                                Accessible.name: text
+                                hoverEnabled: true
+                                activeFocusOnTab: width > 0 && visible
+                                Controls.ToolTip.visible: hovered
+                                Controls.ToolTip.text: text
+                                background: Rectangle {
+                                    color: part.modelData.colorHex || UiTheme.knobTrack
+                                    opacity: part.current || part.hovered ? 1 : 0.65
+                                    border.color: part.visualFocus ? UiTheme.focus : "transparent"
+                                }
+                                contentItem: Text {
+                                    leftPadding: 3
+                                    text: part.width < 30 ? part.text.charAt(0) : part.text
+                                    textFormat: Text.PlainText
+                                    color: "white"
+                                    font.pixelSize: 10
+                                    font.bold: true
+                                    elide: Text.ElideRight
+                                    verticalAlignment: Text.AlignVCenter
+                                }
+                                onClicked: {
+                                    header.deck.beginSeekPreview(Math.max(0, Math.min(1, startSec / header.duration)))
+                                    header.deck.commitSeekPreview()
+                                }
+                            }
+                        }
+                    }
+
+
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 3
+                    PreparationTab { page: 0; text: qsTr("Hot Cues") }
+                    PreparationTab { page: 1; text: qsTr("Loop & Jump") }
+                    PreparationTab { page: 2; text: qsTr("Beatgrid") }
+                    Text {
+                        readonly property var timing: {
+                            if (!header.visible || header.songParts.length === 0 || !header.gridReady || header.compact || !header.deck.beatDisplayInfo)
+                                return ({})
+                            const beatPosition = header.positionSec
+                            if (!Number.isFinite(beatPosition))
+                                return ({})
+                            return header.deck.beatDisplayInfo()
+                        }
+                        visible: text.length > 0
+                        Layout.maximumWidth: header.width / 4
+                        text: timing.nextSegmentLabel && timing.barsToNextSegment > 0
+                            ? qsTr("%1 in %n Takt(en)", "", timing.barsToNextSegment).arg(timing.nextSegmentLabel) : ""
+                        textFormat: Text.PlainText
+                        elide: Text.ElideRight
+                        color: UiTheme.textSecondary
+                        font.pixelSize: 11
+                    }
+                    Item { Layout.fillWidth: true }
+                    PrepButton {
+                        text: qsTr("Quantize")
+                        checkable: true
+                        enabled: header.hasTrack
+                        checked: header.hasTrack && header.deck.quantizeEnabled
+                        onClicked: header.deck.quantizeEnabled = checked
+                    }
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    visible: header.preparationPage === 0
                     spacing: 4
 
                     Repeater {
@@ -384,7 +649,7 @@ Rectangle {
                             Layout.fillWidth: true
                             Layout.preferredWidth: 1
                             Layout.minimumWidth: 0
-                            Layout.preferredHeight: Math.max(38, implicitHeight)
+                            Layout.preferredHeight: Math.max(28, implicitHeight)
                             enabled: header.hasTrack
                             text: cueLabel
                             accentColor: populated && marker.color ? marker.color : UiTheme.cue
@@ -446,6 +711,146 @@ Rectangle {
                             }
                         }
                     }
+                }
+
+                GridLayout {
+                    Layout.fillWidth: true
+                    visible: header.preparationPage === 1
+                    columns: width >= 650 ? 8 : 4
+                    columnSpacing: 3
+                    rowSpacing: 3
+
+                    ToolButton { text: qsTr("−4 Beats"); enabled: header.gridReady; onClicked: header.deck.beatJump(-4) }
+                    ToolButton { text: qsTr("+4 Beats"); enabled: header.gridReady; onClicked: header.deck.beatJump(4) }
+                    ToolButton { text: qsTr("Loop In"); enabled: header.hasTrack; onClicked: header.deck.setLoopIn() }
+                    ToolButton { text: qsTr("Loop Out"); enabled: header.hasTrack && header.deck.loopInSet; onClicked: header.deck.setLoopOut() }
+                    ToolButton { text: qsTr("4-Beat-Loop"); enabled: header.gridReady; onClicked: header.deck.toggleLoop4Beats() }
+                    ToolButton { text: qsTr("Loop ÷2"); enabled: header.hasTrack && header.deck.loopActive; onClicked: header.deck.halveLoopLength() }
+                    ToolButton { text: qsTr("Loop ×2"); enabled: header.hasTrack && header.deck.loopActive; onClicked: header.deck.doubleLoopLength() }
+                    ToolButton { text: qsTr("Loop aus"); enabled: header.hasTrack && header.deck.loopActive; onClicked: header.deck.deactivateLoop() }
+                }
+
+                GridLayout {
+                    Layout.fillWidth: true
+                    visible: header.preparationPage === 2
+                    columns: width >= 690 ? 7 : 4
+                    columnSpacing: 3
+                    rowSpacing: 3
+
+                    ToolButton {
+                        text: qsTr("BPM bearbeiten")
+                        enabled: header.hasTrack && (!header.deck.readOnlyExternalTrack || header.gridEditable)
+                        onClicked: bpmEditor.open()
+                    }
+                    ToolButton { text: qsTr("Downbeat setzen"); enabled: header.gridEditable; onClicked: header.deck.setDownbeatAtCurrentPosition() }
+                    ToolButton { text: "−10 ms"; enabled: header.gridEditable; onClicked: header.deck.nudgeBeatgridMs(-10) }
+                    ToolButton { text: "+10 ms"; enabled: header.gridEditable; onClicked: header.deck.nudgeBeatgridMs(10) }
+                    ToolButton { text: "÷2 BPM"; enabled: header.gridEditable; onClicked: header.deck.halveBpm() }
+                    ToolButton { text: "×2 BPM"; enabled: header.gridEditable; onClicked: header.deck.doubleBpm() }
+                    ToolButton {
+                        objectName: "libraryGridLock"
+                        enabled: header.gridReady && !header.deck.readOnlyExternalTrack
+                        emphasized: header.hasTrack && header.deck.beatgridLocked
+                        text: emphasized ? qsTr("Grid gesperrt") : qsTr("Grid sperren")
+                        onClicked: header.deck.beatgridLocked = !header.deck.beatgridLocked
+                    }
+                }
+                Text {
+                    Layout.fillWidth: true
+                    visible: header.preparationPage === 2 && text.length > 0
+                    text: !header.hasTrack ? "" : header.deck.usbEditStatus
+                        || (header.deck.readOnlyExternalTrack ? header.deck.externalGridEditMessage : "")
+                    textFormat: Text.PlainText
+                    elide: Text.ElideRight
+                    color: UiTheme.textSecondary
+                    font.pixelSize: 10
+                }
+
+            }
+        }
+    }
+
+    Controls.Popup {
+        id: bpmEditor
+        objectName: "libraryBpmEditor"
+        property var targetDeck: null
+        property string trackPath: ""
+
+        parent: Controls.Overlay.overlay
+        anchors.centerIn: parent
+        width: Math.min(340, header.width - 24)
+        padding: 14
+        modal: true
+        focus: true
+
+        background: Rectangle {
+            color: UiTheme.surfaceRaised
+            border.color: UiTheme.borderSubtle
+            radius: UiTheme.radiusSmall
+        }
+
+        function apply() {
+            if (!bpmField.acceptableInput || !targetDeck || targetDeck !== header.deck
+                    || !header.hasTrack || targetDeck.trackFilePath !== trackPath
+                    || (targetDeck.readOnlyExternalTrack && !header.gridEditable))
+                return
+            const bpm = Number.fromLocaleString(Qt.locale(), bpmField.text)
+            targetDeck.setManualBpm(bpm)
+            close()
+        }
+
+        onOpened: {
+            targetDeck = header.deck
+            trackPath = targetDeck.trackFilePath
+            bpmField.text = header.gridReady ? Number(targetDeck.trackData.bpm).toLocaleString(Qt.locale(), "f", 2) : ""
+            bpmField.forceActiveFocus()
+            bpmField.selectAll()
+        }
+
+        contentItem: ColumnLayout {
+            spacing: 8
+            Text {
+                text: qsTr("Beatgrid-Tempo")
+                font.pixelSize: 16
+                font.weight: Font.DemiBold
+                color: UiTheme.textPrimary
+            }
+            Text {
+                Layout.fillWidth: true
+                text: qsTr("Setzt ein Raster mit konstantem Tempo.")
+                color: UiTheme.textSecondary
+                wrapMode: Text.WordWrap
+                font.pixelSize: 11
+            }
+            Controls.TextField {
+                id: bpmField
+                objectName: "libraryBpmField"
+                Layout.fillWidth: true
+                placeholderText: qsTr("20–300 BPM")
+                Accessible.name: qsTr("BPM")
+                color: UiTheme.textPrimary
+                selectByMouse: true
+                inputMethodHints: Qt.ImhFormattedNumbersOnly
+                validator: DoubleValidator {
+                    bottom: 20
+                    top: 300
+                    decimals: 2
+                    notation: DoubleValidator.StandardNotation
+                }
+                background: Rectangle {
+                    color: UiTheme.surfaceInset
+                    border.color: bpmField.activeFocus ? UiTheme.focus : UiTheme.borderSubtle
+                }
+                onAccepted: bpmEditor.apply()
+            }
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                PrepButton { text: qsTr("Abbrechen"); onClicked: bpmEditor.close() }
+                PrepButton {
+                    text: qsTr("Übernehmen")
+                    emphasized: true
+                    enabled: bpmField.acceptableInput
+                    onClicked: bpmEditor.apply()
                 }
             }
         }

@@ -1664,6 +1664,15 @@ void DeviceLibraryManager::rebuildCurrentTracks()
             else if (field == QStringLiteral("duration") || field == QStringLiteral("time"))
                 comparison = a->durationSec < b->durationSec ? -1
                     : (a->durationSec > b->durationSec ? 1 : 0);
+            else if (field == QStringLiteral("rating"))
+                comparison = a->rating - b->rating;
+            else if (field == QStringLiteral("kbps"))
+                comparison = a->bitrateKbps < b->bitrateKbps ? -1
+                    : (a->bitrateKbps > b->bitrateKbps ? 1 : 0);
+            else if (field == QStringLiteral("comment"))
+                comparison = a->comment.localeAwareCompare(b->comment);
+            else if (field == QStringLiteral("filePath"))
+                comparison = a->relativeAudioPath.localeAwareCompare(b->relativeAudioPath);
             else if (field == QStringLiteral("key"))
                 comparison = a->key.localeAwareCompare(b->key);
             else if (field == QStringLiteral("album"))

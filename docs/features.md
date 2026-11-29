@@ -30,12 +30,27 @@
 ### Library
 
 - Collection, playlists, folder view and a play queue
-- Library Mode shares Deck 1 with Performance. Drop a track onto the player to
-  load it. The player shows track details, Cue and Play, and eight shared Hot
-  Cue pads. Scrub the scrolling waveform or seek in the coloured overview.
-  Both waveforms use the Performance render settings. In Library Mode,
-  Deck 1 plays through the configured master output at the master level and
-  bypasses the DJ mixer.
+- Library Mode shares Deck 1 with Performance. Drop a track onto the player
+  to load it. Use the Hot Cues, Loop & Jump and Beatgrid tabs to prepare it.
+  The player supports Quantize, elapsed or remaining time, direct BPM editing
+  and beatgrid locking.
+  Scrub the detail waveform, seek in the one-sided RGB overview or click a
+  song section when phrase data is available. Drag the grip below the overview
+  to change its height. Deck 1 plays through the configured master output
+  at the master level and bypasses the DJ mixer.
+- Switch between Compact and Large layouts in the Library toolbar. The Local
+  and USB tiles switch sources. The collection menu creates playlists and opens
+  playlist import and export. In a local playlist, the Playlist menu provides
+  actions for that playlist.
+- In the Compact table for the collection, playlists and USB tracks, click a
+  column to sort, drag its header to reorder it or drag its edge to resize it.
+  Use the Columns menu to show, hide or reset columns. The layout is saved.
+  The Waveform column displays a one-sided RGB preview when cached analysis
+  is available. Press and hold a position in the cell to preview it in
+  headphones.
+- Drag the edge of the source tree or inspector to resize it. The inspector
+  follows the selected row and can load or preview that track. The status bar
+  shows the visible track count and active analysis and stems progress.
 - Right-click a local collection track to relink it to a playable replacement
   while preserving its playlist entries and cue points.
 - Search syntax such as `bpm:120-128`, `artist:x` or `~key:8A` for

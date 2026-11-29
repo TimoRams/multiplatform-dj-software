@@ -14,18 +14,185 @@ Rectangle {
     // ── External API ───────────────────────────────────────────────────────
     readonly property bool workspaceMode: window && window.libraryWorkspaceActive === true
     property bool workspaceTreeVisible: true
+    readonly property var columnSpecs: ({
+        artwork: { label: qsTr("Cover"), width: 44 },
+        title: { label: qsTr("Titel"), width: 200, sort: "title" },
+        artist: { label: qsTr("Interpret"), width: 152, sort: "artist" },
+        waveform: { label: qsTr("Waveform"), width: 160 },
+        album: { label: qsTr("Album"), width: 155, sort: "album" },
+        genre: { label: qsTr("Genre"), width: 105, sort: "genre" },
+        durationSec: { label: qsTr("Länge"), width: 66, sort: "time" },
+        bpm: { label: "BPM", width: 66, sort: "bpm" },
+        key: { label: qsTr("Tonart"), width: 70, sort: "key" },
+        rating: { label: qsTr("Bewertung"), width: 88, sort: "rating" },
+        bitrateKbps: { label: qsTr("Bitrate"), width: 76, sort: "kbps" },
+        comment: { label: qsTr("Kommentar"), width: 190, sort: "comment" },
+        playCount: { label: qsTr("Gespielt"), width: 76, sort: "playCount" },
+        filePath: { label: qsTr("Dateipfad"), width: 250, sort: "filePath" }
+    })
+    readonly property var defaultColumnOrder: ["artwork", "title", "artist", "waveform", "durationSec", "bpm", "key",
+        "rating", "album", "genre", "bitrateKbps", "playCount", "comment", "filePath"]
+    readonly property var defaultHiddenColumns: ["album", "genre", "bitrateKbps", "playCount", "comment", "filePath"]
+    property var columnOrder: defaultColumnOrder
+    property var hiddenColumns: defaultHiddenColumns
+    property var columnWidths: ({})
+    property real columnOffset: 0
+    readonly property var visibleColumns: columnOrder.filter(key => !hiddenColumns.includes(key))
+    readonly property real totalColumnWidth: visibleColumns.reduce((total, key) => total + columnWidth(key), 0)
+    readonly property bool workspaceColumnTable: workspaceMode && trackViewMode === "compact"
+        && (activeTab === "library" || activeTab === "playlist" || (activeTab === "usb" && usbTrackViewVisible))
+
+    function columnWidth(key) {
+        return columnWidths[key] || columnSpecs[key].width
+    }
+
+    function tableViewportWidth(viewWidth) {
+        return Math.max(0, viewWidth - 6 - (viewWidth >= 520 ? 36 : 6))
+    }
+
+    function restoreColumns() {
+        try {
+            const layout = JSON.parse(settingsManager.getUiState("libraryColumns", "{}"))
+            const order = Array.isArray(layout.order) ? layout.order.filter(key => defaultColumnOrder.includes(key)) : []
+            if (order.length > 0 && !order.includes("waveform"))
+                order.splice(order.indexOf("artist") + 1, 0, "waveform")
+            columnOrder = Array.from(new Set(order.concat(defaultColumnOrder)))
+            hiddenColumns = Array.isArray(layout.hidden)
+                ? layout.hidden.filter(key => defaultColumnOrder.includes(key))
+                : defaultHiddenColumns
+            if (visibleColumns.length === 0)
+                hiddenColumns = defaultHiddenColumns
+            const widths = {}
+            for (const key of defaultColumnOrder) {
+                const width = layout.widths && Number(layout.widths[key])
+                if (Number.isFinite(width))
+                    widths[key] = Math.min(560, Math.max(key === "artwork" ? 36 : 54, width))
+            }
+            columnWidths = widths
+        } catch (error) {
+            console.warn("Unable to restore library columns", error)
+        }
+    }
+
+    function saveColumns() {
+        saveWorkspacePanelSetting("libraryColumns", JSON.stringify({
+            order: columnOrder, hidden: hiddenColumns, widths: columnWidths
+        }))
+    }
+
+    function toggleColumn(key) {
+        if (visibleColumns.length === 1 && visibleColumns[0] === key)
+            return
+        hiddenColumns = hiddenColumns.includes(key)
+            ? hiddenColumns.filter(value => value !== key) : hiddenColumns.concat(key)
+        saveColumns()
+    }
+
+    function moveColumn(key, target) {
+        if (key === target)
+            return
+        const order = columnOrder.slice()
+        const index = order.indexOf(target)
+        order.splice(order.indexOf(key), 1)
+        order.splice(index, 0, key)
+        columnOrder = order
+        saveColumns()
+    }
+
+    function resetColumns() {
+        columnOrder = defaultColumnOrder
+        hiddenColumns = defaultHiddenColumns
+        columnWidths = ({})
+        columnOffset = 0
+        saveColumns()
+    }
+
+    function openColumnMenu() {
+        columnMenu.popup()
+    }
+
+    property bool workspaceInspectorVisible: true
+    property int workspaceTreeWidth: 216
+    property int workspaceInspectorWidth: 214
+    readonly property int workspaceTreeLimit: Math.max(154, Math.min(360, Math.floor(width * 0.34)))
+    readonly property int workspaceInspectorLimit: Math.min(340, Math.floor(width * 0.24))
+    readonly property bool workspaceCanImport: !!libraryDb
+    readonly property bool workspaceCanExport: !!libraryDb && activeTab === "playlist" && !!currentPlaylistId
+
+    readonly property int workspaceVisibleTrackCount: {
+        if (!workspaceMode)
+            return -1
+        switch (activeTab) {
+        case "library": return libTrackList.count
+        case "playlist": return plTrackList.count
+        case "usb": return usbTrackViewVisible ? usbTrackList.count : -1
+        case "files": return filteredFileTracks.length
+        case "favorites":
+        case "history":
+        case "crate":
+        case "queue":
+        case "smartcoll": return varlistTrackList.count
+        default: return -1
+        }
+    }
+
+    function openCreatePlaylist(parentId, trackId) {
+        createPlaylistDialog.parentId = parentId
+        createPlaylistDialog.pendingTrackId = trackId
+        createPlaylistDialog.open()
+    }
+
+    function openPlaylistActions(playlistId, name, parentId) {
+        playlistContextMenu.targetId = playlistId
+        playlistContextMenu.targetName = name
+        playlistContextMenu.targetParentId = parentId
+        _popupMenuAt(playlistContextMenu)
+    }
+
+    function openCurrentPlaylistActions() {
+        const playlist = allPlaylists.find(entry => entry.id === currentPlaylistId)
+        if (playlist) openPlaylistActions(playlist.id, playlist.name, playlist.parentId || "")
+    }
+
+    function openWorkspaceImport() {
+        importPlaylistFileDialog.parentId = ""
+        importPlaylistFileDialog.open()
+    }
+
+    function openWorkspacePlaylistExport() {
+        if (workspaceCanExport)
+            openPlaylistExport(currentPlaylistId, currentPlaylistName)
+    }
+
+    function openPlaylistExport(playlistId, name) {
+        exportPlaylistFileDialog.playlistId = playlistId
+        exportPlaylistFileDialog.selectedFile = exportPlaylistFileDialog.currentFolder + "/"
+            + encodeURIComponent(_playlistFileBaseName(name)) + ".m3u8"
+        exportPlaylistFileDialog.open()
+    }
+
     property string workspaceLocalTab: "library"
     property var workspaceUsbExpanded: ({})
+    property int workspaceCollectionRevision: 0
     readonly property var workspaceTrack: {
-        if (!workspaceMode || activeTrackIndex < 0)
+        if (!workspaceMode)
+            return ({})
+        if (activeTab === "files") {
+            const path = getCursorFilePath()
+            return path ? { title: fileCursorName, filePath: path } : ({})
+        }
+        if (!browserCursorActive || browserCursorIndex < 0)
             return ({})
         if (activeTab === "usb") {
             const rows = deviceLibraryManager ? deviceLibraryManager.currentTracks : []
-            return rows[activeTrackIndex] || ({})
+            return usbTrackViewVisible ? rows[browserCursorIndex] || ({}) : ({})
         }
-        if (activeTab === "library" && libraryModel && libraryModel.trackDetailsAtRow)
-            return libraryModel.trackDetailsAtRow(activeTrackIndex)
-        return currentListTracks[activeTrackIndex] || ({})
+        if (activeTab === "library" && libraryModel && libraryModel.trackDetailsAtRow
+                && workspaceCollectionRevision >= 0) {
+            // Track details are read through an invokable. In-place edits must also invalidate it.
+            return libraryModel.trackDetailsAtRow(browserCursorIndex) || ({})
+        }
+        return currentListTracks[browserCursorIndex] || ({})
     }
 
     function loadWorkspaceTrack(path, trackId) {
@@ -252,6 +419,7 @@ Rectangle {
     readonly property int sidebarPlaylistStartIndex: sidebarTopNavCount + sidebarSmartCollCount
 
     onActiveTabChanged: {
+        columnOffset = 0
         syncSidebarCursorToSelection()
         ensureActiveTrackForCurrentTab()
         if      (activeTab === "favorites")  loadFavorites()
@@ -325,12 +493,19 @@ Rectangle {
     readonly property color textMeta:    Design.UiTheme.textLabel
     readonly property color textNav:     Design.UiTheme.textSecondary
 
-    readonly property int rowH:       34
+    readonly property int rowH:       workspaceMode ? 30 : 34
     readonly property int rowHNormal: 64
     readonly property int hdrH:       34
     readonly property int toolbarH:   touchMode ? 56 : 48
-    readonly property int sidebarW:   touchMode ? 0 : 216
+    readonly property int sidebarW:   touchMode ? 0 : workspaceMode ? Math.min(workspaceTreeWidth, workspaceTreeLimit) : 216
     property string viewMode: "compact"
+    property string workspaceViewMode: "compact"
+    readonly property string trackViewMode: workspaceMode ? workspaceViewMode : viewMode
+
+    function setWorkspaceViewMode(mode) {
+        workspaceViewMode = mode
+        saveWorkspacePanelSetting("libraryWorkspaceViewMode", mode)
+    }
     readonly property bool touchMode: !libraryRoot.workspaceMode && window.allInOneMode
     property string aioBrowseScreen: "home" // home | artist | album | key | playlist | history | matching | folder
     readonly property int aioNavPad: 8
@@ -384,7 +559,7 @@ Rectangle {
                 return 56
             return 80
         }
-        return viewMode === "normal" ? rowHNormal : rowH
+        return trackViewMode === "normal" ? rowHNormal : rowH
     }
 
     function loadTrackToDeck(deckLetter, filePath, trackId) {
@@ -1471,9 +1646,14 @@ Rectangle {
     // ── Resizable title/artist split ───────────────────────────────────────
     // titleFraction is dragged via the header resize handle.
     property real titleFraction: 0.52
+    function bitrateColumnWidth(viewWidth) {
+        return workspaceMode && viewWidth < 610 ? 0 : colKbps
+    }
+
     function flexWidth(viewWidth) {
         const trackActions = viewWidth >= 520 ? 55 : 0
-        return Math.max(0, viewWidth - colStatus - colTime - colBpm - colKey - colKbps - colPad - trackActions)
+        return Math.max(0, viewWidth - colStatus - colTime - colBpm - colKey
+                        - bitrateColumnWidth(viewWidth) - colPad - trackActions)
     }
     function colTitle(viewWidth) {
         return Math.max(80, Math.round(flexWidth(viewWidth) * titleFraction))
@@ -1566,27 +1746,31 @@ Rectangle {
 
     // Sidebar playlist tree: flat visible list (pre-order DFS), arbitrary depth.
     readonly property var visiblePlaylists: {
-        expandedPlaylists  // reactive dependency
-        allPlaylists       // reactive dependency
-        var result = []
-        // Seed with root-level items sorted by sortOrder
-        var roots = allPlaylists.filter(function(p) { return (p.parentId || "") === "" })
-                                .sort(function(a, b) { return a.sortOrder - b.sortOrder })
-        var queue = roots.map(function(p) { return { item: p, depth: 0 } })
-        while (queue.length > 0) {
-            var entry = queue.shift()
-            var p = entry.item
-            var depth = entry.depth
-            var hasChildren = allPlaylists.some(function(c) { return (c.parentId || "") === p.id })
-            result.push({ id: p.id, name: p.name, trackCount: p.trackCount,
-                          parentId: p.parentId || "", sortOrder: p.sortOrder,
-                          depth: depth, hasChildren: hasChildren })
-            if (hasChildren && expandedPlaylists[p.id]) {
-                var kids = allPlaylists.filter(function(c) { return (c.parentId || "") === p.id })
-                                       .sort(function(a, b) { return a.sortOrder - b.sortOrder })
-                var childEntries = kids.map(function(c) { return { item: c, depth: depth + 1 } })
-                queue = childEntries.concat(queue)
+        const children = Object.create(null)
+        for (const playlist of allPlaylists) {
+            const parentId = playlist.parentId || ""
+            if (!children[parentId])
+                children[parentId] = []
+            children[parentId].push(playlist)
+        }
+        for (const siblings of Object.values(children))
+            siblings.sort((a, b) => a.sortOrder - b.sortOrder)
+
+        const result = []
+        const pending = [{ entries: children[""] || [], depth: 0, index: 0 }]
+        while (pending.length > 0) {
+            const level = pending[pending.length - 1]
+            if (level.index >= level.entries.length) {
+                pending.pop()
+                continue
             }
+            const playlist = level.entries[level.index++]
+            const descendants = children[playlist.id]
+            result.push({ id: playlist.id, name: playlist.name, trackCount: playlist.trackCount,
+                          parentId: playlist.parentId || "", sortOrder: playlist.sortOrder,
+                          depth: level.depth, hasChildren: !!descendants })
+            if (descendants && expandedPlaylists[playlist.id])
+                pending.push({ entries: descendants, depth: level.depth + 1, index: 0 })
         }
         return result
     }
@@ -1615,7 +1799,7 @@ Rectangle {
         arr.sort(function(a, b) {
             var va = a[f] !== undefined ? a[f] : ""
             var vb = b[f] !== undefined ? b[f] : ""
-            if (f === "durationSec" || f === "bpm" || f === "bitrateKbps") {
+            if (["durationSec", "bpm", "bitrateKbps", "rating", "playCount"].includes(f)) {
                 va = Number(va) || 0; vb = Number(vb) || 0
             } else {
                 va = String(va).toLowerCase(); vb = String(vb).toLowerCase()
@@ -2147,6 +2331,13 @@ Rectangle {
 
     Component.onCompleted: {
         if (typeof settingsManager !== "undefined" && settingsManager) {
+            workspaceTreeWidth = Math.max(154, Math.min(360, Number(settingsManager.getUiState("libraryTreeWidth", "216")) || 216))
+            workspaceInspectorWidth = Math.max(168, Math.min(340, Number(settingsManager.getUiState("libraryInspectorWidth", "214")) || 214))
+            workspaceInspectorVisible = settingsManager.getUiState("libraryInspectorVisible", "true") !== "false"
+            restoreColumns()
+            workspaceViewMode = settingsManager.getUiState("libraryWorkspaceViewMode", "compact") === "normal"
+                ? "normal" : "compact"
+            titleFraction = Math.max(0.2, Math.min(0.8, Number(settingsManager.getUiState("libraryTitleFraction", "0.52")) || 0.52))
             try {
                 const slots = JSON.parse(settingsManager.getUiState("playlistBank", "[]"))
                 if (Array.isArray(slots) && slots.length === 4)
@@ -2224,8 +2415,17 @@ Rectangle {
         target: libraryDb
         function onPlaylistsChanged() {
             libraryRoot.loadPlaylists()
-            if (libraryRoot.activeTab === "playlist")
-                libraryRoot.loadPlaylistTracks()
+            if (libraryRoot.activeTab !== "playlist")
+                return
+            const selected = libraryRoot.allPlaylists.find(entry => entry.id === libraryRoot.currentPlaylistId)
+            if (!selected) {
+                libraryRoot.currentPlaylistId = ""
+                libraryRoot.currentPlaylistName = ""
+                libraryRoot.activeTab = "library"
+                return
+            }
+            libraryRoot.currentPlaylistName = selected.name
+            libraryRoot.loadPlaylistTracks()
         }
         function onAnalysisUpdated(trackId) {
             if (libraryRoot.activeTab === "playlist")
@@ -2265,6 +2465,7 @@ Rectangle {
 
     Connections {
         target: libraryModel
+        ignoreUnknownSignals: true
         function onSortChanged() {
             if (libraryDb && libraryModel) {
                 libraryDb.setSetting("allTracks_sf", libraryModel.sortField)
@@ -2272,8 +2473,18 @@ Rectangle {
             }
         }
         function onCountChanged() {
-            if (libraryRoot.activeTab === "library")
+            if (libraryRoot.activeTab === "library") {
                 libraryRoot.ensureActiveTrackForCurrentTab()
+                ++libraryRoot.workspaceCollectionRevision
+            }
+        }
+        function onDataChanged(topLeft, bottomRight) {
+            const row = libraryRoot.browserCursorIndex
+            if (libraryRoot.workspaceMode && libraryRoot.activeTab === "library"
+                    && row >= topLeft.row && row <= bottomRight.row) {
+                libraryRoot.syncActiveTrackFromCursor()
+                ++libraryRoot.workspaceCollectionRevision
+            }
         }
     }
 
@@ -2436,6 +2647,254 @@ Rectangle {
                 sidebarCursorActive = false
                 focusedPanel = "tracks"
                 event.accepted = true
+            }
+        }
+    }
+
+    component TrackPreviewCell: Rectangle {
+        id: previewCell
+        required property string trackPath
+        required property bool analyzed
+        readonly property var player: typeof libraryPreview !== "undefined" ? libraryPreview : null
+        readonly property bool playing: !!player && player.playing && player.currentPath === trackPath
+        property real token: 0
+        color: Design.UiTheme.panelInset
+        clip: true
+
+        function endPreview() {
+            if (player && token > 0)
+                player.endMomentaryPreview(token)
+            token = 0
+        }
+
+        onTrackPathChanged: endPreview()
+        onVisibleChanged: if (!visible) endPreview()
+        Component.onDestruction: endPreview()
+
+        Image {
+            id: previewImage
+            anchors.fill: parent
+            anchors.margins: 2
+            asynchronous: true
+            sourceSize.width: 384
+            source: previewCell.visible && previewCell.trackPath
+                ? "image://trackpreview/" + encodeURIComponent(previewCell.trackPath)
+                    + "/" + (previewCell.analyzed ? "1" : "0") : ""
+            visible: status === Image.Ready && implicitWidth > 1
+        }
+
+        Text {
+            anchors.centerIn: parent
+            visible: !previewImage.visible && !!previewCell.trackPath
+            text: qsTr("Vorhören")
+            color: libraryRoot.textSecond
+            font.pixelSize: window.sp(10)
+        }
+
+        Rectangle {
+            visible: previewCell.playing
+            x: Math.min(parent.width - width, parent.width * (previewCell.playing ? previewCell.player.progress : 0))
+            width: 1
+            height: parent.height
+            color: Design.UiTheme.playhead
+        }
+
+        MouseArea {
+            anchors.fill: parent
+            enabled: !!previewCell.player && !!previewCell.trackPath
+            cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+            preventStealing: true
+            Accessible.name: qsTr("An dieser Position vorhören")
+            onPressed: mouse => {
+                previewCell.token = previewCell.player.beginMomentaryPreview(previewCell.trackPath, mouse.x / width)
+            }
+            onReleased: previewCell.endPreview()
+            onCanceled: previewCell.endPreview()
+        }
+    }
+
+    Menu {
+        id: columnMenu
+        Instantiator {
+            model: libraryRoot.defaultColumnOrder
+            delegate: MenuItem {
+                required property string modelData
+                text: libraryRoot.columnSpecs[modelData].label
+                checkable: true
+                checked: !libraryRoot.hiddenColumns.includes(modelData)
+                enabled: libraryRoot.visibleColumns.length > 1 || !checked
+                onTriggered: libraryRoot.toggleColumn(modelData)
+            }
+            onObjectAdded: (index, object) => columnMenu.insertItem(index, object)
+            onObjectRemoved: (index, object) => columnMenu.removeItem(object)
+        }
+        MenuSeparator {}
+        MenuItem { text: qsTr("Spalten zurücksetzen"); onTriggered: libraryRoot.resetColumns() }
+    }
+
+    component WorkspaceColumnHeader: Item {
+        id: columnHeader
+        property bool playlist: false
+        property bool usb: false
+        property string movingColumn: ""
+        property string dropColumn: ""
+        readonly property real viewportWidth: libraryRoot.tableViewportWidth(width)
+        readonly property real maxOffset: Math.max(0, libraryRoot.totalColumnWidth - viewportWidth)
+        readonly property var sortModel: usb
+            ? (typeof deviceLibraryManager !== "undefined" ? deviceLibraryManager : null) : libraryModel
+        readonly property string sortKey: playlist ? libraryRoot.playlistSortField
+            : (sortModel ? sortModel.sortField : "")
+        readonly property bool ascending: playlist ? libraryRoot.playlistSortAscending
+            : (sortModel ? sortModel.sortAscending : true)
+
+        function scrollTo(offset) {
+            libraryRoot.columnOffset = Math.max(0, Math.min(maxOffset, offset))
+        }
+
+        onMaxOffsetChanged: if (visible) scrollTo(libraryRoot.columnOffset)
+        onVisibleChanged: if (visible) scrollTo(libraryRoot.columnOffset)
+
+        Item {
+            x: 6
+            width: columnHeader.viewportWidth
+            height: parent.height - (columnHeader.maxOffset > 0 ? 9 : 0)
+            clip: true
+
+            Row {
+                id: columnStrip
+                x: -libraryRoot.columnOffset
+                height: parent.height
+
+                Repeater {
+                    objectName: "libraryVisibleColumnHeaders"
+                    model: libraryRoot.visibleColumns
+                    delegate: Rectangle {
+                        id: cell
+                        required property string modelData
+                        readonly property string field: !libraryRoot.columnSpecs[modelData].sort || (columnHeader.usb && modelData === "playCount")
+                            ? "" : columnHeader.playlist ? modelData : libraryRoot.columnSpecs[modelData].sort || ""
+                        readonly property bool sorted: field !== "" && columnHeader.sortKey === field
+                        width: libraryRoot.columnWidth(modelData)
+                        height: columnStrip.height
+                        color: columnHeader.dropColumn === modelData || headerMouse.containsMouse
+                            ? libraryRoot.bgRowHover : libraryRoot.bgHeader
+
+                        Text {
+                            anchors.fill: parent
+                            anchors.leftMargin: 6
+                            anchors.rightMargin: 7
+                            verticalAlignment: Text.AlignVCenter
+                            text: libraryRoot.columnSpecs[cell.modelData].label
+                                + (cell.sorted ? (columnHeader.ascending ? " ▲" : " ▼") : "")
+                            font.pixelSize: 11
+                            font.weight: Font.DemiBold
+                            color: cell.sorted ? libraryRoot.accentBlue : libraryRoot.textSecond
+                            elide: Text.ElideRight
+                        }
+
+                        MouseArea {
+                            id: headerMouse
+                            anchors.fill: parent
+                            anchors.rightMargin: 6
+                            hoverEnabled: true
+                            acceptedButtons: Qt.LeftButton | Qt.RightButton
+                            property real pressX: 0
+
+                            function columnUnder(mouseX) {
+                                const x = mapToItem(columnStrip, mouseX, 0).x
+                                let right = 0
+                                for (const key of libraryRoot.visibleColumns) {
+                                    right += libraryRoot.columnWidth(key)
+                                    if (x < right)
+                                        return key
+                                }
+                                return libraryRoot.visibleColumns[libraryRoot.visibleColumns.length - 1]
+                            }
+
+                            onPressed: mouse => { pressX = mapToItem(columnHeader, mouse.x, 0).x }
+                            onPositionChanged: mouse => {
+                                if (pressed && (pressedButtons & Qt.LeftButton)
+                                        && (columnHeader.movingColumn !== ""
+                                            || Math.abs(mapToItem(columnHeader, mouse.x, 0).x - pressX) > 6)) {
+                                    columnHeader.movingColumn = cell.modelData
+                                    columnHeader.dropColumn = columnUnder(mouse.x)
+                                }
+                            }
+                            onReleased: mouse => {
+                                const target = columnHeader.dropColumn
+                                columnHeader.dropColumn = ""
+                                if (columnHeader.movingColumn) {
+                                    columnHeader.movingColumn = ""
+                                    if (target) libraryRoot.moveColumn(cell.modelData, target)
+                                    return
+                                }
+                                if (!containsMouse)
+                                    return
+                                if (mouse.button === Qt.RightButton)
+                                    libraryRoot.openColumnMenu()
+                                else if (cell.field) {
+                                    if (columnHeader.playlist) libraryRoot.togglePlaylistSort(cell.field)
+                                    else if (columnHeader.sortModel) columnHeader.sortModel.toggleSort(cell.field)
+                                }
+                            }
+                            onCanceled: {
+                                columnHeader.movingColumn = ""
+                                columnHeader.dropColumn = ""
+                            }
+                        }
+
+                        MouseArea {
+                            anchors.right: parent.right
+                            width: 6
+                            height: parent.height
+                            cursorShape: Qt.SplitHCursor
+                            hoverEnabled: true
+                            property real startX
+                            property real startWidth
+                            onPressed: mouse => {
+                                startX = mapToItem(columnHeader, mouse.x, 0).x
+                                startWidth = cell.width
+                            }
+                            onPositionChanged: mouse => {
+                                if (!pressed)
+                                    return
+                                const delta = mapToItem(columnHeader, mouse.x, 0).x - startX
+                                const width = Math.round(Math.max(cell.modelData === "artwork" ? 36 : 54,
+                                    Math.min(560, startWidth + delta)))
+                                libraryRoot.columnWidths = Object.assign({}, libraryRoot.columnWidths, { [cell.modelData]: width })
+                            }
+                            onReleased: libraryRoot.saveColumns()
+                            Rectangle {
+                                anchors.right: parent.right
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: 1
+                                height: parent.height - 8
+                                color: parent.containsMouse || parent.pressed ? libraryRoot.accentBlue : libraryRoot.borderSub
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        ScrollBar {
+            id: columnScroll
+            x: 6
+            anchors.bottom: parent.bottom
+            width: columnHeader.viewportWidth
+            height: 9
+            orientation: Qt.Horizontal
+            visible: columnHeader.maxOffset > 0
+            active: visible
+            size: Math.min(1, width / Math.max(1, libraryRoot.totalColumnWidth))
+            position: libraryRoot.columnOffset / Math.max(1, libraryRoot.totalColumnWidth)
+            onPositionChanged: if (pressed) columnHeader.scrollTo(position * libraryRoot.totalColumnWidth)
+        }
+
+        WheelHandler {
+            acceptedModifiers: Qt.ShiftModifier
+            onWheel: event => {
+                columnHeader.scrollTo(libraryRoot.columnOffset - (event.angleDelta.x || event.angleDelta.y) / 2)
             }
         }
     }
@@ -3056,6 +3515,7 @@ Rectangle {
         property string rowArtist: ""
         property string rowAlbum: ""
         property string rowGenre: ""
+        property string rowComment: ""
         property int    rowDurationSec: 0
         property real   rowBpm: 0
         property string rowKey: ""
@@ -3083,6 +3543,24 @@ Rectangle {
         property bool scrollLocked: false
         property real swipeStartX: 0
         property bool pressedWhileOpen: false
+
+        function displayColumn(key) {
+            switch (key) {
+            case "title": return rowTitle
+            case "artist": return rowArtist
+            case "album": return rowAlbum
+            case "genre": return rowGenre
+            case "durationSec": return rowDurationSec > 0 ? libraryRoot.formatPreviewTime(rowDurationSec) : ""
+            case "bpm": return rowBpm > 0 ? rowBpm.toFixed(1) : ""
+            case "key": return rowKey
+            case "rating": return rowRating > 0 ? "★".repeat(Math.min(5, rowRating)) : ""
+            case "bitrateKbps": return rowBitrateKbps > 0 ? rowBitrateKbps + " kbps" : ""
+            case "playCount": return rowSourceTab === "usb" ? "" : String(rowTrackPlayCount)
+            case "comment": return rowComment
+            case "filePath": return rowFilePath
+            default: return ""
+            }
+        }
 
         function updateSwipe(dx, dy) {
             if (scrollLocked) return false
@@ -3264,9 +3742,85 @@ Rectangle {
             visible: tr.isPlaylistTrack && trDropArea.containsDrag && trDropArea.dropPosition === 1
         }
 
+        Loader {
+            x: 6
+            width: libraryRoot.tableViewportWidth(tr.viewWidth)
+            height: parent.height
+            active: libraryRoot.workspaceColumnTable
+            z: 3
+            clip: true
+            sourceComponent: Item {
+                Row {
+                    x: -libraryRoot.columnOffset
+                    Repeater {
+                        model: libraryRoot.visibleColumns
+                        delegate: Item {
+                            id: trackCell
+                            required property string modelData
+                            width: libraryRoot.columnWidth(modelData)
+                            height: tr.height
+
+                            Loader {
+                                anchors.centerIn: parent
+                                active: trackCell.modelData === "artwork"
+                                sourceComponent: Rectangle {
+                                    width: 24
+                                    height: 24
+                                    clip: true
+                                    color: tr.artBgColor
+                                    Text {
+                                        anchors.centerIn: parent
+                                        text: (tr.rowTitle || tr.rowArtist || "?").charAt(0).toUpperCase()
+                                        color: libraryRoot.textSecond
+                                        visible: cellArtwork.status !== Image.Ready
+                                        font.pixelSize: 10
+                                    }
+                                    Image {
+                                        id: cellArtwork
+                                        anchors.fill: parent
+                                        source: tr.rowCoverUrl
+                                        fillMode: Image.PreserveAspectCrop
+                                        asynchronous: true
+                                        visible: status === Image.Ready
+                                    }
+                                }
+                            }
+
+                            Loader {
+                                anchors.fill: parent
+                                anchors.margins: 3
+                                active: trackCell.modelData === "waveform"
+                                    && trackCell.x + trackCell.width > libraryRoot.columnOffset
+                                    && trackCell.x < libraryRoot.columnOffset + libraryRoot.tableViewportWidth(tr.viewWidth)
+                                sourceComponent: TrackPreviewCell {
+                                    trackPath: tr.rowFilePath
+                                    analyzed: tr.rowIsAnalyzed
+                                }
+                            }
+
+                            Text {
+                                anchors.fill: parent
+                                anchors.leftMargin: 6
+                                anchors.rightMargin: 6
+                                visible: trackCell.modelData !== "artwork" && trackCell.modelData !== "waveform"
+                                text: tr.displayColumn(trackCell.modelData) || "—"
+                                textFormat: Text.PlainText
+                                verticalAlignment: Text.AlignVCenter
+                                elide: Text.ElideRight
+                                color: trackCell.modelData === "title" ? libraryRoot.textPrimary
+                                    : trackCell.modelData === "key" ? libraryRoot.keyMatchColor(tr.rowKey)
+                                    : trackCell.modelData === "rating" ? Design.UiTheme.cue : libraryRoot.textSecond
+                                font.pixelSize: window.sp(11)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // ── Compact layout ────────────────────────────────────────────────────
         Row {
-            visible: libraryRoot.viewMode === "compact"
+            visible: libraryRoot.trackViewMode === "compact" && !libraryRoot.workspaceColumnTable
             anchors.verticalCenter: parent.verticalCenter
             anchors.left: parent.left; anchors.leftMargin: 6
 
@@ -3360,7 +3914,8 @@ Rectangle {
                 horizontalAlignment: Text.AlignHCenter
             }
             Text {
-                width: libraryRoot.colKbps
+                width: libraryRoot.bitrateColumnWidth(tr.viewWidth)
+                visible: width > 0
                 anchors.verticalCenter: parent.verticalCenter
                 text: tr.rowBitrateKbps > 0 ? tr.rowBitrateKbps.toString() : "—"
                 color: tr.rowBitrateKbps > 0 ? libraryRoot.textSecond : libraryRoot.textDim
@@ -3385,7 +3940,7 @@ Rectangle {
 
         // ── Normal layout ─────────────────────────────────────────────────────
         Item {
-            visible: libraryRoot.viewMode === "normal"
+            visible: libraryRoot.trackViewMode === "normal"
             anchors.fill: parent
 
             // Cover art
@@ -3775,52 +4330,12 @@ Rectangle {
                 z: 4
                 visible: !!tr.rowFilePath && tr.swipeX === 0 && tr.viewWidth >= 520
 
-                Rectangle {
+                TrackPreviewCell {
+                    visible: !libraryRoot.workspaceColumnTable
                     width: 68
                     height: Math.min(24, tr.height)
-                    color: Design.UiTheme.panelInset
-
-                    Image {
-                        id: previewWaveform
-                        anchors.fill: parent
-                        anchors.margins: 2
-                        asynchronous: true
-                        source: parent.visible && tr.rowFilePath
-                            ? "image://trackpreview/" + encodeURIComponent(tr.rowFilePath) : ""
-                    }
-
-                    Text {
-                        anchors.centerIn: parent
-                        visible: previewWaveform.status !== Image.Ready
-                        text: "Preview"
-                        color: libraryRoot.textSecond
-                        font.pixelSize: window.sp(10)
-                    }
-
-                    MouseArea {
-                        id: rowPreviewArea
-                        anchors.fill: parent
-                        cursorShape: Qt.PointingHandCursor
-                        preventStealing: true
-                        property real token: 0
-                        readonly property string trackPath: tr.rowFilePath
-                        readonly property var player: typeof libraryPreview !== "undefined" ? libraryPreview : null
-
-                        function endPreview() {
-                            if (player && token > 0)
-                                player.endMomentaryPreview(token)
-                            token = 0
-                        }
-
-                        onTrackPathChanged: endPreview()
-                        Component.onDestruction: endPreview()
-                        onPressed: (mouse) => {
-                            if (player)
-                                token = player.beginMomentaryPreview(trackPath, mouse.x / width)
-                        }
-                        onReleased: endPreview()
-                        onCanceled: endPreview()
-                    }
+                    trackPath: tr.rowFilePath
+                    analyzed: tr.rowIsAnalyzed
                 }
 
                 Button {
@@ -4028,6 +4543,104 @@ Rectangle {
         MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: pill.tapped() }
     }
 
+    function saveWorkspacePanelSetting(key, value) {
+        if (typeof settingsManager !== "undefined" && settingsManager)
+            settingsManager.setUiState(key, String(value))
+    }
+
+    component WorkspaceResizeHandle: MouseArea {
+        id: resizeHandle
+        required property bool inspector
+        property real startX
+        property real startWidth
+        width: 7
+        z: 12
+        anchors.top: parent.top
+        anchors.bottom: parent.bottom
+        anchors.left: inspector ? parent.left : undefined
+        anchors.right: inspector ? undefined : parent.right
+        hoverEnabled: true
+        preventStealing: true
+        cursorShape: Qt.SplitHCursor
+        Accessible.name: inspector ? qsTr("Breite der Track-Details") : qsTr("Breite des Quellenbaums")
+
+        onPressed: mouse => {
+            startX = mapToItem(libraryRoot, mouse.x, mouse.y).x
+            startWidth = parent.width
+        }
+        onPositionChanged: mouse => {
+            if (!pressed)
+                return
+            const delta = mapToItem(libraryRoot, mouse.x, mouse.y).x - startX
+            if (inspector)
+                libraryRoot.workspaceInspectorWidth = Math.round(Math.max(168,
+                    Math.min(libraryRoot.workspaceInspectorLimit, startWidth - delta)))
+            else
+                libraryRoot.workspaceTreeWidth = Math.round(Math.max(154,
+                    Math.min(libraryRoot.workspaceTreeLimit, startWidth + delta)))
+        }
+        onReleased: saveWidth()
+        onCanceled: saveWidth()
+
+        function saveWidth() {
+            if (inspector)
+                libraryRoot.saveWorkspacePanelSetting("libraryInspectorWidth", libraryRoot.workspaceInspectorWidth)
+            else
+                libraryRoot.saveWorkspacePanelSetting("libraryTreeWidth", libraryRoot.workspaceTreeWidth)
+        }
+
+        Rectangle {
+            anchors.centerIn: parent
+            width: 2
+            height: parent.height
+            visible: resizeHandle.containsMouse || resizeHandle.pressed
+            color: libraryRoot.accentBlue
+        }
+    }
+
+    component WorkspaceSourceTile: Design.Button {
+        id: tile
+        required property string iconKind
+        readonly property int side: 64
+        Layout.preferredWidth: side
+        Layout.preferredHeight: side
+        Layout.minimumWidth: side
+        Layout.minimumHeight: side
+        Layout.maximumWidth: side
+        Layout.maximumHeight: side
+        padding: 0
+
+        background: Rectangle {
+            radius: Design.UiTheme.radiusSmall
+            color: tile.down || tile.hovered ? Design.UiTheme.controlHover
+                 : tile.emphasized ? Design.UiTheme.blueDim : Design.UiTheme.surfaceRaised
+            border.color: tile.visualFocus ? Design.UiTheme.focus
+                        : tile.emphasized ? Design.UiTheme.blue : libraryRoot.borderSub
+        }
+
+        contentItem: Item {
+            Column {
+                anchors.centerIn: parent
+                spacing: 5
+                Design.UiIcon {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    width: 22
+                    height: width
+                    kind: tile.iconKind
+                    ink: tile.emphasized ? Design.UiTheme.blue : libraryRoot.textSecond
+                }
+                Text {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    text: tile.text
+                    color: tile.emphasized ? libraryRoot.textPrimary : libraryRoot.textSecond
+                    font.family: Design.UiTheme.uiFontFamily
+                    font.pixelSize: 11
+                    font.weight: Font.DemiBold
+                }
+            }
+        }
+    }
+
     // ── Layout ─────────────────────────────────────────────────────────────
     RowLayout {
         anchors.fill: parent
@@ -4036,29 +4649,29 @@ Rectangle {
         Rectangle {
             objectName: "workspaceSourceRail"
             visible: libraryRoot.workspaceMode
-            Layout.preferredWidth: 88
+            Layout.preferredWidth: 80
             Layout.fillHeight: true
             color: Design.UiTheme.surfaceInset
             border.color: libraryRoot.borderMain
 
             ColumnLayout {
-                anchors.left: parent.left
-                anchors.right: parent.right
+                anchors.horizontalCenter: parent.horizontalCenter
                 anchors.top: parent.top
-                anchors.margins: 8
+                anchors.topMargin: 8
                 spacing: 8
-                Design.Button {
+
+                WorkspaceSourceTile {
                     objectName: "workspaceLocalSource"
-                    Layout.fillWidth: true
                     text: qsTr("Lokal")
-                    checked: libraryRoot.activeTab !== "usb"
+                    iconKind: "library"
+                    emphasized: libraryRoot.activeTab !== "usb"
                     onClicked: libraryRoot.selectWorkspaceSource(false)
                 }
-                Design.Button {
+                WorkspaceSourceTile {
                     objectName: "workspaceUsbSource"
-                    Layout.fillWidth: true
                     text: qsTr("USB")
-                    checked: libraryRoot.activeTab === "usb"
+                    iconKind: "usb"
+                    emphasized: libraryRoot.activeTab === "usb"
                     onClicked: libraryRoot.selectWorkspaceSource(true)
                 }
             }
@@ -4066,10 +4679,14 @@ Rectangle {
 
         Rectangle {
             visible: libraryRoot.workspaceMode && libraryRoot.activeTab === "usb" && libraryRoot.workspaceTreeVisible
-            Layout.preferredWidth: Math.max(164, Math.min(260, libraryRoot.width * 0.23))
+            Layout.preferredWidth: libraryRoot.sidebarW
+            Layout.minimumWidth: Layout.preferredWidth
+            Layout.maximumWidth: Layout.preferredWidth
             Layout.fillHeight: true
             color: libraryRoot.bgSidebar
             border.color: libraryRoot.borderMain
+
+            WorkspaceResizeHandle { inspector: false }
 
             Connections {
                 target: typeof deviceLibraryManager !== "undefined" ? deviceLibraryManager : null
@@ -4248,6 +4865,8 @@ Rectangle {
                 anchors.right: parent.right; anchors.top: parent.top; anchors.bottom: parent.bottom
                 width: 1; color: libraryRoot.borderMain; z: 2
             }
+
+            WorkspaceResizeHandle { inspector: false; visible: libraryRoot.workspaceMode }
 
             // Focus indicator — top accent line when sidebar is focused
             Rectangle {
@@ -4445,8 +5064,7 @@ Rectangle {
                                 id: addPlaylistHover; anchors.fill: parent
                                 hoverEnabled: true; cursorShape: Qt.PointingHandCursor
                                 onClicked: {
-                                    createPlaylistDialog.parentId = ""
-                                    createPlaylistDialog.open()
+                                    libraryRoot.openCreatePlaylist("", "")
                                 }
                             }
                         }
@@ -4501,9 +5119,10 @@ Rectangle {
                                 libraryRoot.sidebarCursorActive &&
                                 libraryRoot.sidebarCursorIndex === sidebarIndex
 
-                            width: parent.width; height: 40
-                            color: isSidebarCursor ? libraryRoot.sidebarSel
-                                 : dropZone === "into" ? libraryRoot.bgSidebarHv : "transparent"
+                            width: parent.width; height: libraryRoot.workspaceMode ? 32 : 40
+                            color: isSidebarCursor || (libraryRoot.workspaceMode && isSelected) ? libraryRoot.sidebarSel
+                                 : dropZone === "into" || (libraryRoot.workspaceMode && plMouse.containsMouse)
+                                   ? libraryRoot.bgSidebarHv : "transparent"
 
                             Behavior on color { ColorAnimation { duration: 100 } }
                             opacity: plMouse.drag.active ? 0.45 : 1.0
@@ -4511,7 +5130,8 @@ Rectangle {
                             // Selection accent (blue)
                             Rectangle {
                                 anchors.left: parent.left; anchors.top: parent.top; anchors.bottom: parent.bottom
-                                width: 2; color: Design.UiTheme.browserSelectionAccent; visible: isSidebarCursor
+                                width: 2; color: Design.UiTheme.browserSelectionAccent
+                                visible: isSidebarCursor || (libraryRoot.workspaceMode && plRow.isSelected)
                             }
                             Rectangle {
                                 anchors { left: parent.left; right: parent.right; top: parent.top }
@@ -4549,7 +5169,7 @@ Rectangle {
                                     text: modelData.name
                                     color: isSelected ? libraryRoot.textPrimary : libraryRoot.textNav
                                     font.pixelSize: window.sp(12); elide: Text.ElideRight
-                                    width: libraryRoot.sidebarW - 88 - modelData.depth * 14
+                                    width: Math.max(0, libraryRoot.sidebarW - 78 - modelData.depth * 14)
                                     anchors.verticalCenter: parent.verticalCenter
                                 }
                             }
@@ -4599,10 +5219,7 @@ Rectangle {
 
                                 onPressed: (mouse) => {
                                     if (libraryRoot._isContextClick(mouse)) {
-                                        playlistContextMenu.targetId       = modelData.id
-                                        playlistContextMenu.targetName     = modelData.name
-                                        playlistContextMenu.targetParentId = modelData.parentId || ""
-                                        libraryRoot._popupMenuAt(playlistContextMenu)
+                                        libraryRoot.openPlaylistActions(modelData.id, modelData.name, modelData.parentId || "")
                                         return
                                     }
                                 }
@@ -5138,7 +5755,22 @@ Rectangle {
                         }
                     }
 
+                    Design.Button {
+                        visible: libraryRoot.workspaceColumnTable
+                        text: qsTr("Spalten")
+                        labelSize: 11
+                        onClicked: libraryRoot.openColumnMenu()
+                    }
+
                     StemPreanalysisButton {}
+
+                    Design.Button {
+                        visible: libraryRoot.workspaceMode && libraryRoot.activeTab === "playlist"
+                                 && !!libraryRoot.currentPlaylistId
+                        text: qsTr("Playlist ⋯")
+                        labelSize: 11
+                        onClicked: libraryRoot.openCurrentPlaylistActions()
+                    }
 
                     Item { Layout.fillWidth: true }
 
@@ -5151,7 +5783,7 @@ Rectangle {
                         color: Design.UiTheme.panelInset
                         border.color: libraryRoot.borderSub; border.width: 1
                         clip: true
-                        visible: !libraryRoot.touchMode
+                        visible: !libraryRoot.touchMode && !libraryRoot.workspaceMode
 
                         Row {
                             anchors.fill: parent
@@ -5159,12 +5791,12 @@ Rectangle {
 
                             Rectangle {
                                 width: parent.width / 2; height: parent.height
-                                color: libraryRoot.viewMode === "compact" ? Design.UiTheme.blueDim : "transparent"
+                                color: libraryRoot.trackViewMode === "compact" ? Design.UiTheme.blueDim : "transparent"
                                 Behavior on color { ColorAnimation { duration: 120 } }
 
                                 Text {
                                     anchors.centerIn: parent; text: "≡"
-                                    color: libraryRoot.viewMode === "compact" ? libraryRoot.accentBlueLt : libraryRoot.textSecond
+                                    color: libraryRoot.trackViewMode === "compact" ? libraryRoot.accentBlueLt : libraryRoot.textSecond
                                     font.pixelSize: window.sp(12)
                                 }
                                 MouseArea {
@@ -5175,12 +5807,12 @@ Rectangle {
 
                             Rectangle {
                                 width: parent.width / 2; height: parent.height
-                                color: libraryRoot.viewMode === "normal" ? Design.UiTheme.blueDim : "transparent"
+                                color: libraryRoot.trackViewMode === "normal" ? Design.UiTheme.blueDim : "transparent"
                                 Behavior on color { ColorAnimation { duration: 120 } }
 
                                 Text {
                                     anchors.centerIn: parent; text: "▤"
-                                    color: libraryRoot.viewMode === "normal" ? libraryRoot.accentBlueLt : libraryRoot.textSecond
+                                    color: libraryRoot.trackViewMode === "normal" ? libraryRoot.accentBlueLt : libraryRoot.textSecond
                                     font.pixelSize: window.sp(12)
                                 }
                                 MouseArea {
@@ -5620,8 +6252,8 @@ Rectangle {
                         anchors.top: libTrackPane.top
                         anchors.left: libTrackPane.left
                         anchors.right: libTrackPane.right
-                        height: libraryRoot.viewMode === "normal" ? 0 : libraryRoot.hdrH
-                        visible: libraryRoot.viewMode === "compact"
+                        height: libraryRoot.trackViewMode === "normal" ? 0 : libraryRoot.hdrH
+                        visible: libraryRoot.trackViewMode === "compact"
                                 && (!libraryRoot.aioLibSplitBrowse || libraryRoot.aioBrowseDrilled)
                         color: libraryRoot.bgHeader
 
@@ -5630,7 +6262,14 @@ Rectangle {
                             height: 1; color: libraryRoot.borderMain
                         }
 
+                        WorkspaceColumnHeader {
+                            anchors.fill: parent
+                            visible: libraryRoot.workspaceColumnTable
+                            playlist: false
+                        }
+
                         Row {
+                            visible: !libraryRoot.workspaceColumnTable
                             anchors.fill: parent; anchors.leftMargin: 6
 
                             Item {
@@ -5675,6 +6314,7 @@ Rectangle {
                                             var newFrac = startFrac + dx / fw
                                             libraryRoot.titleFraction = Math.max(0.2, Math.min(0.8, newFrac))
                                         }
+                                        onReleased: libraryRoot.saveWorkspacePanelSetting("libraryTitleFraction", libraryRoot.titleFraction)
                                     }
                                 }
                             }
@@ -5683,7 +6323,7 @@ Rectangle {
                             SortHeader { width: libraryRoot.colTime;  height: parent.height; field: "time";    label: "ZEIT";    centerAlign: true }
                             SortHeader { width: libraryRoot.colBpm;   height: parent.height; field: "bpm";     label: "BPM";     centerAlign: true }
                             SortHeader { width: libraryRoot.colKey;   height: parent.height; field: "key";     label: "KEY";     centerAlign: true }
-                            SortHeader { width: libraryRoot.colKbps;  height: parent.height; field: "kbps";    label: "KBPS";    centerAlign: true; isLast: true }
+                            SortHeader { width: libraryRoot.bitrateColumnWidth(libTrackPane.width); visible: width > 0; height: parent.height; field: "kbps";    label: "KBPS";    centerAlign: true; isLast: true }
                         }
                     }
 
@@ -5693,8 +6333,8 @@ Rectangle {
                         anchors.top: libHeader.bottom
                         anchors.left: libTrackPane.left
                         anchors.right: libTrackPane.right
-                        height: libraryRoot.viewMode === "normal" ? (libraryRoot.touchMode ? 44 : 30) : 0
-                        visible: libraryRoot.viewMode === "normal"
+                        height: libraryRoot.trackViewMode === "normal" ? (libraryRoot.touchMode ? 44 : 30) : 0
+                        visible: libraryRoot.trackViewMode === "normal"
                                 || (libraryRoot.aioLibSplitBrowse && !libraryRoot.aioBrowseDrilled
                                     && libraryRoot.aioBrowseFocusKey.length > 0)
                         color: libraryRoot.bgHeader
@@ -5784,10 +6424,18 @@ Rectangle {
                             required property string filePath
                             required property string trackColor
                             required property int    rating
+                            required property string album
+                            required property string genre
+                            required property string comment
+                            required property int    playCount
                             rowIndex: index
                             rowTrackId: trackId
                             rowTitle: title
                             rowArtist: artist
+                            rowAlbum: album
+                            rowGenre: genre
+                            rowComment: comment
+                            rowTrackPlayCount: playCount
                             rowDurationSec: durationSec
                             rowBpm: bpm
                             rowKey: key
@@ -5866,8 +6514,8 @@ Rectangle {
                         anchors.top: plTrackPane.top
                         anchors.left: plTrackPane.left
                         anchors.right: plTrackPane.right
-                        height: libraryRoot.viewMode === "normal" ? 0 : libraryRoot.hdrH
-                        visible: libraryRoot.viewMode === "compact"
+                        height: libraryRoot.trackViewMode === "normal" ? 0 : libraryRoot.hdrH
+                        visible: libraryRoot.trackViewMode === "compact"
                                 && (!libraryRoot.aioPlaylistSplitBrowse || libraryRoot.aioBrowseDrilled)
                         color: libraryRoot.bgHeader
 
@@ -5876,7 +6524,14 @@ Rectangle {
                             height: 1; color: libraryRoot.borderMain
                         }
 
+                        WorkspaceColumnHeader {
+                            anchors.fill: parent
+                            visible: libraryRoot.workspaceColumnTable
+                            playlist: true
+                        }
+
                         Row {
+                            visible: !libraryRoot.workspaceColumnTable
                             anchors.fill: parent; anchors.leftMargin: 6
 
                             Item {
@@ -5906,6 +6561,7 @@ Rectangle {
                                             var fw = libraryRoot.flexWidth(playlistView.width)
                                             if (fw > 0) libraryRoot.titleFraction = Math.max(0.2, Math.min(0.8, startFrac + dx / fw))
                                         }
+                                        onReleased: libraryRoot.saveWorkspacePanelSetting("libraryTitleFraction", libraryRoot.titleFraction)
                                     }
                                 }
                             }
@@ -5914,7 +6570,7 @@ Rectangle {
                             SortHeader { width: libraryRoot.colTime;  height: parent.height; field: "durationSec"; label: "ZEIT";       centerAlign: true; playlistMode: true }
                             SortHeader { width: libraryRoot.colBpm;   height: parent.height; field: "bpm";         label: "BPM";        centerAlign: true; playlistMode: true }
                             SortHeader { width: libraryRoot.colKey;   height: parent.height; field: "key";         label: "KEY";        centerAlign: true; playlistMode: true }
-                            SortHeader { width: libraryRoot.colKbps;  height: parent.height; field: "bitrateKbps"; label: "KBPS";       centerAlign: true; isLast: true; playlistMode: true }
+                            SortHeader { width: libraryRoot.bitrateColumnWidth(plHeader.width); visible: width > 0; height: parent.height; field: "bitrateKbps"; label: "KBPS";       centerAlign: true; isLast: true; playlistMode: true }
                         }
                     }
 
@@ -5924,8 +6580,8 @@ Rectangle {
                         anchors.top: plHeader.bottom
                         anchors.left: plTrackPane.left
                         anchors.right: plTrackPane.right
-                        height: libraryRoot.viewMode === "normal" ? (libraryRoot.touchMode ? 44 : 30) : 0
-                        visible: libraryRoot.viewMode === "normal"
+                        height: libraryRoot.trackViewMode === "normal" ? (libraryRoot.touchMode ? 44 : 30) : 0
+                        visible: libraryRoot.trackViewMode === "normal"
                                 || (libraryRoot.aioPlaylistSplitBrowse && !libraryRoot.aioBrowseDrilled
                                     && libraryRoot.aioBrowseFocusKey.length > 0)
                         color: libraryRoot.bgHeader
@@ -6019,6 +6675,10 @@ Rectangle {
                             rowTrackId: trackId
                             rowTitle: title
                             rowArtist: artist
+                            rowAlbum: modelData.album || ""
+                            rowGenre: modelData.genre || ""
+                            rowComment: modelData.comment || ""
+                            rowTrackPlayCount: modelData.playCount || 0
                             rowDurationSec: durationSec
                             rowBpm: bpm
                             rowKey: key
@@ -6070,7 +6730,7 @@ Rectangle {
                         anchors.top: parent.top; anchors.left: parent.left; anchors.right: parent.right
                         height: libraryRoot.hdrH
                         color: libraryRoot.bgHeader
-                        visible: libraryRoot.viewMode === "compact"
+                        visible: libraryRoot.trackViewMode === "compact"
                         Rectangle {
                             anchors.bottom: parent.bottom; anchors.left: parent.left; anchors.right: parent.right
                             height: 1; color: libraryRoot.borderMain
@@ -6740,13 +7400,25 @@ Rectangle {
                                         color: libraryRoot.textDim
                                         font.pixelSize: window.sp(9)
                                     }
+                                    Design.Button {
+                                        visible: libraryRoot.workspaceColumnTable
+                                        text: qsTr("Spalten")
+                                        labelSize: 11
+                                        onClicked: libraryRoot.openColumnMenu()
+                                    }
                                 }
                             }
                             Rectangle {
-                                Layout.fillWidth: true; Layout.preferredHeight: 30
+                                Layout.fillWidth: true; Layout.preferredHeight: libraryRoot.workspaceColumnTable ? libraryRoot.hdrH : 30
                                 visible: libraryRoot.usbTrackViewVisible
                                 color: libraryRoot.bgHeader
+                                WorkspaceColumnHeader {
+                                    anchors.fill: parent
+                                    visible: libraryRoot.workspaceColumnTable
+                                    usb: true
+                                }
                                 Row {
+                                    visible: !libraryRoot.workspaceColumnTable
                                     anchors.left: parent.left; anchors.leftMargin: 10; anchors.verticalCenter: parent.verticalCenter; spacing: 5
                                     Text { text: "SORT"; color: libraryRoot.textDim; font.pixelSize: window.sp(9); font.bold: true }
                                     SortPill { label: "Titel"; ascending: deviceLibraryManager ? deviceLibraryManager.sortAscending : true; isActive: deviceLibraryManager && deviceLibraryManager.sortField === "title"; onTapped: deviceLibraryManager.toggleSort("title") }
@@ -6778,6 +7450,7 @@ Rectangle {
                                     rowArtist: modelData.artist || ""
                                     rowAlbum: modelData.album || ""
                                     rowGenre: modelData.genre || ""
+                                    rowComment: modelData.comment || ""
                                     rowDurationSec: Math.round(modelData.durationSec || 0)
                                     rowBpm: modelData.bpm || 0
                                     rowKey: modelData.key || ""
@@ -7105,41 +7778,56 @@ Rectangle {
         Rectangle {
             id: workspaceInspector
             objectName: "workspaceTrackInspector"
-            visible: libraryRoot.workspaceMode && libraryRoot.width >= 1120
+            visible: libraryRoot.workspaceMode && libraryRoot.workspaceInspectorVisible && libraryRoot.width >= 1120
             Layout.fillHeight: true
-            Layout.preferredWidth: 214
+            Layout.preferredWidth: Math.min(libraryRoot.workspaceInspectorWidth, libraryRoot.workspaceInspectorLimit)
+            Layout.minimumWidth: Layout.preferredWidth
+            Layout.maximumWidth: Layout.preferredWidth
             color: libraryRoot.bgSidebar
             border.color: libraryRoot.borderMain
             readonly property var track: libraryRoot.workspaceTrack
-            property string artwork: ""
+            readonly property string trackPath: track.filePath || ""
+            readonly property string trackId: track.trackId || ""
+            readonly property bool hasSelection: !!trackPath || !!trackId
+            readonly property string explicitArtwork: track.artworkUrl || ""
+            property string embeddedArtwork: ""
+            property bool explicitArtworkFailed: false
+            readonly property var coverService: typeof libraryCover !== "undefined" ? libraryCover : null
 
-            function loadEmbeddedArtwork() {
-                if (typeof libraryCover === "undefined" || !libraryCover || !libraryRoot.activeTrackFilePath)
+            onTrackPathChanged: {
+                embeddedArtwork = ""
+                refreshCover()
+            }
+            onTrackIdChanged: explicitArtworkFailed = false
+            onExplicitArtworkChanged: explicitArtworkFailed = false
+            onVisibleChanged: refreshCover()
+
+            function refreshCover() {
+                coverDelay.stop()
+                if (!visible || !trackPath || !coverService)
                     return
-                artwork = libraryCover.urlForPath(libraryRoot.activeTrackFilePath, libraryRoot.activeTrackId)
-                libraryCover.preload(libraryRoot.activeTrackFilePath, libraryRoot.activeTrackId)
+                // Key embedded artwork by the actual file, including after a track is relinked.
+                embeddedArtwork = coverService.urlForPath(trackPath, "")
+                if (!embeddedArtwork)
+                    coverDelay.restart()
             }
 
-            function refreshArtwork() {
-                artwork = ""
-                if (!visible)
-                    return
-                if (track.artworkUrl)
-                    artwork = track.artworkUrl
-                else
-                    loadEmbeddedArtwork()
+            Timer {
+                id: coverDelay
+                interval: 80
+                onTriggered: if (workspaceInspector.visible && workspaceInspector.trackPath)
+                    workspaceInspector.coverService.preload(workspaceInspector.trackPath, "")
             }
 
-            onTrackChanged: refreshArtwork()
-            onVisibleChanged: refreshArtwork()
             Connections {
-                target: typeof libraryCover !== "undefined" ? libraryCover : null
+                target: workspaceInspector.coverService
                 function onCoverReady(path, trackId, url) {
-                    if (workspaceInspector.visible && path === libraryRoot.activeTrackFilePath
-                        && (!workspaceInspector.track.artworkUrl || workspaceInspector.artwork !== workspaceInspector.track.artworkUrl))
-                        workspaceInspector.artwork = url
+                    if (workspaceInspector.visible && !trackId && path === workspaceInspector.trackPath)
+                        workspaceInspector.embeddedArtwork = url
                 }
             }
+
+            WorkspaceResizeHandle { inspector: true }
 
             ScrollView {
                 id: detailsScroll
@@ -7147,54 +7835,125 @@ Rectangle {
                 anchors.margins: 12
                 contentWidth: availableWidth
                 clip: true
-                Column {
+
+                ColumnLayout {
                     width: detailsScroll.availableWidth
-                    spacing: 9
+                    spacing: 10
+
                     Text {
-                        width: parent.width
-                        text: qsTr("TRACK-INFO")
+                        Layout.fillWidth: true
+                        text: qsTr("Track-Details")
                         color: libraryRoot.textSecond
                         font.pixelSize: 11
-                        font.bold: true
+                        font.weight: Font.DemiBold
                     }
-                    Image {
-                        width: parent.width
-                        height: width
-                        source: workspaceInspector.artwork
-                        visible: status === Image.Ready
-                        sourceSize: Qt.size(320, 320)
-                        asynchronous: true
-                        fillMode: Image.PreserveAspectFit
-                        onStatusChanged: if (status === Image.Error && workspaceInspector.artwork === workspaceInspector.track.artworkUrl)
-                                             workspaceInspector.loadEmbeddedArtwork()
+
+                    Rectangle {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: width
+                        visible: workspaceInspector.hasSelection
+                        radius: Design.UiTheme.radiusSmall
+                        color: Design.UiTheme.surfaceInset
+                        border.color: libraryRoot.borderSub
+                        clip: true
+
+                        Text {
+                            anchors.centerIn: parent
+                            visible: detailCover.status !== Image.Ready
+                            text: "♪"
+                            color: libraryRoot.textDim
+                            font.pixelSize: 28
+                        }
+                        Image {
+                            id: detailCover
+                            objectName: "workspaceInspectorCover"
+                            anchors.fill: parent
+                            anchors.margins: 1
+                            source: !workspaceInspector.visible ? "" : workspaceInspector.explicitArtwork
+                                && !workspaceInspector.explicitArtworkFailed
+                                ? workspaceInspector.explicitArtwork : workspaceInspector.embeddedArtwork
+                            visible: status === Image.Ready
+                            sourceSize: Qt.size(320, 320)
+                            asynchronous: true
+                            fillMode: Image.PreserveAspectCrop
+                            onStatusChanged: {
+                                if (status === Image.Error && source.toString() === workspaceInspector.explicitArtwork)
+                                    workspaceInspector.explicitArtworkFailed = true
+                            }
+                        }
                     }
+
                     Text {
-                        width: parent.width
+                        objectName: "workspaceInspectorTitle"
+                        Layout.fillWidth: true
                         text: workspaceInspector.track.title
-                              || libraryRoot.activeTrackFilePath.split("/").pop() || qsTr("Track auswählen")
+                              || workspaceInspector.trackPath.split("/").pop() || qsTr("Track auswählen")
                         color: libraryRoot.textPrimary
-                        font.pixelSize: 15
-                        font.bold: true
+                        font.pixelSize: 16
+                        font.weight: Font.DemiBold
                         textFormat: Text.PlainText
                         wrapMode: Text.Wrap
                     }
+                    Text {
+                        Layout.fillWidth: true
+                        visible: text.length > 0
+                        text: [workspaceInspector.track.artist, workspaceInspector.track.album].filter(Boolean).join(" · ")
+                        color: libraryRoot.textSecond
+                        font.pixelSize: 12
+                        textFormat: Text.PlainText
+                        wrapMode: Text.Wrap
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        visible: workspaceInspector.hasSelection
+                        spacing: 4
+                        Design.Button {
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            text: qsTr("Laden")
+                            labelSize: 11
+                            enabled: !!workspaceInspector.trackPath || workspaceInspector.trackId.startsWith("rekordbox:")
+                            onClicked: libraryRoot.loadWorkspaceTrack(workspaceInspector.trackPath, workspaceInspector.trackId)
+                        }
+                        Design.Button {
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            text: qsTr("Vorhören")
+                            labelSize: 11
+                            enabled: !!workspaceInspector.trackPath
+                            onClicked: libraryRoot.togglePreview(workspaceInspector.trackPath)
+                        }
+                    }
                     Repeater {
                         model: [
-                            workspaceInspector.track.artist, workspaceInspector.track.album, workspaceInspector.track.genre,
-                            workspaceInspector.track.bpm > 0 ? Number(workspaceInspector.track.bpm).toFixed(1) + " BPM" : "",
-                            workspaceInspector.track.key,
-                            workspaceInspector.track.durationSec > 0 ? libraryRoot.formatPreviewTime(workspaceInspector.track.durationSec) : "",
-                            workspaceInspector.track.usbPathRecovery, workspaceInspector.track.loadIssue,
-                            workspaceInspector.track.comment
-                        ].filter(value => !!value)
-                        Text {
-                            required property string modelData
-                            width: parent.width
-                            text: modelData
-                            color: libraryRoot.textSecond
-                            font.pixelSize: 12
-                            textFormat: Text.PlainText
-                            wrapMode: Text.Wrap
+                            { label: "BPM", value: workspaceInspector.track.bpm > 0
+                                ? Number(workspaceInspector.track.bpm).toFixed(1) : "" },
+                            { label: qsTr("Tonart"), value: workspaceInspector.track.key },
+                            { label: qsTr("Länge"), value: workspaceInspector.track.durationSec > 0
+                                ? libraryRoot.formatPreviewTime(workspaceInspector.track.durationSec) : "" },
+                            { label: qsTr("Genre"), value: workspaceInspector.track.genre },
+                            { label: qsTr("Kommentar"), value: workspaceInspector.track.comment },
+                            { label: qsTr("Datei"), value: workspaceInspector.track.usbPathRecovery || workspaceInspector.track.loadIssue }
+                        ].filter(field => !!field.value)
+                        RowLayout {
+                            required property var modelData
+                            Layout.fillWidth: true
+                            spacing: 8
+                            Text {
+                                Layout.alignment: Qt.AlignTop
+                                text: modelData.label
+                                color: libraryRoot.textDim
+                                font.pixelSize: 11
+                            }
+                            Text {
+                                Layout.fillWidth: true
+                                text: String(modelData.value)
+                                horizontalAlignment: Text.AlignRight
+                                color: libraryRoot.textPrimary
+                                font.pixelSize: 11
+                                textFormat: Text.PlainText
+                                wrapMode: Text.Wrap
+                            }
                         }
                     }
                 }
@@ -7679,12 +8438,7 @@ Rectangle {
             text: "Exportieren…"
             contentItem: Text { text: parent.text; color: libraryRoot.textPrimary; font.pixelSize: window.sp(11); leftPadding: 12 }
             background: Rectangle { color: parent.highlighted ? Design.UiTheme.blueDim : "transparent" }
-            onTriggered: {
-                exportPlaylistFileDialog.playlistId = playlistContextMenu.targetId
-                exportPlaylistFileDialog.selectedFile = exportPlaylistFileDialog.currentFolder + "/"
-                    + encodeURIComponent(libraryRoot._playlistFileBaseName(playlistContextMenu.targetName)) + ".m3u8"
-                exportPlaylistFileDialog.open()
-            }
+            onTriggered: libraryRoot.openPlaylistExport(playlistContextMenu.targetId, playlistContextMenu.targetName)
         }
         MenuItem {
             text: "Hier importieren…"
@@ -8015,72 +8769,82 @@ Rectangle {
 
         modal: true; focus: true
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
-        width: 270; height: 104
-        x: (parent.width  - width)  / 2
+        width: Math.min(360, libraryRoot.width - 28)
+        x: (parent.width - width) / 2
         y: (parent.height - height) / 2
+        padding: 16
 
-        background: Rectangle { color: Design.UiTheme.panelRaised; border.color: libraryRoot.borderMain; border.width: 1 }
+        background: Rectangle {
+            color: Design.UiTheme.panelRaised
+            radius: Design.UiTheme.radiusSmall
+            border.color: libraryRoot.borderMain
+        }
 
-        Column {
-            anchors.fill: parent; anchors.margins: 14; spacing: 8
-
+        contentItem: ColumnLayout {
+            spacing: 10
             Text {
-                text: createPlaylistDialog.parentId ? "Sub-Crate erstellen" : "Neue Playlist"
-                color: libraryRoot.textPrimary; font.pixelSize: window.sp(12); font.bold: true
+                Layout.fillWidth: true
+                text: createPlaylistDialog.parentId ? qsTr("Unterplaylist erstellen") : qsTr("Neue Playlist")
+                color: libraryRoot.textPrimary
+                font.pixelSize: 16
+                font.weight: Font.DemiBold
             }
-
-            Rectangle {
-                width: parent.width; height: 26; radius: 0
-                color: Design.UiTheme.panelInset; border.color: newPlaylistField.activeFocus ? libraryRoot.accentBlue : libraryRoot.borderSub; border.width: 1
-
-                TextField {
-                    id: newPlaylistField
-                    anchors.fill: parent
-                    color: libraryRoot.textPrimary
-                    font.pixelSize: window.sp(11)
-                    background: Item {}
-                    leftPadding: 8
-                    topPadding: 0
-                    bottomPadding: 0
-                    Keys.onReturnPressed: { createPlaylistDialog.doCreatePlaylist(); createPlaylistDialog.close() }
-                    Keys.onEscapePressed: createPlaylistDialog.close()
+            TextField {
+                id: newPlaylistField
+                Layout.fillWidth: true
+                placeholderText: qsTr("Name der Playlist")
+                Accessible.name: placeholderText
+                selectByMouse: true
+                color: libraryRoot.textPrimary
+                background: Rectangle {
+                    color: Design.UiTheme.panelInset
+                    border.color: newPlaylistField.activeFocus ? libraryRoot.accentBlue : libraryRoot.borderSub
                 }
+                onAccepted: createPlaylistDialog.doCreatePlaylist()
+                onTextEdited: createError.visible = false
             }
-
-            Row {
-                anchors.right: parent.right; spacing: 6
-
-                Rectangle {
-                    width: 64; height: 24; radius: 0
-                    color: cancelCreate.containsMouse ? Design.UiTheme.panelRaised : Design.UiTheme.panelInset
-                    border.color: libraryRoot.borderSub; border.width: 1
-                    Text { anchors.centerIn: parent; text: "Cancel"; color: libraryRoot.textSecond; font.pixelSize: window.sp(10) }
-                    MouseArea {
-                        id: cancelCreate; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                        onClicked: createPlaylistDialog.close()
-                    }
-                }
-                Rectangle {
-                    width: 64; height: 24; radius: 0
-                    color: okCreate.containsMouse ? Design.UiTheme.panelRaised : Design.UiTheme.blueDim
-                    Text { anchors.centerIn: parent; text: "Erstellen"; color: libraryRoot.accentBlueLt; font.pixelSize: window.sp(10) }
-                    MouseArea {
-                        id: okCreate; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                        onClicked: { createPlaylistDialog.doCreatePlaylist(); createPlaylistDialog.close() }
-                    }
+            Text {
+                id: createError
+                Layout.fillWidth: true
+                visible: false
+                text: qsTr("Playlist konnte nicht erstellt werden.")
+                color: libraryRoot.accentRed
+                wrapMode: Text.WordWrap
+            }
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                spacing: 6
+                Design.Button { text: qsTr("Abbrechen"); onClicked: createPlaylistDialog.close() }
+                Design.Button {
+                    text: qsTr("Erstellen")
+                    emphasized: true
+                    enabled: newPlaylistField.text.trim().length > 0 && !!libraryDb
+                    onClicked: createPlaylistDialog.doCreatePlaylist()
                 }
             }
         }
 
         function doCreatePlaylist() {
-            var n = newPlaylistField.text.trim()
-            if (!n || !libraryDb) return
-            var id = libraryDb.createPlaylist(n, createPlaylistDialog.parentId)
-            if (id && createPlaylistDialog.pendingTrackId)
-                libraryDb.addTrackToPlaylist(id, createPlaylistDialog.pendingTrackId)
+            const name = newPlaylistField.text.trim()
+            if (!name || !libraryDb)
+                return
+            const playlistId = libraryDb.createPlaylist(name, parentId)
+            if (!playlistId) {
+                createError.visible = true
+                return
+            }
+            if (pendingTrackId)
+                libraryDb.addTrackToPlaylist(playlistId, pendingTrackId)
+            else if (libraryRoot.workspaceMode)
+                libraryRoot.aioOpenPlaylist(playlistId, name)
+            close()
         }
 
-        onOpened: { newPlaylistField.text = ""; newPlaylistField.forceActiveFocus() }
+        onOpened: {
+            newPlaylistField.clear()
+            createError.visible = false
+            newPlaylistField.forceActiveFocus()
+        }
     }
 
     // Rename playlist dialog
