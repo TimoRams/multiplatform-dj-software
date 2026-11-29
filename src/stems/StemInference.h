@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -47,5 +48,10 @@ struct StemInferenceOptions {
                                                                      int threads,
                                                                      std::string& error,
                                                                      const StemInferenceOptions& options = {});
+
+// Specialist files in model output order (drums, bass, melody, vocals).
+[[nodiscard]] std::unique_ptr<StemInference> createOnnxStemInference(
+    const std::array<std::string, StemInference::kModelStems>& specialistPaths, int threads,
+    std::string& error, const StemInferenceOptions& options = {});
 
 } // namespace brockdj::stems

@@ -20,13 +20,74 @@
 #include <QStandardPaths>
 #include <QDebug>
 #include <QUrl>
+#include <QtConcurrentRun>
 
 #include <algorithm>
-#include <atomic>
+#include <array>
+#include <numeric>
+#include <span>
 #include <thread>
 
 namespace {
-constexpr auto kModelFileName = "htdemucs_fp16weights.onnx";
+struct ModelFile {
+    const char* file;
+    const char* url;
+    const char* sha256;
+    qint64 bytes;
+};
+struct Model {
+    const char* id;
+    const char* name;
+    std::span<const ModelFile> files;
+};
+constexpr ModelFile kStandardModel[] {
+    {"htdemucs_fp16weights.onnx",
+          "https://huggingface.co/StemSplitio/htdemucs-onnx/resolve/d54ed9eb60e258ea82131c6ee14578628816456a/htdemucs_fp16weights.onnx",
+          "d05c269d0178d2a72ad484b10b11dd370193fc923201c3b27a99f848745db70a", 165612636},
+};
+constexpr ModelFile kLegacyFtModel[] {
+    {"htdemucs_ft.onnx",
+          "https://huggingface.co/smank/htdemucs-onnx/resolve/fb1fd25aa6260c253d86bbb4aa26b73aebc79f10/htdemucs_ft.onnx",
+          "f44c3550b1c78a7fab905cad1cccedcf1f149a4cd2ce17e3eb0b7841e31ffca3", 810972210},
+};
+constexpr ModelFile kFtSpecialists[] {
+    {"htdemucs_ft_drums_fp16weights.onnx",
+     "https://huggingface.co/StemSplitio/htdemucs-ft-onnx/resolve/8616370ed541bc183dbe15fb0d54d5f49918f47e/htdemucs_ft_drums_fp16weights.onnx",
+     "047764dff888cfb87da917013377d4ec7a134f7419cbe486d9c339aa17975ddd", 165612636},
+    {"htdemucs_ft_bass_fp16weights.onnx",
+     "https://huggingface.co/StemSplitio/htdemucs-ft-onnx/resolve/8616370ed541bc183dbe15fb0d54d5f49918f47e/htdemucs_ft_bass_fp16weights.onnx",
+     "b533037176b14b2df31c92a5d5b3d5660d0811b9b360d3db761964768b079961", 165612636},
+    {"htdemucs_ft_other_fp16weights.onnx",
+     "https://huggingface.co/StemSplitio/htdemucs-ft-onnx/resolve/8616370ed541bc183dbe15fb0d54d5f49918f47e/htdemucs_ft_other_fp16weights.onnx",
+     "b739171a7057b3107bb0711c6222d4a619b41b13a8f04026431d30f32ad2bd71", 165612636},
+    {"htdemucs_ft_vocals_fp16weights.onnx",
+     "https://huggingface.co/StemSplitio/htdemucs-ft-onnx/resolve/8616370ed541bc183dbe15fb0d54d5f49918f47e/htdemucs_ft_vocals_fp16weights.onnx",
+     "0cbe651f535415c9d26a7bb614f7d322dd5a080fa0298f2e50f478030a994dce", 165612636},
+};
+static_assert(std::size(kFtSpecialists) == brockdj::stems::StemInference::kModelStems);
+constexpr std::array kModels {
+    Model{"htdemucs", "HTDemucs v4", kStandardModel},
+    Model{"htdemucs_ft", "HTDemucs v4 FT (legacy)", kLegacyFtModel},
+    Model{"htdemucs_ft_specialists", "HTDemucs v4 FT (4 specialists)", kFtSpecialists},
+};
+
+qint64 totalModelBytes(const Model& model)
+{
+    return std::accumulate(model.files.begin(), model.files.end(), qint64(0),
+                           [](qint64 total, const ModelFile& file) { return total + file.bytes; });
+}
+
+QDir modelDirectory()
+{
+    const QDir data(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation));
+    return QDir(data.filePath(QStringLiteral("models")));
+}
+
+bool isModelFileInstalled(const QDir& directory, const ModelFile& file)
+{
+    const QFileInfo info(directory, QLatin1String(file.file));
+    return info.isFile() && info.size() == file.bytes;
+}
 
 int inferenceThreads()
 {
@@ -37,36 +98,73 @@ int inferenceThreads()
 }
 } // namespace
 
-const char* StemsController::modelSha256() noexcept
-{
-    return "d05c269d0178d2a72ad484b10b11dd370193fc923201c3b27a99f848745db70a";
-}
-
-const char* StemsController::modelUrl() noexcept
-{
-    return "https://huggingface.co/StemSplitio/htdemucs-onnx/resolve/main/htdemucs_fp16weights.onnx";
-}
-
 StemsController::StemsController(SettingsManager* settings, QObject* parent)
     : QObject(parent)
     , m_settings(settings)
+    , m_modelOverride(qEnvironmentVariable("BROCKDJ_STEM_MODEL"))
+    , m_preferGpu(std::make_shared<std::atomic<bool>>(settings && settings->stemsGpuAcceleration()))
 {
-    const auto overridePath = qEnvironmentVariable("BROCKDJ_STEM_MODEL");
-    m_modelPath = !overridePath.isEmpty()
-        ? overridePath
-        : QDir(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation))
-              .filePath(QStringLiteral("models/%1").arg(QLatin1String(kModelFileName)));
-    refreshModelState();
-
+    if (settings && m_modelOverride.isEmpty()) {
+        const auto id = settings->getUiState(QStringLiteral("stemsModel"));
+        for (int i = 0; i < static_cast<int>(kModels.size()); ++i)
+            if (id == QLatin1String(kModels[i].id))
+                m_modelIndex = i;
+    }
+    updateModelPath();
     if (!supported())
         return;
 
+    connect(&m_cacheInventoryWatcher, &QFutureWatcher<CacheInventory>::finished, this, [this] {
+        m_cacheInventoryRunning = false;
+        auto result = m_cacheInventoryWatcher.result();
+        if (result.generation == m_cacheInventoryGeneration) {
+            m_cachedFiles = std::move(result.files);
+            m_cacheSizeMb = result.sizeMb;
+            ++m_cacheRevision;
+            emit cacheChanged();
+        }
+        if (m_cacheInventoryDirty)
+            refreshCacheSize();
+    });
+    createService();
+    if (m_settings) {
+        connect(m_settings, &SettingsManager::stemsGpuAccelerationChanged, this, [this] {
+            m_preferGpu->store(m_settings->stemsGpuAcceleration());
+            if (!m_service)
+                return;
+            m_service->resetInference();
+            if (m_modelInstalled)
+                m_service->preload();
+        });
+    }
+    connect(&m_retiringService, &QFutureWatcher<void>::finished, this, [this] {
+        if (!m_switchingModel)
+            return;
+        createService();
+        m_switchingModel = false;
+        emit modelChanged();
+    });
+    connect(&m_cacheWatcher, &QFileSystemWatcher::directoryChanged, this,
+            [this] { m_cacheInventoryDirty = true; });
+    m_monitor.setInterval(100);
+    connect(&m_monitor, &QTimer::timeout, this, &StemsController::pollService);
+    m_monitor.start();
+}
+
+void StemsController::createService()
+{
     brockdj::stems::StemSeparationService::Config config;
     config.cacheDir = brockdj::stems::pathFromUtf8(cacheDir().toStdString());
     const auto modelPath = m_modelPath.toStdString();
+    using brockdj::stems::StemInference;
+    std::array<std::string, StemInference::kModelStems> specialistPaths;
+    const auto& model = kModels[m_modelIndex];
+    if (!modelSelectionLocked() && model.files.size() == specialistPaths.size()) {
+        const auto directory = modelDirectory();
+        std::transform(model.files.begin(), model.files.end(), specialistPaths.begin(),
+                       [&](const ModelFile& file) { return directory.filePath(QLatin1String(file.file)).toStdString(); });
+    }
     brockdj::stems::StemInferenceOptions inferenceOptions;
-    const auto preferGpu = std::make_shared<std::atomic<bool>>(
-        m_settings && m_settings->stemsGpuAcceleration());
     auto epLibrary = qEnvironmentVariable("BROCKDJ_STEM_EP_LIBRARY");
     if (epLibrary.isEmpty()) {
 #if defined(_WIN32)
@@ -89,29 +187,77 @@ StemsController::StemsController(SettingsManager* settings, QObject* parent)
     inferenceOptions.openVinoLoadConfig = QJsonDocument(
         QJsonObject {{QStringLiteral("GPU"), gpuConfig}}).toJson(QJsonDocument::Compact).toStdString();
     m_service = std::make_unique<brockdj::stems::StemSeparationService>(
-        config, [modelPath, inferenceOptions, preferGpu](std::string& error) {
+        config, [modelPath, specialistPaths, inferenceOptions, preferGpu = m_preferGpu](std::string& error) {
             auto options = inferenceOptions;
             options.preferGpu = preferGpu->load();
+            if (!specialistPaths.front().empty())
+                return brockdj::stems::createOnnxStemInference(specialistPaths, inferenceThreads(), error, options);
             return brockdj::stems::createOnnxStemInference(modelPath, inferenceThreads(), error, options);
         });
-    if (m_settings) {
-        connect(m_settings, &SettingsManager::stemsGpuAccelerationChanged, this, [this, preferGpu] {
-            if (!m_settings || !m_service)
-                return;
-            preferGpu->store(m_settings->stemsGpuAcceleration());
-            m_service->resetInference();
-            if (m_modelInstalled)
-                m_service->preload();
-        });
-    }
-    connect(&m_cacheWatcher, &QFileSystemWatcher::directoryChanged, this,
-            [this] { m_cacheInventoryDirty = true; });
     refreshCacheSize();
-    m_monitor.setInterval(100);
-    connect(&m_monitor, &QTimer::timeout, this, &StemsController::pollService);
-    m_monitor.start();
     if (m_modelInstalled && (!m_settings || m_settings->stemsEnabled()))
         m_service->preload();
+}
+
+QVariantList StemsController::models() const
+{
+    QVariantList result;
+    for (const auto& model : kModels)
+        result.append(QString::fromLatin1(model.name));
+    return result;
+}
+
+QString StemsController::modelName() const { return QString::fromLatin1(kModels[m_modelIndex].name); }
+QString StemsController::modelSizeLabel() const
+{
+    return tr("%1 MB").arg((totalModelBytes(kModels[m_modelIndex]) + 500000) / 1000000);
+}
+
+void StemsController::updateModelPath()
+{
+    const auto& model = kModels[m_modelIndex];
+    if (modelSelectionLocked()) {
+        m_modelPath = m_modelOverride;
+        m_modelInstalled = QFileInfo(m_modelPath).isFile();
+        return;
+    }
+    const auto directory = modelDirectory();
+    m_modelPath = directory.filePath(QLatin1String(model.files.front().file));
+    m_modelInstalled = std::all_of(model.files.begin(), model.files.end(), [&](const ModelFile& file) {
+        return isModelFileInstalled(directory, file);
+    });
+}
+
+void StemsController::selectModel(int index)
+{
+    if (!supported() || modelSelectionLocked() || downloading() || m_switchingModel
+        || index < 0 || index >= static_cast<int>(kModels.size()) || index == m_modelIndex)
+        return;
+
+    cancelPreanalysis();
+    emit modelChanging(); // Stop publishing the old model's results to the decks.
+    m_switchingModel = true;
+    m_modelIndex = index;
+    if (m_settings)
+        m_settings->setUiState(QStringLiteral("stemsModel"), QLatin1String(kModels[index].id));
+    updateModelPath();
+    setError({});
+    m_backend.clear();
+    m_acceleratorWarning.clear();
+    emit backendChanged();
+    const auto watched = m_cacheWatcher.directories();
+    if (!watched.isEmpty())
+        m_cacheWatcher.removePaths(watched);
+
+    // Finish retiring the old session before the new one allocates its weights.
+    // The controller thread and real-time audio keep running during the switch.
+    auto old = std::move(m_service);
+    invalidateCacheInventory();
+    emit modelChanged();
+    m_retiringService.setFuture(QtConcurrent::run([service = std::move(old)] {
+        if (service)
+            service->shutdown();
+    }));
 }
 
 StemsController::~StemsController() { shutdown(); }
@@ -121,26 +267,33 @@ bool StemsController::supported() const noexcept { return brockdj::stems::onnxSt
 void StemsController::shutdown()
 {
     m_monitor.stop();
+    m_switchingModel = false;
+    ++m_cacheInventoryGeneration;
+    m_cacheInventoryDirty = false;
     cancelPreanalysis();
     cancelDownload();
     if (m_service)
         m_service->shutdown();
+    m_retiringService.waitForFinished();
 }
 
 QString StemsController::cacheDir() const
 {
-    return QDir(QStandardPaths::writableLocation(QStandardPaths::CacheLocation)).filePath(QStringLiteral("stems"));
+    const QDir base(QStandardPaths::writableLocation(QStandardPaths::CacheLocation));
+    if (m_modelIndex == 0)
+        return base.filePath(QStringLiteral("stems"));
+    return base.filePath(QStringLiteral("stems/%1").arg(QLatin1String(kModels[m_modelIndex].id)));
 }
 
-double StemsController::cacheSizeMb() const
+double StemsController::cacheSizeMb() const { return m_cacheSizeMb; }
+
+void StemsController::invalidateCacheInventory()
 {
-    qint64 total = 0;
-    QDirIterator it(cacheDir(), { QStringLiteral("*.bstem") }, QDir::Files);
-    while (it.hasNext()) {
-        it.next();
-        total += it.fileInfo().size();
-    }
-    return static_cast<double>(total) / (1024.0 * 1024.0);
+    ++m_cacheInventoryGeneration;
+    m_cachedFiles.clear();
+    m_cacheSizeMb = 0;
+    ++m_cacheRevision;
+    emit cacheChanged();
 }
 
 void StemsController::clearCache()
@@ -152,6 +305,7 @@ void StemsController::clearCache()
         if (!QFile::remove(path))
             setError(tr("Cannot remove stem cache file %1").arg(path));
     }
+    invalidateCacheInventory();
     refreshCacheSize();
 }
 
@@ -159,18 +313,27 @@ void StemsController::setLibraryDatabase(LibraryDatabase* database) { m_database
 
 void StemsController::refreshCacheSize()
 {
-    m_cachedFiles.clear();
-    if (m_service) {
-        m_observedCacheRevision = m_service->cacheRevision();
-        for (const auto& name : m_service->cachedFileNames())
-            m_cachedFiles.insert(QString::fromStdString(name));
-        if (QDir(cacheDir()).exists() && !m_cacheWatcher.directories().contains(cacheDir())
-            && !m_cacheWatcher.addPath(cacheDir()))
-            qWarning() << "[stems] Cannot monitor the stem cache directory";
-    }
+    m_cacheInventoryDirty = true;
+    if (!m_service || m_cacheInventoryRunning)
+        return;
+
+    const auto directory = cacheDir();
+    if (QDir(directory).exists() && !m_cacheWatcher.directories().contains(directory)
+        && !m_cacheWatcher.addPath(directory))
+        qWarning() << "[stems] Cannot monitor the stem cache directory";
     m_cacheInventoryDirty = false;
-    ++m_cacheRevision;
-    emit cacheChanged();
+    m_cacheInventoryRunning = true;
+    m_observedCacheRevision = m_service->cacheRevision();
+    const auto path = brockdj::stems::pathFromUtf8(directory.toStdString());
+    m_cacheInventoryWatcher.setFuture(QtConcurrent::run([path, generation = m_cacheInventoryGeneration] {
+        const auto inventory = brockdj::stems::StemSeparationService::inspectCache(path);
+        CacheInventory result;
+        result.generation = generation;
+        result.sizeMb = static_cast<double>(inventory.bytes) / (1024.0 * 1024.0);
+        for (const auto& name : inventory.validFileNames)
+            result.files.insert(QString::fromStdString(name));
+        return result;
+    }));
 }
 
 bool StemsController::hasCachedStems(const QString& filePath) const
@@ -337,38 +500,62 @@ void StemsController::setError(const QString& error)
 
 void StemsController::refreshModelState()
 {
-    const QFileInfo info(m_modelPath);
-    const bool overridden = !qEnvironmentVariable("BROCKDJ_STEM_MODEL").isEmpty();
-    const bool installed = info.isFile() && (overridden || info.size() == kModelBytes);
-    if (installed == m_modelInstalled)
-        return;
-    m_modelInstalled = installed;
-    emit modelChanged();
+    const bool installed = m_modelInstalled;
+    updateModelPath();
+    if (!installed && m_modelInstalled && m_service) {
+        m_service->resetInference();
+        if (!m_settings || m_settings->stemsEnabled())
+            m_service->preload();
+    }
+    if (installed != m_modelInstalled)
+        emit modelChanged();
 }
 
 void StemsController::downloadModel()
 {
-    if (m_reply || !supported() || m_modelInstalled)
+    if (m_reply || !supported() || m_modelInstalled || m_switchingModel || modelSelectionLocked())
         return;
     setError({});
     if (!QDir().mkpath(QFileInfo(m_modelPath).absolutePath())) {
         setError(tr("Cannot create the stem model directory."));
         return;
     }
-    m_partFile = std::make_unique<QSaveFile>(m_modelPath);
+    if (!startModelFileDownload())
+        refreshModelState();
+}
+
+bool StemsController::startModelFileDownload()
+{
+    const auto& model = kModels[m_modelIndex];
+    const auto directory = modelDirectory();
+    qint64 installedBytes = 0;
+    std::size_t index = model.files.size();
+    for (std::size_t i = 0; i < model.files.size(); ++i) {
+        if (isModelFileInstalled(directory, model.files[i]))
+            installedBytes += model.files[i].bytes;
+        else if (index == model.files.size())
+            index = i;
+    }
+    if (index == model.files.size())
+        return false;
+
+    const auto& file = model.files[index];
+    m_downloadFileIndex = index;
+    m_partFile = std::make_unique<QSaveFile>(directory.filePath(QLatin1String(file.file)));
     if (!m_partFile->open(QIODevice::WriteOnly)) {
         setError(tr("Cannot write the stem model: %1").arg(m_partFile->errorString()));
         m_partFile.reset();
-        return;
+        return false;
     }
     m_hash = std::make_unique<QCryptographicHash>(QCryptographicHash::Sha256);
     if (!m_network)
         m_network = new QNetworkAccessManager(this);
-    QNetworkRequest request { QUrl(QString::fromLatin1(modelUrl())) };
+    QNetworkRequest request { QUrl(QString::fromLatin1(file.url)) };
     request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
     request.setTransferTimeout(60000);
     m_reply = m_network->get(request);
-    m_downloadProgress = 0.0;
+    const auto total = static_cast<double>(totalModelBytes(model));
+    m_downloadProgress = static_cast<double>(installedBytes) / total;
     connect(m_reply, &QNetworkReply::readyRead, this, [this] {
         const auto chunk = m_reply->readAll();
         if (m_partFile->write(chunk) != chunk.size()) {
@@ -378,14 +565,14 @@ void StemsController::downloadModel()
         }
         m_hash->addData(chunk);
     });
-    connect(m_reply, &QNetworkReply::downloadProgress, this, [this](qint64 received, qint64 total) {
-        m_downloadProgress = std::clamp(static_cast<double>(received)
-                                            / static_cast<double>(total > 0 ? total : kModelBytes),
-                                        0.0, 1.0);
+    connect(m_reply, &QNetworkReply::downloadProgress, this,
+            [this, installedBytes, bytes = file.bytes, total](qint64 received, qint64) {
+        m_downloadProgress = static_cast<double>(installedBytes + std::clamp(received, qint64(0), bytes)) / total;
         emit downloadChanged();
     });
     connect(m_reply, &QNetworkReply::finished, this, [this] { finishDownload(); });
     emit downloadChanged();
+    return true;
 }
 
 void StemsController::finishDownload()
@@ -405,7 +592,8 @@ void StemsController::finishDownload()
         m_partFile->cancelWriting();
     } else {
         m_hash->addData(rest);
-        if (m_hash->result().toHex() != QByteArray(modelSha256())) {
+        const auto& file = kModels[m_modelIndex].files[m_downloadFileIndex];
+        if (m_partFile->size() != file.bytes || m_hash->result().toHex() != QByteArray(file.sha256)) {
             setError(tr("Downloaded model is corrupt (checksum mismatch)"));
             m_partFile->cancelWriting();
         } else if (!m_partFile->commit()) {
@@ -415,12 +603,9 @@ void StemsController::finishDownload()
     }
     m_partFile.reset();
     m_hash.reset();
+    if (installed && startModelFileDownload())
+        return;
     m_downloadProgress = 0.0;
-    if (installed && m_service) {
-        m_service->resetInference();
-        if (!m_settings || m_settings->stemsEnabled())
-            m_service->preload();
-    }
     refreshModelState();
     emit downloadChanged();
 }

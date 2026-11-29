@@ -1994,6 +1994,14 @@ bool performancePadsThemeRuntimeTests()
             property int deckBPadMode: 0
             property int deckAKeyShiftRange: 1
             property int deckBKeyShiftRange: 1
+            property int pressedPad: -1
+            function selectPerformancePadMode(deckId, mode) { deckAPadMode = mode }
+            function stepPerformanceKeyShiftPage(deckId, direction) {
+                deckAKeyShiftRange = Math.max(0, Math.min(2, deckAKeyShiftRange + direction))
+            }
+            function setPerformancePadPressed(deckId, index, pressed) {
+                if (pressed) pressedPad = index
+            }
             function performanceSlipLoopPad(deckId) { return -1 }
             function performancePadFxMomentary(deckId) { return -1 }
             function performancePadFxToggle(deckId) { return -1 }
@@ -2007,6 +2015,10 @@ bool performancePadsThemeRuntimeTests()
         QtObject {
             property bool supported: true
             property bool modelInstalled: false
+            property string modelName: "HTDemucs v4"
+            property string modelSizeLabel: "166 MB"
+            property bool switchingModel: false
+            property bool modelSelectionLocked: false
             property bool available: supported && modelInstalled
             property bool downloading: false
             property real downloadProgress: 0
@@ -2093,20 +2105,22 @@ bool performancePadsThemeRuntimeTests()
     for (const QSizeF size : {QSizeF(420, 100), QSizeF(537, 100), QSizeF(720, 160)}) {
         item->setSize(size);
         window.resize(size.toSize());
-        for (int page = 0; page < 8; ++page) {
+        for (int page = 0; page < 9; ++page) {
             pads->setProperty("activeTab", page);
             QCoreApplication::processEvents();
             auto* bar = findVisualItem(item, QStringLiteral("padModeBar"));
-            for (int tabIndex = 0; tabIndex < 8; ++tabIndex) {
+            auto* rightArrow = findVisualItem(item, QStringLiteral("padPageNext"));
+            for (int tabIndex = 0; tabIndex < 9; ++tabIndex) {
                 auto* tab = findVisualItem(item, QStringLiteral("padTab%1").arg(tabIndex));
                 auto* tabLabel = findVisualItem(item, QStringLiteral("padTabLabel%1").arg(tabIndex));
                 auto* previous = tabIndex > 0
                     ? findVisualItem(item, QStringLiteral("padTab%1").arg(tabIndex - 1)) : nullptr;
-                ok &= require(bar && tab && tabLabel
+                ok &= require(bar && rightArrow && tab && tabLabel
                                   && tab->x() == std::round(tab->x())
                                   && tab->width() == std::round(tab->width())
                                   && (!previous || tab->x() == previous->x() + previous->width())
-                                  && (tabIndex != 7 || tab->x() + tab->width() == bar->width() - 1),
+                                  && (tabIndex != 8 || tab->x() + tab->width()
+                                      == rightArrow->x()),
                               "mode tabs share a continuous frame with integer-aligned adjoining cells");
                 ok &= require(tabLabel && !tabLabel->property("truncated").toBool(),
                               "mode captions remain readable without truncation");
@@ -2223,6 +2237,18 @@ bool performancePadsThemeRuntimeTests()
     ok &= require(deck->property("stemRetries").toInt() == 1,
                   "retry starts separation again");
     pads->setProperty("deckId", QStringLiteral("deckA"));
+    auto* keyTab = findVisualItem(item, QStringLiteral("padTab8"));
+    auto* previousPage = findVisualItem(item, QStringLiteral("padPagePrevious"));
+    auto* nextPage = findVisualItem(item, QStringLiteral("padPageNext"));
+    ok &= clickItem(window, keyTab, "Key Shift is selectable from the pad mode row");
+    ok &= require(router->property("deckAPadMode").toInt() == 4, "the Key Shift tab selects the shared router mode");
+    ok &= clickItem(window, nextPage, "the right arrow changes the Key Shift page");
+    ok &= require(router->property("deckAKeyShiftRange").toInt() == 2 && nextPage && !nextPage->isEnabled(),
+                  "Key Shift page stops at the upper limit");
+    ok &= clickItem(window, cue, "a Key Shift pad routes to the same controller action");
+    ok &= require(router->property("pressedPad").toInt() == 0, "the Key Shift pad forwards its index");
+    ok &= clickItem(window, previousPage, "the left arrow returns to the middle Key Shift page");
+    router->setProperty("deckAPadMode", 3);
     router->setProperty("deckAPadMode", 4);
     QCoreApplication::processEvents();
     ok &= require(pads->property("keyShiftMode").toBool()
@@ -2234,6 +2260,11 @@ bool performancePadsThemeRuntimeTests()
     ok &= require(!cue->property("padActive").toBool()
                       && empty->property("padActive").toBool(),
                   "key-shift highlights follow engine changes without changing pad routing");
+    pads->setProperty("deckId", QStringLiteral("deckC"));
+    ok &= clickItem(window, previousPage, "the Key Shift pages also work without a shared pad router");
+    ok &= require(pads->property("keyShiftRange").toInt() == 0
+                      && previousPage && !previousPage->isEnabled(),
+                  "the local Key Shift page stops at its lower limit");
     return ok;
 }
 
@@ -4318,6 +4349,12 @@ bool stemsSettingsRuntimeTests()
         QtObject {
             property bool supported: true
             property bool modelInstalled: false
+            property var models: ["HTDemucs v4", "HTDemucs v4 FT"]
+            property int selectedModelIndex: 0
+            property string modelName: models[selectedModelIndex]
+            property string modelSizeLabel: selectedModelIndex === 0 ? "166 MB" : "811 MB"
+            property bool switchingModel: false
+            property bool modelSelectionLocked: false
             property bool downloading: false
             property real downloadProgress: 0
             property real cacheSizeMb: 0
@@ -4327,6 +4364,7 @@ bool stemsSettingsRuntimeTests()
             property string error: ""
             property int installs: 0
             property int cancels: 0
+            function selectModel(index) { selectedModelIndex = index }
             function refreshCacheSize() {}
             function clearCache() {}
             function downloadModel() { installs++; error = ""; downloading = true }
@@ -4345,9 +4383,15 @@ bool stemsSettingsRuntimeTests()
     auto* install = findVisualItem(root, "stemsDownloadButton");
     auto* progress = findVisualItem(root, "stemsModelProgress");
     auto* automatic = findVisualItem(root, "stemsAutoSwitch");
-    if (!require(install && progress && automatic, "stems installer controls exist")) return false;
+    auto* selector = findVisualItem(root, "stemsModelSelector");
+    if (!require(install && progress && automatic && selector, "stems installer controls exist")) return false;
     bool ok = require(install->isVisible() && !automatic->isEnabled(),
                       "missing model exposes installation and disables automatic separation");
+    ok &= require(selector->property("count").toInt() == 2
+                      && QMetaObject::invokeMethod(selector, "activated", Q_ARG(int, 1))
+                      && controller->property("selectedModelIndex").toInt() == 1
+                      && !controller->property("downloading").toBool(),
+                  "selecting the fine-tuned model leaves its download to the Install action");
     QMetaObject::invokeMethod(install, "clicked");
     controller->setProperty("downloadProgress", 0.42);
     QCoreApplication::processEvents();
@@ -5309,9 +5353,9 @@ int main(int argc, char** argv)
                       && turntableIndicator.find("motionIntervalMs > 17")
                           != std::string::npos,
                   "audio pressure can suspend raster work while waveform motion stays frame-driven");
-    ok &= require(performancePads.find("[\"HOT CUE\", \"PAD FX\", \"BEATJUMP\", \"SAMPLER\", \"BEAT LOOP\", \"SLIP LOOP\", \"STEMS\", \"GATE CUE\"]")
+    ok &= require(performancePads.find("[\"HOT CUE\", \"PAD FX\", \"BEATJUMP\", \"SAMPLER\", \"BEAT LOOP\", \"SLIP LOOP\", \"STEMS\", \"GATE CUE\", \"KEY SHIFT\"]")
                       != std::string::npos
-                  && performancePads.find("selectPerformancePadMode(root.deckId, index >= 4 ? index + 1 : index)")
+                  && performancePads.find("selectPerformancePadMode(root.deckId, index === root.keyShiftTab ? 4 : index >= 4 ? index + 1 : index)")
                       != std::string::npos,
                   "performance pad tabs and FLX10 mode state stay synchronized");
     ok &= require(performancePads.find("PointerDevice.TouchScreen") != std::string::npos
@@ -5322,8 +5366,8 @@ int main(int argc, char** argv)
                   && midiManagerHeader.find("consumePerformancePadPlayLatch") != std::string::npos
                   && midiManagerHeader.find("performancePadStateChanged") != std::string::npos,
                   "touch and FLX10 pads share one controller state path");
-    ok &= require(performancePads.find("nextMode === 4 ? 3 : nextMode") != std::string::npos
-                  && performancePads.find("if (root.keyShiftMode && index === 3) return compact ? \"KEY\" : \"KEY SHIFT\"")
+    ok &= require(performancePads.find("nextMode === 4 ? root.keyShiftTab : nextMode") != std::string::npos
+                  && performancePads.find("if (index === root.keyShiftTab) return compact ? \"KEY\" : \"KEY SHIFT\"")
                       != std::string::npos
                   && performancePads.find("root.engine.keySemitoneOffset - root.keyShiftValue(index)")
                       != std::string::npos

@@ -1081,11 +1081,8 @@ void MidiControllerManager::stepKeyShiftRange(QChar deck, int direction)
 
 void MidiControllerManager::selectPerformancePadMode(const QString& deckId, int mode)
 {
-    // Key Shift is reached through the hardware's dedicated mode command; the
-    // on-screen tabs select the four classic pages plus BEAT/SLIP LOOP.
     if (mode < static_cast<int>(MidiPadMode::HotCue)
-        || mode > static_cast<int>(MidiPadMode::Stems)
-        || mode == static_cast<int>(MidiPadMode::KeyShift)) {
+        || mode > static_cast<int>(MidiPadMode::Stems)) {
         return;
     }
 
@@ -1106,6 +1103,14 @@ void MidiControllerManager::selectPerformancePadMode(const QString& deckId, int 
 
     setPadModeForDeck(deck, nextMode);
     emit performancePadStateChanged(performanceDeckId(deck));
+}
+
+void MidiControllerManager::stepPerformanceKeyShiftPage(const QString& deckId, int direction)
+{
+    QChar deck;
+    if (parsePerformanceDeckId(deckId, deck) && padModeForDeck(deck) == MidiPadMode::KeyShift
+        && (direction == -1 || direction == 1))
+        stepKeyShiftRange(deck, direction);
 }
 
 void MidiControllerManager::setPerformancePadPressed(const QString& deckId,

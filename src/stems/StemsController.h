@@ -7,6 +7,10 @@
 #include <QSet>
 #include <QVariantList>
 #include <QFileSystemWatcher>
+#include <QFutureWatcher>
+
+#include <atomic>
+#include <cstddef>
 
 #include <memory>
 
@@ -32,7 +36,13 @@ class StemsController final : public QObject
     Q_PROPERTY(bool downloading READ downloading NOTIFY downloadChanged)
     Q_PROPERTY(double downloadProgress READ downloadProgress NOTIFY downloadChanged)
     Q_PROPERTY(QString error READ error NOTIFY errorChanged)
-    Q_PROPERTY(QString modelPath READ modelPath CONSTANT)
+    Q_PROPERTY(QString modelPath READ modelPath NOTIFY modelChanged)
+    Q_PROPERTY(QVariantList models READ models CONSTANT)
+    Q_PROPERTY(int selectedModelIndex READ selectedModelIndex NOTIFY modelChanged)
+    Q_PROPERTY(QString modelName READ modelName NOTIFY modelChanged)
+    Q_PROPERTY(QString modelSizeLabel READ modelSizeLabel NOTIFY modelChanged)
+    Q_PROPERTY(bool switchingModel READ switchingModel NOTIFY modelChanged)
+    Q_PROPERTY(bool modelSelectionLocked READ modelSelectionLocked CONSTANT)
     Q_PROPERTY(double cacheSizeMb READ cacheSizeMb NOTIFY cacheChanged)
     // True when stems can actually be produced right now.
     Q_PROPERTY(bool available READ available NOTIFY modelChanged)
@@ -50,13 +60,15 @@ public:
     explicit StemsController(SettingsManager* settings, QObject* parent = nullptr);
     ~StemsController() override;
 
-    static constexpr qint64 kModelBytes = 165612636;
-    static const char* modelSha256() noexcept;
-    static const char* modelUrl() noexcept;
-
     bool supported() const noexcept;
     bool modelInstalled() const noexcept { return m_modelInstalled; }
-    bool available() const noexcept { return supported() && m_modelInstalled; }
+    bool available() const noexcept { return m_service && m_modelInstalled && !m_switchingModel; }
+    QVariantList models() const;
+    int selectedModelIndex() const noexcept { return m_modelIndex; }
+    QString modelName() const;
+    QString modelSizeLabel() const;
+    bool switchingModel() const noexcept { return m_switchingModel; }
+    bool modelSelectionLocked() const noexcept { return !m_modelOverride.isEmpty(); }
     bool downloading() const noexcept { return m_reply != nullptr; }
     double downloadProgress() const noexcept { return m_downloadProgress; }
     QString error() const { return m_error; }
@@ -73,6 +85,7 @@ public:
     QString acceleratorWarning() const { return m_acceleratorWarning; }
     void setLibraryDatabase(LibraryDatabase* database);
 
+    Q_INVOKABLE void selectModel(int index);
     Q_INVOKABLE void downloadModel();
     Q_INVOKABLE void cancelDownload();
     Q_INVOKABLE void clearCache();
@@ -89,6 +102,7 @@ public:
     void shutdown();
 
 signals:
+    void modelChanging();
     void modelChanged();
     void downloadChanged();
     void errorChanged();
@@ -98,7 +112,11 @@ signals:
 
 private:
     void setError(const QString& error);
+    void updateModelPath();
     void refreshModelState();
+    void createService();
+    void invalidateCacheInventory();
+    bool startModelFileDownload();
     void finishDownload();
     QString cacheDir() const;
     void pollService();
@@ -106,17 +124,32 @@ private:
 
     QPointer<SettingsManager> m_settings;
     QPointer<LibraryDatabase> m_database;
+    QString m_modelOverride;
     QString m_modelPath;
+    int m_modelIndex = 0;
     bool m_modelInstalled = false;
+    bool m_switchingModel = false;
+    QFutureWatcher<void> m_retiringService;
+    std::shared_ptr<std::atomic<bool>> m_preferGpu;
     QString m_error;
     std::unique_ptr<brockdj::stems::StemSeparationService> m_service;
     QNetworkAccessManager* m_network = nullptr;
     QNetworkReply* m_reply = nullptr;
     std::unique_ptr<QSaveFile> m_partFile;
     std::unique_ptr<QCryptographicHash> m_hash;
+    std::size_t m_downloadFileIndex = 0;
     double m_downloadProgress = 0.0;
     QTimer m_monitor;
     QFileSystemWatcher m_cacheWatcher;
+    struct CacheInventory {
+        QSet<QString> files;
+        double sizeMb = 0;
+        std::uint64_t generation = 0;
+    };
+    QFutureWatcher<CacheInventory> m_cacheInventoryWatcher;
+    std::uint64_t m_cacheInventoryGeneration = 0;
+    double m_cacheSizeMb = 0;
+    bool m_cacheInventoryRunning = false;
     bool m_cacheInventoryDirty = false;
     QString m_backend;
     QString m_acceleratorWarning;

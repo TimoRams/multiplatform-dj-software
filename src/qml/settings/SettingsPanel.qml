@@ -2619,8 +2619,31 @@ Item {
                                 text: "This build has no ONNX Runtime. Install a BrockDJ build with stems support to enable separation."
                             }
 
+                            ClockLabel { text: qsTr("Separation model") }
+
+                            ComboBox {
+                                objectName: "stemsModelSelector"
+                                Layout.fillWidth: true
+                                Layout.maximumWidth: 360
+                                model: stemsSection.ctl ? stemsSection.ctl.models : []
+                                currentIndex: stemsSection.ctl ? stemsSection.ctl.selectedModelIndex : -1
+                                enabled: !!stemsSection.ctl && stemsSection.ctl.supported
+                                    && !stemsSection.ctl.downloading && !stemsSection.ctl.switchingModel
+                                    && !stemsSection.ctl.modelSelectionLocked
+                                Accessible.name: qsTr("Separation model")
+                                onActivated: index => stemsSection.ctl.selectModel(index)
+                            }
+
                             ClockStatus {
-                                text: "HTDemucs · MIT licence · 166 MB. Downloaded from Hugging Face only when you choose Install model. Audio stays on this computer."
+                                visible: !!stemsSection.ctl && stemsSection.ctl.supported
+                                text: stemsSection.ctl && stemsSection.ctl.selectedModelIndex === 1
+                                    ? qsTr("Fine-tuned for separation quality. Uses more compute and memory. Preanalyze tracks before a set.")
+                                    : qsTr("Standard four-stem model. Lower compute and memory use for live separation.")
+                            }
+
+                            ClockStatus {
+                                visible: !!stemsSection.ctl && stemsSection.ctl.supported
+                                text: qsTr("MIT licence. The app downloads the selected model from Hugging Face when you choose Install model. Audio stays on this computer. Each model keeps its own stem cache.")
                             }
 
                             RowLayout {
@@ -2628,15 +2651,21 @@ Item {
                                 spacing: 12
                                 visible: stemsSection.ctl && stemsSection.ctl.supported
                                 ClockLabel {
-                                    text: stemsSection.ctl && stemsSection.ctl.modelInstalled
-                                        ? "Separation model installed (HTDemucs, MIT licence)"
-                                        : stemsSection.ctl && stemsSection.ctl.downloading
-                                            ? "Downloading separation model… " + Math.round(stemsSection.ctl.downloadProgress * 100) + "%"
-                                            : "Separation model not installed (166 MB download)"
+                                    Layout.fillWidth: true
+                                    wrapMode: Text.WordWrap
+                                    text: !stemsSection.ctl ? ""
+                                        : stemsSection.ctl.switchingModel ? qsTr("Switching separation model…")
+                                        : stemsSection.ctl.downloading
+                                            ? qsTr("Downloading %1… %2%").arg(stemsSection.ctl.modelName)
+                                                .arg(Math.round(stemsSection.ctl.downloadProgress * 100))
+                                            : stemsSection.ctl.modelInstalled ? qsTr("%1 installed").arg(stemsSection.ctl.modelName)
+                                            : stemsSection.ctl.modelSelectionLocked ? qsTr("Configured model file is missing")
+                                            : qsTr("%1 download").arg(stemsSection.ctl.modelSizeLabel)
                                 }
                                 Button {
                                     objectName: "stemsDownloadButton"
-                                    visible: stemsSection.ctl && !stemsSection.ctl.modelInstalled
+                                    visible: !!stemsSection.ctl && !stemsSection.ctl.modelInstalled
+                                        && !stemsSection.ctl.switchingModel && !stemsSection.ctl.modelSelectionLocked
                                     text: stemsSection.ctl && stemsSection.ctl.downloading ? "Cancel download" : "Install model"
                                     onClicked: {
                                         if (stemsSection.ctl.downloading) stemsSection.ctl.cancelDownload()
@@ -2665,7 +2694,8 @@ Item {
                                 ClockLabel { text: "Separate stems automatically when a track is loaded" }
                                 ClockSwitch {
                                     objectName: "stemsAutoSwitch"
-                                    enabled: stemsSection.ctl && stemsSection.ctl.modelInstalled
+                                    enabled: !!stemsSection.ctl && stemsSection.ctl.modelInstalled
+                                        && !stemsSection.ctl.switchingModel
                                     checked: settingsManager.stemsEnabled
                                     onToggled: settingsManager.stemsEnabled = checked
                                 }
@@ -2702,7 +2732,7 @@ Item {
                                 spacing: 12
                                 visible: stemsSection.ctl && stemsSection.ctl.supported
                                 ClockLabel {
-                                    text: "Stem cache: " + (stemsSection.ctl ? stemsSection.ctl.cacheSizeMb.toFixed(0) : 0) + " MB (oldest entries are removed above 8 GB)"
+                                    text: "Selected model cache: " + (stemsSection.ctl ? stemsSection.ctl.cacheSizeMb.toFixed(0) : 0) + " MB (oldest entries are removed above 8 GB)"
                                 }
                                 Button {
                                     text: "Clear cache"

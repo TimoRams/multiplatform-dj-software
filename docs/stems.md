@@ -42,12 +42,22 @@ first), so prepared tracks are ready immediately.
 
 **Setting up stems:**
 
-1. Build BrockDJ normally. ONNX Runtime is compiled from the pinned submodule
-   along with the application; no separate SDK installation is needed.
-2. Start BrockDJ and open **Settings → Stems → Install model**. This
-   downloads and verifies the 166 MB HTDemucs model once. Progress, cancellation,
-   errors and retry are available on this page. No model ships in the repository
-   or application package, and separation runs locally after installation.
+1. Build BrockDJ normally. CMake downloads and verifies the pinned Microsoft
+   ONNX Runtime package during configuration.
+2. In **Settings → Stems**, select a model and choose **Install model**.
+   BrockDJ verifies each downloaded file before installation. Progress,
+   cancellation and retry are available on the same page. Separation runs
+   locally after installation.
+
+   - **HTDemucs v4** (166 MB) is the default for live separation.
+   - **HTDemucs v4 FT (4 specialists)** (662 MB) runs a fine-tuned network for
+     each stem. Retrying installation reuses any specialists already downloaded.
+   - **HTDemucs v4 FT (legacy)** (811 MB) keeps the original combined export and
+     its previously prepared stems available.
+
+   FT takes longer and uses more memory. Each option keeps its own 8 GB stem
+   cache. Switching models cancels the previous preanalysis queue and resets
+   the decks' stem controls without interrupting playback.
 3. Load a track and open the **STEMS** pad page.
 
 Stems need several GB of RAM while separating. Builds explicitly configured with `BROCKDJ_ENABLE_STEMS=OFF` run without stems.
@@ -65,8 +75,13 @@ later startup times. The first preparation can still take longer. GPU work runs
 with low queue priority to leave room for the interface, but smoothness and
 separation speed still depend on the GPU and driver.
 
-Live separation and preanalysis use the same model. Preparing tracks avoids
-temporary returns to the original mix; it does not use a higher-quality model.
+For fine-tuned separation with Intel GPU acceleration, choose **HTDemucs v4 FT
+(4 specialists)**. On the tested Intel Core Ultra 5 125H with OpenVINO EP 1.8.1,
+the legacy export fell back to CPU because the provider could not compile its
+Fourier convolution. **Active backend** shows the result for the selected model.
+
+Live separation and preanalysis use the selected model. Preparing tracks avoids
+temporary returns to the original mix while new stems are being calculated.
 Melody now uses the model's own melody output. Earlier versions reconstructed
 it from the original mix, which could add vocal residuals. Old prepared stems
 need to be analysed again; the application automatically uses a new cache

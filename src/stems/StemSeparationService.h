@@ -61,6 +61,11 @@ public:
     [[nodiscard]] std::string acceleratorWarning() const;
     [[nodiscard]] bool inferenceLoaded() const noexcept { return m_inferenceLoaded.load(); }
     [[nodiscard]] std::filesystem::path cacheFileFor(const std::string& filePath) const;
+    struct CacheInventory {
+        std::vector<std::string> validFileNames;
+        std::uintmax_t bytes = 0;
+    };
+    [[nodiscard]] static CacheInventory inspectCache(const std::filesystem::path& directory);
     [[nodiscard]] std::vector<std::string> cachedFileNames() const;
     [[nodiscard]] std::uint64_t cacheRevision() const noexcept { return m_cacheRevision.load(); }
 

@@ -113,7 +113,6 @@ struct StemSeparationService::Job {
     std::vector<float> input;  // [2][kWindow] at model rate
     std::vector<float> output; // [4][2][kWindow] at model rate
     std::vector<float> source; // [2][window + guard] at track rate
-    juce::AudioBuffer<float> decoded;
     std::vector<float> stems; // reusable resampled model output
 };
 
@@ -499,35 +498,28 @@ bool StemSeparationService::processChunk(Job& job, int chunk)
     const auto windowEnd = std::min(plan.length, start + plan.window);
     const auto window = windowEnd - start;
     constexpr std::int64_t kGuard = 8;
-    const auto readLength = std::min(plan.length - start, plan.window + kGuard);
     const auto sourceSize = plan.window + kGuard;
+    const auto decodeSize = resample ? sourceSize : std::min(sourceSize, StemInference::kWindow);
+    const auto readLength = static_cast<int>(std::min(plan.length - start, decodeSize));
 
-    // Decode the window (zero padded past the end of the track).
-    job.source.assign(static_cast<std::size_t>(2 * sourceSize), 0.0f);
-    {
-        auto& buffer = job.decoded;
-        buffer.setSize(2, static_cast<int>(readLength), false, false, true);
-        buffer.clear();
-        if (!job.reader->read(&buffer, 0, static_cast<int>(readLength), start, true, true)) {
-            failJob(job, "Cannot decode audio for stem separation");
-            return false;
-        }
-        if (job.reader->numChannels == 1)
-            buffer.copyFrom(1, 0, buffer, 0, 0, static_cast<int>(readLength));
-        for (int ch = 0; ch < 2; ++ch)
-            std::memcpy(job.source.data() + ch * sourceSize, buffer.getReadPointer(ch),
-                        static_cast<std::size_t>(readLength) * sizeof(float));
+    // Decode into the model input at 44.1 kHz, or into the resampler's source buffer.
+    if (resample)
+        job.source.resize(static_cast<std::size_t>(2 * sourceSize));
+    const auto stride = resample ? sourceSize : StemInference::kWindow;
+    auto* decoded = resample ? job.source.data() : job.input.data();
+    float* channels[] { decoded, decoded + stride };
+    juce::AudioBuffer<float> buffer(channels, 2, static_cast<int>(stride));
+    buffer.clear(readLength, static_cast<int>(stride) - readLength);
+    if (!job.reader->read(&buffer, 0, readLength, start, true, true)) {
+        failJob(job, "Cannot decode audio for stem separation");
+        return false;
     }
 
     // Track rate -> model rate.
-    std::fill(job.input.begin(), job.input.end(), 0.0f);
-    for (int ch = 0; ch < 2; ++ch) {
-        const float* src = job.source.data() + ch * sourceSize;
-        float* dst = job.input.data() + ch * StemInference::kWindow;
-        if (!resample) {
-            std::memcpy(dst, src, static_cast<std::size_t>(std::min<std::int64_t>(sourceSize, StemInference::kWindow))
-                                      * sizeof(float));
-        } else {
+    if (resample) {
+        for (int ch = 0; ch < 2; ++ch) {
+            const float* src = channels[ch];
+            float* dst = job.input.data() + ch * StemInference::kWindow;
             for (std::int64_t i = 0; i < StemInference::kWindow; ++i)
                 dst[i] = hermiteAt(src, sourceSize, static_cast<double>(i) * ratio);
         }
@@ -554,22 +546,25 @@ bool StemSeparationService::processChunk(Job& job, int chunk)
         return false;
     }
 
-    // Model rate -> track rate, per stored stem: [stored][ch][window].
-    auto& stems = job.stems;
-    stems.resize(static_cast<std::size_t>(kStoredStemCount * 2 * window));
-    const auto at = [&](int stored, int ch, std::int64_t k) -> float& {
-        return stems[static_cast<std::size_t>((stored * 2 + ch) * window + k)];
-    };
+    // Reuse the model's output channels unless the track needs resampling.
+    const float* stems[kStoredStemCount][2] {};
+    if (resample)
+        job.stems.resize(static_cast<std::size_t>(kStoredStemCount * 2 * window));
     for (int stored = 0; stored < kStoredStemCount; ++stored) {
         for (int ch = 0; ch < 2; ++ch) {
             const float* src = job.output.data()
                 + (static_cast<std::int64_t>(kModelIndexForStored[static_cast<std::size_t>(stored)]) * 2 + ch)
                     * StemInference::kWindow;
-            for (std::int64_t k = 0; k < window; ++k)
-                at(stored, ch, k) = resample ? hermiteAt(src, StemInference::kWindow, static_cast<double>(k) / ratio)
-                                             : src[k];
+            stems[stored][ch] = src;
+            if (resample) {
+                auto* dst = job.stems.data() + (stored * 2 + ch) * window;
+                for (std::int64_t k = 0; k < window; ++k)
+                    dst[k] = hermiteAt(src, StemInference::kWindow, static_cast<double>(k) / ratio);
+                stems[stored][ch] = dst;
+            }
         }
     }
+    const auto at = [&](int stored, int ch, std::int64_t k) { return stems[stored][ch][k]; };
 
     auto& data = *job.data;
     // All four model stems are final here; build their envelope before publication.
@@ -832,31 +827,39 @@ bool StemSeparationService::writeCache(const Job& job)
 
 std::vector<std::string> StemSeparationService::cachedFileNames() const
 {
-    std::vector<std::string> files;
+    return inspectCache(m_config.cacheDir).validFileNames;
+}
+
+StemSeparationService::CacheInventory StemSeparationService::inspectCache(const std::filesystem::path& dir)
+{
+    CacheInventory result;
     std::error_code ec;
-    std::filesystem::directory_iterator it(m_config.cacheDir, ec), end;
+    std::filesystem::directory_iterator it(dir, ec), end;
     if (ec) {
         if (ec != std::errc::no_such_file_or_directory)
             std::cerr << "[stems] Cannot inspect cache directory: " << ec.message() << '\n';
-        return files;
+        return result;
     }
     while (it != end) {
         const auto path = it->path();
         if (path.extension() == kCacheExtension && it->is_regular_file(ec)) {
-            std::ifstream input(path, std::ios::binary);
-            CacheHeader header {};
-            input.read(reinterpret_cast<char*>(&header), sizeof(header));
             const auto size = it->file_size(ec);
-            if (input && !ec && std::memcmp(header.magic, kCacheMagic, 4) == 0
-                && header.version == kCacheVersion && std::isfinite(header.sampleRate)
-                && header.sampleRate > 0.0 && header.length > 0
-                && header.stems == kStoredStemCount && header.channels == kStemChannels
-                && static_cast<std::uint64_t>(header.length)
-                    <= (std::numeric_limits<std::uint64_t>::max() - sizeof(header)) / 24
-                && size == sizeof(header) + static_cast<std::uint64_t>(header.length) * 16
-                    + ((static_cast<std::uint64_t>(header.length) + kEnvelopeBinSamples - 1)
-                        / kEnvelopeBinSamples) * kStemCount * sizeof(std::uint16_t))
-                files.push_back(pathToUtf8(path.filename()));
+            if (!ec) {
+                result.bytes += size;
+                std::ifstream input(path, std::ios::binary);
+                CacheHeader header {};
+                input.read(reinterpret_cast<char*>(&header), sizeof(header));
+                if (input && std::memcmp(header.magic, kCacheMagic, 4) == 0
+                    && header.version == kCacheVersion && std::isfinite(header.sampleRate)
+                    && header.sampleRate > 0.0 && header.length > 0
+                    && header.stems == kStoredStemCount && header.channels == kStemChannels
+                    && static_cast<std::uint64_t>(header.length)
+                        <= (std::numeric_limits<std::uint64_t>::max() - sizeof(header)) / 24
+                    && size == sizeof(header) + static_cast<std::uint64_t>(header.length) * 16
+                        + ((static_cast<std::uint64_t>(header.length) + kEnvelopeBinSamples - 1)
+                            / kEnvelopeBinSamples) * kStemCount * sizeof(std::uint16_t))
+                    result.validFileNames.push_back(pathToUtf8(path.filename()));
+            }
         }
         it.increment(ec);
         if (ec) {
@@ -864,7 +867,7 @@ std::vector<std::string> StemSeparationService::cachedFileNames() const
             break;
         }
     }
-    return files;
+    return result;
 }
 
 void StemSeparationService::pruneCache()

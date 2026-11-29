@@ -1,14 +1,19 @@
 #include "stems/StemInference.h"
 #include "stems/Utf8Path.h"
 
+#include <vector>
+
 #if BROCKDJ_HAS_ONNXRUNTIME
 #include <onnxruntime_cxx_api.h>
 
 #include <array>
+#include <initializer_list>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <mutex>
 #include <new>
+#include <stdexcept>
 #include <system_error>
 #include <thread>
 #include <unordered_map>
@@ -32,6 +37,24 @@ namespace brockdj::stems {
 
 #if BROCKDJ_HAS_ONNXRUNTIME
 namespace {
+
+Ort::Env createLocalOrtEnvironment()
+{
+    // The Microsoft packages enable telemetry unless disabled before initialization.
+    static std::once_flag telemetryDisabled;
+    std::call_once(telemetryDisabled, [] {
+#if defined(_WIN32)
+        const int result = _putenv_s("ORT_DISABLE_TELEMETRY", "1");
+#else
+        const int result = setenv("ORT_DISABLE_TELEMETRY", "1", 1);
+#endif
+        if (result != 0)
+            throw std::runtime_error("Cannot disable ONNX Runtime telemetry");
+    });
+    Ort::Env environment(ORT_LOGGING_LEVEL_ERROR, "BrockDJ-stems");
+    environment.DisableTelemetryEvents();
+    return environment;
+}
 
 // Lower background priority to reduce contention with the audio callback and UI.
 void lowerCurrentThreadPriority() noexcept
@@ -72,10 +95,11 @@ void joinLowPriorityThread(OrtCustomThreadHandle handle)
 class OnnxStemInference final : public StemInference
 {
 public:
-    OnnxStemInference(const std::string& modelPath, int threads, const StemInferenceOptions& config)
-        : m_env(ORT_LOGGING_LEVEL_ERROR, "BrockDJ-stems")
-        , m_modelPath(modelPath)
+    OnnxStemInference(std::vector<std::string> modelPaths, int threads, const StemInferenceOptions& config)
+        : m_env(createLocalOrtEnvironment())
+        , m_modelPaths(std::move(modelPaths))
         , m_threads(threads)
+        , m_specialistOutput(m_modelPaths.size() > 1 ? kModelStems * 2 * kWindow : 0)
     {
         auto options = cpuOptions();
         if (config.preferGpu) {
@@ -88,7 +112,7 @@ public:
             }
         }
         try {
-            m_session = createSession(options);
+            loadSessions(options);
         } catch (const Ort::Exception& error) {
             if (m_backend == "CPU")
                 throw;
@@ -121,10 +145,42 @@ private:
         return options;
     }
 
-    std::unique_ptr<Ort::Session> createSession(const Ort::SessionOptions& options)
+    struct ModelSession {
+        Ort::Session session;
+        std::string inputName;
+        std::string outputName;
+    };
+
+    ModelSession createSession(const std::string& modelPath, const Ort::SessionOptions& options)
     {
-        const auto nativePath = pathFromUtf8(m_modelPath);
-        return std::make_unique<Ort::Session>(m_env, nativePath.c_str(), options);
+        const auto nativePath = pathFromUtf8(modelPath);
+        Ort::Session session(m_env, nativePath.c_str(), options);
+        if (session.GetInputCount() != 1 || session.GetOutputCount() != 1)
+            throw Ort::Exception("Expected one waveform input and one four-stem output", ORT_INVALID_GRAPH);
+        const auto validate = [](const Ort::TypeInfo& type, std::initializer_list<std::int64_t> expected) {
+            const auto tensor = type.GetTensorTypeAndShapeInfo();
+            const auto shape = tensor.GetShape();
+            if (tensor.GetElementType() != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT || shape.size() != expected.size())
+                return false;
+            return std::equal(shape.begin(), shape.end(), expected.begin(),
+                              [](auto size, auto wanted) { return size < 0 || size == wanted; });
+        };
+        if (!validate(session.GetInputTypeInfo(0), { 1, 2, kWindow })
+            || !validate(session.GetOutputTypeInfo(0), { 1, kModelStems, 2, kWindow }))
+            throw Ort::Exception("The stem model has an incompatible waveform shape", ORT_INVALID_GRAPH);
+        Ort::AllocatorWithDefaultOptions allocator;
+        const auto input = session.GetInputNameAllocated(0, allocator);
+        const auto output = session.GetOutputNameAllocated(0, allocator);
+        return { std::move(session), input.get(), output.get() };
+    }
+
+    void loadSessions(const Ort::SessionOptions& options)
+    {
+        std::vector<ModelSession> sessions;
+        sessions.reserve(m_modelPaths.size());
+        for (const auto& path : m_modelPaths)
+            sessions.push_back(createSession(path, options));
+        m_sessions = std::move(sessions);
     }
 
     void warn(std::string message)
@@ -178,13 +234,17 @@ private:
     {
         warn(std::move(message));
         m_backend = "CPU";
-        m_session.reset();
-        m_session = createSession(cpuOptions());
+        m_sessions.clear();
+        loadSessions(cpuOptions());
     }
 
 public:
     bool separate(const float* left, const float* right, float* output, std::string& error) override
     {
+        if (m_sessions.empty()) {
+            error = "Stem model sessions are unavailable";
+            return false;
+        }
         bool cancelled = false;
         try {
             std::copy_n(left, kWindow, m_input.begin());
@@ -194,11 +254,11 @@ public:
             auto memory = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
             Ort::Value input = Ort::Value::CreateTensor<float>(
                 memory, m_input.data(), m_input.size(), inputShape.data(), inputShape.size());
+            const bool specialists = m_sessions.size() > 1;
+            auto* modelOutput = specialists ? m_specialistOutput.data() : output;
             Ort::Value out = Ort::Value::CreateTensor<float>(
-                memory, output, static_cast<std::size_t>(kModelStems * 2 * kWindow),
+                memory, modelOutput, static_cast<std::size_t>(kModelStems * 2 * kWindow),
                 outputShape.data(), outputShape.size());
-            const char* inputNames[] { "mix" };
-            const char* outputNames[] { "stems" };
             Ort::RunOptions runOptions;
             {
                 std::lock_guard lock(m_runMutex);
@@ -220,7 +280,16 @@ public:
                     self.m_abortRequested = false;
                 }
             } clearActive { *this, cancelled };
-            m_session->Run(runOptions, inputNames, &input, 1, outputNames, &out, 1);
+            for (std::size_t index = 0; index < m_sessions.size(); ++index) {
+                auto& model = m_sessions[index];
+                const char* inputNames[] { model.inputName.c_str() };
+                const char* outputNames[] { model.outputName.c_str() };
+                model.session.Run(runOptions, inputNames, &input, 1, outputNames, &out, 1);
+                if (specialists) {
+                    const auto offset = index * 2 * kWindow;
+                    std::copy_n(modelOutput + offset, 2 * kWindow, output + offset);
+                }
+            }
             if (!std::all_of(output, output + kModelStems * 2 * kWindow,
                              [](float value) { return std::isfinite(value); }))
                 throw Ort::Exception("Stem model returned non-finite audio samples", ORT_FAIL);
@@ -255,12 +324,13 @@ public:
 
 private:
     Ort::Env m_env;
-    std::string m_modelPath;
+    std::vector<std::string> m_modelPaths;
     int m_threads;
     std::string m_backend = "CPU";
     std::string m_warning;
-    std::unique_ptr<Ort::Session> m_session;
+    std::vector<ModelSession> m_sessions;
     std::vector<float> m_input = std::vector<float>(static_cast<std::size_t>(2 * kWindow));
+    std::vector<float> m_specialistOutput;
     std::mutex m_runMutex;
     Ort::RunOptions* m_activeRun = nullptr;
     bool m_abortRequested = false;
@@ -274,25 +344,37 @@ bool onnxStemInferenceAvailable() noexcept
     return BROCKDJ_HAS_ONNXRUNTIME != 0;
 }
 
-std::unique_ptr<StemInference> createOnnxStemInference(const std::string& modelPath, int threads,
-                                                       std::string& error,
-                                                       const StemInferenceOptions& options)
+static std::unique_ptr<StemInference> createInference(std::vector<std::string> modelPaths, int threads,
+                                                     std::string& error, const StemInferenceOptions& options)
 {
 #if BROCKDJ_HAS_ONNXRUNTIME
     try {
         lowerCurrentThreadPriority();
-        return std::make_unique<OnnxStemInference>(modelPath, std::max(1, threads), options);
+        return std::make_unique<OnnxStemInference>(std::move(modelPaths), std::max(1, threads), options);
     } catch (const std::exception& exception) {
         error = exception.what();
         return nullptr;
     }
 #else
-    (void) modelPath;
+    (void) modelPaths;
     (void) threads;
     (void) options;
     error = "This build has no ONNX Runtime (rebuild with BROCKDJ_ENABLE_STEMS=ON)";
     return nullptr;
 #endif
+}
+
+std::unique_ptr<StemInference> createOnnxStemInference(const std::string& modelPath, int threads,
+                                                       std::string& error, const StemInferenceOptions& options)
+{
+    return createInference({ modelPath }, threads, error, options);
+}
+
+std::unique_ptr<StemInference> createOnnxStemInference(
+    const std::array<std::string, StemInference::kModelStems>& specialistPaths, int threads,
+    std::string& error, const StemInferenceOptions& options)
+{
+    return createInference({ specialistPaths.begin(), specialistPaths.end() }, threads, error, options);
 }
 
 } // namespace brockdj::stems

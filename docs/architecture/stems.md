@@ -29,11 +29,15 @@ telemetry before initialization.
 `BROCKDJ_ENABLE_STEMS=OFF` omits the runtime and separation entirely.
 `BROCKDJ_REQUIRE_STEMS=ON` rejects builds without stems support.
 
-Open **Settings -> Stems -> Install model** once to install the 166 MB HT-Demucs
-ONNX model. The download is checked against a pinned SHA-256 and atomically
-installed under `AppLocalDataLocation/models/`; it is not committed to Git.
-`BROCKDJ_STEM_MODEL=/path/model.onnx` selects an existing model instead. The
-model and runtime are MIT-licensed; see `NOTICE` for attribution.
+In **Settings → Stems**, choose HTDemucs v4 (166 MB), HTDemucs v4 FT (4
+specialists, 662 MB) or HTDemucs v4 FT (legacy, 811 MB), and click **Install
+model**. Every file uses a pinned revision and SHA-256 check and is installed
+atomically under `AppLocalDataLocation/models/`. The specialist option takes
+drums, bass, melody and vocals from the corresponding four ONNX sessions. Each
+FT option has its own cache directory. Model switches retire the previous
+sessions on a worker.
+`BROCKDJ_STEM_MODEL=/path/model.onnx` overrides the selector with a local model
+for development. See `NOTICE` for MIT licence attribution.
 
 The **Separate stems automatically when a track is loaded** setting is on by
 default. Enabling it, or installing the model, also starts separation for
@@ -234,6 +238,10 @@ cmake --build build --target BrockDJ_stem_inference_benchmark
 
 For Intel GPU, also pass `--gpu-library /path/to/libonnxruntime_providers_openvino_plugin.so`
 and `--gpu-config '{"GPU":{"NUM_STREAMS":"1","PERFORMANCE_HINT":"LATENCY","CACHE_DIR":"/tmp/brockdj-gpu-cache"}}'`.
+Pass `--require-backend "OpenVINO Intel GPU"` to fail the benchmark if model
+loading or an inference window falls back to CPU. For the four specialists,
+repeat `--model` with the drums, bass, other and vocals file paths in that order.
+Pass a single `--model /path/to/htdemucs_ft.onnx` for the legacy export.
 Run twice to compare first-time preparation with cached startup. `--save-output`
 writes the final four stereo stems as planar float32 in model order
 (drums, bass, melody, vocals) for numerical comparisons.
@@ -256,6 +264,12 @@ reuse for the generated test signal (maximum absolute difference 0). GPU versus
 CPU relative RMS difference was about 0.36% on that signal; this does not assess
 separation quality on real music. An EP-context export trial was not adopted
 because it was unstable with the installed provider/model combination.
+
+The four FT specialists processed a 7.8-second synthetic stereo window in
+5.0–5.8 s on the same Intel iGPU with OpenVINO EP 1.8.1. The first preparation
+took about 230 s and reloading with the compiled cache took about 29 s. The
+legacy combined FT export failed GPU compilation on this configuration and
+took about 23 s per window on the CPU.
 
 Provider configuration follows the [OpenVINO plugin documentation](https://github.com/onnxruntime/onnxruntime-ep-openvino/blob/main/docs/QuickStart.md#provider-options):
 cache and latency settings are supplied through `load_config` using OpenVINO

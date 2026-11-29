@@ -21,7 +21,8 @@ Item {
     property bool hotCueHoldHadCue: false
     property bool hotCueHoldReturnOnRelease: false
 
-    readonly property var tabs: hotCueOnly ? ["HOT CUE"] : ["HOT CUE", "PAD FX", "BEATJUMP", "SAMPLER", "BEAT LOOP", "SLIP LOOP", "STEMS", "GATE CUE"]
+    readonly property int keyShiftTab: 8
+    readonly property var tabs: hotCueOnly ? ["HOT CUE"] : ["HOT CUE", "PAD FX", "BEATJUMP", "SAMPLER", "BEAT LOOP", "SLIP LOOP", "STEMS", "GATE CUE", "KEY SHIFT"]
     readonly property real tabBarHeight: 28
     readonly property real padsContentHeight: Math.max(0, root.height - tabBarHeight - 9 - (root.activeTab === 6 && root.stemsSelectionPending ? 18 : 0))
     readonly property var beatJumpPads: [-16, -8, -4, -2, 2, 4, 8, 16]
@@ -98,11 +99,16 @@ Item {
     function stemsStatusMessage() {
         if (!root.stemsController || !root.stemsController.supported)
             return "Stems are not supported by this build."
+        if (root.stemsController.switchingModel)
+            return qsTr("Switching separation model…")
         if (!root.stemsController.modelInstalled) {
             if (root.stemsController.error) return root.stemsController.error
             if (root.stemsController.downloading)
                 return "Downloading model: " + Math.round(root.stemsController.downloadProgress * 100) + "%"
-            return "Download the 166 MB stem model once to enable stems."
+            if (root.stemsController.modelSelectionLocked)
+                return qsTr("The configured stem model file is missing.")
+            return qsTr("Download %1 (%2) to enable stems.")
+                .arg(root.stemsController.modelName).arg(root.stemsController.modelSizeLabel)
         }
         if (!root.engine || !root.engine.hasTrack)
             return "Load a track to use stems."
@@ -110,7 +116,7 @@ Item {
     }
     // Narrow decks get short captions so all seven pages stay readable.
     function tabCaption(index, compact) {
-        if (root.keyShiftMode && index === 3) return compact ? "KEY" : "KEY SHIFT"
+        if (index === root.keyShiftTab) return compact ? "KEY" : "KEY SHIFT"
         if (index === 3 && root.samplerController)
             return (compact ? "SMP " : "SAMPLER ") + "ABCD"[root.samplerController.bank]
         if (index === 6) return root.stemsTabLabel(compact)
@@ -120,10 +126,9 @@ Item {
     readonly property bool usesSharedPadRouter:
         (deckId === "deckA" || deckId === "deckB")
         && typeof midiManager !== "undefined" && midiManager
-    readonly property int midiPadMode: !usesSharedPadRouter ? activeTab
-        : (deckId === "deckB" ? midiManager.deckBPadMode : midiManager.deckAPadMode)
-    readonly property bool keyShiftMode: usesSharedPadRouter && midiPadMode === 4
-    readonly property int keyShiftRange: !usesSharedPadRouter ? 1
+    readonly property bool keyShiftMode: !hotCueOnly && activeTab === keyShiftTab
+    property int localKeyShiftRange: 1
+    readonly property int keyShiftRange: !usesSharedPadRouter ? localKeyShiftRange
         : (deckId === "deckB" ? midiManager.deckBKeyShiftRange : midiManager.deckAKeyShiftRange)
     readonly property var keyShiftValues: [
         [-3, -2, -1,  0, -7, -6, -5, -4],
@@ -143,14 +148,8 @@ Item {
         }
         if (root.deckId !== "deckA" && root.deckId !== "deckB")
             return
-        var nextMode = root.deckId === "deckB"
-            ? midiManager.deckBPadMode
-            : midiManager.deckAPadMode
-        // Key Shift is the shifted SAMPLER hardware bank, represented by the
-        // fourth tab even though it has its own semantic mode value.
-        // BEAT LOOP (5) and SLIP LOOP (6) follow Key Shift's slot, so their
-        // tabs sit one below their mode value.
-        var nextTab = nextMode === 4 ? 3 : nextMode > 4 ? nextMode - 1 : nextMode
+        var nextMode = root.deckId === "deckB" ? midiManager.deckBPadMode : midiManager.deckAPadMode
+        var nextTab = nextMode === 4 ? root.keyShiftTab : nextMode > 4 ? nextMode - 1 : nextMode
         if (nextTab >= 0 && nextTab < root.tabs.length && root.activeTab !== nextTab)
             root.activeTab = nextTab
     }
@@ -168,7 +167,26 @@ Item {
             return
         root.activeTab = index
         if (index !== 7 && root.usesSharedPadRouter)
-            midiManager.selectPerformancePadMode(root.deckId, index >= 4 ? index + 1 : index)
+            midiManager.selectPerformancePadMode(root.deckId, index === root.keyShiftTab ? 4 : index >= 4 ? index + 1 : index)
+    }
+
+    readonly property int currentPadPage: keyShiftMode ? keyShiftRange
+        : activeTab === 3 && samplerController ? samplerController.bank : -1
+    readonly property int lastPadPage: keyShiftMode ? 2
+        : activeTab === 3 && samplerController ? 3 : -1
+
+    function stepPadPage(direction) {
+        const next = currentPadPage + direction
+        if (currentPadPage < 0 || next < 0 || next > lastPadPage)
+            return
+        if (keyShiftMode) {
+            if (usesSharedPadRouter)
+                midiManager.stepPerformanceKeyShiftPage(deckId, direction)
+            else
+                localKeyShiftRange = next
+        } else {
+            samplerController.bank = next
+        }
     }
 
     Component.onCompleted: {
@@ -382,7 +400,7 @@ Item {
     }
 
     function beginPadPress(index) {
-        if (root.activeTab === 3 && !root.keyShiftMode) {
+        if (root.activeTab === 3) {
             if (root.samplerController) root.samplerController.trigger(index)
             return
         }
@@ -421,7 +439,12 @@ Item {
             return
         }
 
-        const isCuePlaybackPage = root.activeTab === 0 || root.activeTab === 3
+        if (root.keyShiftMode) {
+            root.engine.setKeySemitoneOffset(root.keyShiftValue(index))
+            return
+        }
+
+        const isCuePlaybackPage = root.activeTab === 0
         const kind = root.padKind(index)
         const padSet = isCuePlaybackPage && kind !== "empty"
         if (isCuePlaybackPage) {
@@ -487,7 +510,7 @@ Item {
                 root.releaseGateCue()
             return
         }
-        if (root.activeTab === 3 && !root.keyShiftMode) return
+        if (root.activeTab === 3) return
         if (index < 0 || index >= 8)
             return
         if (root.usesSharedPadRouter) {
@@ -496,7 +519,7 @@ Item {
             return
         }
 
-        if (root.activeTab === 0 || root.activeTab === 3) {
+        if (root.activeTab === 0) {
             if (root.hotCueHoldPressedIndex !== index)
                 return
             if (root.engine && root.engine.endSlipHotCue)
@@ -570,6 +593,49 @@ Item {
             border.width: 1
             border.color: UiTheme.borderStrong
             radius: 0
+            readonly property int arrowWidth: root.hotCueOnly ? 0 : Math.min(32, Math.floor(width * 0.06))
+            readonly property real modesWidth: width - 2 - 2 * arrowWidth
+
+            Repeater {
+                model: root.hotCueOnly ? [] : [-1, 1]
+                Rectangle {
+                    id: pageButton
+                    required property int modelData
+                    objectName: modelData < 0 ? "padPagePrevious" : "padPageNext"
+                    Accessible.name: modelData < 0 ? qsTr("Previous pad page") : qsTr("Next pad page")
+                    x: modelData < 0 ? 1 : modeBar.width - width - 1
+                    y: 1
+                    width: modeBar.arrowWidth
+                    height: modeBar.height - 2
+                    enabled: root.currentPadPage >= 0 && root.currentPadPage + modelData >= 0
+                             && root.currentPadPage + modelData <= root.lastPadPage
+                    activeFocusOnTab: enabled
+                    Accessible.role: Accessible.Button
+                    Accessible.onPressAction: if (enabled) root.stepPadPage(modelData)
+                    color: pageMouse.pressed || pageMouse.containsMouse || activeFocus
+                        ? UiTheme.surfaceRaised : UiTheme.panelInset
+                    border.color: UiTheme.borderSubtle
+                    Text {
+                        anchors.centerIn: parent
+                        text: pageButton.modelData < 0 ? "◀" : "▶"
+                        color: pageButton.enabled ? UiTheme.textPrimary : UiTheme.textMuted
+                        font.pixelSize: 11
+                    }
+                    MouseArea {
+                        id: pageMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: root.stepPadPage(pageButton.modelData)
+                    }
+                    TapHandler {
+                        acceptedDevices: PointerDevice.TouchScreen | PointerDevice.Stylus
+                        gesturePolicy: TapHandler.WithinBounds
+                        onTapped: root.stepPadPage(pageButton.modelData)
+                    }
+                    Keys.onReturnPressed: root.stepPadPage(modelData)
+                }
+            }
 
             Repeater {
                 model: root.tabs
@@ -578,10 +644,10 @@ Item {
                     required property int index
                     required property var modelData
                     objectName: "padTab" + index
-                    x: 1 + Math.round(index * (modeBar.width - 2) / root.tabs.length)
+                    x: 1 + modeBar.arrowWidth + Math.round(index * modeBar.modesWidth / root.tabs.length)
                     y: 1
-                    width: Math.round((index + 1) * (modeBar.width - 2) / root.tabs.length)
-                           - Math.round(index * (modeBar.width - 2) / root.tabs.length)
+                    width: Math.round((index + 1) * modeBar.modesWidth / root.tabs.length)
+                           - Math.round(index * modeBar.modesWidth / root.tabs.length)
                     height: modeBar.height - 2
                     radius: 0
                     color: UiTheme.padBackground(root.accentColor, false,
@@ -694,8 +760,8 @@ Item {
                         readonly property bool isHotCueTab:   root.activeTab === 0 || root.activeTab === 7
                         readonly property bool isPadFxTab:    root.activeTab === 1
                         readonly property bool isBeatJumpTab: root.activeTab === 2
-                        readonly property bool isKeyShiftTab: root.activeTab === 3 && root.keyShiftMode
-                        readonly property bool isSamplerTab:  root.activeTab === 3 && !isKeyShiftTab
+                        readonly property bool isKeyShiftTab: root.keyShiftMode
+                        readonly property bool isSamplerTab:  root.activeTab === 3
                         readonly property bool isBeatLoopTab: root.activeTab === 4
                         readonly property bool isSlipLoopTab: root.activeTab === 5
                         readonly property bool isStemsTab:    root.activeTab === 6
@@ -949,7 +1015,9 @@ Item {
             Button {
                 objectName: "stemsStatusAction"
                 visible: root.stemsController && root.stemsController.supported
-                    && (!root.stemsController.modelInstalled || root.stemsState === 4)
+                    && !root.stemsController.switchingModel
+                    && ((!root.stemsController.modelInstalled && !root.stemsController.modelSelectionLocked)
+                        || root.stemsState === 4)
                 text: root.stemsController && root.stemsController.downloading ? "Cancel"
                     : root.stemsController && !root.stemsController.modelInstalled ? "Download" : "Retry"
                 onClicked: {

@@ -30,6 +30,11 @@ void DjEngine::attachStemsController(StemsController* controller)
             && SettingsManager::getInstance().stemsEnabled())
             separateStems();
     };
+    connect(controller, &StemsController::modelChanging, this, [this] {
+        const auto handle = m_stemHandle;
+        cancelStems();
+        m_stemHandle = handle;
+    });
     connect(controller, &StemsController::modelChanged, this, requestAutomatically);
     m_stemsSettingsConnection = connect(&SettingsManager::getInstance(),
                                         &SettingsManager::stemsEnabledChanged,
@@ -162,6 +167,10 @@ bool DjEngine::separateStems()
     }
     if (!m_stemsController || !m_stemsController->supported()) {
         setStemsError(tr("Stems are not supported by this build."));
+        return false;
+    }
+    if (m_stemsController->switchingModel()) {
+        setStemsError(tr("The stem model is changing."));
         return false;
     }
     if (!m_stemsController->modelInstalled()) {

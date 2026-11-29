@@ -1,5 +1,6 @@
 #include "stems/StemInference.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <fstream>
@@ -16,37 +17,51 @@ int main(int argc, char** argv)
 {
     using namespace brockdj::stems;
     try {
-        std::string modelPath, outputPath;
+        std::vector<std::string> modelPaths;
+        std::string outputPath, requiredBackend;
         StemInferenceOptions options;
         int threads = 4, runs = 3;
         for (int i = 1; i < argc; ++i) {
             const std::string arg = argv[i];
             if (arg == "--help") {
                 std::cout << "--model <file> [--threads N] [--runs N] [--gpu-library <file>] "
-                             "[--gpu-config <JSON>] [--save-output <float32-file>]\n";
+                             "[--gpu-config <JSON>] [--require-backend <name>] [--save-output <float32-file>]\n"
+                             "Repeat --model four times for the FT specialists (drums, bass, melody, vocals).\n";
                 return 0;
             }
             if (i + 1 >= argc)
                 throw std::invalid_argument("missing value for " + arg);
             const std::string value = argv[++i];
-            if (arg == "--model") modelPath = value;
+            if (arg == "--model") modelPaths.push_back(value);
             else if (arg == "--threads") threads = std::stoi(value);
             else if (arg == "--runs") runs = std::stoi(value);
             else if (arg == "--gpu-library") { options.preferGpu = true; options.openVinoLibraryPath = value; }
             else if (arg == "--gpu-config") options.openVinoLoadConfig = value;
+            else if (arg == "--require-backend") requiredBackend = value;
             else if (arg == "--save-output") outputPath = value;
             else throw std::invalid_argument("unknown option " + arg);
         }
-        if (modelPath.empty() || threads < 1 || threads > 256 || runs < 1 || runs > 100)
-            throw std::invalid_argument("supply --model, threads 1..256, runs 1..100");
+        if ((modelPaths.size() != 1 && modelPaths.size() != StemInference::kModelStems)
+            || threads < 1 || threads > 256 || runs < 1 || runs > 100)
+            throw std::invalid_argument("supply one or four --model paths, threads 1..256, runs 1..100");
         using Clock = std::chrono::steady_clock;
         const auto elapsed = [](auto start) { return std::chrono::duration<double>(Clock::now() - start).count(); };
         std::string error;
         const auto start = Clock::now();
-        auto inference = createOnnxStemInference(modelPath, threads, error, options);
+        std::array<std::string, StemInference::kModelStems> specialists;
+        std::copy(modelPaths.begin(), modelPaths.end(), specialists.begin());
+        auto inference = modelPaths.size() == 1 ? createOnnxStemInference(modelPaths.front(), threads, error, options)
+                                               : createOnnxStemInference(specialists, threads, error, options);
         if (!inference) throw std::runtime_error(error);
         std::cout << "load_s=" << elapsed(start) << " backend=" << inference->backend()
                   << " warning=" << inference->acceleratorWarning() << std::endl;
+        const auto verifyBackend = [&] {
+            const auto actual = inference->backend();
+            if (!requiredBackend.empty() && actual != requiredBackend)
+                throw std::runtime_error("Expected backend " + requiredBackend + ", got " + actual
+                                         + ". " + inference->acceleratorWarning());
+        };
+        verifyBackend();
         std::vector<float> left(StemInference::kWindow), right(left.size()), output(8 * left.size());
         for (std::size_t i = 0; i < left.size(); ++i) {
             const double t = static_cast<double>(i) / StemInference::kSampleRate;
@@ -60,6 +75,7 @@ int main(int argc, char** argv)
             if (!inference->separate(left.data(), right.data(), output.data(), error))
                 throw std::runtime_error(error);
             const double seconds = elapsed(runStart);
+            verifyBackend();
             std::cout << "run=" << run << " seconds=" << seconds
                       << " audio_seconds=" << StemInference::kWindow / StemInference::kSampleRate
                       << " backend=" << inference->backend();

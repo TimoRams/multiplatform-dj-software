@@ -487,8 +487,9 @@ bool testLiveDeckFeatures(QString& error)
                     return cachedStatus->state.load() == brockdj::stems::StemJobState::Ready;
                 }), "stem cache fixture did not complete");
                 stemController.refreshCacheSize();
-                require(stemController.hasCachedStems(stemSource),
-                        "prepared track was not included in the controller cache inventory");
+                require(wait([&] { return stemController.hasCachedStems(stemSource); })
+                            && stemController.cacheSizeMb() > 0.0,
+                        "prepared track was not included in the asynchronous controller cache inventory");
                 stemController.preanalyzeTrack(stemSource);
                 require(wait([&] { return !stemController.preanalysisRunning(); })
                             && stemController.preanalysisCompleted() == 1
@@ -504,9 +505,9 @@ bool testLiveDeckFeatures(QString& error)
                         "cached preanalysis corruption fixture could not be written");
                 cachedFile.close();
                 stemController.preanalyzeTrack(stemSource);
-                require(wait([&] { return !stemController.preanalysisRunning(); })
-                            && stemController.preanalysisFailed() == 1
-                            && !stemController.hasCachedStems(stemSource),
+                require(wait([&] {
+                    return !stemController.preanalysisRunning() && !stemController.hasCachedStems(stemSource);
+                }) && stemController.preanalysisFailed() == 1,
                         "controller skipped invalid cached payloads or retained a false ready badge");
                 cachedStatus = std::make_shared<brockdj::stems::StemJobStatus>();
                 cacheFixture.submitPreanalysis(stemSource.toStdString(), cachedStatus);
@@ -522,6 +523,37 @@ bool testLiveDeckFeatures(QString& error)
                 require(settings.stemsGpuAcceleration(),
                         "GPU stems preference did not persist");
                 settings.setStemsGpuAcceleration(false);
+            }
+            if (stemController.supported()) {
+                const auto oldPreference = settings.getUiState(QStringLiteral("stemsModel"));
+                qunsetenv("BROCKDJ_STEM_MODEL");
+                settings.setUiState(QStringLiteral("stemsModel"), QStringLiteral("htdemucs"));
+                StemsController selectable(&settings);
+                const auto standardCache = selectable.service()->cacheFileFor(fixture.filePath().toStdString());
+                selectable.selectModel(1);
+                require(wait([&] { return !selectable.switchingModel(); })
+                            && selectable.service() && selectable.selectedModelIndex() == 1
+                            && selectable.modelPath().endsWith(QStringLiteral("/htdemucs_ft.onnx"))
+                            && !selectable.downloading()
+                            && selectable.service()->cacheFileFor(fixture.filePath().toStdString()) != standardCache,
+                        "fine-tuned stems did not use an independent cache or were downloaded on selection");
+                StemsController reopened(&settings);
+                require(reopened.selectedModelIndex() == 1 && reopened.modelPath() == selectable.modelPath(),
+                        "stem model selection was not restored from settings");
+                const auto legacyCache = selectable.service()->cacheFileFor(fixture.filePath().toStdString());
+                selectable.selectModel(2);
+                require(wait([&] { return !selectable.switchingModel(); })
+                            && selectable.service() && selectable.selectedModelIndex() == 2
+                            && selectable.modelSizeLabel() == QStringLiteral("662 MB")
+                            && selectable.modelPath().endsWith(QStringLiteral("/htdemucs_ft_drums_fp16weights.onnx"))
+                            && !selectable.downloading() && !selectable.modelInstalled()
+                            && selectable.service()->cacheFileFor(fixture.filePath().toStdString()) != legacyCache,
+                        "FT specialists did not use their own cache and on-demand installation");
+                selectable.selectModel(0);
+                require(wait([&] { return !selectable.switchingModel(); }) && selectable.service()
+                            && selectable.service()->cacheFileFor(fixture.filePath().toStdString()) == standardCache,
+                        "switching back to standard stems did not preserve the existing cache");
+                settings.setUiState(QStringLiteral("stemsModel"), oldPreference);
             }
             settings.setStemsEnabled(true);
             if (hadModelOverride)

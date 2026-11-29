@@ -42,13 +42,19 @@ respective upstream licenses.
 
 ONNX Runtime is Copyright (c) Microsoft Corporation. The optional HT-Demucs
 model is based on work Copyright (c) Meta Platforms, Inc. and affiliates; the
-ONNX export is Copyright (c) 2026 StemSplit. These components are separately
-available under the MIT License:
+standard ONNX export is Copyright (c) 2026 StemSplit. The fine-tuned ONNX
+legacy export is published by smank for SonicDemixer, based on the ONNX-exportable
+Demucs work from the Mixxx Development Team and Anmol Mishra. The four separate
+fine-tuned specialist exports are from StemSplit. These
+components are separately available under the MIT License:
 
 https://github.com/microsoft/onnxruntime
 https://github.com/facebookresearch/demucs
 https://huggingface.co/StemSplitio/htdemucs-onnx
+https://huggingface.co/StemSplitio/htdemucs-ft-onnx
 https://github.com/StemSplit/demucs-onnx
+https://huggingface.co/smank/htdemucs-onnx
+https://github.com/mixxxdj/demucs
 
 The optional, separately installed OpenVINO execution-provider plugin is
 Copyright (C) 2026 Intel Corporation and MIT-licensed:
