@@ -27,6 +27,7 @@ public:
     Q_INVOKABLE void enterFolder(const QString& folderName);
     Q_INVOKABLE void navigateUp();
     Q_INVOKABLE void selectFolder(const QString& absolutePath);
+    Q_INVOKABLE QStringList searchFiles(const QString& query) const;
 
 signals:
     void foldersChanged();

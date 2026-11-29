@@ -16,8 +16,12 @@
 #include <QSqlQuery>
 #include <QtConcurrent>
 
+#include <juce_audio_formats/juce_audio_formats.h>
+
 #include <taglib/fileref.h>
 #include <taglib/tag.h>
+
+#include <cmath>
 
 using namespace brockdj::library;
 
@@ -257,6 +261,75 @@ bool LibraryDatabase::scanMissingFiles()
                 missing.append(path);
         }
         return missing;
+    }));
+    return true;
+}
+
+bool LibraryDatabase::relinkTrackFile(const QString& trackId, const QString& oldPath,
+                                     const QString& replacementUrl)
+{
+    const QString path = localPathFromUrlOrPath(replacementUrl);
+    if (trackId.isEmpty() || oldPath.isEmpty() || path.isEmpty()
+        || !beginHealthTask(QStringLiteral("relinkTrack")))
+        return false;
+
+    auto* watcher = new QFutureWatcher<QString>(this);
+    connect(watcher, &QFutureWatcher<QString>::finished, this, [this, watcher, trackId, oldPath] {
+        const QString replacement = watcher->result();
+        watcher->deleteLater();
+        QString error;
+        if (replacement.isEmpty() || !QFileInfo(replacement).isFile()) {
+            error = tr("Die ausgewählte Audiodatei kann nicht gelesen werden.");
+        } else if (!m_db.transaction()) {
+            error = tr("Die Library-Datenbank ist gerade nicht verfügbar.");
+        } else {
+            QSqlQuery query(m_db);
+            query.prepare(QStringLiteral(
+                "UPDATE Locations SET file_path = :new WHERE track_id = :id AND file_path = :old"));
+            query.bindValue(QStringLiteral(":new"), replacement);
+            query.bindValue(QStringLiteral(":id"), trackId);
+            query.bindValue(QStringLiteral(":old"), oldPath);
+            const bool updated = query.exec() && query.numRowsAffected() == 1;
+            if (updated) {
+                query.prepare(QStringLiteral("DELETE FROM MissingFiles WHERE file_path IN (:old, :new)"));
+                query.bindValue(QStringLiteral(":old"), oldPath);
+                query.bindValue(QStringLiteral(":new"), replacement);
+            }
+            if (!updated || !query.exec() || !m_db.commit()) {
+                m_db.rollback();
+                error = tr("Der Library-Eintrag wurde geändert oder die Datei ist bereits mit einem anderen Track verknüpft.");
+            }
+        }
+        if (error.isEmpty())
+            emit trackMetaChanged(trackId);
+        finishHealthTask({{QStringLiteral("ok"), error.isEmpty()},
+                          {QStringLiteral("error"), error},
+                          {QStringLiteral("trackId"), trackId},
+                          {QStringLiteral("filePath"), replacement}});
+    });
+    watcher->setFuture(QtConcurrent::run([path] {
+        const QFileInfo file(path);
+        const QString canonical = file.canonicalFilePath();
+        if (canonical.isEmpty() || !file.isFile() || !file.isReadable())
+            return QString{};
+        juce::AudioFormatManager formats;
+        formats.registerBasicFormats();
+        const juce::File audioFile(juce::String::fromUTF8(canonical.toUtf8().constData()));
+        std::unique_ptr<juce::AudioFormatReader> reader(formats.createReaderFor(audioFile));
+        if (!reader) {
+            auto stream = audioFile.createInputStream();
+            if (stream && stream->openedOk())
+                reader.reset(formats.createReaderFor(std::move(stream)));
+        }
+        if (!reader || reader->lengthInSamples <= 0 || !std::isfinite(reader->sampleRate)
+            || reader->sampleRate <= 0.0 || reader->numChannels == 0 || reader->numChannels > 8)
+            return QString{};
+        const int frames = static_cast<int>(std::min<juce::int64>(512, reader->lengthInSamples));
+        juce::AudioBuffer<float> probe(static_cast<int>(reader->numChannels), frames);
+        if (!reader->read(&probe, 0, frames, 0, true, true)
+            || !reader->read(&probe, 0, frames, reader->lengthInSamples - frames, true, true))
+            return QString{};
+        return canonical;
     }));
     return true;
 }

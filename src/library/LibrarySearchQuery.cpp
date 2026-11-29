@@ -306,8 +306,19 @@ private:
                 return closeBpm(unquote(rawValue));
             return plainWords(token);
         }
-        if (field.isEmpty())
-            return plainWords(token);
+        if (field.isEmpty()) {
+            static const QRegularExpression separators(QStringLiteral("[_/-]+"));
+            const auto words = token.split(separators, Qt::SkipEmptyParts);
+            if (words.size() <= 1)
+                return plainWords(token);
+            QStringList clauses;
+            for (const auto& word : words) {
+                const auto clause = plainWords(word);
+                if (!clause.isEmpty())
+                    clauses.append(clause);
+            }
+            return clauses.isEmpty() ? QString{} : QStringLiteral("(%1)").arg(clauses.join(QStringLiteral(" AND ")));
+        }
 
         bool exact = false;
         QString value = rawValue;

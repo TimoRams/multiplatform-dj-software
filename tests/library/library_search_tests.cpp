@@ -1,5 +1,6 @@
 #include "library/CollectionHealth.h"
 #include "library/LibrarySearchQuery.h"
+#include "library/PlainTrackSearch.h"
 
 #include <QCoreApplication>
 #include <QDateTime>
@@ -159,6 +160,10 @@ int main(int argc, char** argv)
     expect(db, QStringLiteral("ft"), {"jz"});
     expect(db, QStringLiteral("\"state of\""), {"jz"});
     expect(db, QStringLiteral("daft intro"), {"d1", "d2"});
+    expect(db, QStringLiteral("intro/daft-punk"), {"d1", "d2"});
+    require(brockdj::library::matchesTrackSearch({QStringLiteral("Beyoncé – Sweet Dreams.flac")},
+                brockdj::library::trackSearchTerms(QStringLiteral("dream beyonce sweet"))),
+            QStringLiteral("file search normalizes accents, separators and word order"));
     expect(db, QStringLiteral("peak"), {"ac"});
     expect(db, QStringLiteral("flac"), {"of"});
 

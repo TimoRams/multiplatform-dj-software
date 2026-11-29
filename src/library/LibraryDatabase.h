@@ -214,6 +214,8 @@ public:
     // Background jobs; each ends with healthTaskFinished(task, result).
     // Returns false when another health job is running.
     Q_INVOKABLE bool scanMissingFiles();                                   // "scan"
+    Q_INVOKABLE bool relinkTrackFile(const QString& trackId, const QString& oldPath,
+                                     const QString& replacementUrl);
     Q_INVOKABLE bool relocateMissingTracks(const QString& folderUrlOrPath); // "relocate"
     Q_INVOKABLE bool refreshTagsFromFiles();                               // "tags"
     // Drops tracks whose every location is missing (and not ignored).

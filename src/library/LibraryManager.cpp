@@ -1,5 +1,6 @@
 #include "LibraryManager.h"
 #include "library/MediaIoScheduler.h"
+#include "library/PlainTrackSearch.h"
 #include <QDir>
 #include <QStandardPaths>
 #include <QTimer>
@@ -33,7 +34,7 @@ LibraryManager::LibraryManager(MediaIoScheduler& mediaIoScheduler, QObject* pare
 void LibraryManager::enterFolder(const QString& folderName)
 {
     const QString newPath = QDir::cleanPath(QDir(m_currentFolder).absoluteFilePath(folderName));
-    const QString rootPrefix = QDir::cleanPath(m_rootPath) + QDir::separator();
+    const QString rootPrefix = QDir::cleanPath(m_rootPath) + QLatin1Char('/');
     if (newPath != m_rootPath && !newPath.startsWith(rootPrefix)) return;
     m_currentFolder = newPath;
     emit currentFolderChanged();
@@ -46,7 +47,7 @@ void LibraryManager::navigateUp()
     QDir dir(m_currentFolder);
     dir.cdUp();
     // Don't go above rootPath
-    const QString rootPrefix = QDir::cleanPath(m_rootPath) + QDir::separator();
+    const QString rootPrefix = QDir::cleanPath(m_rootPath) + QLatin1Char('/');
     if (dir.absolutePath() != m_rootPath && !dir.absolutePath().startsWith(rootPrefix))
         m_currentFolder = m_rootPath;
     else
@@ -58,7 +59,7 @@ void LibraryManager::navigateUp()
 void LibraryManager::selectFolder(const QString& absolutePath)
 {
     const QString path = QDir::cleanPath(absolutePath);
-    const QString rootPrefix = QDir::cleanPath(m_rootPath) + QDir::separator();
+    const QString rootPrefix = QDir::cleanPath(m_rootPath) + QLatin1Char('/');
     if (path != m_rootPath && !path.startsWith(rootPrefix)) return;
     m_currentFolder = path;
     emit currentFolderChanged();
@@ -67,6 +68,14 @@ void LibraryManager::selectFolder(const QString& absolutePath)
 
 void LibraryManager::refresh()
 {
+    if (!m_tracks.isEmpty()) {
+        m_tracks.clear();
+        emit tracksChanged();
+    }
+    if (!m_folders.isEmpty()) {
+        m_folders.clear();
+        emit foldersChanged();
+    }
     ++m_generation;
     m_mediaIoScheduler.setCurrentGeneration(kLibraryManagerOwner, m_generation);
     const std::uint64_t base = m_generation * 2;
@@ -99,6 +108,18 @@ void LibraryManager::refresh()
     tracks.includeDirectories = false;
     tracks.coalescingKey = QStringLiteral("library-tracks");
     (void)m_mediaIoScheduler.enqueue(std::move(tracks));
+}
+
+QStringList LibraryManager::searchFiles(const QString& query) const
+{
+    const auto terms = brockdj::library::trackSearchTerms(query);
+    if (terms.isEmpty())
+        return m_tracks;
+    QStringList matches;
+    for (const auto& name : m_tracks)
+        if (brockdj::library::matchesTrackSearch({name}, terms))
+            matches.append(name);
+    return matches;
 }
 
 void LibraryManager::collectResults()
