@@ -523,7 +523,7 @@ TrackLoadResult DeckTrackLoader::prepare(const Request& request)
 
     const QFileInfo info(request.path);
     if (!info.exists() || !info.isFile())
-        return fail(TrackLoadError::FileNotFound, QStringLiteral("Track file does not exist"));
+        return fail(TrackLoadError::FileNotFound, QStringLiteral("Audio file no longer exists: %1").arg(request.path));
     result.canonicalPath = info.canonicalFilePath();
     if (result.canonicalPath.isEmpty()) result.canonicalPath = info.absoluteFilePath();
     if (!isCurrent(request.generation))
@@ -539,8 +539,35 @@ TrackLoadResult DeckTrackLoader::prepare(const Request& request)
     // Loader metadata/previews share one bounded, non-playback reader.  The
     // AudioPageCache opens the sole long-lived playback decoder after install.
     std::unique_ptr<juce::AudioFormatReader> reader(m_formatManager.createReaderFor(file));
-    if (!reader)
-        return fail(TrackLoadError::UnsupportedFormat, QStringLiteral("Unsupported or damaged audio file"));
+    if (!reader) {
+        auto stream = file.createInputStream();
+        if (!stream || !stream->openedOk()) {
+            QFile audioFile(result.canonicalPath);
+            const bool opened = audioFile.open(QIODevice::ReadOnly);
+            return fail(TrackLoadError::DecoderCreationFailed,
+                        QStringLiteral("Cannot open %1: %2").arg(info.fileName(),
+                            opened ? QStringLiteral("the audio reader could not open a stream") : audioFile.errorString()));
+        }
+        reader.reset(m_formatManager.createReaderFor(std::move(stream)));
+        if (!reader) {
+            const auto extension = QStringLiteral(".") + info.suffix().toLower();
+            const bool knownExtension = m_formatManager.findFormatForFileExtension(
+                juce::String(extension.toStdString())) != nullptr;
+            return fail(TrackLoadError::UnsupportedFormat, knownExtension
+                ? QStringLiteral("The decoder could not read %1. The audio may be damaged or use an unsupported codec.").arg(info.fileName())
+                : QStringLiteral("This build has no decoder for %1 (%2).").arg(info.fileName(), extension));
+        }
+    }
+    if (reader->lengthInSamples <= 0 || !std::isfinite(reader->sampleRate)
+        || reader->sampleRate <= 0.0 || reader->numChannels == 0
+        || reader->numChannels > 8)
+        return fail(TrackLoadError::DecoderCreationFailed,
+                    QStringLiteral("Invalid audio length, sample rate or channel count in %1.").arg(info.fileName()));
+    const auto probeSamples = static_cast<int>(std::min<juce::int64>(256, reader->lengthInSamples));
+    juce::AudioBuffer<float> probe(static_cast<int>(reader->numChannels), probeSamples);
+    if (!reader->read(&probe, 0, probeSamples, 0, true, true))
+        return fail(TrackLoadError::DecoderCreationFailed,
+                    QStringLiteral("The first audio samples of %1 could not be decoded.").arg(info.fileName()));
 
     result.metadata = readMetadata(*reader, result.canonicalPath, file);
     if (m_autoCueEnabled.load()) {
@@ -634,22 +661,26 @@ TrackVisualResult DeckTrackLoader::prepareVisuals(
         return result;
 
     QByteArray coverBytes;
+    QImage cover;
     if (request.external && !request.external->artworkPath.isEmpty()) {
         QFile artwork(request.external->artworkPath);
-        if (artwork.open(QIODevice::ReadOnly))
-            coverBytes = artwork.readAll();
+        constexpr qint64 maximumArtworkBytes = 32 * 1024 * 1024;
+        if (artwork.open(QIODevice::ReadOnly) && artwork.size() <= maximumArtworkBytes) {
+            coverBytes = artwork.read(maximumArtworkBytes + 1);
+            if (coverBytes.size() <= maximumArtworkBytes)
+                cover.loadFromData(coverBytes);
+        }
     }
     const bool inlineCoverExtractionAllowed = metadata.fileSize <= kInlineCoverExtractionMaxFileBytes;
-    if (coverBytes.isEmpty() && inlineCoverExtractionAllowed) {
+    if (cover.isNull() && inlineCoverExtractionAllowed) {
         auto extracted = CoverArtExtractor::extractCoverArt(canonicalPath);
         coverBytes = std::move(extracted.first);
+        if (!coverBytes.isEmpty())
+            cover.loadFromData(coverBytes);
     }
-    if (!coverBytes.isEmpty()) {
-        QImage cover;
-        if (cover.loadFromData(coverBytes)) {
-            result.coverBytes = std::move(coverBytes);
-            result.coverImage = std::move(cover);
-        }
+    if (!cover.isNull()) {
+        result.coverBytes = std::move(coverBytes);
+        result.coverImage = std::move(cover);
     }
     if (!isCurrent(request.generation))
         return result;

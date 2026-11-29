@@ -95,7 +95,7 @@ int main(int argc, char** argv)
                       && fxSource.contains(QStringLiteral("&DjEngine::currentBpmChanged"))
                       && !fxSource.contains(QStringLiteral("&DjEngine::tempoChanged"))
                       && bridgeSource.contains(QStringLiteral("m_beatFxLevelDepth = currentWet;"))
-                      && bridgeSource.contains(QStringLiteral("for (const bool playingOnly : {true, false})")),
+                      && fxSource.contains(QStringLiteral("for (const bool playingOnly : {true, false})")),
                   "FX timing follows loaded/dynamic BPM and zero depth feedback instead of stale fader-only state");
     const auto uploadBegin = displaySource.indexOf(QStringLiteral("bool DDJFLX10Controller::uploadDeck"));
     const auto uploadEnd = displaySource.indexOf(QStringLiteral("void DDJFLX10Controller::beginWaveformSweep"));

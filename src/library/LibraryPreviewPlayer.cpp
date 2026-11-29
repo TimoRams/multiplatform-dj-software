@@ -24,14 +24,15 @@ public:
     PreviewWaveformImages()
         : QQuickImageProvider(QQuickImageProvider::Image, ForceAsynchronousImageLoading) {}
 
-    QImage requestImage(const QString& id, QSize* size, const QSize&) override
+    QImage requestImage(const QString& id, QSize* size, const QSize& requestedSize) override
     {
         WaveformCache::RenderInfo info;
         const QString path = QUrl::fromPercentEncoding(id.toUtf8());
         const bool hasOverview = WaveformCache::inspectRenderCache(
             path, DjEngine::WAVEFORM_POINTS_PER_SECOND, &info, false);
 
-        constexpr int width = 128;
+        const bool widePreview = requestedSize.width() >= 400;
+        const int width = widePreview ? std::min(1024, requestedSize.width()) : 128;
         constexpr int height = 24;
         QImage image(width, height, QImage::Format_ARGB32_Premultiplied);
         image.fill(Qt::transparent);
@@ -39,8 +40,9 @@ public:
         painter.setPen(QColor(123, 190, 225));
         if (size)
             *size = image.size();
-        if (!hasOverview) {
-            painter.drawText(image.rect(), Qt::AlignCenter, QStringLiteral("Preview"));
+        if (!hasOverview || info.overview.isEmpty()) {
+            if (!widePreview)
+                painter.drawText(image.rect(), Qt::AlignCenter, QStringLiteral("Preview"));
             return image;
         }
 
@@ -78,6 +80,8 @@ LoadedPreview loadPreviewFile(const QString& filePath)
         return result;
 
     result.reader.reset(formatManager.createReaderFor(file));
+    if (!result.reader && file.hasFileExtension(".mp0"))
+        result.reader.reset(formatManager.createReaderFor(file.createInputStream()));
     if (!result.reader)
         return result;
 

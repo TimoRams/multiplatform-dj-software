@@ -229,22 +229,30 @@ int main(int argc, char** argv)
     {
         TrackData data;
         WaveformAnalyzer analyzer(&formats, 600);
-        std::atomic<int> callbacks{0};
-        std::atomic<WaveformAnalyzer::AnalysisGeneration> callbackGeneration{0};
+        std::mutex completionMutex;
+        std::condition_variable completionReady;
+        int callbacks = 0;
+        WaveformAnalyzer::AnalysisGeneration callbackGeneration = 0;
         analyzer.setCompletionCallback(
             [&](bool completed, WaveformAnalyzer::AnalysisGeneration generation, const QString&,
                 WaveformAnalyzer::ResultPtr) {
+                std::lock_guard lock(completionMutex);
                 ok &= require(!completed, "an unreadable file must finish as failed");
-                callbackGeneration.store(generation, std::memory_order_release);
-                callbacks.fetch_add(1, std::memory_order_release);
+                callbackGeneration = generation;
+                ++callbacks;
+                completionReady.notify_one();
             });
 
         const auto first = analyzer.startAnalysis(QStringLiteral("/not/a/track.wav"));
+        {
+            // Shutdown cancels queued work, so let the worker report the
+            // unreadable file before asking it to stop.
+            std::unique_lock lock(completionMutex);
+            completionReady.wait_for(lock, std::chrono::seconds(5), [&] { return callbacks > 0; });
+        }
         analyzer.shutdownAndJoin();
-        ok &= require(callbacks.load(std::memory_order_acquire) == 1,
-                      "failed analysis must notify exactly once");
-        ok &= require(callbackGeneration.load(std::memory_order_acquire) == first,
-                      "completion must carry its captured generation");
+        ok &= require(callbacks == 1, "failed analysis must notify exactly once");
+        ok &= require(callbackGeneration == first, "completion must carry its captured generation");
         ok &= require(analyzer.jobState() != WaveformAnalyzer::AnalysisJobState::Running,
                       "joined failed analysis must have a terminal state");
 
@@ -254,6 +262,43 @@ int main(int argc, char** argv)
     }
 
     QTemporaryDir dir;
+    for (const bool hasUsbOverview : {false, true}) {
+        const auto path = dir.filePath(hasUsbOverview ? QStringLiteral("TEST~1.MP0")
+                                                     : QStringLiteral("TEST~2.MP0"));
+        const auto fixture = QStringLiteral(BROCKDJ_SOURCE_DIR "/libs/JUCE/examples/Assets/Notifications/sounds/solemn.mp3");
+        ok &= require(QFile::copy(fixture, path), "copy a real MP3 under a FAT short name");
+        WaveformAnalyzer analyzer(&formats, 600);
+        std::mutex mutex;
+        std::condition_variable ready;
+        bool finished = false;
+        bool publishedOverview = false;
+        bool publishedDetail = false;
+        analyzer.setOverviewCallback([&](auto, int, const auto& overview) {
+            publishedOverview = !overview.isEmpty();
+        });
+        analyzer.setChunkCallback([&](auto, int, int, const auto&, int, int, const auto& spectral, auto) {
+            publishedDetail |= !spectral.isEmpty();
+        });
+        analyzer.setCompletionCallback([&](bool, auto, const QString&, auto) {
+            std::lock_guard lock(mutex);
+            finished = true;
+            ready.notify_one();
+        });
+        analysis::AnalysisResult seed;
+        if (hasUsbOverview) {
+            TrackData::RgbWaveformFrame frame;
+            frame.peak = 0.25f;
+            seed.overviewWaveform = std::make_shared<const QVector<TrackData::RgbWaveformFrame>>(8, frame);
+        }
+        analyzer.startAnalysis(path, 0.0, 1, std::move(seed), {}, false, false);
+        {
+            std::unique_lock lock(mutex);
+            ready.wait_for(lock, std::chrono::seconds(10), [&] { return finished; });
+        }
+        analyzer.shutdownAndJoin();
+        ok &= require(finished && publishedDetail && (hasUsbOverview || publishedOverview),
+                      "MP0 publishes overview and detail on a cold load and detail with an imported overview");
+    }
     const QString wavePath = dir.filePath(QStringLiteral("cancel.wav"));
     ok &= require(dir.isValid() && writeSilentWave(wavePath), "test wave must be writable");
     if (ok) {

@@ -1,4 +1,5 @@
 import QtQuick
+import QtQml.Models
 import QtQuick.Layouts
 import QtQuick.Controls.Basic
 import QtQuick.Dialogs
@@ -10,19 +11,104 @@ Rectangle {
     focus: true
     readonly property var stemsController: typeof stems !== "undefined" ? stems : null
 
-    Text {
-        z: 100
-        anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
-        anchors.margins: 12
-        text: typeof libraryPreview !== "undefined" && libraryPreview && libraryPreview.error !== undefined ? libraryPreview.error : ""
-        visible: text.length > 0
-        wrapMode: Text.Wrap
-        color: Design.UiTheme.error
-        font.family: Design.UiTheme.uiFontFamily
-        font.pixelSize: 12
+    // ── External API ───────────────────────────────────────────────────────
+    readonly property bool workspaceMode: window && window.libraryWorkspaceActive === true
+    property bool workspaceTreeVisible: true
+    property string workspaceLocalTab: "library"
+    property var workspaceUsbExpanded: ({})
+    readonly property var workspaceTrack: {
+        if (!workspaceMode || activeTrackIndex < 0)
+            return ({})
+        if (activeTab === "usb") {
+            const rows = deviceLibraryManager ? deviceLibraryManager.currentTracks : []
+            return rows[activeTrackIndex] || ({})
+        }
+        if (activeTab === "library" && libraryModel && libraryModel.trackDetailsAtRow)
+            return libraryModel.trackDetailsAtRow(activeTrackIndex)
+        return currentListTracks[activeTrackIndex] || ({})
     }
 
-    // ── External API ───────────────────────────────────────────────────────
+    function loadWorkspaceTrack(path, trackId) {
+        loadTrackToDeck("A", path, trackId)
+    }
+
+    function selectWorkspaceSource(usb) {
+        if ((activeTab === "usb") === usb)
+            return
+        if (usb) {
+            workspaceLocalTab = activeTab
+            activeTab = "usb"
+            openWorkspaceUsbIfReady()
+        } else {
+            activeTab = workspaceLocalTab
+        }
+    }
+
+    function openWorkspaceUsbIfReady() {
+        if (!workspaceMode || activeTab !== "usb" || !deviceLibraryManager)
+            return
+        const needsDevice = !deviceLibraryManager.selectedDeviceId
+        if (needsDevice) {
+            const ready = deviceLibraryManager.devices.find(device => device.ready)
+            if (ready)
+                deviceLibraryManager.chooseDevice(ready.id)
+        }
+        if (deviceLibraryManager.selectedDeviceReady && (needsDevice || !usbTrackViewVisible))
+            openUsbAllTracks()
+    }
+
+    function workspaceUsbFolderOpen(entry) {
+        return workspaceUsbExpanded[entry.id] === true
+    }
+
+    function toggleWorkspaceUsbFolder(id) {
+        const expanded = Object.assign({}, workspaceUsbExpanded)
+        expanded[id] = !expanded[id]
+        workspaceUsbExpanded = expanded
+    }
+
+    function workspaceUsbTrail(entry) {
+        const names = []
+        const seen = new Set()
+        while (entry && !seen.has(entry.id)) {
+            names.unshift(entry.name)
+            seen.add(entry.id)
+            entry = usbPlaylistById(entry.parentId)
+        }
+        return names.join("  /  ")
+    }
+
+    readonly property var workspaceUsbTree: workspaceMode && activeTab === "usb"
+        ? buildWorkspaceUsbTree(usbAllPlaylists, workspaceUsbExpanded) : []
+
+    function buildWorkspaceUsbTree(playlists, expanded) {
+        const children = Object.create(null)
+        for (const entry of playlists) {
+            const parentId = entry.parentId || ""
+            if (!children[parentId])
+                children[parentId] = []
+            children[parentId].push(entry)
+        }
+        for (const siblings of Object.values(children))
+            siblings.sort((a, b) => a.sortOrder - b.sortOrder || a.name.localeCompare(b.name))
+        const rows = []
+        function append(parentId, guides) {
+            const siblings = children[parentId]
+            if (!siblings || guides.length >= 32)
+                return
+            siblings.forEach((entry, index) => {
+                const last = index === siblings.length - 1
+                rows.push({ entry: entry, guides: guides, last: last })
+                if (entry.folder && expanded[entry.id] === true)
+                    append(entry.id, guides.concat(!last))
+            })
+        }
+        append("", [])
+        return rows
+    }
+
+    onWorkspaceModeChanged: if (workspaceMode) openWorkspaceUsbIfReady()
+
     property string activeTab:         "library"  // "library" | "playlist" | "files" | "streaming" | "usb"
     property string librarySubTab:     "allSongs"
     property string searchText:        ""
@@ -114,6 +200,9 @@ Rectangle {
     property string historyPeriod:        "all"  // "today" | "week" | "month" | "all"
 
     // Context menu state (shared between library + playlist views)
+    property bool ctxUsbNeedsRepair: false
+    property string ctxUsbExpectedPath: ""
+    property string ctxUsbIssue: ""
     property string ctxTrackId:   ""
     property string ctxFilePath:  ""
     property string ctxTitle:     ""
@@ -157,7 +246,6 @@ Rectangle {
 
     function showHealthQuery(query) {
         searchText = query
-        if (searchField) searchField.text = query
         activeTab = "library"
     }
     readonly property int sidebarSmartCollCount: smartCollections.length
@@ -243,7 +331,7 @@ Rectangle {
     readonly property int toolbarH:   touchMode ? 56 : 48
     readonly property int sidebarW:   touchMode ? 0 : 216
     property string viewMode: "compact"
-    readonly property bool touchMode: window.allInOneMode
+    readonly property bool touchMode: !libraryRoot.workspaceMode && window.allInOneMode
     property string aioBrowseScreen: "home" // home | artist | album | key | playlist | history | matching | folder
     readonly property int aioNavPad: 8
     readonly property int aioNavGap: 6
@@ -274,7 +362,7 @@ Rectangle {
                                                  && aioBrowseScreen === "folder"
     readonly property bool previewActive: typeof libraryPreview !== "undefined"
                                             && libraryPreview && libraryPreview.playing
-    readonly property int previewBarHeight: previewActive ? (touchMode ? 58 : 50) : 0
+    readonly property int previewBarHeight: previewActive && !workspaceMode ? (touchMode ? 58 : 50) : 0
     readonly property int previewBarReserve: previewBarHeight
     property int openSwipeRowIndex: -1
     property bool filterPanelOpen: false
@@ -300,7 +388,8 @@ Rectangle {
     }
 
     function loadTrackToDeck(deckLetter, filePath, trackId) {
-        if (!filePath) return
+        const usbTrack = trackId && trackId.indexOf("rekordbox:") === 0
+        if (!filePath && !usbTrack) return
         if (typeof libraryPreview !== "undefined" && libraryPreview)
             libraryPreview.stop()
         var deck = deckLetter === "A" ? deckA
@@ -309,14 +398,14 @@ Rectangle {
                  : deckLetter === "D" ? deckD : null
         if (!deck) return
         closeAllSwipes()
-        if (touchMode && window)
-            window.activeMainTab = "performance"
-        if (trackId && trackId.indexOf("rekordbox:") === 0
-                && typeof deviceLibraryManager !== "undefined" && deviceLibraryManager) {
+        if (usbTrack && typeof deviceLibraryManager !== "undefined" && deviceLibraryManager) {
             deviceLibraryManager.requestDeckLoad(trackId, deckLetter)
             return
         }
-        var doubleSource = instantDoubleSource(deck, filePath)
+        if (!filePath) return
+        if (touchMode && window)
+            window.activeMainTab = "performance"
+        var doubleSource = workspaceMode ? null : instantDoubleSource(deck, filePath)
         Qt.callLater(function() {
             if (!doubleSource || !deck.instantDoubleFrom(doubleSource))
                 deck.loadTrack(filePath)
@@ -1437,11 +1526,9 @@ Rectangle {
 
     readonly property var filteredFileTracks: {
         if (!libraryManager || !libraryManager.tracks) return []
-        if (!searchText || searchText.length === 0) return libraryManager.tracks
-        var q = searchText.toLowerCase()
-        return libraryManager.tracks.filter(function(t) {
-            return t.toLowerCase().indexOf(q) !== -1
-        })
+        const tracks = libraryManager.tracks
+        return searchText.trim().length > 0 && libraryManager.searchFiles
+            ? libraryManager.searchFiles(searchText) : tracks
     }
 
     function loadPlaylists() {
@@ -1903,7 +1990,8 @@ Rectangle {
     }
 
     function getCursorFilePath() {
-        if (activeTab === "files") return fileCursorName && fileCursorInFolder ? libraryManager.currentFolder + "/" + fileCursorName : ""
+        if (activeTab === "files") return fileCursorInFolder && filteredFileTracks.indexOf(fileCursorName) >= 0
+            ? libraryManager.currentFolder + "/" + fileCursorName : ""
         if (!browserCursorActive || browserCursorIndex < 0) return ""
         if (activeTrackIndex !== browserCursorIndex) syncActiveTrackFromCursor()
         return activeTrackFilePath || ""
@@ -2043,7 +2131,10 @@ Rectangle {
     function setFocusedPanel(panel) {
         focusedPanel = panel
         if (panel === "search") {
-            searchField.forceActiveFocus()
+            if (activeTab === "usb" && usbSearchField.visible)
+                usbSearchField.forceActiveFocus()
+            else
+                searchField.forceActiveFocus()
         } else {
             forceActiveFocus()
             if (panel === "sidebar") {
@@ -2097,12 +2188,30 @@ Rectangle {
                      : deckLetter === "B" ? deckB
                      : deckLetter === "C" ? deckC
                      : deckLetter === "D" ? deckD : null
-            if (deck)
+            if (deck) {
                 deck.loadExternalTrack(request)
+                if (libraryRoot.touchMode && libraryRoot.activeTab === "usb" && window)
+                    window.activeMainTab = "performance"
+            }
+        }
+        function onAudioRestoreFinished(trackId, success, message) {
+            if (usbAudioRepair.trackId !== trackId || !usbAudioRepair.busy)
+                return
+            usbAudioRepair.busy = false
+            if (success) {
+                usbAudioRepair.close()
+                libraryRoot._showPlaylistFileResult(qsTr("USB-Track repariert"), message, false)
+            } else {
+                usbAudioRepair.errorMessage = message
+            }
         }
         function onCurrentTracksChanged() {
-            if (libraryRoot.activeTab === "usb")
-                libraryRoot.ensureActiveTrackForCurrentTab()
+            if (libraryRoot.activeTab === "usb") {
+                Qt.callLater(function() {
+                    if (libraryRoot.activeTab === "usb")
+                        libraryRoot.ensureActiveTrackForCurrentTab()
+                })
+            }
         }
     }
 
@@ -2246,10 +2355,12 @@ Rectangle {
                 moveCursor(1); event.accepted = true; return
             }
             if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
-                if (usbFocusArea === "tracks")
-                    confirmLibrarySelection("A")
-                else
+                if (usbFocusArea !== "tracks")
                     activateUsbCursor()
+                else if (workspaceMode && event.modifiers === Qt.NoModifier)
+                    loadWorkspaceTrack(getCursorFilePath(), getCursorTrackId())
+                else
+                    confirmLibrarySelection("A")
                 event.accepted = true; return
             }
             if (event.key === Qt.Key_Right && usbFocusArea === "primary") {
@@ -2300,7 +2411,10 @@ Rectangle {
             } else if (event.key === Qt.Key_Down) {
                 moveCursor(1); event.accepted = true
             } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
-                loadCursorTrackToDeck(deckLetterForModifiers(event.modifiers))
+                if (workspaceMode && event.modifiers === Qt.NoModifier)
+                    loadWorkspaceTrack(getCursorFilePath(), getCursorTrackId())
+                else
+                    loadCursorTrackToDeck(deckLetterForModifiers(event.modifiers))
                 event.accepted = true
             } else if (event.key === Qt.Key_P) {
                 togglePreview(getCursorFilePath()); event.accepted = true
@@ -2513,8 +2627,9 @@ Rectangle {
         property bool fullTrackView: true
         readonly property string sourcePath: libraryRoot.aioLoadBarFilePath()
         readonly property string sourceTrackId: libraryRoot.activeTab === "files" ? "" : libraryRoot.activeTrackId
+        readonly property bool usbEntry: sourceTrackId.indexOf("rekordbox:") === 0
         visible: libraryRoot.touchMode && fullTrackView
-                 && sourcePath.length > 0
+                 && (sourcePath.length > 0 || usbEntry)
         height: visible ? 52 : 0
         color: Design.UiTheme.panelInset
         clip: true
@@ -2561,6 +2676,7 @@ Rectangle {
                 MouseArea {
                     id: previewBtnMa
                     anchors.fill: parent
+                    enabled: aioBar.sourcePath.length > 0
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
                     onClicked: libraryRoot.togglePreview(aioBar.sourcePath)
@@ -2602,7 +2718,7 @@ Rectangle {
                 Layout.minimumWidth: 0
                 text: {
                     var p = aioBar.sourcePath
-                    if (!p) return ""
+                    if (!p) return aioBar.usbEntry ? "Check USB file" : ""
                     var parts = p.split("/")
                     return parts.length ? parts[parts.length - 1] : p
                 }
@@ -2619,7 +2735,7 @@ Rectangle {
         id: previewBar
         readonly property var previewPlayer:
             typeof libraryPreview !== "undefined" ? libraryPreview : null
-        visible: previewPlayer && previewPlayer.playing
+        visible: !libraryRoot.workspaceMode && previewPlayer && previewPlayer.playing
         height: visible ? (libraryRoot.touchMode ? 58 : 50) : 0
         color: Design.UiTheme.panelInset
         clip: true
@@ -2920,6 +3036,18 @@ Rectangle {
     }
 
     // ── Inline component: track row (shared between library + playlist) ────
+    component UsbRecoveryLabel: Text {
+        required property string detail
+        objectName: "usbPathRecoveryLabel"
+        visible: detail.length > 0
+        text: qsTr("USB-Pfad rekonstruiert")
+        color: Design.UiTheme.warning
+        font.pixelSize: window.sp(10)
+        elide: Text.ElideRight
+        Accessible.name: text
+        Accessible.description: detail
+    }
+
     component TrackRow: Item {
         id: tr
         property int    rowIndex: 0
@@ -2934,7 +3062,10 @@ Rectangle {
         property int    rowBitrateKbps: 0
         property bool   rowIsAnalyzed: false
         property string rowFilePath: ""
-        property string rowArtworkPath: ""
+        property string rowArtworkUrl: ""
+        property string rowLoadIssue: ""
+        property string rowUsbPathRecovery: ""
+        property string rowUsbExpectedPath: ""
         property string rowColor:   ""
         property int    rowRating:  0
         property bool   rowIsHistory: false
@@ -2985,7 +3116,7 @@ Rectangle {
             NumberAnimation { duration: 180; easing.type: Easing.OutCubic }
         }
 
-        readonly property bool touchMode: window.allInOneMode
+        readonly property bool touchMode: !libraryRoot.workspaceMode && window.allInOneMode
         readonly property bool swipeOpen: Math.abs(tr.swipeX) > 40
         readonly property int keyMatch: libraryRoot.keyMatchLevel(tr.rowKey)
         readonly property bool previewActive: typeof libraryPreview !== "undefined" && libraryPreview
@@ -2997,16 +3128,20 @@ Rectangle {
         property string rowCoverUrl: ""
 
         function refreshCoverUrl() {
-            if (tr.rowArtworkPath) {
-                tr.rowCoverUrl = "file://" + encodeURI(tr.rowArtworkPath)
-                    .replace(/#/g, "%23").replace(/\?/g, "%3F")
+            if (tr.rowArtworkUrl) {
+                tr.rowCoverUrl = tr.rowArtworkUrl
                 return
             }
+            loadEmbeddedCover()
+        }
+
+        function loadEmbeddedCover() {
             if (typeof libraryCover === "undefined" || !libraryCover || !tr.rowFilePath) {
                 tr.rowCoverUrl = ""
                 return
             }
             tr.rowCoverUrl = libraryCover.urlForPath(tr.rowFilePath, tr.rowTrackId)
+            libraryCover.preload(tr.rowFilePath, tr.rowTrackId)
         }
 
         function closeSwipe() {
@@ -3046,23 +3181,17 @@ Rectangle {
         Connections {
             target: typeof libraryCover !== "undefined" ? libraryCover : null
             function onCoverReady(path, trackId, imageUrl) {
-                if (path === tr.rowFilePath || trackId === tr.rowTrackId)
+                if (path === tr.rowFilePath && tr.rowFilePath
+                        && (!tr.rowArtworkUrl || tr.rowCoverUrl !== tr.rowArtworkUrl))
                     tr.rowCoverUrl = imageUrl
             }
         }
-        Component.onCompleted: {
-            if (!tr.rowArtworkPath && typeof libraryCover !== "undefined" && libraryCover && tr.rowFilePath) {
-                libraryCover.preload(tr.rowFilePath, tr.rowTrackId)
-                tr.refreshCoverUrl()
-            }
-        }
+        Component.onCompleted: tr.refreshCoverUrl()
         onRowFilePathChanged: {
             tr.closeSwipe()
-            tr.rowCoverUrl = ""
-            if (!tr.rowArtworkPath && typeof libraryCover !== "undefined" && libraryCover && tr.rowFilePath)
-                libraryCover.preload(tr.rowFilePath, tr.rowTrackId)
+            tr.refreshCoverUrl()
         }
-        onRowArtworkPathChanged: tr.refreshCoverUrl()
+        onRowArtworkUrlChanged: tr.refreshCoverUrl()
         onRowTrackIdChanged: tr.refreshCoverUrl()
 
         Row {
@@ -3153,6 +3282,8 @@ Rectangle {
                         id: trCoverCompact
                         anchors.fill: parent
                         source: tr.rowCoverUrl
+                        onStatusChanged: if (status === Image.Error && tr.rowArtworkUrl && tr.rowCoverUrl === tr.rowArtworkUrl)
+                                             tr.loadEmbeddedCover()
                         fillMode: Image.PreserveAspectCrop
                         visible: status === Image.Ready && tr.rowCoverUrl !== ""
                         asynchronous: true
@@ -3172,13 +3303,21 @@ Rectangle {
                     }
                 }
             }
-            Text {
+            RowLayout {
                 width: libraryRoot.colTitle(tr.viewWidth)
                 anchors.verticalCenter: parent.verticalCenter
-                text: tr.rowTitle || "—"
-                color: libraryRoot.textPrimary
-                font.pixelSize: window.sp(12)
-                elide: Text.ElideRight
+                spacing: 4
+                Text {
+                    Layout.fillWidth: true
+                    text: tr.rowTitle || "—"
+                    color: libraryRoot.textPrimary
+                    font.pixelSize: window.sp(12)
+                    elide: Text.ElideRight
+                }
+                UsbRecoveryLabel {
+                    detail: tr.rowUsbPathRecovery
+                    Layout.maximumWidth: parent.width * 0.55
+                }
             }
             Text {
                 width: libraryRoot.colArtist(tr.viewWidth)
@@ -3264,6 +3403,8 @@ Rectangle {
                     id: trCoverImage
                     anchors.fill: parent
                     source: tr.rowCoverUrl
+                    onStatusChanged: if (status === Image.Error && tr.rowArtworkUrl && tr.rowCoverUrl === tr.rowArtworkUrl)
+                                         tr.loadEmbeddedCover()
                     fillMode: Image.PreserveAspectCrop
                     visible: status === Image.Ready && tr.rowCoverUrl !== ""
                     asynchronous: true
@@ -3302,12 +3443,20 @@ Rectangle {
                 anchors.verticalCenter: parent.verticalCenter
                 spacing: tr.rowIsHistory ? 3 : 5
 
-                Text {
+                RowLayout {
                     width: parent.width
-                    text: tr.rowTitle || "—"
-                    color: libraryRoot.textPrimary
-                    font.pixelSize: window.sp(tr.touchMode ? 15 : 13); font.weight: Font.Medium
-                    elide: Text.ElideRight
+                    spacing: 4
+                    Text {
+                        Layout.fillWidth: true
+                        text: tr.rowTitle || "—"
+                        color: libraryRoot.textPrimary
+                        font.pixelSize: window.sp(tr.touchMode ? 15 : 13); font.weight: Font.Medium
+                        elide: Text.ElideRight
+                    }
+                    UsbRecoveryLabel {
+                        detail: tr.rowUsbPathRecovery
+                        Layout.maximumWidth: parent.width * 0.55
+                    }
                 }
                 Text {
                     width: parent.width
@@ -3436,18 +3585,20 @@ Rectangle {
             Drag.keys: tr.isPlaylistTrack ? ["playlist-track-reorder", "text/uri-list"] : ["text/uri-list"]
             Drag.hotSpot.x: tr.width / 2
             Drag.hotSpot.y: tr.height / 2
-            Drag.mimeData: tr.isPlaylistTrack
-                ? ({
-                    "playlist-track-id": tr.rowTrackId,
-                    "playlist-id": tr.playlistId,
-                    "playlist-track-index": String(tr.rowIndex),
+            Drag.mimeData: {
+                const data = {
+                    "application/x-brockdj-track-path": tr.rowFilePath,
+                    "application/x-brockdj-track-id": tr.rowTrackId,
                     "text/uri-list": "file://" + tr.rowFilePath,
                     "text/plain": tr.rowFilePath
-                })
-                : ({
-                    "text/uri-list": "file://" + tr.rowFilePath,
-                    "text/plain": tr.rowFilePath
-                })
+                }
+                if (tr.isPlaylistTrack) {
+                    data["playlist-track-id"] = tr.rowTrackId
+                    data["playlist-id"] = tr.playlistId
+                    data["playlist-track-index"] = String(tr.rowIndex)
+                }
+                return data
+            }
         }
 
         DropArea {
@@ -3483,6 +3634,10 @@ Rectangle {
         MouseArea {
             id: trMouse
             anchors.fill: parent
+            ToolTip.visible: (containsMouse || (pressed && tr.rowUsbPathRecovery.length > 0))
+                             && !tr.swipeActive && !tr.scrollLocked && ToolTip.text.length > 0
+            ToolTip.delay: tr.rowUsbPathRecovery.length > 0 ? 350 : 0
+            ToolTip.text: tr.rowLoadIssue || tr.rowUsbPathRecovery
             hoverEnabled: !tr.touchMode
             preventStealing: tr.swipeLocked
             acceptedButtons: Qt.LeftButton | Qt.RightButton
@@ -3522,7 +3677,10 @@ Rectangle {
                     libraryRoot.ctxTrackId  = tr.rowTrackId
                     libraryRoot.ctxFilePath = tr.rowFilePath
                     libraryRoot.ctxTitle    = tr.rowTitle
-                    libraryRoot._popupMenuAt(trackContextMenu)
+                    libraryRoot.ctxUsbNeedsRepair = !!(tr.rowLoadIssue || tr.rowUsbPathRecovery)
+                    libraryRoot.ctxUsbExpectedPath = tr.rowUsbExpectedPath
+                    libraryRoot.ctxUsbIssue = tr.rowLoadIssue || tr.rowUsbPathRecovery
+                    libraryRoot._popupMenuAt(libraryRoot.workspaceMode ? workspaceTrackMenu : trackContextMenu)
                 } else {
                     trDragPayload.dragging = false
                 }
@@ -3565,7 +3723,10 @@ Rectangle {
                     libraryRoot.ctxTrackId  = tr.rowTrackId
                     libraryRoot.ctxFilePath = tr.rowFilePath
                     libraryRoot.ctxTitle    = tr.rowTitle
-                    libraryRoot._popupMenuAt(trackContextMenu)
+                    libraryRoot.ctxUsbNeedsRepair = !!(tr.rowLoadIssue || tr.rowUsbPathRecovery)
+                    libraryRoot.ctxUsbExpectedPath = tr.rowUsbExpectedPath
+                    libraryRoot.ctxUsbIssue = tr.rowLoadIssue || tr.rowUsbPathRecovery
+                    libraryRoot._popupMenuAt(libraryRoot.workspaceMode ? workspaceTrackMenu : trackContextMenu)
                 }
                 trDragPayload.Drag.active = false
                 trDragPayload.dragging = false
@@ -3598,7 +3759,10 @@ Rectangle {
             onDoubleClicked: (mouse) => {
                 if (mouse.button === Qt.LeftButton && !tr.swipeGestureDone
                         && !tr.scrollLocked && !tr.pressedWhileOpen) {
-                    libraryRoot.loadTrackToDeck("A", tr.rowFilePath, tr.rowTrackId)
+                    if (libraryRoot.workspaceMode)
+                        libraryRoot.loadWorkspaceTrack(tr.rowFilePath, tr.rowTrackId)
+                    else
+                        libraryRoot.loadTrackToDeck("A", tr.rowFilePath, tr.rowTrackId)
                     mouse.accepted = true
                 }
             }
@@ -3869,6 +4033,204 @@ Rectangle {
         anchors.fill: parent
         spacing: 0
 
+        Rectangle {
+            objectName: "workspaceSourceRail"
+            visible: libraryRoot.workspaceMode
+            Layout.preferredWidth: 88
+            Layout.fillHeight: true
+            color: Design.UiTheme.surfaceInset
+            border.color: libraryRoot.borderMain
+
+            ColumnLayout {
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.margins: 8
+                spacing: 8
+                Design.Button {
+                    objectName: "workspaceLocalSource"
+                    Layout.fillWidth: true
+                    text: qsTr("Lokal")
+                    checked: libraryRoot.activeTab !== "usb"
+                    onClicked: libraryRoot.selectWorkspaceSource(false)
+                }
+                Design.Button {
+                    objectName: "workspaceUsbSource"
+                    Layout.fillWidth: true
+                    text: qsTr("USB")
+                    checked: libraryRoot.activeTab === "usb"
+                    onClicked: libraryRoot.selectWorkspaceSource(true)
+                }
+            }
+        }
+
+        Rectangle {
+            visible: libraryRoot.workspaceMode && libraryRoot.activeTab === "usb" && libraryRoot.workspaceTreeVisible
+            Layout.preferredWidth: Math.max(164, Math.min(260, libraryRoot.width * 0.23))
+            Layout.fillHeight: true
+            color: libraryRoot.bgSidebar
+            border.color: libraryRoot.borderMain
+
+            Connections {
+                target: typeof deviceLibraryManager !== "undefined" ? deviceLibraryManager : null
+                function onDevicesChanged() { Qt.callLater(libraryRoot.openWorkspaceUsbIfReady) }
+                function onSelectedDeviceChanged() { libraryRoot.workspaceUsbExpanded = ({}) }
+            }
+
+            ColumnLayout {
+                anchors.fill: parent
+                anchors.margins: 8
+                spacing: 6
+                ComboBox {
+                    objectName: "workspaceUsbDevice"
+                    Layout.fillWidth: true
+                    model: deviceLibraryManager ? deviceLibraryManager.devices : []
+                    textRole: "name"
+                    currentIndex: deviceLibraryManager && model
+                        ? model.findIndex(device => device.id === deviceLibraryManager.selectedDeviceId) : -1
+                    displayText: currentIndex >= 0 ? currentText : qsTr("USB-Gerät wählen")
+                    onActivated: index => {
+                        const device = model[index]
+                        libraryRoot.resetUsbNavigation()
+                        deviceLibraryManager.chooseDevice(device.id)
+                        libraryRoot.openWorkspaceUsbIfReady()
+                    }
+                }
+                Design.UsbDeviceAction {
+                    Layout.fillWidth: true
+                    device: deviceLibraryManager
+                        ? deviceLibraryManager.devices.find(entry => entry.id === deviceLibraryManager.selectedDeviceId) || ({}) : ({})
+                    onMountRequested: deviceLibraryManager.mountDevice(deviceId)
+                    onEjectRequested: deviceLibraryManager.ejectDevice(deviceId)
+                }
+                Design.Button {
+                    Layout.fillWidth: true
+                    text: qsTr("Alle Tracks")
+                    enabled: deviceLibraryManager && deviceLibraryManager.selectedDeviceReady
+                    checked: libraryRoot.usbBrowseMode === "tracks"
+                    onClicked: libraryRoot.openUsbAllTracks()
+                }
+                Text {
+                    Layout.fillWidth: true
+                    text: qsTr("Playlists")
+                    color: libraryRoot.textSecond
+                    font.pixelSize: window.sp(11)
+                    font.bold: true
+                }
+                ListView {
+                    id: workspaceUsbTreeView
+                    objectName: "workspaceUsbTree"
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    clip: true
+                    model: libraryRoot.workspaceUsbTree
+                    ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                    delegate: ItemDelegate {
+                        id: usbTreeRow
+                        required property var modelData
+                        readonly property var entry: modelData.entry
+                        readonly property int displayedDepth: Math.min(modelData.guides.length, 6)
+                        readonly property bool expanded: entry.folder && libraryRoot.workspaceUsbFolderOpen(entry)
+                        readonly property bool selected: !entry.folder && libraryRoot.usbPreviewPlaylistId === entry.id
+                        readonly property real step: Math.max(11, window.sp(14))
+                        width: ListView.view.width - 8
+                        height: Math.max(30, window.sp(30))
+                        padding: 0
+                        text: entry.name
+                        Accessible.name: libraryRoot.workspaceUsbTrail(entry)
+                        highlighted: selected
+                        ToolTip.visible: hovered && treeLabel.truncated
+                        ToolTip.text: Accessible.name
+                        ToolTip.delay: 450
+                        onClicked: {
+                            if (entry.folder)
+                                libraryRoot.toggleWorkspaceUsbFolder(entry.id)
+                            else
+                                libraryRoot.openUsbPlaylistTracks(entry, "source")
+                        }
+                        background: Rectangle {
+                            color: usbTreeRow.selected ? Design.UiTheme.blueDim
+                                : usbTreeRow.hovered ? Design.UiTheme.panelRaised : "transparent"
+                            Rectangle {
+                                visible: usbTreeRow.selected
+                                width: 2
+                                height: parent.height
+                                color: libraryRoot.accentBlue
+                            }
+                        }
+                        contentItem: Item {
+                            Repeater {
+                                model: usbTreeRow.displayedDepth
+                                Item {
+                                    required property int index
+                                    readonly property bool branch: index === usbTreeRow.displayedDepth - 1
+                                    readonly property int guideIndex: usbTreeRow.modelData.guides.length
+                                        - usbTreeRow.displayedDepth + index
+                                    x: 9 + index * usbTreeRow.step
+                                    width: usbTreeRow.step
+                                    height: parent.height
+                                    Rectangle {
+                                        width: 1
+                                        height: branch && usbTreeRow.modelData.last ? parent.height / 2 : parent.height
+                                        visible: branch || usbTreeRow.modelData.guides[guideIndex]
+                                        color: libraryRoot.borderMain
+                                    }
+                                    Rectangle {
+                                        visible: branch
+                                        y: parent.height / 2
+                                        width: parent.width - 2
+                                        height: 1
+                                        color: libraryRoot.borderMain
+                                    }
+                                }
+                            }
+                            RowLayout {
+                                anchors.fill: parent
+                                anchors.leftMargin: 4 + usbTreeRow.displayedDepth * usbTreeRow.step
+                                anchors.rightMargin: 5
+                                spacing: 4
+                                Text {
+                                    Layout.preferredWidth: 12
+                                    horizontalAlignment: Text.AlignHCenter
+                                    text: usbTreeRow.entry.folder ? (usbTreeRow.expanded ? "▾" : "▸") : ""
+                                    color: libraryRoot.textSecond
+                                }
+                                Text {
+                                    text: usbTreeRow.entry.folder ? "▰" : "≡"
+                                    color: usbTreeRow.entry.folder ? Design.UiTheme.orange : libraryRoot.accentBlue
+                                }
+                                Text {
+                                    id: treeLabel
+                                    Layout.fillWidth: true
+                                    text: usbTreeRow.entry.name
+                                    textFormat: Text.PlainText
+                                    elide: Text.ElideRight
+                                    font.pixelSize: window.sp(11)
+                                    font.weight: usbTreeRow.entry.folder ? Font.DemiBold : Font.Normal
+                                    color: usbTreeRow.selected ? libraryRoot.textPrimary : libraryRoot.textSecond
+                                }
+                                Text {
+                                    visible: !usbTreeRow.entry.folder
+                                    text: usbTreeRow.entry.trackCount
+                                    font.pixelSize: window.sp(9)
+                                    color: libraryRoot.textDim
+                                }
+                            }
+                        }
+                    }
+                    Label {
+                        anchors.centerIn: parent
+                        width: Math.max(0, parent.width - 12)
+                        visible: workspaceUsbTreeView.count === 0
+                        horizontalAlignment: Text.AlignHCenter
+                        wrapMode: Text.WordWrap
+                        text: qsTr("Keine USB-Playlists")
+                        color: libraryRoot.textDim
+                    }
+                }
+            }
+        }
+
         // ════════════════════════════════════════════════════════════════════
         // SIDEBAR
         // ════════════════════════════════════════════════════════════════════
@@ -3878,6 +4240,7 @@ Rectangle {
             Layout.maximumWidth: libraryRoot.touchMode ? 0 : libraryRoot.sidebarW
             Layout.fillHeight: true
             visible: !libraryRoot.touchMode && libraryRoot.activeTab !== "usb"
+                     && (!libraryRoot.workspaceMode || libraryRoot.workspaceTreeVisible)
             color: libraryRoot.bgSidebar
             clip: true
 
@@ -4891,7 +5254,7 @@ Rectangle {
                             MouseArea {
                                 id: clearHover; anchors.fill: parent
                                 hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                                onClicked: { searchField.text = ""; libraryRoot.searchText = "" }
+                                onClicked: libraryRoot.searchText = ""
                             }
                         }
 
@@ -4904,7 +5267,7 @@ Rectangle {
                             rightPadding: searchField.text.length > 0 ? (libraryRoot.touchMode ? 48 : 30) : 8
                             topPadding: 0; bottomPadding: 0
                             onTextEdited: libraryRoot.searchText = text
-                            Component.onCompleted: text = libraryRoot.searchText
+                            text: libraryRoot.searchText
                             ToolTip.visible: hovered && text.length === 0
                             ToolTip.delay: 800
                             ToolTip.text: "artist:  title:=  bpm:120-128  ~bpm:124  key:8A  ~key:8A  ~deck\n"
@@ -6050,6 +6413,7 @@ Rectangle {
                                         Drag.dragType: Drag.Automatic; Drag.supportedActions: Qt.CopyAction
                                         Drag.hotSpot.x: trackDelegate.width / 2; Drag.hotSpot.y: trackDelegate.height / 2
                                         Drag.mimeData: ({
+                                            "application/x-brockdj-track-path": (libraryManager ? libraryManager.currentFolder : "") + "/" + trackDelegate.modelData,
                                             "text/uri-list": "file://" + (libraryManager ? libraryManager.currentFolder : "") + "/" + trackDelegate.modelData,
                                             "text/plain": (libraryManager ? libraryManager.currentFolder : "") + "/" + trackDelegate.modelData
                                         })
@@ -6064,13 +6428,16 @@ Rectangle {
                                             libraryRoot.focusedPanel = "tracks"
                                             libraryRoot.forceActiveFocus()
                                         }
+                                        onDoubleClicked: if (libraryRoot.workspaceMode)
+                                            libraryRoot.loadWorkspaceTrack(libraryRoot.getCursorFilePath(), "")
                                         onReleased: { dragPayload.Drag.drop(); dragPayload.x = 0; dragPayload.y = 0 }
                                     }
                                 }
 
                                 Text {
                                     anchors.centerIn: parent; visible: trackList.count === 0
-                                    text: "No audio files in the selected folder"; color: libraryRoot.textDim; font.pixelSize: window.sp(12)
+                                    text: libraryRoot.searchText.trim().length ? "No matching files" : "No audio files in the selected folder"
+                                    color: libraryRoot.textDim; font.pixelSize: window.sp(12)
                                 }
                             }
                         }
@@ -6107,7 +6474,7 @@ Rectangle {
                             Layout.minimumWidth: libraryRoot.touchMode ? 0 : 255
                             Layout.maximumWidth: libraryRoot.touchMode ? 0 : 255
                             Layout.fillHeight: true
-                            visible: !libraryRoot.touchMode
+                            visible: !libraryRoot.touchMode && !libraryRoot.workspaceMode
                             color: libraryRoot.bgSidebar
                             border.color: libraryRoot.borderMain
 
@@ -6201,41 +6568,19 @@ Rectangle {
                                                     border.color: modelData.badge === "REKORDBOX" ? libraryRoot.accentBlue : libraryRoot.borderHigh
                                                     Text { id: usbBadge; anchors.centerIn: parent; text: modelData.badge; color: modelData.badge === "REKORDBOX" ? libraryRoot.accentBlueLt : libraryRoot.textMeta; font.pixelSize: window.sp(8); font.bold: true }
                                                 }
-                                                Text { text: modelData.scanning ? "Scanning library…" : (modelData.trackCount > 0 ? modelData.trackCount + " tracks" : modelData.status); color: libraryRoot.textDim; font.pixelSize: window.sp(8); elide: Text.ElideRight; width: 94 }
+                                                Text { text: modelData.operationPending ? modelData.status : modelData.scanning ? "Scanning library…" : (modelData.trackCount > 0 ? modelData.trackCount + " tracks" : modelData.status); color: libraryRoot.textDim; font.pixelSize: window.sp(8); elide: Text.ElideRight; width: 94 }
                                             }
                                         }
-                                        Rectangle {
+                                        UsbDeviceAction {
                                             id: usbDeviceAction
-                                            anchors.right: parent.right; anchors.rightMargin: 8
+                                            anchors.right: parent.right
+                                            anchors.rightMargin: 8
                                             anchors.verticalCenter: parent.verticalCenter
-                                            width: 54; height: 24; radius: 0
-                                            visible: modelData.canMount || modelData.canEject || modelData.operationPending
-                                            color: usbDeviceActionMouse.containsMouse
-                                                   && !modelData.operationPending
-                                                   ? libraryRoot.bgRowHover : libraryRoot.bgRowEven
-                                            border.color: modelData.canEject
-                                                          ? libraryRoot.borderHigh : libraryRoot.accentBlue
-                                            Text {
-                                                anchors.centerIn: parent
-                                                text: modelData.operationPending ? "…" : modelData.actionLabel
-                                                color: modelData.operationPending
-                                                       ? libraryRoot.textDim : libraryRoot.textSecond
-                                                font.pixelSize: window.sp(8); font.bold: true
-                                            }
-                                            MouseArea {
-                                                id: usbDeviceActionMouse
-                                                anchors.fill: parent
-                                                enabled: !modelData.operationPending
-                                                         && (modelData.canMount || modelData.canEject)
-                                                hoverEnabled: true
-                                                cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-                                                onClicked: {
-                                                    if (modelData.canMount)
-                                                        deviceLibraryManager.mountDevice(modelData.id)
-                                                    else if (modelData.canEject)
-                                                        deviceLibraryManager.ejectDevice(modelData.id)
-                                                }
-                                            }
+                                            width: 62
+                                            height: 28
+                                            device: modelData
+                                            onMountRequested: deviceLibraryManager.mountDevice(modelData.id)
+                                            onEjectRequested: deviceLibraryManager.ejectDevice(modelData.id)
                                         }
                                         MouseArea {
                                             id: usbDeviceMouse
@@ -6354,19 +6699,48 @@ Rectangle {
 
                         ColumnLayout {
                             Layout.fillWidth: true; Layout.fillHeight: true; spacing: 0
+                            TextField {
+                                id: usbSearchField
+                                objectName: "usbTrackSearch"
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: libraryRoot.touchMode ? 40 : 32
+                                visible: libraryRoot.usbTrackViewVisible
+                                placeholderText: "Search USB tracks"
+                                text: libraryRoot.searchText
+                                selectByMouse: true
+                                onTextEdited: libraryRoot.searchText = text
+                                onActiveFocusChanged: if (activeFocus) libraryRoot.focusedPanel = "search"
+                            }
                             Rectangle {
                                 Layout.fillWidth: true; Layout.preferredHeight: libraryRoot.hdrH
                                 visible: libraryRoot.usbTrackViewVisible
                                 color: libraryRoot.bgHeader
-                                Text {
-                                    anchors.left: parent.left; anchors.leftMargin: 12
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    text: libraryRoot.usbBrowseMode === "playlistTracks"
-                                          ? (deviceLibraryManager ? deviceLibraryManager.selectedViewName : "Playlist")
-                                          : "All Tracks"
-                                    color: libraryRoot.textPrimary; font.pixelSize: window.sp(11); font.bold: true
+                                RowLayout {
+                                    anchors.fill: parent
+                                    anchors.leftMargin: 12
+                                    anchors.rightMargin: 12
+                                    Text {
+                                        Layout.fillWidth: true
+                                        text: libraryRoot.usbBrowseMode === "playlistTracks"
+                                            ? (libraryRoot.workspaceMode && libraryRoot.usbPreviewPlaylist
+                                                ? libraryRoot.workspaceUsbTrail(libraryRoot.usbPreviewPlaylist)
+                                                : (deviceLibraryManager ? deviceLibraryManager.selectedViewName : qsTr("Playlist")))
+                                            : qsTr("Alle Tracks")
+                                        textFormat: Text.PlainText
+                                        elide: Text.ElideLeft
+                                        color: libraryRoot.textPrimary
+                                        font.pixelSize: window.sp(11)
+                                        font.bold: true
+                                    }
+                                    Text {
+                                        Layout.maximumWidth: parent.width * 0.35
+                                        text: deviceLibraryManager ? deviceLibraryManager.statusMessage : ""
+                                        textFormat: Text.PlainText
+                                        elide: Text.ElideRight
+                                        color: libraryRoot.textDim
+                                        font.pixelSize: window.sp(9)
+                                    }
                                 }
-                                Text { anchors.right: parent.right; anchors.rightMargin: 12; anchors.verticalCenter: parent.verticalCenter; text: deviceLibraryManager ? deviceLibraryManager.statusMessage : ""; color: libraryRoot.textDim; font.pixelSize: window.sp(9) }
                             }
                             Rectangle {
                                 Layout.fillWidth: true; Layout.preferredHeight: 30
@@ -6410,7 +6784,10 @@ Rectangle {
                                     rowBitrateKbps: modelData.bitrateKbps || 0
                                     rowIsAnalyzed: modelData.isAnalyzed || false
                                     rowFilePath: modelData.filePath || ""
-                                    rowArtworkPath: modelData.artworkPath || ""
+                                    rowArtworkUrl: modelData.artworkUrl || ""
+                                    rowLoadIssue: modelData.loadIssue || ""
+                                    rowUsbPathRecovery: modelData.usbPathRecovery || ""
+                                    rowUsbExpectedPath: modelData.expectedAudioPath || ""
                                     rowColor: modelData.trackColor || ""
                                     rowRating: modelData.rating || 0
                                     rowSourceTab: "usb"
@@ -6420,7 +6797,13 @@ Rectangle {
                                 Column {
                                     anchors.centerIn: parent; spacing: 8
                                     visible: usbTrackList.count === 0
-                                    Text { anchors.horizontalCenter: parent.horizontalCenter; text: deviceLibraryManager && deviceLibraryManager.busy ? "Scanning library…" : (deviceLibraryManager ? deviceLibraryManager.statusMessage : "No device"); color: libraryRoot.textDim; font.pixelSize: window.sp(12) }
+                                    Text {
+                                        anchors.horizontalCenter: parent.horizontalCenter
+                                        text: deviceLibraryManager && deviceLibraryManager.busy ? "Scanning library…"
+                                            : libraryRoot.searchText.trim().length ? "No matching USB tracks"
+                                            : (deviceLibraryManager ? deviceLibraryManager.statusMessage : "No device")
+                                        color: libraryRoot.textDim; font.pixelSize: window.sp(12)
+                                    }
                                     BusyIndicator { anchors.horizontalCenter: parent.horizontalCenter; running: deviceLibraryManager ? deviceLibraryManager.busy : false; visible: running; width: 28; height: 28 }
                                 }
                             }
@@ -6719,6 +7102,105 @@ Rectangle {
                 }
             }
         }
+        Rectangle {
+            id: workspaceInspector
+            objectName: "workspaceTrackInspector"
+            visible: libraryRoot.workspaceMode && libraryRoot.width >= 1120
+            Layout.fillHeight: true
+            Layout.preferredWidth: 214
+            color: libraryRoot.bgSidebar
+            border.color: libraryRoot.borderMain
+            readonly property var track: libraryRoot.workspaceTrack
+            property string artwork: ""
+
+            function loadEmbeddedArtwork() {
+                if (typeof libraryCover === "undefined" || !libraryCover || !libraryRoot.activeTrackFilePath)
+                    return
+                artwork = libraryCover.urlForPath(libraryRoot.activeTrackFilePath, libraryRoot.activeTrackId)
+                libraryCover.preload(libraryRoot.activeTrackFilePath, libraryRoot.activeTrackId)
+            }
+
+            function refreshArtwork() {
+                artwork = ""
+                if (!visible)
+                    return
+                if (track.artworkUrl)
+                    artwork = track.artworkUrl
+                else
+                    loadEmbeddedArtwork()
+            }
+
+            onTrackChanged: refreshArtwork()
+            onVisibleChanged: refreshArtwork()
+            Connections {
+                target: typeof libraryCover !== "undefined" ? libraryCover : null
+                function onCoverReady(path, trackId, url) {
+                    if (workspaceInspector.visible && path === libraryRoot.activeTrackFilePath
+                        && (!workspaceInspector.track.artworkUrl || workspaceInspector.artwork !== workspaceInspector.track.artworkUrl))
+                        workspaceInspector.artwork = url
+                }
+            }
+
+            ScrollView {
+                id: detailsScroll
+                anchors.fill: parent
+                anchors.margins: 12
+                contentWidth: availableWidth
+                clip: true
+                Column {
+                    width: detailsScroll.availableWidth
+                    spacing: 9
+                    Text {
+                        width: parent.width
+                        text: qsTr("TRACK-INFO")
+                        color: libraryRoot.textSecond
+                        font.pixelSize: 11
+                        font.bold: true
+                    }
+                    Image {
+                        width: parent.width
+                        height: width
+                        source: workspaceInspector.artwork
+                        visible: status === Image.Ready
+                        sourceSize: Qt.size(320, 320)
+                        asynchronous: true
+                        fillMode: Image.PreserveAspectFit
+                        onStatusChanged: if (status === Image.Error && workspaceInspector.artwork === workspaceInspector.track.artworkUrl)
+                                             workspaceInspector.loadEmbeddedArtwork()
+                    }
+                    Text {
+                        width: parent.width
+                        text: workspaceInspector.track.title
+                              || libraryRoot.activeTrackFilePath.split("/").pop() || qsTr("Track auswählen")
+                        color: libraryRoot.textPrimary
+                        font.pixelSize: 15
+                        font.bold: true
+                        textFormat: Text.PlainText
+                        wrapMode: Text.Wrap
+                    }
+                    Repeater {
+                        model: [
+                            workspaceInspector.track.artist, workspaceInspector.track.album, workspaceInspector.track.genre,
+                            workspaceInspector.track.bpm > 0 ? Number(workspaceInspector.track.bpm).toFixed(1) + " BPM" : "",
+                            workspaceInspector.track.key,
+                            workspaceInspector.track.durationSec > 0 ? libraryRoot.formatPreviewTime(workspaceInspector.track.durationSec) : "",
+                            workspaceInspector.track.usbPathRecovery, workspaceInspector.track.loadIssue,
+                            workspaceInspector.track.comment
+                        ].filter(value => !!value)
+                        Text {
+                            required property string modelData
+                            width: parent.width
+                            text: modelData
+                            color: libraryRoot.textSecond
+                            font.pixelSize: 12
+                            textFormat: Text.PlainText
+                            wrapMode: Text.Wrap
+                        }
+                    }
+                }
+            }
+        }
+
     }
 
     // ════════════════════════════════════════════════════════════════════════
@@ -6728,6 +7210,97 @@ Rectangle {
     // Track right-click menu
     component LibraryMenu: Menu {
         padding: 1
+    }
+
+    component WorkspaceActionMenu: LibraryMenu {
+        id: actionMenu
+        property var actions: []
+        width: Math.min(235, Math.max(160, libraryRoot.width - 16))
+        height: Math.min(implicitHeight, window.height - 16)
+        background: Rectangle { color: Design.UiTheme.panelRaised; border.color: libraryRoot.borderMain }
+        Instantiator {
+            model: actionMenu.actions
+            delegate: MenuItem {
+                id: compactAction
+                required property var modelData
+                implicitHeight: Math.max(30, window.sp(30))
+                text: modelData.label
+                contentItem: Text {
+                    text: compactAction.text
+                    leftPadding: 10
+                    verticalAlignment: Text.AlignVCenter
+                    color: libraryRoot.textPrimary
+                    elide: Text.ElideRight
+                    font.pixelSize: window.sp(12)
+                }
+                background: Rectangle {
+                    color: compactAction.highlighted ? Design.UiTheme.blueDim : "transparent"
+                }
+                onTriggered: modelData.handler()
+            }
+            onObjectAdded: (index, object) => actionMenu.insertItem(index, object)
+            onObjectRemoved: (index, object) => actionMenu.removeItem(object)
+        }
+    }
+
+    WorkspaceActionMenu {
+        id: workspaceTrackMenu
+        objectName: "workspaceTrackContextMenu"
+        readonly property bool usb: libraryRoot.ctxTrackId.startsWith("rekordbox:")
+        actions: {
+            const items = []
+            if (libraryRoot.ctxFilePath || usb)
+                items.push({ label: qsTr("In Deck 1 laden"), handler: () => loadContextTrack.triggered() })
+            if (usb) {
+                if (libraryRoot.ctxUsbNeedsRepair)
+                    items.push({ label: qsTr("USB-Track reparieren…"), handler: () => libraryRoot.openUsbAudioRepair() })
+                items.push({ label: qsTr("Dateipfade und Status…"), handler: () => libraryRoot.showUsbTrackPaths() })
+                if (libraryRoot.ctxFilePath)
+                    items.push({ label: qsTr("Im Kopfhörer vorhören"), handler: () => previewContextTrack.triggered() })
+                return items
+            }
+            if (libraryRoot.ctxFilePath)
+                items.push({ label: qsTr("Im Kopfhörer vorhören"), handler: () => previewContextTrack.triggered() })
+            if (!libraryRoot.ctxTrackId)
+                return items
+            if (libraryRoot.ctxFilePath) {
+                items.push({ label: qsTr("Track analysieren"), handler: () => analyzeContextTrack.triggered() })
+                items.push({ label: qsTr("Audiodatei neu verknüpfen…"), handler: () => relinkContextTrack.triggered() })
+            }
+            items.push({ label: qsTr("Zu Playlist hinzufügen…"), handler: () => libraryRoot._popupMenuAt(workspacePlaylistActions) })
+            if (libraryRoot.activeTab === "playlist" && libraryRoot.currentPlaylistId)
+                items.push({ label: qsTr("Aus Playlist entfernen"), handler: () => removeContextFromPlaylist.triggered() })
+            items.push({ label: ctxFavoriteItem.text, handler: () => ctxFavoriteItem.triggered() })
+            items.push({ label: qsTr("Notizen bearbeiten…"), handler: () => notesContextTrack.triggered() })
+            items.push({ label: qsTr("Weitere Aktionen…"), handler: () => libraryRoot._popupMenuAt(workspaceTrackMoreMenu) })
+            return items
+        }
+    }
+
+    WorkspaceActionMenu {
+        id: workspacePlaylistActions
+        actions: libraryRoot.visiblePlaylists.map(entry => ({
+            label: "  ".repeat(Math.min(6, entry.depth)) + entry.name,
+            handler: () => libraryDb.addTrackToPlaylist(entry.id, libraryRoot.ctxTrackId)
+        })).concat([{ label: qsTr("Neue Playlist…"), handler: () => newContextPlaylist.triggered() }])
+    }
+
+    WorkspaceActionMenu {
+        id: workspaceTrackMoreMenu
+        actions: {
+            const items = [
+                { label: qsTr("Bewertung setzen…"), handler: () => libraryRoot._popupMenuAt(ctxRatingMenu) },
+                { label: qsTr("Farbe setzen…"), handler: () => libraryRoot._popupMenuAt(ctxColorMenu) },
+                { label: ctxCrateAction.text, handler: () => ctxCrateAction.triggered() },
+                { label: ctxQueueAction.text, handler: () => ctxQueueAction.triggered() }
+            ]
+            if (ctxStemsAction.enabled)
+                items.push({ label: qsTr("Stems analysieren"), handler: () => ctxStemsAction.triggered() })
+            if (libraryRoot.activeTab === "library" && libraryRoot.activeHealthCheck)
+                items.push({ label: ctxIgnoreHealth.text, handler: () => ctxIgnoreHealth.triggered() })
+            items.push({ label: qsTr("Aus Sammlung entfernen…"), handler: () => ctxRemoveFromLibrary.triggered() })
+            return items
+        }
     }
 
     LibraryMenu {
@@ -6745,6 +7318,7 @@ Rectangle {
             }
         }
         MenuItem {
+            id: previewContextTrack
             text: "Preview track"
             contentItem: Text { text: parent.text; color: libraryRoot.textPrimary; font.pixelSize: window.sp(11); leftPadding: 12 }
             background: Rectangle { color: parent.highlighted ? Design.UiTheme.blueDim : "transparent" }
@@ -6754,25 +7328,29 @@ Rectangle {
             contentItem: Rectangle { height: 1; color: libraryRoot.borderSub }
         }
         MenuItem {
-            text: "Load to Deck A"
+            id: loadContextTrack
+            text: libraryRoot.workspaceMode ? qsTr("In den Player laden") : "Load to Deck A"
             contentItem: Text { text: parent.text; color: libraryRoot.textPrimary; font.pixelSize: window.sp(11); leftPadding: 12 }
             background: Rectangle { color: parent.highlighted ? Design.UiTheme.blueDim : "transparent" }
             onTriggered: { libraryRoot.loadTrackToDeck("A", libraryRoot.ctxFilePath, libraryRoot.ctxTrackId) }
         }
         MenuItem {
             text: "Load to Deck B"
+            visible: !libraryRoot.workspaceMode
             contentItem: Text { text: parent.text; color: libraryRoot.textPrimary; font.pixelSize: window.sp(11); leftPadding: 12 }
             background: Rectangle { color: parent.highlighted ? Design.UiTheme.blueDim : "transparent" }
             onTriggered: { libraryRoot.loadTrackToDeck("B", libraryRoot.ctxFilePath, libraryRoot.ctxTrackId) }
         }
         MenuItem {
             text: "Load to Deck C"
+            visible: !libraryRoot.workspaceMode
             contentItem: Text { text: parent.text; color: libraryRoot.textPrimary; font.pixelSize: window.sp(11); leftPadding: 12 }
             background: Rectangle { color: parent.highlighted ? Design.UiTheme.blueDim : "transparent" }
             onTriggered: { libraryRoot.loadTrackToDeck("C", libraryRoot.ctxFilePath, libraryRoot.ctxTrackId) }
         }
         MenuItem {
             text: "Load to Deck D"
+            visible: !libraryRoot.workspaceMode
             contentItem: Text { text: parent.text; color: libraryRoot.textPrimary; font.pixelSize: window.sp(11); leftPadding: 12 }
             background: Rectangle { color: parent.highlighted ? Design.UiTheme.blueDim : "transparent" }
             onTriggered: { libraryRoot.loadTrackToDeck("D", libraryRoot.ctxFilePath, libraryRoot.ctxTrackId) }
@@ -6781,7 +7359,23 @@ Rectangle {
             contentItem: Rectangle { height: 1; color: libraryRoot.borderSub }
         }
         MenuItem {
+            id: relinkContextTrack
+            text: qsTr("Audiodatei neu verknüpfen…")
+            visible: !trackContextMenu.externalTrack && !!libraryRoot.ctxTrackId && !!libraryRoot.ctxFilePath
+            onTriggered: {
+                relinkTrackDialog.trackId = libraryRoot.ctxTrackId
+                relinkTrackDialog.oldPath = libraryRoot.ctxFilePath
+                relinkTrackDialog.open()
+            }
+        }
+        MenuItem {
+            text: qsTr("USB-Track reparieren…")
+            visible: trackContextMenu.externalTrack && libraryRoot.ctxUsbNeedsRepair
+            onTriggered: libraryRoot.openUsbAudioRepair()
+        }
+        MenuItem {
             text: "Track analysieren / erneut analysieren"
+            id: analyzeContextTrack
             visible: !trackContextMenu.externalTrack
             contentItem: Text { text: parent.text; color: libraryRoot.textPrimary; font.pixelSize: window.sp(11); leftPadding: 12 }
             background: Rectangle { color: parent.highlighted ? Design.UiTheme.blueDim : "transparent" }
@@ -6793,6 +7387,7 @@ Rectangle {
             }
         }
         MenuItem {
+            id: ctxStemsAction
             objectName: "stemPreanalysisTrackAction"
             text: "Stems Preanalysis"
             enabled: libraryRoot.stemsController && libraryRoot.stemsController.available
@@ -6831,6 +7426,7 @@ Rectangle {
             }
 
             MenuItem {
+                id: newContextPlaylist
                 text: "Neue Playlist…"
                 contentItem: Text { text: parent.text; color: libraryRoot.accentBlue; font.pixelSize: window.sp(11); leftPadding: 12 }
                 background: Rectangle { color: parent.highlighted ? Design.UiTheme.blueDim : "transparent" }
@@ -6842,6 +7438,7 @@ Rectangle {
             }
         }
         MenuItem {
+            id: removeContextFromPlaylist
             text: "Aus Playlist entfernen"
             visible: libraryRoot.activeTab === "playlist" && libraryRoot.currentPlaylistId !== ""
             contentItem: Text { text: parent.text; color: libraryRoot.accentRed; font.pixelSize: window.sp(11); leftPadding: 12 }
@@ -6852,6 +7449,7 @@ Rectangle {
             }
         }
         MenuItem {
+            id: ctxIgnoreHealth
             objectName: "trackContextIgnoreHealth"
             text: "Als in Ordnung markieren (" + libraryRoot.activeHealthCheck + ")"
             visible: !trackContextMenu.externalTrack && libraryRoot.activeTab === "library"
@@ -6864,6 +7462,7 @@ Rectangle {
             }
         }
         MenuItem {
+            id: notesContextTrack
             text: "Notes bearbeiten…"
             visible: !trackContextMenu.externalTrack
             contentItem: Text { text: parent.text; color: libraryRoot.textPrimary; font.pixelSize: window.sp(11); leftPadding: 12 }
@@ -6878,10 +7477,10 @@ Rectangle {
 
         // ── Rating submenu ──────────────────────────────────────────────
         LibraryMenu {
+            id: ctxRatingMenu
             title: "Bewertung setzen"
             visible: !trackContextMenu.externalTrack
             background: Rectangle { implicitWidth: 160; color: Design.UiTheme.panelRaised; border.color: libraryRoot.borderMain; border.width: 1 }
-            contentItem: Text { leftPadding: 12; text: "Bewertung setzen ★"; color: libraryRoot.textPrimary; font.pixelSize: window.sp(11) }
 
             Repeater {
                 model: [
@@ -6907,10 +7506,10 @@ Rectangle {
 
         // ── Color picker submenu ────────────────────────────────────────
         LibraryMenu {
+            id: ctxColorMenu
             title: "Farbe setzen"
             visible: !trackContextMenu.externalTrack
             background: Rectangle { implicitWidth: 160; color: Design.UiTheme.panelRaised; border.color: libraryRoot.borderMain; border.width: 1 }
-            contentItem: Text { leftPadding: 12; text: "Farbe setzen ●"; color: libraryRoot.textPrimary; font.pixelSize: window.sp(11) }
 
             Repeater {
                 model: [
@@ -6957,6 +7556,7 @@ Rectangle {
         }
         MenuItem {
             visible: !trackContextMenu.externalTrack
+            id: ctxCrateAction
             text: libraryRoot.activeTab === "crate" ? "⊞ Aus Crate entfernen" : "⊞ Zu Prepare Crate"
             contentItem: Text { text: parent.text; color: libraryRoot.textPrimary; font.pixelSize: window.sp(11); leftPadding: 12 }
             background: Rectangle { color: parent.highlighted ? Design.UiTheme.blueDim : "transparent" }
@@ -6971,6 +7571,7 @@ Rectangle {
         }
         MenuItem {
             visible: !trackContextMenu.externalTrack
+            id: ctxQueueAction
             text: libraryRoot.activeTab === "queue" ? "► Aus Queue entfernen" : "► In Queue"
             contentItem: Text { text: parent.text; color: libraryRoot.textPrimary; font.pixelSize: window.sp(11); leftPadding: 12 }
             background: Rectangle { color: parent.highlighted ? Design.UiTheme.blueDim : "transparent" }
@@ -6985,6 +7586,7 @@ Rectangle {
         }
         MenuSeparator { contentItem: Rectangle { height: 1; color: libraryRoot.borderSub } }
         MenuItem {
+            id: ctxRemoveFromLibrary
             text: "Remove from Library"
             visible: !trackContextMenu.externalTrack
             contentItem: Text { text: parent.text; color: libraryRoot.accentRed; font.pixelSize: window.sp(11); leftPadding: 12 }
@@ -7123,6 +7725,156 @@ Rectangle {
     }
 
     FileDialog {
+        id: relinkTrackDialog
+        property string trackId: ""
+        property string oldPath: ""
+        title: qsTr("Ersatzdatei für denselben Track auswählen")
+        fileMode: FileDialog.OpenFile
+        nameFilters: [qsTr("Audiodateien (*.wav *.aiff *.aif *.flac *.mp3 *.ogg *.opus *.m4a *.aac)"),
+                      qsTr("Alle Dateien (*)")]
+        onAccepted: {
+            if (!libraryDb || !libraryDb.relinkTrackFile(trackId, oldPath, selectedFile.toString()))
+                libraryRoot._showPlaylistFileResult(qsTr("Verknüpfung nicht gestartet"),
+                    qsTr("Die Sammlung ist gerade nicht verfügbar oder wird bereits geprüft."), true)
+        }
+    }
+
+    function showUsbTrackPaths() {
+        const expected = qsTr("Erwarteter Pfad auf dem USB-Stick\n%1").arg(ctxUsbExpectedPath || qsTr("Unbekannt"))
+        const found = qsTr("Von BrockDJ gefundene Datei\n%1").arg(ctxFilePath || qsTr("Keine Datei gefunden"))
+        _showPlaylistFileResult(ctxTitle, expected + "\n\n" + found
+            + (ctxUsbIssue ? "\n\n" + ctxUsbIssue : ""), false)
+    }
+
+    function openUsbAudioRepair() {
+        usbAudioRepair.trackId = ctxTrackId
+        usbAudioRepair.trackTitle = ctxTitle
+        usbAudioRepair.expectedPath = ctxUsbExpectedPath
+        usbAudioRepair.errorMessage = ""
+        autoRepairMode.checked = true
+        usbAudioRepair.open()
+    }
+
+    Popup {
+        id: usbAudioRepair
+        property string trackId: ""
+        property string trackTitle: ""
+        property string expectedPath: ""
+        property string errorMessage: ""
+        property bool busy: false
+        modal: true
+        focus: true
+        closePolicy: busy ? Popup.NoAutoClose : Popup.CloseOnEscape
+        width: Math.min(460, parent.width - 24)
+        x: (parent.width - width) / 2
+        y: (parent.height - height) / 2
+        padding: 16
+        onOpened: repairSubmit.forceActiveFocus()
+        background: Rectangle { color: Design.UiTheme.panelRaised; border.color: libraryRoot.borderMain }
+        contentItem: ColumnLayout {
+            spacing: 8
+            Label {
+                Layout.fillWidth: true
+                text: qsTr("USB-Track reparieren")
+                color: libraryRoot.textPrimary
+                font.bold: true
+            }
+            Label {
+                Layout.fillWidth: true
+                text: usbAudioRepair.trackTitle
+                textFormat: Text.PlainText
+                elide: Text.ElideRight
+                color: libraryRoot.textPrimary
+            }
+            Label {
+                Layout.fillWidth: true
+                text: qsTr("Rekordbox sucht diese Datei auf dem USB-Stick:")
+                color: libraryRoot.textSecond
+                wrapMode: Text.WordWrap
+            }
+            Label {
+                Layout.fillWidth: true
+                text: usbAudioRepair.expectedPath || qsTr("Pfad unbekannt")
+                textFormat: Text.PlainText
+                color: libraryRoot.accentBlue
+                wrapMode: Text.WrapAnywhere
+                maximumLineCount: 4
+                elide: Text.ElideRight
+            }
+            ButtonGroup { id: repairMode }
+            RadioButton {
+                id: autoRepairMode
+                objectName: "usbRepairAutomaticMode"
+                ButtonGroup.group: repairMode
+                text: qsTr("Automatisch auf dem USB-Stick suchen")
+                checked: true
+                enabled: !usbAudioRepair.busy
+            }
+            RadioButton {
+                ButtonGroup.group: repairMode
+                text: qsTr("Originaldatei manuell auswählen")
+                enabled: !usbAudioRepair.busy
+            }
+            Label {
+                Layout.fillWidth: true
+                text: qsTr("BrockDJ prüft die Audiodatei und kopiert sie an den erwarteten Pfad, damit Rekordbox sie beim nächsten Öffnen des USB-Exports findet. Die Quelldatei bleibt erhalten.")
+                color: libraryRoot.textSecond
+                wrapMode: Text.WordWrap
+            }
+            Label {
+                Layout.fillWidth: true
+                visible: usbAudioRepair.errorMessage.length > 0
+                text: usbAudioRepair.errorMessage
+                textFormat: Text.PlainText
+                color: libraryRoot.accentRed
+                wrapMode: Text.WordWrap
+            }
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                BusyIndicator {
+                    visible: usbAudioRepair.busy
+                    running: visible
+                    Layout.preferredWidth: 26
+                    Layout.preferredHeight: 26
+                }
+                Button {
+                    text: qsTr("Schließen")
+                    enabled: !usbAudioRepair.busy
+                    onClicked: usbAudioRepair.close()
+                }
+                Button {
+                    id: repairSubmit
+                    text: usbAudioRepair.busy ? qsTr("Wird geprüft…")
+                        : autoRepairMode.checked ? qsTr("Automatisch reparieren") : qsTr("Audiodatei auswählen…")
+                    enabled: !usbAudioRepair.busy
+                    Keys.onReturnPressed: clicked()
+                    onClicked: {
+                        usbAudioRepair.errorMessage = ""
+                        if (autoRepairMode.checked) {
+                            usbAudioRepair.busy = true
+                            deviceLibraryManager.restoreAudioFilename(usbAudioRepair.trackId, "")
+                        } else {
+                            usbReplacementDialog.open()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    FileDialog {
+        id: usbReplacementDialog
+        title: qsTr("Originaldatei für den USB-Export auswählen")
+        fileMode: FileDialog.OpenFile
+        nameFilters: [qsTr("Audiodateien (*.mp3 *.wav *.wave *.aif *.aiff *.aifc *.flac *.fla *.m4a *.mp4 *.ogg *.oga *.opus)"),
+                      qsTr("Alle Dateien (*)")]
+        onAccepted: {
+            usbAudioRepair.busy = true
+            deviceLibraryManager.restoreAudioFilename(usbAudioRepair.trackId, selectedFile)
+        }
+    }
+
+    FileDialog {
         id: exportPlaylistFileDialog
         property string playlistId: ""
         title: "Playlist exportieren"
@@ -7195,6 +7947,13 @@ Rectangle {
         target: libraryDb
         ignoreUnknownSignals: true
         function onHealthTaskFinished(task, result) {
+            if (task === "relinkTrack") {
+                if (result.ok && libraryRoot.activeTab === "playlist")
+                    libraryRoot.loadPlaylistTracks()
+                libraryRoot._showPlaylistFileResult(result.ok ? qsTr("Audiodatei verknüpft")
+                    : qsTr("Verknüpfung fehlgeschlagen"), result.ok ? result.filePath : result.error, !result.ok)
+                return
+            }
             if (task !== "rekordbox")
                 return
             if (result.ok)
@@ -7211,7 +7970,7 @@ Rectangle {
         property bool isError: false
         modal: true; focus: true
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
-        width: 380
+        width: Math.min(400, parent.width - 24)
         x: (parent.width  - width)  / 2
         y: (parent.height - height) / 2
         padding: 16

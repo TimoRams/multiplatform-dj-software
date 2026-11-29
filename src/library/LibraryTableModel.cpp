@@ -624,6 +624,18 @@ QString LibraryTableModel::trackIdAtRow(int row) const
     return m_rows[row].id;
 }
 
+QVariantMap LibraryTableModel::trackDetailsAtRow(int row) const
+{
+    const auto item = index(row, 0);
+    if (!item.isValid())
+        return {};
+    const auto roles = roleNames();
+    QVariantMap details;
+    for (auto it = roles.cbegin(); it != roles.cend(); ++it)
+        details.insert(QString::fromLatin1(it.value()), data(item, it.key()));
+    return details;
+}
+
 int LibraryTableModel::indexOfTrackId(const QString& trackId) const
 {
     if (trackId.isEmpty())

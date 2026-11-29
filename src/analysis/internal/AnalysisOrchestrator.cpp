@@ -48,8 +48,10 @@ bool runAnalysisOrchestrator(const AnalysisOrchestratorInput& input)
                 const qint64 first = static_cast<qint64>(std::llround(fitted.beats.front().positionSec * sampleRate));
                 m_trackData->setBpmData(fitted.bpm, first, sampleRate, std::move(fitted.beats), confidence, std::move(fitted.grid));
                 m_trackData->markBeatAnalysis(input.options);
-                PhraseAnalyzer phrases;
-                m_trackData->setSegmentsData(phrases.analyze(features.rhythm, m_trackData->getBeatGrid(), duration));
+                if (input.analyzePhrases) {
+                    PhraseAnalyzer phrases;
+                    m_trackData->setSegmentsData(phrases.analyze(features.rhythm, m_trackData->getBeatGrid(), duration));
+                }
             }
         }
         m_trackData->reportAnalysisProgress(.94, true);
@@ -244,14 +246,16 @@ bool runAnalysisOrchestrator(const AnalysisOrchestratorInput& input)
                      << "candidates=" << candidateLog;
         }
 
-        std::vector<TrackSegment> segments;
-        const auto beatGrid = m_trackData->getBeatGrid();
-        if (beatGrid.size() >= 17 && duration > 12.0) {
-            if (!cooperateWithAudio()) return false;
-            PhraseAnalyzer phraseAnalyzer;
-            segments = phraseAnalyzer.analyze(features, beatGrid, duration);
+        if (input.analyzePhrases) {
+            std::vector<TrackSegment> segments;
+            const auto beatGrid = m_trackData->getBeatGrid();
+            if (beatGrid.size() >= 17 && duration > 12.0) {
+                if (!cooperateWithAudio()) return false;
+                PhraseAnalyzer phraseAnalyzer;
+                segments = phraseAnalyzer.analyze(features, beatGrid, duration);
+            }
+            m_trackData->setSegmentsData(std::move(segments));
         }
-        m_trackData->setSegmentsData(std::move(segments));
     }
 
     if (threadShouldExit()) return false;

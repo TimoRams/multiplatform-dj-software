@@ -864,6 +864,115 @@ bool testUiPointerScratch(const QString& path)
     return ok;
 }
 
+bool testLoopCommandsAndCacheRecovery(const QString& path)
+{
+    bool ok = true;
+    using Recovery = DeckAudioPipeline::CacheRecoveryState;
+    for (const auto backend : {TimeStretchBackend::Signalsmith, TimeStretchBackend::RubberBand}) {
+        AudioPageCache cache(16 * 1024 * 1024);
+        const auto handle = cache.openTrack({path});
+        (void)cache.requestRange(handle, 0, 7, AudioCachePriority::PlaybackReadAhead);
+        if (!require(cache.waitForPageRange(handle, 0, 7, std::chrono::seconds(5)),
+                     "cache recovery fixture loads a partial contiguous window"))
+            return false;
+        DeckAudioPipeline deck(cache);
+        deck.prepareToPlay(512, 48'000);
+        deck.installPreparedTrack({handle, 48'000, 1});
+        deck.setTimeStretchBackend(backend);
+        deck.setKeylockEnabled(true);
+        juce::AudioBuffer<float> audio(2, 512);
+        const auto render = [&] { deck.getNextAudioBlock({&audio, 0, 512}); };
+        deck.seekToSeconds(0.25);
+        deck.setTransportRunning(true);
+        render();
+        // More commands than the old queue could hold. Every second command
+        // represents releasing a pad before the hardware callback runs again.
+        for (int index = 0; index < 150; ++index)
+            deck.setLoopRangeSeconds(0.6, 0.8, index % 2 == 0, 48'000);
+        deck.setLoopRangeSeconds(0.7, 0.9, true, 48'000);
+        render();
+        auto position = deck.presentationPosition();
+        ok &= require(deck.confirmedLoopActive() && position.loopStart == 0.7
+                          && position.seconds >= 0.7 && position.seconds < 0.9,
+                      "last pad loop wins and places an outside playhead inside the audible loop");
+        float peak = 0;
+        for (int block = 0; block < 80; ++block) {
+            render();
+            position = deck.presentationPosition();
+            peak = std::max(peak, audio.getMagnitude(0, 512));
+            ok &= require(position.seconds >= 0.7 && position.seconds < 0.9,
+                          "the rendered playhead stays inside the active loop");
+        }
+        ok &= require(peak > 0.01f, "the activated loop outputs audio");
+        deck.setLoopRangeSeconds(0, 0, false, 48'000);
+        deck.seekToSeconds(0.9);
+        render();
+        ok &= require(!deck.confirmedLoopActive(), "pad loop exit is confirmed by the callback");
+
+        ok &= require(deck.armCacheRecovery(0.9, 0.4, 1.65), "arm a simulated cache boundary");
+        render();
+        ok &= require(deck.cacheRecoveryState() == Recovery::Armed,
+                      "playback continues through the available cache before switching");
+        for (int block = 0; block < 140 && deck.cacheRecoveryState() == Recovery::Armed; ++block)
+            render();
+        position = deck.presentationPosition();
+        ok &= require(deck.cacheRecoveryState() == Recovery::Looping && deck.confirmedLoopActive()
+                          && position.loopEnd < 1.65,
+                      "the audio callback switches to a protected loop before the cache boundary");
+        deck.setLoopRangeSeconds(0, 0, false, 48'000);
+        deck.seekToSeconds(5.0);
+        render();
+        position = deck.presentationPosition();
+        ok &= require(deck.confirmedLoopActive() && position.seconds >= position.loopStart
+                          && position.seconds < position.loopEnd,
+                      "seek and loop exit cannot escape the emergency range");
+        float recoveryPeak = 0;
+        for (int block = 0; block < 80; ++block) {
+            render();
+            position = deck.presentationPosition();
+            recoveryPeak = std::max(recoveryPeak, audio.getMagnitude(0, 512));
+            ok &= require(position.seconds >= position.loopStart && position.seconds < position.loopEnd,
+                          "emergency audio stays inside the protected range across loop wraps");
+        }
+        ok &= require(recoveryPeak > 0.01f, "emergency playback renders cached samples");
+
+        deck.clearSimulatedCacheRecovery();
+        deck.setLoopRangeSeconds(0, 0, false, 48'000);
+        deck.seekToSeconds(0);
+        render();
+        ok &= require(deck.armCacheRecovery(0.0, 0.5, 0.04), "arm an insufficient cache range");
+        for (int block = 0; block < 20 && deck.cacheRecoveryState() == Recovery::Armed; ++block)
+            render();
+        deck.setTransportRunning(true);
+        render();
+        ok &= require(deck.cacheRecoveryState() == Recovery::Stopped && !deck.transportSnapshot().running,
+                      "an insufficient cache stops safely and play cannot advance it");
+    }
+    for (const double removalPosition : {0.25, 1.10}) {
+        AudioPageCache cache(16 * 1024 * 1024);
+        const auto handle = cache.openTrack({path});
+        (void)cache.requestRange(handle, 0, 2, AudioCachePriority::PlaybackReadAhead);
+        (void)cache.requestPage(handle, 5, AudioCachePriority::PlaybackReadAhead);
+        if (!require(cache.waitForPageRange(handle, 0, 2, std::chrono::seconds(5))
+                         && cache.waitForPageRange(handle, 5, 5, std::chrono::seconds(5)),
+                     "cache gap fixture prepares pages on either side of a hole"))
+            return false;
+        DeckAudioPipeline deck(cache);
+        deck.prepareToPlay(512, 48'000);
+        deck.installPreparedTrack({handle, 48'000, 1});
+        ok &= require(deck.armCacheRecovery(removalPosition, 0.16), "arm recovery with an actual missing range");
+        deck.seekToSeconds(removalPosition);
+        deck.setTransportRunning(true);
+        juce::AudioBuffer<float> audio(2, 512);
+        for (int i = 0; i < 140 && deck.cacheRecoveryState() == Recovery::Armed; ++i)
+            deck.getNextAudioBlock({&audio, 0, 512});
+        ok &= require(deck.cacheRecoveryState() == Recovery::Looping
+                          && deck.presentationPosition().loopEnd < 3.0 * AudioPage::kSamplesPerChannel / 48'000,
+                      "the last contiguous cache run is usable even if removal arrives after the gap");
+    }
+    return ok;
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -882,6 +991,9 @@ int main(int argc, char** argv)
     ok &= require(writeTransientWave(transientPath), "transient fixture");
     ok &= require(writeWave(sweepPath, 48'000.0, 2, 220.0), "sweep fixture");
     ok &= require(writeWave(spinPath, 48'000.0, 2, 220.0, 576'000), "spin fixture");
+    if (std::getenv("BROCKDJ_LOOP_RECOVERY_ONLY") != nullptr)
+        return ok && testLoopCommandsAndCacheRecovery(spinPath) ? 0 : 1;
+    ok &= testLoopCommandsAndCacheRecovery(spinPath);
     if (std::getenv("BROCKDJ_STEMS_ONLY") != nullptr)
         return ok && testLiveStemCompletion(spinPath) ? 0 : 1;
     ok &= testLiveStemCompletion(spinPath);

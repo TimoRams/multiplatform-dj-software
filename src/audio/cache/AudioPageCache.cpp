@@ -8,11 +8,56 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
 #include <unordered_map>
 #include <vector>
+
+namespace {
+
+class ReaderSlot
+{
+    using Reader = std::shared_ptr<juce::AudioFormatReader>;
+
+public:
+    void store(Reader reader) noexcept
+    {
+#if defined(__cpp_lib_atomic_shared_ptr)
+        m_reader.store(std::move(reader), std::memory_order_release);
+#else
+        std::atomic_store_explicit(&m_reader, std::move(reader), std::memory_order_release);
+#endif
+    }
+
+    [[nodiscard]] Reader load() const noexcept
+    {
+#if defined(__cpp_lib_atomic_shared_ptr)
+        return m_reader.load(std::memory_order_acquire);
+#else
+        return std::atomic_load_explicit(&m_reader, std::memory_order_acquire);
+#endif
+    }
+
+    [[nodiscard]] Reader take() noexcept
+    {
+#if defined(__cpp_lib_atomic_shared_ptr)
+        return m_reader.exchange({}, std::memory_order_acq_rel);
+#else
+        return std::atomic_exchange_explicit(&m_reader, Reader{}, std::memory_order_acq_rel);
+#endif
+    }
+
+private:
+#if defined(__cpp_lib_atomic_shared_ptr)
+    std::atomic<Reader> m_reader;
+#else
+    Reader m_reader;
+#endif
+};
+
+} // namespace
 
 class AudioCacheWorker final
 {
@@ -142,11 +187,11 @@ struct AudioPageCache::Impl {
         // The worker takes a short shared lease before decoding. Normal track
         // handover atomically detaches the owner without waiting for a slow
         // codec/USB read; explicit eject can wait for active leases to drain.
-        std::shared_ptr<juce::AudioFormatReader> reader;
+        ReaderSlot reader;
         std::atomic<std::uint32_t> activeReaderCalls { 0 };
         // Each entry is retired once. The intrusive link publishes it to the
         // decoder worker without allocating or taking another control lock.
-        std::shared_ptr<juce::AudioFormatReader> retiredReader;
+        ReaderSlot retiredReader;
         Entry* retiredReaderNext = nullptr;
 
         struct ReaderCall final {
@@ -214,7 +259,7 @@ struct AudioPageCache::Impl {
     {
         if (!value)
             return;
-        std::atomic_store_explicit(&entry.retiredReader, std::move(value), std::memory_order_release);
+        entry.retiredReader.store(std::move(value));
         auto* head = retiredReaderHead.load(std::memory_order_relaxed);
         do {
             entry.retiredReaderNext = head;
@@ -277,17 +322,20 @@ AudioCacheHandle AudioPageCache::openTrack(
     }
     auto entry = std::make_unique<Impl::Entry>();
     entry->key = key;
-    std::shared_ptr<juce::AudioFormatReader> reader = preparedReader
-        ? std::shared_ptr<juce::AudioFormatReader>(std::move(preparedReader))
-        : std::shared_ptr<juce::AudioFormatReader>(
-            m_impl->formats.createReaderFor(juce::File(key.canonicalPath.toStdString())));
+    if (!preparedReader) {
+        const juce::File file(key.canonicalPath.toStdString());
+        preparedReader.reset(m_impl->formats.createReaderFor(file));
+        if (!preparedReader && file.hasFileExtension(".mp0"))
+            preparedReader.reset(m_impl->formats.createReaderFor(file.createInputStream()));
+    }
+    std::shared_ptr<juce::AudioFormatReader> reader(std::move(preparedReader));
     if (!reader || reader->sampleRate <= 0.0 || reader->numChannels == 0
         || reader->numChannels > 8 || reader->lengthInSamples <= 0) return handle;
     entry->id = m_impl->nextId.fetch_add(1);
     entry->sampleRate = reader->sampleRate;
     entry->length = reader->lengthInSamples;
     entry->channels = static_cast<int>(reader->numChannels);
-    std::atomic_store_explicit(&entry->reader, std::move(reader), std::memory_order_release);
+    entry->reader.store(std::move(reader));
     entry->pageCount = (entry->length + AudioPage::kSamplesPerChannel - 1) / AudioPage::kSamplesPerChannel;
     entry->pageSlots = std::make_unique<Impl::PageSlot[]>(static_cast<size_t>(entry->pageCount));
     for (std::int64_t page = 0; page < entry->pageCount; ++page)
@@ -324,8 +372,7 @@ void AudioPageCache::releaseTrack(const AudioCacheHandle& handle,
         entry->generation.fetch_add(1, std::memory_order_acq_rel);
         m_impl->activeEntries.erase(mapKey(entry->key));
         m_impl->open.fetch_sub(1);
-        retiredReader = std::atomic_exchange_explicit(
-            &entry->reader, std::shared_ptr<juce::AudioFormatReader>{}, std::memory_order_acq_rel);
+        retiredReader = entry->reader.take();
     }
     if (mode == AudioCacheReleaseMode::WaitForReader) {
         entry->waitForReaderCalls();
@@ -442,11 +489,11 @@ AudioCacheHandleStats AudioPageCache::handleStats(const AudioCacheHandle& handle
     stats.totalPages = entry->pageCount;
     stats.sealed = entry->sealed.load(std::memory_order_acquire);
     for (std::int64_t page = 0; page < entry->pageCount; ++page) {
-        const auto* value = entry->pageSlots[static_cast<size_t>(page)].page.load(
-            std::memory_order_acquire);
-        if (value && value->generation == handle.generation())
+        if (entry->pageSlots[static_cast<size_t>(page)].page.load(std::memory_order_acquire))
             ++stats.residentPages;
     }
+    if (entry->generation.load(std::memory_order_acquire) != handle.generation())
+        return {};
     return stats;
 }
 
@@ -482,8 +529,7 @@ bool AudioPageCache::sealTrack(const AudioCacheHandle& handle)
         m_impl->sealedBytes.fetch_sub(bytes, std::memory_order_relaxed);
         return false;
     }
-    auto retiredReader = std::atomic_exchange_explicit(
-        &entry->reader, std::shared_ptr<juce::AudioFormatReader>{}, std::memory_order_acq_rel);
+    auto retiredReader = entry->reader.take();
     entry->waitForReaderCalls();
     retiredReader.reset();
     return true;
@@ -569,8 +615,7 @@ void AudioPageCache::workerRun(const std::atomic<bool>& shutdown)
         while (entry != nullptr) {
             auto* next = entry->retiredReaderNext;
             entry->retiredReaderNext = nullptr;
-            auto retired = std::atomic_exchange_explicit(
-                &entry->retiredReader, std::shared_ptr<juce::AudioFormatReader>{}, std::memory_order_acq_rel);
+            auto retired = entry->retiredReader.take();
             retired.reset();
             entry = next;
         }
@@ -713,7 +758,7 @@ void AudioPageCache::workerRun(const std::atomic<bool>& shutdown)
             // reader reference is destroyed first. A synchronous eject that
             // observes zero calls therefore also knows the file is closed.
             Impl::Entry::ReaderCall readerCall(*entry);
-            auto reader = std::atomic_load_explicit(&entry->reader, std::memory_order_acquire);
+            auto reader = entry->reader.load();
             if (entry->active.load(std::memory_order_acquire)
                 && entry->generation.load(std::memory_order_acquire) == request.generation
                 && reader) {

@@ -339,6 +339,15 @@ Rectangle {
                             onClicked: root.selectSourceItem(0)
                         }
                     }
+                    Text {
+                        Layout.fillWidth: true
+                        text: typeof deviceLibraryManager !== "undefined" && deviceLibraryManager
+                              ? (deviceLibraryManager.statusMessage || "") : ""
+                        visible: text.length > 0
+                        color: UiTheme.textSecondary
+                        font.pixelSize: 11
+                        wrapMode: Text.WordWrap
+                    }
                     ListView {
                         id: deviceList
                         Layout.fillWidth: true; Layout.fillHeight: true
@@ -370,7 +379,7 @@ Rectangle {
                                 }
                                 Text {
                                     width: parent.width
-                                    text: modelData.operationPending ? "Mounting…"
+                                    text: modelData.operationPending ? modelData.status
                                           : modelData.scanning ? "Scanning library…"
                                           : modelData.ready ? ((modelData.trackCount || 0) + " tracks · USB " + (index + 1))
                                           : (modelData.status || "Not mounted")
@@ -378,30 +387,16 @@ Rectangle {
                                     elide: Text.ElideRight
                                 }
                             }
-                            Rectangle {
+                            UsbDeviceAction {
                                 id: deviceAction
-                                anchors.right: parent.right; anchors.rightMargin: 8
+                                anchors.right: parent.right
+                                anchors.rightMargin: 8
                                 anchors.verticalCenter: parent.verticalCenter
-                                width: visible ? 56 : 0; height: 28; radius: 0
-                                visible: modelData.canMount || modelData.canEject || modelData.operationPending
-                                color: actionMouse.containsMouse ? UiTheme.panelRaised : UiTheme.inspectorSurface
-                                border.color: UiTheme.borderSubtle
-                                Text {
-                                    anchors.centerIn: parent
-                                    text: modelData.operationPending ? "…" : (modelData.actionLabel || (modelData.canMount ? "Mount" : "Eject"))
-                                    color: UiTheme.textSecondary; font.pixelSize: 10
-                                }
-                                MouseArea {
-                                    id: actionMouse; anchors.fill: parent; hoverEnabled: true
-                                    enabled: !modelData.operationPending && (modelData.canMount || modelData.canEject)
-                                    cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-                                    onClicked: {
-                                        root.sourcePane = "sources"
-                                        root.sourceCursorIndex = index + 1
-                                        if (modelData.canMount) deviceLibraryManager.mountDevice(modelData.id)
-                                        else if (modelData.canEject) deviceLibraryManager.ejectDevice(modelData.id)
-                                    }
-                                }
+                                width: visible ? 62 : 0
+                                height: 32
+                                device: modelData
+                                onMountRequested: deviceLibraryManager.mountDevice(modelData.id)
+                                onEjectRequested: deviceLibraryManager.ejectDevice(modelData.id)
                             }
                             MouseArea {
                                 anchors.left: parent.left; anchors.top: parent.top; anchors.bottom: parent.bottom

@@ -11,6 +11,9 @@
 #include <QTemporaryDir>
 #include <QThread>
 
+#include <taglib/mpegfile.h>
+#include <taglib/tag.h>
+
 #include <algorithm>
 #include <cstring>
 #include <iostream>
@@ -357,11 +360,11 @@ QByteArray datFixture()
 {
     QByteArray beatBody(12 + 4 * 8, '\0');
     putBe32(beatBody, 8, 4);
-    const quint32 times[] {500, 1000, 1500, 2000};
+    const quint32 times[] {500, 1000, 1625, 2250};
     for (int i = 0; i < 4; ++i) {
         const qsizetype offset = 12 + i * 8;
         putBe16(beatBody, offset, static_cast<quint16>(i + 1));
-        putBe16(beatBody, offset + 2, 12'800);
+        putBe16(beatBody, offset + 2, i == 0 ? 12'000 : 9'600);
         putBe32(beatBody, offset + 4, times[i]);
     }
     return analysisFile({
@@ -371,6 +374,28 @@ QByteArray datFixture()
         legacyCueSection(1, {cueEntry(1, 1, 30'250, 0xffffffffU)}),
         section("ZZZZ", {})
     });
+}
+
+QByteArray maskedPhraseSection(quint16 endBeat = 4)
+{
+    QByteArray tag = section("PSSI", QByteArray(20 + 2 * 24, '\0'));
+    putBe32(tag, 4, 32);
+    putBe16(tag, 12, 1);
+    putBe16(tag, 14, 24);
+    putBe16(tag, 16, 2);
+    putBe16(tag, 18, 1); // High mood
+    putBe16(tag, 26, endBeat);
+    putBe16(tag, 32, 1);
+    putBe16(tag, 34, 2); // Intro 2 starts off the downbeat
+    putBe16(tag, 36, 1);
+    putBe16(tag, 56, 2);
+    putBe16(tag, 58, 3);
+    putBe16(tag, 60, 2);
+    tag[65] = 1; // Up 3
+    const auto mask = QByteArray::fromHex("cde3f0fce7f0aff0ebd4ebede3ebf5eaebf6e3");
+    for (qsizetype i = 18; i < tag.size(); ++i)
+        tag[i] = static_cast<char>(tag[i] ^ mask.at((i - 18) % mask.size()));
+    return tag;
 }
 
 bool saveFile(const QString& path, const QByteArray& data)
@@ -457,8 +482,19 @@ bool sourceReadOnlyAudit()
             return false;
         const QString text = QString::fromUtf8(file.readAll());
         explicitReadOnlyOpens += text.count(QStringLiteral("file.open(QIODevice::ReadOnly)"));
+        QString readers = text;
+        if (QFileInfo(path).fileName() == QLatin1String("RekordboxDeviceSource.cpp")) {
+            const auto repair = text.indexOf(QLatin1String("ReadResult DeviceSource::restoreAudioFilename("));
+            const auto end = text.indexOf(QLatin1String("AnalysisReader::Result DeviceSource::readAnalysisReadOnly("), repair);
+            if (repair < 0 || end <= repair)
+                return false;
+            readers.remove(repair, end - repair);
+        }
         for (const QString& token : forbidden) {
-            if (text.contains(token)) {
+            // Explicit opt-in audio repair can create missing folders. The
+            // remaining restrictions also apply to the repair entry point.
+            const auto& audited = token == QLatin1String(".mkdir(") ? readers : text;
+            if (audited.contains(token)) {
                 std::cerr << "Forbidden Rekordbox source token: "
                           << token.toStdString() << '\n';
                 return false;
@@ -470,6 +506,24 @@ bool sourceReadOnlyAudit()
 
 } // namespace
 
+bool createTaggedFatMp3(const QString& path)
+{
+    const auto source = QStringLiteral(SOURCE_DIR "/libs/JUCE/examples/Assets/Notifications/sounds/solemn.mp3");
+    if (!QFile::copy(source, path))
+        return false;
+#ifdef Q_OS_WIN
+    const auto nativePath = path.toStdWString();
+#else
+    const auto nativePath = path.toStdString();
+#endif
+    TagLib::MPEG::File mp3(nativePath.c_str());
+    if (!mp3.isValid() || !mp3.tag())
+        return false;
+    mp3.tag()->setTitle("Test Track");
+    mp3.tag()->setArtist("Test Artist");
+    return mp3.save();
+}
+
 bool runRekordboxModernTests();
 bool runRekordboxPreviewTests();
 bool runRekordboxWriteTests(const QByteArray& indexFixture);
@@ -480,6 +534,195 @@ int main(int argc, char** argv)
     bool ok = true;
     QTemporaryDir temp;
     ok &= require(temp.isValid(), "temporary fixture root");
+    {
+        QTemporaryDir fat;
+        const auto alias = fat.filePath(QStringLiteral("Contents/TEST~1.MP0"));
+        const auto db = fat.filePath(QStringLiteral("PIONEER/rekordbox/export.pdb"));
+        QDir().mkpath(QFileInfo(alias).path());
+        QDir().mkpath(QFileInfo(db).path());
+        ok &= require(createTaggedFatMp3(alias), "write tagged MP3 with a FAT short name");
+        auto row = trackRow(79, QStringLiteral("Test Track"), QStringLiteral("/Contents/Test Track.mp3"),
+                            QStringLiteral("/PIONEER/USBANLZ/ANLZ0000.DAT"));
+        putLe32(row, 16, static_cast<quint32>(QFileInfo(alias).size()));
+        ok &= require(saveFile(db, pdbFixture({{0, {row}}, {2, {nameRow(2, 20, QStringLiteral("Test Artist"))}}})),
+                      "write legacy export with audio size");
+        auto index = rekordbox::DeviceSource{}.readIndexReadOnly(fat.path(), QStringLiteral("fat"));
+        ok &= require(index.ok && index.index.tracks.size() == 1
+                          && index.index.tracks.front().audioPath == QFileInfo(alias).canonicalFilePath()
+                          && index.index.tracks.front().audioPathRecovered,
+                      "legacy tracks resolve to a verified FAT short-name MP3");
+        if (index.ok && !index.index.tracks.isEmpty()) {
+            auto track = index.index.tracks.front();
+            const auto duplicate = fat.filePath(QStringLiteral("Contents/TEST~2.MP0"));
+            ok &= require(QFile::copy(alias, duplicate), "create two matching short names");
+            rekordbox::DeviceSource::resolveTrackMedia(fat.path(), track);
+            ok &= require(track.audioPath.isEmpty() && track.audioPathError.contains(QStringLiteral("Several FAT")),
+                          "revalidation rejects ambiguous FAT short names");
+            const auto restore = [&](bool allowed) {
+                return rekordbox::DeviceSource{}.restoreAudioFilename(
+                    fat.path(), QStringLiteral("fat"), track.sourceAwareId, [allowed] { return allowed; });
+            };
+            const auto original = fat.filePath(QStringLiteral("Contents/Test Track.mp3"));
+            ok &= require(!restore(true).ok && !QFile::exists(original),
+                          "repair must leave the destination absent when candidates are ambiguous");
+            ok &= require(QFile::remove(duplicate), "remove the duplicate");
+            ++track.exportedAudioSize;
+            rekordbox::DeviceSource::resolveTrackMedia(fat.path(), track);
+            ok &= require(track.audioPath.isEmpty(), "reject a different audio size");
+            --track.exportedAudioSize;
+            track.artist = QStringLiteral("Other Artist");
+            rekordbox::DeviceSource::resolveTrackMedia(fat.path(), track);
+            ok &= require(track.audioPath.isEmpty(), "reject different embedded metadata");
+            track.artist = QStringLiteral("Test Artist");
+            ok &= require(!restore(false).ok && !QFile::exists(original),
+                          "repair must honor disabled write access");
+            ok &= require(restore(true).ok && QFileInfo(original).size() == QFileInfo(alias).size()
+                              && QFile::exists(alias),
+                          "repair must restore the exact exported path and preserve the alias");
+            ok &= require(!restore(true).ok && QFile::exists(original),
+                          "repair must never overwrite an existing file");
+            rekordbox::DeviceSource::resolveTrackMedia(fat.path(), track);
+            ok &= require(track.audioPath == QFileInfo(original).canonicalFilePath() && !track.audioPathRecovered,
+                          "exact export paths take priority over FAT aliases");
+            ok &= require(QFile::remove(original) && QFile::remove(alias)
+                              && saveFile(alias, QByteArray(track.exportedAudioSize, '\0')),
+                          "write invalid audio with the expected size");
+            rekordbox::DeviceSource::resolveTrackMedia(fat.path(), track);
+            ok &= require(track.audioPath.isEmpty(), "reject corrupt MP3 data");
+            const QString replacement = fat.filePath(QStringLiteral("Original fixture outside Contents.mp3"));
+            ok &= require(createTaggedFatMp3(replacement), "write a standalone original MP3 fixture");
+            const auto restoreFrom = [&](const QString& path) {
+                return rekordbox::DeviceSource{}.restoreAudioFilename(
+                    fat.path(), QStringLiteral("fat"), track.sourceAwareId, [] { return true; }, path);
+            };
+            ok &= require(!restoreFrom(alias).ok && !QFile::exists(original),
+                          "an explicitly selected file must still decode as the expected MP3");
+            ok &= require(restoreFrom(replacement).ok && QFile::exists(replacement)
+                              && QFileInfo(original).size() == QFileInfo(replacement).size(),
+                          "repair can copy the verified original MP3 when the alias is unreadable");
+            ok &= require(QFile::remove(original) && restore(true).ok && QFileInfo(original).exists(),
+                          "automatic repair must find a renamed MP3 elsewhere on the stick");
+            const auto secondRenamed = fat.filePath(QStringLiteral("Second renamed fixture.mp3"));
+            ok &= require(QFile::remove(original) && QFile::copy(replacement, secondRenamed)
+                              && !restore(true).ok && !QFileInfo(original).exists(),
+                          "automatic repair must reject two renamed MP3s that both match");
+            ok &= require(rekordbox::DeviceSource::repairAudioRelativePath(fat.path(),
+                              QStringLiteral("E:/Export/Contents/Test Track.mp3"))
+                              == QStringLiteral("Contents/Test Track.mp3")
+                              && rekordbox::DeviceSource::repairAudioRelativePath(fat.path(),
+                                  QStringLiteral("/Contents/../Test Track.mp3")).isEmpty(),
+                          "repair must resolve an old drive prefix and reject traversal");
+        }
+    }
+    {
+        QTemporaryDir wave;
+        const auto db = wave.filePath(QStringLiteral("PIONEER/rekordbox/export.pdb"));
+        const auto original = wave.filePath(QStringLiteral("Contents/Artist/Album/Untagged track.wav"));
+        const auto moved = wave.filePath(QStringLiteral("Backup/Untagged track.wav"));
+        const auto renamed = wave.filePath(QStringLiteral("Backup/Renamed audio.wav"));
+        QDir().mkpath(QFileInfo(db).path());
+        QDir().mkpath(wave.filePath(QStringLiteral("Contents")));
+        QDir().mkpath(QFileInfo(moved).path());
+
+        // One second of 16-bit PCM with no ID3 or INFO metadata.
+        constexpr quint32 sampleRate = 44100;
+        constexpr quint32 dataSize = sampleRate * 2;
+        QByteArray pcm = QByteArrayLiteral("RIFF\0\0\0\0WAVEfmt \0\0\0\0");
+        pcm.append(QByteArray(44 + dataSize - pcm.size(), '\0'));
+        putLe32(pcm, 4, pcm.size() - 8);
+        putLe32(pcm, 16, 16);
+        putLe16(pcm, 20, 1);
+        putLe16(pcm, 22, 1);
+        putLe32(pcm, 24, sampleRate);
+        putLe32(pcm, 28, dataSize);
+        putLe16(pcm, 32, 2);
+        putLe16(pcm, 34, 16);
+        pcm.replace(36, 4, "data");
+        putLe32(pcm, 40, dataSize);
+
+        auto row = trackRow(80, QStringLiteral("Untagged track"), QStringLiteral("/Contents/Artist/Album/Untagged track.wav"),
+                            QStringLiteral("/PIONEER/USBANLZ/ANLZ0000.DAT"));
+        putLe32(row, 16, pcm.size());
+        putLe16(row, 84, 1);
+        const auto other = trackRow(81, QStringLiteral("Another track"), QStringLiteral("/Contents/Another track.wav"),
+                                    QStringLiteral("/PIONEER/USBANLZ/ANLZ0000.DAT"));
+        ok &= require(saveFile(db, pdbFixture({
+                          {0, {row, other}},
+                          {7, {playlistRow(0, 0, 501, false, QStringLiteral("Repair crate"))}},
+                          {8, {playlistEntryRow(1, 80, 501), playlistEntryRow(2, 81, 501)}}}))
+                          && saveFile(moved, pcm)
+                          && saveFile(wave.filePath(QStringLiteral("Contents/Another track.wav")), pcm),
+                      "write untagged PCM WAVs and a USB playlist");
+        const auto restoreWave = [&](const QString& replacement = {}) {
+            return rekordbox::DeviceSource{}.restoreAudioFilename(wave.path(), QStringLiteral("wave"),
+                QStringLiteral("rekordbox:wave:80"), [] { return true; }, replacement);
+        };
+        ok &= require(!QFileInfo(QFileInfo(original).path()).exists()
+                          && restoreWave().ok && QFileInfo(original).size() == pcm.size() && QFile::exists(moved),
+                      "restoring a verified audio file recreates missing artist and album folders");
+        {
+            ok &= require(QFile::remove(original), "reset the repaired file for the USB view regression");
+            DeviceLibraryManager manager(false, nullptr);
+            manager.setUsbLibraryAccess(true, true);
+            manager.inspectTestMounts({wave.path()});
+            const auto waitFor = [](auto finished) {
+                QElapsedTimer timeout;
+                timeout.start();
+                while (!finished() && timeout.elapsed() < 5000) {
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 25);
+                    QThread::msleep(5);
+                }
+                return finished();
+            };
+            ok &= require(waitFor([&] { return !manager.busy(); }), "index the USB repair fixture");
+            manager.chooseDevice(manager.devices().value(0).toMap().value("id").toString());
+            manager.choosePlaylist(QStringLiteral("501"));
+            manager.setSort(QStringLiteral("artist"), false);
+            manager.setFilterText(QStringLiteral("untagged"));
+            const auto trackId = manager.currentTracks().value(0).toMap().value("trackId").toString();
+            ok &= require(!trackId.isEmpty()
+                              && !manager.currentTracks().value(0).toMap().value("usbPathRecovery").toString().isEmpty(),
+                          "the open filtered USB playlist contains a recovered track");
+
+            bool clearedDuringRefresh = false;
+            bool repairSucceeded = false;
+            const auto tracksChanged = QObject::connect(&manager, &DeviceLibraryManager::currentTracksChanged,
+                [&] { clearedDuringRefresh |= manager.currentTracks().isEmpty(); });
+            QObject::connect(&manager, &DeviceLibraryManager::audioRestoreFinished,
+                [&](const QString& id, bool success, const QString&) { repairSucceeded = id == trackId && success; });
+            manager.restoreAudioFilename(trackId, {});
+            ok &= require(waitFor([&] { return repairSucceeded && !manager.busy(); })
+                              && !clearedDuringRefresh
+                              && manager.selectedViewName() == QStringLiteral("Repair crate")
+                              && manager.sortField() == QStringLiteral("artist") && !manager.sortAscending()
+                              && manager.filterText() == QStringLiteral("untagged")
+                              && manager.currentTracks().size() == 1
+                              && manager.currentTracks().front().toMap().value("trackId").toString() == trackId
+                              && manager.currentTracks().front().toMap().value("filePath").toString()
+                                  == QFileInfo(original).canonicalFilePath()
+                              && manager.currentTracks().front().toMap().value("usbPathRecovery").toString().isEmpty(),
+                          "repair reindexes the open playlist in place and updates the restored row");
+            QObject::disconnect(tracksChanged);
+            manager.setFilterText({});
+            ok &= require(manager.currentTracks().size() == 2,
+                          "reloaded playlist still contains its other tracks");
+        }
+        ok &= require(QFile::remove(original) && QFile::rename(moved, renamed)
+                          && !restoreWave().ok && restoreWave(renamed).ok,
+                      "renamed untagged WAV must be selected manually");
+        ok &= require(QFile::remove(original) && QDir().rmdir(QFileInfo(original).path())
+                          && saveFile(moved, QByteArray(pcm.size(), '\0'))
+                          && !restoreWave(moved).ok && !QFileInfo(QFileInfo(original).path()).exists(),
+                      "corrupt WAV data must not create a missing destination folder");
+#ifndef Q_OS_WIN
+        const auto album = QFileInfo(original).path();
+        const auto outside = temp.filePath(QStringLiteral("usb-repair-outside"));
+        ok &= require(QDir().mkpath(outside) && QFile::link(outside, album)
+                          && !restoreWave(renamed).ok
+                          && !QFile::exists(QDir(outside).filePath(QFileInfo(original).fileName())),
+                      "a symlink in the destination hierarchy must never redirect a repair");
+#endif
+    }
     const QString mount = temp.path() + QStringLiteral("/RB_USB");
     const QString rekordboxDir = mount + QStringLiteral("/PIONEER/rekordbox");
     const QString analysisDir = mount + QStringLiteral("/PIONEER/USBANLZ/000");
@@ -490,7 +733,7 @@ int main(int argc, char** argv)
 
     const QVector<TableFixture> tables {
         {0, {trackRow(1001, QStringLiteral("Test Track"),
-                      QStringLiteral("/Contents/Test/test.mp3"),
+                      QStringLiteral("/contents/Old Folder/Test.MP3"),
                       QStringLiteral("/PIONEER/USBANLZ/000/ANLZ0000.DAT"),
                       QString(140, QLatin1Char('C'))),
              trackRow(1002, QStringLiteral("Second Ω Track"),
@@ -515,14 +758,13 @@ int main(int argc, char** argv)
     const QString twoExPath = analysisDir + QStringLiteral("/ANLZ0000.2EX");
     ok &= require(saveFile(pdbPath, pdb), "write synthetic PDB fixture");
     ok &= require(saveFile(datPath, datFixture()), "write synthetic DAT fixture");
-    ok &= require(saveFile(extPath, analysisFile({extendedCueSection()})),
+    const auto ext = analysisFile({extendedCueSection(), maskedPhraseSection()});
+    ok &= require(saveFile(extPath, ext),
                   "write synthetic EXT fixture");
     ok &= require(saveFile(twoExPath, analysisFile({section("QQQQ", {})})),
                   "write synthetic 2EX fixture");
     ok &= require(saveFile(audioDir + QStringLiteral("/test.mp3"), QByteArray("audio")),
                   "write first dummy audio file");
-    ok &= require(saveFile(audioDir + QStringLiteral("/second.mp3"), QByteArray("audio")),
-                  "write second dummy audio file");
     QDir().mkpath(mount + QStringLiteral("/PIONEER/ART"));
     ok &= require(saveFile(mount + QStringLiteral("/PIONEER/ART/cover.jpg"), QByteArray("jpg")),
                   "write dummy artwork file");
@@ -552,7 +794,7 @@ int main(int argc, char** argv)
     const auto anlz = rekordbox::AnalysisReader{}.readRelatedReadOnly(datPath);
     ok &= require(anlz.ok && anlz.analysis.beats.size() == 4,
                   "ANLZ beatgrid parsed");
-    const QVector<double> expectedBeats{0.5, 1.0, 1.5, 2.0};
+    const QVector<double> expectedBeats{0.5, 1.0, 1.625, 2.25};
     for (qsizetype i = 0; i < expectedBeats.size() && i < anlz.analysis.beats.size(); ++i)
         ok &= require(anlz.analysis.beats.at(i).positionSec == expectedBeats.at(i),
                       "exact beat position");
@@ -568,6 +810,21 @@ int main(int argc, char** argv)
                       && anlz.analysis.loops.at(0).positionSec == 90.0
                       && anlz.analysis.loops.at(0).loopEndSec == 94.0,
                   "loop cue");
+    const auto& phrases = anlz.analysis.phrases;
+    ok &= require(phrases.size() == 2 && phrases.at(0).label == QStringLiteral("Intro 2")
+                      && phrases.at(0).startBeat == 2 && phrases.at(0).endBeat == 3
+                      && phrases.at(1).label == QStringLiteral("Up 3")
+                      && phrases.at(1).startBeat == 3 && phrases.at(1).endBeat == 4,
+                  "masked version-one EXT phrases preserve beat indices and numbered labels");
+    const auto damagedPath = temp.filePath(QStringLiteral("bad-phrases.EXT"));
+    auto damagedPhrase = maskedPhraseSection();
+    putBe16(damagedPhrase, 16, 3);
+    ok &= require(saveFile(damagedPath, analysisFile({damagedPhrase, extendedCueSection()})),
+                  "create malformed phrase payload with a valid cue section");
+    const auto damaged = rekordbox::AnalysisReader{}.readReadOnly(damagedPath);
+    ok &= require(damaged.ok && damaged.analysis.phrases.isEmpty()
+                      && damaged.analysis.hotCues.size() == 1,
+                  "malformed optional PSSI does not discard cues from the same sidecar");
 
     ok &= require(rekordbox::DeviceSource::resolveContainedPath(
                       mount, QStringLiteral("/Contents/Test/test.mp3"))
@@ -662,11 +919,61 @@ int main(int argc, char** argv)
                   "0444/0555 device fixture parsed");
     ok &= require(source.index.tracks.at(0).audioPath.endsWith(
                       QStringLiteral("/Contents/Test/test.mp3"))
+                      && source.index.tracks.at(0).audioPathRecovered
                       && source.index.tracks.at(0).analysisPath.endsWith(
                           QStringLiteral("/PIONEER/USBANLZ/000/ANLZ0000.DAT"))
                       && source.index.tracks.at(0).artworkPath.endsWith(
                           QStringLiteral("/PIONEER/ART/cover.jpg")),
                   "resolved audio, analysis and artwork paths");
+    rekordbox::Track media;
+    media.relativeAudioPath = QStringLiteral("/contents/test/%74est.mp3");
+    media.relativeArtworkPath = QStringLiteral("/pioneer/art/%63over.jpg");
+    rekordbox::DeviceSource::resolveTrackMedia(mount, media);
+    ok &= require(!media.audioPath.isEmpty() && !media.artworkPath.isEmpty()
+                      && media.audioPathError.isEmpty(),
+                  "percent-encoded and case-mismatched export media paths resolve together");
+    media.relativeAudioPath = QStringLiteral("/Contents/Test/gone.flac");
+    rekordbox::DeviceSource::resolveTrackMedia(mount, media);
+    ok &= require(media.audioPath.isEmpty() && media.audioPathError.contains(QStringLiteral("gone.flac"))
+                      && media.audioPathError.contains(QStringLiteral("not found")),
+                  "missing USB media reports the exact export path");
+    {
+        QTemporaryDir relocated;
+        const auto path = relocated.filePath(QStringLiteral("Contents/Neue Musik/Café Mix.mp3"));
+        QDir().mkpath(QFileInfo(path).path());
+        ok &= require(saveFile(path, QByteArray("audio")), "write audio fixture with spaces and accents");
+        rekordbox::Track track;
+        track.relativeAudioPath = QStringLiteral("/Contents/Neue\u00a0 Musik/Cafe\u0301\u00a0Mix.mp3");
+        rekordbox::DeviceSource::resolveTrackMedia(relocated.path(), track);
+        ok &= require(track.audioPath == QFileInfo(path).canonicalFilePath() && !track.audioPathRecovered,
+                      "resolve different Unicode normalization and whitespace in filenames and folders");
+        track.relativeAudioPath = QStringLiteral("file:///E:/Contents/Neue%20Musik/Caf%C3%A9%20Mix.mp3");
+        rekordbox::DeviceSource::resolveTrackMedia(relocated.path(), track);
+        ok &= require(track.audioPath == QFileInfo(path).canonicalFilePath() && !track.audioPathRecovered,
+                      "resolve a file URL with its old drive prefix");
+        track.relativeAudioPath = QString::fromLatin1(QStringLiteral("/Contents/Neue Musik/Café Mix.mp3").toUtf8());
+        rekordbox::DeviceSource::resolveTrackMedia(relocated.path(), track);
+        ok &= require(track.audioPath == QFileInfo(path).canonicalFilePath() && !track.audioPathRecovered,
+                      "recover UTF-8 bytes that were read as Latin-1 in an export path");
+        const auto literal = relocated.filePath(QStringLiteral("Contents/Neue Musik/Café%20Mix.mp3"));
+        ok &= require(saveFile(literal, QByteArray("literal percent audio")), "write a literal percent escape in a filename");
+        track.relativeAudioPath = QStringLiteral("/Contents/Neue Musik/CAFÉ%20Mix.mp3");
+        rekordbox::DeviceSource::resolveTrackMedia(relocated.path(), track);
+        ok &= require(track.audioPath == QFileInfo(literal).canonicalFilePath(),
+                      "prefer a literal filename over percent decoding");
+
+        const auto duplicate = relocated.filePath(QStringLiteral("Other/Café Mix.mp3"));
+        QDir().mkpath(QFileInfo(duplicate).path());
+        ok &= require(saveFile(duplicate, QByteArray("other audio")), "write duplicate filename in another folder");
+        track.relativeAudioPath = QStringLiteral("/Contents/Old Folder/Café Mix.mp3");
+        rekordbox::DeviceSource::resolveTrackMedia(relocated.path(), track);
+        ok &= require(track.audioPath.isEmpty() && track.audioPathError.contains(QStringLiteral("several USB files")),
+                      "refuse to guess between two paths with the same filename");
+        track.relativeAudioPath = QStringLiteral("/../Other/Café Mix.mp3");
+        rekordbox::DeviceSource::resolveTrackMedia(relocated.path(), track);
+        ok &= require(track.audioPath.isEmpty() && track.audioPathError.contains(QStringLiteral("Invalid path")),
+                      "reject a parent traversal before filename recovery");
+    }
     ok &= require(source.index.tracks.at(0).sourceAwareId
                       == QStringLiteral("rekordbox:golden-device:1001"),
                   "source-aware track id");
@@ -779,6 +1086,32 @@ int main(int argc, char** argv)
                                  == QStringLiteral("EJECT")
                           && systemDeviceManager.selectedDeviceReady(),
                       "mounted USB keeps its stable identity and exposes eject");
+        bool cacheReady = false;
+        bool ejected = false;
+        int backendCalls = 0;
+        systemDeviceManager.setEjectGuard([&](const QString&, const QString&) -> std::optional<QString> {
+            return cacheReady ? std::optional<QString>(QString{}) : std::nullopt;
+        });
+        systemDeviceManager.setEjectBackendForTesting([&](const QString&) {
+            ++backendCalls;
+            return QString{};
+        });
+        QObject::connect(&systemDeviceManager, &DeviceLibraryManager::deviceEjectFinished,
+            [&](const QString& id, bool success) { ejected = success && id == systemDeviceId; });
+        systemDeviceManager.ejectDevice(systemDeviceId);
+        systemDeviceManager.ejectDevice(systemDeviceId);
+        ok &= require(systemDeviceManager.devices().front().toMap().value("operationPending").toBool()
+                          && backendCalls == 0, "eject waits for the cache and ignores duplicate requests");
+        cacheReady = true;
+        QElapsedTimer ejectWait;
+        ejectWait.start();
+        while (!ejected && ejectWait.elapsed() < 2000) {
+            QCoreApplication::processEvents();
+            QThread::msleep(5);
+        }
+        ok &= require(ejected && backendCalls == 1
+                          && systemDeviceManager.statusMessage() == QStringLiteral("Safe to remove"),
+                      "a ready cache allows exactly one confirmed system eject");
     }
     {
         DeviceLibraryManager classificationManager(false, nullptr);
@@ -895,6 +1228,11 @@ int main(int argc, char** argv)
                              .value(QStringLiteral("title")) == QStringLiteral("Second Ω Track"),
                   "device metadata search filter");
     manager.setFilterText(QString());
+    manager.setFilterText(QStringLiteral("Ártist second Ω"));
+    ok &= require(manager.currentTracks().size() == 1
+                      && manager.currentTracks().front().toMap().value("title") == QStringLiteral("Second Ω Track"),
+                  "USB search matches accent-insensitive prefixes across artist and title in any order");
+    manager.setFilterText(QString());
     manager.setSort(QStringLiteral("title"), true);
     ok &= require(manager.currentTracks().size() == 2
                       && manager.currentTracks().front().toMap()
@@ -903,7 +1241,7 @@ int main(int argc, char** argv)
     ok &= require(manager.currentArtists().size() == 1
                       && manager.currentAlbums().size() == 1
                       && manager.currentGenres().size() == 1
-                      && manager.currentFolders().size() == 1,
+                      && manager.currentFolders().size() == 2,
                   "device artist/album/genre/folder views");
 
     bool deckLoadReady = false;
@@ -917,6 +1255,26 @@ int main(int argc, char** argv)
         }
     });
     const QString requestedTrack = QStringLiteral("rekordbox:%1:1001").arg(managerDeviceId);
+    const auto missingRow = manager.currentTracks().front().toMap();
+    ok &= require(missingRow.value(QStringLiteral("filePath")).toString().isEmpty()
+                      && missingRow.value(QStringLiteral("loadIssue")).toString().contains(QStringLiteral("second.mp3")),
+                  "missing USB audio remains selectable with the export path in its diagnostic");
+    QString deckLoadError;
+    QObject::connect(&manager, &DeviceLibraryManager::deckLoadFailed,
+                     &manager, [&deckLoadError](const QString& deck, const QString& message) {
+        if (deck == QStringLiteral("C"))
+            deckLoadError = message;
+    });
+    manager.requestDeckLoad(missingRow.value(QStringLiteral("trackId")).toString(), QStringLiteral("C"));
+    wait.restart();
+    while (deckLoadError.isEmpty() && wait.elapsed() < 5000) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 25);
+        QThread::msleep(5);
+    }
+    ok &= require(deckLoadError.contains(QStringLiteral("Second Ω Track"))
+                      && deckLoadError.contains(QStringLiteral("/Contents/Test/second.mp3")),
+                  "loading a missing USB file reports its track title and path to the correct deck");
+    manager.setUsbLibraryAccess(true, true);
     manager.requestDeckLoad(requestedTrack, QStringLiteral("B"));
     wait.restart();
     while (!deckLoadReady && wait.elapsed() < 5000) {
@@ -925,6 +1283,7 @@ int main(int argc, char** argv)
     }
     ok &= require(deckLoadReady
                       && deckRequest.value(QStringLiteral("readOnlyExternal")).toBool()
+                      && deckRequest.value(QStringLiteral("usbEditSession")).toString().isEmpty()
                       && deckRequest.value(QStringLiteral("filePath")).toString().endsWith(
                           QStringLiteral("/Contents/Test/test.mp3"))
                       && deckRequest.value(QStringLiteral("beats")).toList().size() == 4
@@ -932,6 +1291,33 @@ int main(int argc, char** argv)
                       && deckRequest.value(QStringLiteral("memoryCues")).toList().size() == 1
                       && deckRequest.value(QStringLiteral("loops")).toList().size() == 1,
                   "indexed track publishes direct read-only deck load request");
+    const auto imported = deckRequest.value(QStringLiteral("phrases")).toList();
+    ok &= require(imported.size() == 2
+                      && imported.front().toMap().value(QStringLiteral("startTime")).toDouble() == 1.0
+                      && imported.front().toMap().value(QStringLiteral("endTime")).toDouble() == 1.625
+                      && imported.back().toMap().value(QStringLiteral("endTime")).toDouble() == 2.25,
+                  "legacy device uses the merged dynamic grid for exact phrase times");
+    QFile phraseFile(extPath);
+    ok &= require(phraseFile.open(QIODevice::ReadOnly) && phraseFile.readAll() == ext,
+                  "legacy phrase import did not modify the EXT sidecar");
+    phraseFile.close();
+    // AnalysisCache rechecks sidecar identity before a later deck load.
+    QFile::setPermissions(extPath, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    for (const auto& unavailable : {analysisFile({extendedCueSection()}),
+                                    analysisFile({extendedCueSection(), maskedPhraseSection(9)})}) {
+        ok &= require(saveFile(extPath, unavailable), "replace fixture with unusable phrases");
+        deckLoadReady = false;
+        manager.requestDeckLoad(requestedTrack, QStringLiteral("B"));
+        wait.restart();
+        while (!deckLoadReady && wait.elapsed() < 5000) {
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 25);
+            QThread::msleep(5);
+        }
+        ok &= require(deckLoadReady && deckRequest.value(QStringLiteral("phrases")).toList().isEmpty()
+                          && deckRequest.value(QStringLiteral("beats")).toList().size() == 4
+                          && deckRequest.value(QStringLiteral("hotCues")).toList().size() == 1,
+                      "missing or out-of-grid phrases preserve the usable USB track data");
+    }
     manager.inspectTestMounts({});
     ok &= require(manager.devices().isEmpty() && manager.currentTracks().isEmpty()
                       && manager.selectedDeviceId().isEmpty() && removalCount == 1,

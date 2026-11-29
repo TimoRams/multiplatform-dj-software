@@ -122,6 +122,30 @@ bool testLiveDeckFeatures(QString& error)
         return predicate();
     };
     {
+        const QString id = QStringLiteral("relink-fixture");
+        const QString oldPath = directory.filePath(QStringLiteral("missing track.wav"));
+        const QString replacement = directory.filePath(QStringLiteral("restored # track.wav"));
+        const bool fixtureReady = QFile::copy(fixture.filePath(), replacement)
+            && database.addTrack(id, QStringLiteral("Moved track"), QStringLiteral("Test artist"), 2, oldPath);
+        if (!require(fixtureReady, "local track repair fixture creation failed"))
+            return false;
+        const QUrl fileUrl = QUrl::fromLocalFile(replacement);
+        require(database.relinkTrackFile(id, oldPath, fileUrl.toString())
+                    && wait([&] { return database.trackIdForFilePath(replacement) == id; })
+                    && database.trackIdForFilePath(oldPath).isEmpty(),
+                "local track repair must update the path while preserving the track ID");
+        const QString corrupt = directory.filePath(QStringLiteral("unreadable.wav"));
+        QFile invalid(corrupt);
+        if (invalid.open(QIODevice::WriteOnly))
+            invalid.write("not audio");
+        invalid.close();
+        require(database.relinkTrackFile(id, replacement, QUrl::fromLocalFile(corrupt).toString())
+                    && wait([&] { return !database.healthBusy(); })
+                    && database.trackIdForFilePath(replacement) == id
+                    && database.trackIdForFilePath(corrupt).isEmpty(),
+                "local track repair must reject unreadable audio and keep the previous path");
+    }
+    {
         DjEngine deck(devices, cache, bus.deck(0), clock, sync, 0);
         QQmlEngine progressEngine;
         progressEngine.rootContext()->setContextProperty(QStringLiteral("deckUnderTest"), &deck);
@@ -183,6 +207,33 @@ bool testLiveDeckFeatures(QString& error)
                     "preview position must advance at the headphone device rate");
             preview.endMomentaryPreview(current);
             require(!preview.isPlaying(), "releasing momentary preview must stop it");
+            AudioEngine::setOutputRouting(master, booth, headphones);
+        }
+        {
+            const int master = AudioEngine::masterFirstChannel();
+            const int booth = AudioEngine::boothFirstChannel();
+            const int headphones = AudioEngine::headphonesFirstChannel();
+            AudioEngine::setOutputRouting(1, 3, 5);
+            AudioEngine::setMasterVolume(1.0f);
+            deck.setVolume(0.0);
+            deck.setLibraryPlayback(true);
+            deck.play();
+            juce::AudioBuffer<float> output(6, 512);
+            for (int block = 0; block < 8; ++block)
+                bus.getNextAudioBlock({&output, 0, 512});
+            const double libraryPosition = deck.getPosition();
+            require(libraryPosition > 0.04 && output.getMagnitude(0, 0, 512) > 0.09f
+                        && output.getMagnitude(2, 0, 512) < 1e-6f,
+                    "Library Deck 1 must play through Master with the channel fader down");
+            deck.setLibraryPlayback(false);
+            for (int block = 0; block < 8; ++block)
+                bus.getNextAudioBlock({&output, 0, 512});
+            require(deck.hasTrack() && deck.isPlaying() && deck.getPosition() > libraryPosition
+                        && output.getMagnitude(0, 0, 512) < 1e-6f,
+                    "returning to Performance must preserve the playing deck and restore the mixer");
+            deck.pause();
+            deck.setPosition(0.0f);
+            deck.setVolume(1.0);
             AudioEngine::setOutputRouting(master, booth, headphones);
         }
         const QString samplerDirectory = directory.filePath("Sampler");
@@ -597,6 +648,22 @@ bool testLiveDeckFeatures(QString& error)
                 "BEAT LOOP did not resize the active loop");
             deck.setBeatLoop(2.0);
             require(!deck.loopActive(), "pressing the active BEAT LOOP length did not exit it");
+            {
+                juce::AudioBuffer<float> audio(2, 512);
+                for (const bool quantize : {false, true}) {
+                    deck.setQuantizeEnabled(quantize);
+                    deck.setBeatLoop(0.5);
+                    deck.setBeatLoop(1.0);
+                    bus.deck(0).getNextAudioBlock({&audio, 0, 512});
+                    clock.advanceForTesting(0.02);
+                    require(deck.audibleLoopActive(), "rapid Beat Loop pads must reach the audio callback");
+                    deck.setBeatLoop(1.0);
+                    bus.deck(0).getNextAudioBlock({&audio, 0, 512});
+                    clock.advanceForTesting(0.02);
+                    require(!deck.audibleLoopActive(), "Beat Loop exit must reach the audio callback");
+                }
+                deck.setQuantizeEnabled(false);
+            }
             deck.clearLoop();
             deck.setBeatLoop(32.0);
             require(deck.loopActive() && deck.loopLengthBeats() < 31.0,
@@ -685,12 +752,16 @@ bool testLiveDeckFeatures(QString& error)
                     && std::abs(deck.loopOutPosition() - loopEnd - 0.5) < 0.001,
                 "Beat Jump must move both boundaries of an active loop");
         deck.clearLoop();
-        deck.setPosition(0.65);
-        require(!deck.testEmergencyLoop(), "Emergency Loop must reject a window before the track start");
         deck.setPosition(0.9);
         deck.doubleBpm();
-        require(deck.testEmergencyLoop() && deck.emergencyLoopActive() && deck.isPlaying(),
-                "Emergency Loop must play the previous four cached beats");
+        require(deck.testEmergencyLoop() && deck.isPlaying(), "Emergency Loop test arms the cache guard");
+        juce::AudioBuffer<float> emergencyAudio(2, 512);
+        for (int block = 0; block < 48 && !deck.emergencyLoopActive(); ++block) {
+            bus.deck(0).getNextAudioBlock({&emergencyAudio, 0, 512});
+            clock.advanceForTesting(0.02);
+        }
+        require(deck.emergencyLoopActive() && deck.audibleLoopActive(),
+                "Emergency Loop test reaches the same audio-thread recovery used for USB removal");
         deck.pause();
         deck.clearLoop();
         require(!deck.emergencyLoopActive(), "clearing the loop must clear Emergency Loop state");
@@ -739,8 +810,23 @@ bool testLiveDeckFeatures(QString& error)
         request["trackId"] = "rekordbox:fixture-usb:dynamic"; request["title"] = "USB dynamic grid";
         auto tempoChange = usbBeats[1].toMap(); tempoChange["bpm"] = 125.0; usbBeats[1] = tempoChange;
         request["beats"] = usbBeats;
+        request["phrases"] = QVariantList{
+            QVariantMap{{"label", "Intro 2"}, {"startTime", 0.7}, {"endTime", 1.2}, {"colorHex", "#4A86C5"}},
+            QVariantMap{{"label", "Chorus 1"}, {"startTime", 1.2}, {"endTime", 1.7}, {"colorHex", "#E0533D"}},
+        };
         deck.loadExternalTrack(request);
         if (!require(wait([&] { return deck.trackTitle() == "USB dynamic grid"; }), "dynamic USB grid fixture did not load")) return false;
+        const auto phrases = deck.currentSegments();
+        require(phrases.size() == 2 && phrases.front().toMap().value("label") == "Intro 2"
+                    && std::abs(phrases.front().toMap().value("startTime").toDouble() - 0.7) < 0.0001
+                    && std::abs(phrases.back().toMap().value("endTime").toDouble() - 1.7) < 0.0001,
+                "imported phrases must retain their exact off-downbeat boundaries");
+        deck.setPosition(0.9 / deck.getDuration());
+        require(wait([&] {
+                    const auto info = deck.beatDisplayInfo();
+                    return info.value("segmentLabel") == "Intro 2" && info.value("nextSegmentLabel") == "Chorus 1"
+                        && info.value("barsToNextSegment").toInt() == 1;
+                }), "phrase counter did not use the imported sections");
         const auto dynamicBefore = deck.getTrackData()->getBeatGrid();
         const int writesBefore = usbWrites;
         deck.nudgeBeatgridMs(10); deck.nudgeBeatgridBeats(1); deck.setDownbeatAtPosition(0.4);
@@ -759,6 +845,23 @@ bool testLiveDeckFeatures(QString& error)
         require(deck.trackTitle() == "USB dynamic grid", "direct external loading bypassed the USB read setting");
         settings.setUsbLibraryReadEnabled(true);
         settings.setUsbLibraryWriteEnabled(false);
+        request["trackId"] = "rekordbox:fixture-usb:without-phrases";
+        request["title"] = "USB without phrases";
+        request.remove("phrases");
+        deck.loadExternalTrack(request);
+        require(wait([&] { return deck.trackTitle() == "USB without phrases"; })
+                    && deck.currentSegments().isEmpty() && deck.beatDisplayInfo().value("valid").toBool(),
+                "USB track without phrases retained the previous track's sections");
+        deck.play();
+        require(wait([&] {
+                    const auto state = deck.prepareUsbEject(QStringLiteral("fixture-usb"));
+                    return state.has_value() && state->isEmpty();
+                }) && deck.externalCacheReady() && deck.isPlaying(),
+                "USB eject must wait for a complete cache while playback continues");
+        deck.externalSourceUnavailable(QStringLiteral("fixture-usb"));
+        require(deck.isPlaying() && deck.hasTrack() && !deck.usbRemovalNotice().isEmpty(),
+                "confirmed USB removal must preserve the cached track and show a notice");
+        deck.pause();
         deck.prepareForShutdown();
         bus.releaseResources();
         deck.releaseTransportReaders();

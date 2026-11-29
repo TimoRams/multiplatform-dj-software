@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Controls as Controls
 import QtQuick.Layouts
 import DJSoftware
 
@@ -8,46 +9,21 @@ Item {
     required property var appWindow
     required property var mainLayout
     z: 1000
-
-    Rectangle {
-        anchors.horizontalCenter: parent.horizontalCenter
-        anchors.bottom: parent.bottom
-        anchors.bottomMargin: 12
-        width: Math.min(680, Math.max(0, parent.width - 24))
-        height: liveError.implicitHeight + 16
-        radius: 0
-        color: UiTheme.surfaceInset
-        border.color: UiTheme.warning
-        visible: liveError.text.length > 0 && root.appWindow.startupReady && !root.appWindow.exitPromptVisible
-        Text {
-            id: liveError
-            anchors.fill: parent; anchors.margins: 8
-            color: UiTheme.warning
-            font.family: UiTheme.uiFontFamily; font.pixelSize: 12
-            wrapMode: Text.Wrap
-            text: {
-                var messages = []
-                var decks = [typeof deckA !== "undefined" ? deckA : null, typeof deckB !== "undefined" ? deckB : null,
-                             typeof deckC !== "undefined" ? deckC : null, typeof deckD !== "undefined" ? deckD : null]
-                for (var i = 0; i < decks.length; ++i)
-                    if (decks[i] && decks[i].trackLoadError) messages.push("Deck " + "ABCD"[i] + ": " + decks[i].trackLoadError)
-                if (typeof setRecorder !== "undefined" && setRecorder && setRecorder.error) messages.push(setRecorder.error)
-                return messages.join("\n")
-            }
-        }
-    }
+    readonly property bool startupOverlayVisible: startupOverlay.welcomeActive || startupOverlay.splashActive
 
     StartupOverlay {
+        id: startupOverlay
         anchors.fill: parent
         appWindow: root.appWindow
         mainLayout: root.mainLayout
-        uncleanShutdownWarning: statusOverlay.uncleanShutdownWarning
+        onRecoveryWarning: message => statusOverlay.post("recovery", qsTr("Wiederherstellung"), message, true)
     }
 
     StatusOverlay {
         id: statusOverlay
         anchors.fill: parent
         appWindow: root.appWindow
+        startupOverlayVisible: root.startupOverlayVisible
     }
 
     ExitOverlay {
@@ -114,7 +90,8 @@ Item {
         id: root
         required property var appWindow
         required property var mainLayout
-        required property var uncleanShutdownWarning
+        signal recoveryWarning(string message)
+        readonly property bool splashActive: loadingIndicator.visible
         readonly property var window: appWindow
         property bool welcomeActive: false
 
@@ -133,10 +110,8 @@ Item {
                 mainLayout.visible = true
                 if (typeof appConfig !== "undefined" && appConfig && !appConfig.firstRunCompleted)
                     root.welcomeActive = true
-                if (typeof libraryDb !== "undefined" && libraryDb && libraryDb.recoveryWarningNeeded) {
-                    uncleanShutdownWarning.visibleMessage = libraryDb.recoveryWarningMessage()
-                    window.uncleanShutdownWarningVisible = true
-                }
+                if (typeof libraryDb !== "undefined" && libraryDb && libraryDb.recoveryWarningNeeded)
+                    root.recoveryWarning(libraryDb.recoveryWarningMessage())
             }
 
             onTriggered: {
@@ -324,188 +299,249 @@ Item {
     }
 
     component StatusOverlay: Item {
-        id: root
+        id: status
+        objectName: "notificationHost"
         required property var appWindow
-        readonly property var window: appWindow
-        property alias uncleanShutdownWarning: uncleanShutdownWarning
+        required property bool startupOverlayVisible
+        readonly property string startupAudioMessage: appWindow.startupAudioError || ""
+        readonly property string recorderError: recorder ? (recorder.error || "") : ""
+        readonly property var recorder: typeof setRecorder !== "undefined" ? setRecorder : null
+        readonly property var preview: typeof libraryPreview !== "undefined" ? libraryPreview : null
+        readonly property var decks: [typeof deckA !== "undefined" ? deckA : null,
+                                       typeof deckB !== "undefined" ? deckB : null,
+                                       typeof deckC !== "undefined" ? deckC : null,
+                                       typeof deckD !== "undefined" ? deckD : null]
+        visible: appWindow.startupReady && !startupOverlayVisible && !appWindow.exitPromptVisible
+        ListModel { id: notices }
 
-    Rectangle {
-        anchors.top: parent.top
-        anchors.topMargin: window.uncleanShutdownWarningVisible ? 82 : 18
-        anchors.horizontalCenter: parent.horizontalCenter
-        width: Math.min(parent.width * 0.92, 640)
-        height: audioStartupWarningText.implicitHeight + 24
-        radius: 0
-        color: UiTheme.surface
-        border.color: UiTheme.borderSubtle
-        z: 1000
-        visible: window.startupReady && window.startupAudioError.length > 0
-
-        Text {
-            id: audioStartupWarningText
-            anchors.fill: parent
-            anchors.margins: 12
-            text: "Audio is unavailable: " + window.startupAudioError
-                  + ". Open Audio Settings to choose an output device."
-            color: UiTheme.warning
-            font.pixelSize: window.sp(12)
-            wrapMode: Text.WordWrap
-        }
-    }
-
-    // ── Previous unsafe shutdown notification ───────────────────────────────
-    Rectangle {
-        id: uncleanShutdownWarning
-        anchors.top: parent.top
-        anchors.topMargin: 18
-        anchors.horizontalCenter: parent.horizontalCenter
-        width: Math.min(parent.width * 0.92, 640)
-        height: unsafeShutdownRow.implicitHeight + 22
-        radius: 0
-        color: UiTheme.surface
-        border.color: UiTheme.borderSubtle
-        z: 1001
-        visible: window.uncleanShutdownWarningVisible
-        opacity: visible ? 1.0 : 0.0
-
-        property string visibleMessage: ""
-
-        Behavior on opacity {
-            NumberAnimation { duration: 180; easing.type: Easing.InOutQuad }
-        }
-
-        Row {
-            id: unsafeShutdownRow
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.top: parent.top
-            anchors.margins: 12
-            spacing: 10
-
-            Rectangle {
-                width: 22
-                height: 22
-                radius: UiTheme.radiusSmall
-                color: UiTheme.orangeDim
-                anchors.verticalCenter: parent.verticalCenter
-
-                Text {
-                    anchors.centerIn: parent
-                    text: "!"
-                    color: UiTheme.warning
-                    font.pixelSize: 14
-                    font.bold: true
-                }
-            }
-
-            Text {
-                width: parent.width - 64
-                text: uncleanShutdownWarning.visibleMessage
-                color: UiTheme.textSecondary
-                font.pixelSize: window.sp(12)
-                wrapMode: Text.WordWrap
-                anchors.verticalCenter: parent.verticalCenter
-            }
-
-            Rectangle {
-                width: 22
-                height: 22
-                radius: 0
-                anchors.verticalCenter: parent.verticalCenter
-                color: unsafeShutdownDismissHover.hovered ? UiTheme.surfaceRaised : UiTheme.panelInset
-                border.color: unsafeShutdownDismissHover.hovered ? UiTheme.borderHover : UiTheme.borderSubtle
-                HoverHandler { id: unsafeShutdownDismissHover; cursorShape: Qt.PointingHandCursor }
-                TapHandler { onTapped: window.uncleanShutdownWarningVisible = false }
-
-                Text {
-                    anchors.centerIn: parent
-                    text: "x"
-                    color: UiTheme.textSecondary
-                    font.pixelSize: 11
-                    font.bold: true
+        function dismiss(key) {
+            for (let i = 0; i < notices.count; ++i) {
+                if (notices.get(i).noticeKey === key) {
+                    notices.remove(i)
+                    return
                 }
             }
         }
-    }
 
-    // ── Audio device fallback notification ───────────────────────────────────
-    Rectangle {
-        id: audioFallbackToast
-        anchors.bottom: parent.bottom
-        anchors.bottomMargin: 20
-        anchors.horizontalCenter: parent.horizontalCenter
-        width: Math.min(parent.width * 0.9, 600)
-        height: toastCol.implicitHeight + 20
-        radius: 0
-        color: UiTheme.surface
-        border.color: UiTheme.borderSubtle
-        z: 998
-        visible: opacity > 0
-        opacity: 0.0
+        function post(key, source, message, warning) {
+            if (!notices)
+                return
+            dismiss(key)
+            if (message) {
+                notices.insert(0, {noticeKey: key, source: source, message: message, warning: warning})
+                if (stack)
+                    stack.contentY = 0
+            }
+        }
 
-        property string message: ""
+        function updateStartupAudio() {
+            post("startupAudio", qsTr("Audio"), startupAudioMessage
+                 ? qsTr("Audio is unavailable: %1. Open Audio Settings to choose an output device.")
+                       .arg(startupAudioMessage) : "", false)
+        }
+
+        onStartupAudioMessageChanged: updateStartupAudio()
+        onRecorderErrorChanged: post("recorder", qsTr("Aufnahme"), recorderError, false)
+        Component.onCompleted: {
+            updateStartupAudio()
+            post("recorder", qsTr("Aufnahme"), recorderError, false)
+            if (preview)
+                post("preview", qsTr("Vorhören"), preview.error, false)
+        }
 
         Connections {
-            target: typeof deckA !== "undefined" && deckA ? deckA : null
-            function onAudioDeviceFallbackChanged() {
-                var msg = deckA ? deckA.audioDeviceFallbackMessage : ""
-                if (msg) {
-                    audioFallbackToast.message = msg
-                    audioFallbackToast.opacity = 1.0
-                    audioFallbackDismissTimer.restart()
-                } else {
-                    audioFallbackToast.opacity = 0.0
+            target: status.recorder
+            function onStartFailed() {
+                status.post("recorder", qsTr("Aufnahme"), status.recorder.error, false)
+            }
+        }
+
+        Connections {
+            target: status.preview
+            function onErrorChanged() {
+                status.post("preview", qsTr("Vorhören"), status.preview.error, false)
+            }
+        }
+
+        Repeater {
+            model: status.decks
+            delegate: Item {
+                id: deckSource
+                required property int index
+                required property var modelData
+                readonly property string deckLabel: qsTr("Deck %1").arg("ABCD"[index])
+
+                function syncLoadError() {
+                    status.post("deckLoad" + index, deckLabel,
+                                modelData ? modelData.trackLoadError : "", false)
+                }
+
+                function syncUsbRemoval() {
+                    status.post("usbRemoval" + index, deckLabel,
+                                modelData ? modelData.usbRemovalNotice : "", true)
+                }
+
+                function syncFallback() {
+                    // The notification is shared across the deck adapters.
+                    if (index !== 0 || !modelData)
+                        return
+                    const message = modelData.audioDeviceFallbackMessage
+                    status.post("audioFallback", qsTr("Audio-Gerät"), message, true)
+                    if (message)
+                        fallbackTimer.restart()
+                    else
+                        fallbackTimer.stop()
+                }
+
+                Component.onCompleted: {
+                    syncLoadError()
+                    syncUsbRemoval()
+                    syncFallback()
+                }
+
+                Connections {
+                    target: deckSource.modelData
+                    function onTrackLoadErrorChanged() { deckSource.syncLoadError() }
+                    function onUsbRemovalNoticeChanged() { deckSource.syncUsbRemoval() }
+                    function onAudioDeviceFallbackChanged() { deckSource.syncFallback() }
                 }
             }
         }
 
         Timer {
-            id: audioFallbackDismissTimer
+            id: fallbackTimer
+            objectName: "audioFallbackDismissTimer"
             interval: 12000
-            repeat: false
-            onTriggered: audioFallbackToast.opacity = 0.0
+            onTriggered: status.dismiss("audioFallback")
         }
 
-        Behavior on opacity {
-            NumberAnimation { duration: 300; easing.type: Easing.InOutQuad }
-        }
+        Flickable {
+            id: stack
+            objectName: "notificationStack"
+            anchors.horizontalCenter: parent.horizontalCenter
+            anchors.bottom: parent.bottom
+            anchors.bottomMargin: 12
+            width: Math.min(680, Math.max(0, parent.width - 24))
+            height: Math.min(cards.implicitHeight, Math.max(0, parent.height - 24), Math.max(56, parent.height * 0.45))
+            contentHeight: cards.implicitHeight
+            contentWidth: width
+            visible: notices.count > 0 && height > 0
+            clip: true
+            interactive: contentHeight > height
+            flickableDirection: Flickable.VerticalFlick
+            boundsBehavior: Flickable.StopAtBounds
+            ScrollBar.vertical: Controls.ScrollBar { policy: Controls.ScrollBar.AsNeeded }
 
-        Row {
-            id: toastCol
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.top: parent.top
-            anchors.margins: 12
-            spacing: 10
-
-            Text {
-                text: "⚠"
-                color: UiTheme.warning
-                font.pixelSize: 14
-                anchors.verticalCenter: parent.verticalCenter
-            }
-
-            Text {
-                width: parent.width - 60
-                text: audioFallbackToast.message
-                color: UiTheme.textSecondary
-                font.pixelSize: 11
-                wrapMode: Text.WordWrap
-                anchors.verticalCenter: parent.verticalCenter
-            }
-
-            Rectangle {
-                width: 22; height: 22
-                radius: 0
-                anchors.verticalCenter: parent.verticalCenter
-                color: dismissH.hovered ? UiTheme.surfaceRaised : UiTheme.panelInset
-                border.color: dismissH.hovered ? UiTheme.borderHover : UiTheme.borderSubtle
-                HoverHandler { id: dismissH; cursorShape: Qt.PointingHandCursor }
-                TapHandler { onTapped: audioFallbackToast.opacity = 0.0 }
-                Text { anchors.centerIn: parent; text: "✕"; color: UiTheme.textSecondary; font.pixelSize: 10 }
+            Column {
+                id: cards
+                width: stack.width - (stack.interactive ? 12 : 0)
+                spacing: 6
+                Repeater {
+                    model: notices
+                    delegate: NotificationCard {
+                        required property string noticeKey
+                        required property string source
+                        required property string message
+                        required property bool warning
+                        objectName: "notification_" + noticeKey
+                        width: cards.width
+                        title: source
+                        detail: message
+                        accent: warning ? UiTheme.warning : UiTheme.error
+                        onDismissed: status.dismiss(noticeKey)
+                        onCloseFocused: {
+                            if (y < stack.contentY)
+                                stack.contentY = y
+                            else if (y + 52 > stack.contentY + stack.height)
+                                stack.contentY = Math.min(y, stack.contentHeight - stack.height)
+                        }
+                    }
+                }
             }
         }
     }
+
+    component NotificationCard: Rectangle {
+        id: card
+        required property string title
+        required property string detail
+        required property color accent
+        signal dismissed()
+        signal closeFocused()
+        height: content.implicitHeight + 16
+        color: UiTheme.surfaceRaised
+        border.color: UiTheme.borderSubtle
+
+        Rectangle {
+            anchors.left: parent.left
+            anchors.top: parent.top
+            anchors.bottom: parent.bottom
+            width: 3
+            color: card.accent
+        }
+
+        RowLayout {
+            id: content
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            anchors.leftMargin: 12
+            anchors.rightMargin: 8
+            anchors.topMargin: 8
+            spacing: 8
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                spacing: 3
+                Text {
+                    Layout.fillWidth: true
+                    text: card.title
+                    color: card.accent
+                    font.family: UiTheme.uiFontFamily
+                    font.pixelSize: 12
+                    font.bold: true
+                    wrapMode: Text.Wrap
+                }
+                Text {
+                    Layout.fillWidth: true
+                    text: card.detail
+                    textFormat: Text.PlainText
+                    color: UiTheme.textPrimary
+                    font.family: UiTheme.uiFontFamily
+                    font.pixelSize: 12
+                    wrapMode: Text.Wrap
+                }
+            }
+
+            Controls.Button {
+                id: closeButton
+                objectName: "notificationClose"
+                Layout.alignment: Qt.AlignTop
+                Layout.preferredWidth: 44
+                Layout.minimumWidth: 44
+                Layout.preferredHeight: 44
+                Layout.minimumHeight: 44
+                focusPolicy: Qt.TabFocus
+                hoverEnabled: true
+                Accessible.name: qsTr("Meldung schließen")
+                contentItem: Text {
+                    text: "×"
+                    color: UiTheme.textPrimary
+                    font.pixelSize: 20
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
+                }
+                background: Rectangle {
+                    color: closeButton.down || closeButton.hovered ? UiTheme.surfaceInset : "transparent"
+                    border.color: closeButton.activeFocus ? card.accent : UiTheme.borderSubtle
+                }
+                Controls.ToolTip.visible: closeButton.hovered
+                Controls.ToolTip.text: qsTr("Meldung schließen")
+                onActiveFocusChanged: if (activeFocus) card.closeFocused()
+                onClicked: card.dismissed()
+            }
+        }
     }
 
     component ExitOverlay: Rectangle {

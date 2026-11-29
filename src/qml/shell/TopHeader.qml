@@ -768,6 +768,15 @@ Rectangle {
         }
 
         Button {
+            objectName: "libraryWorkspaceNavigation"
+            visible: root.Window.window && typeof root.Window.window.selectWorkspace === "function"
+            Layout.fillHeight: true
+            text: root.compactBar ? qsTr("Browse") : qsTr("Library Mode")
+            labelSize: 11
+            onClicked: root.Window.window.selectWorkspace("library")
+        }
+
+        Button {
             objectName: "settingsNavigation"
             Layout.preferredWidth: UiTheme.px(root.veryCompactBar ? 64 : root.compactBar ? 68 : 88)
             leftPadding: 6; rightPadding: 6

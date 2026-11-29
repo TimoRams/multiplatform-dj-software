@@ -345,6 +345,8 @@ void DjEngine::resetExternalCache()
     if (m_externalCacheTimer)
         m_externalCacheTimer->stop();
     m_externalCacheHandle = {};
+    m_preparingUsbEject = false;
+    m_usbCacheSourceId.clear();
     m_externalCacheNextPage = 0;
     if (m_externalCacheProgress != 0.0 || m_externalCacheReady) {
         m_externalCacheProgress = 0.0;
@@ -368,11 +370,38 @@ void DjEngine::beginExternalCache(AudioCacheHandle handle)
         return;
     }
     m_externalCacheHandle = handle;
-    // Do not run a second decoder against removable media from the shared page
-    // cache. Even background requests can begin a non-preemptible USB decode
-    // immediately before a playback miss, which starves the audio source.
-    // External staging must use a separate low-I/O worker before it can run
-    // concurrently with playback.
+    m_externalCacheTimer->start(125);
+}
+
+std::optional<QString> DjEngine::prepareUsbEject(const QString& sourceId)
+{
+    if (!m_hasTrack)
+        return QString{};
+    if (!m_externalCacheReady && !m_externalCacheHandle.isValid())
+        beginExternalCache(m_loadedAudioCacheHandle);
+    if (!m_externalCacheReady && !m_externalCacheHandle.isValid())
+        return QStringLiteral("Track cannot fit in the USB cache. Unload it before ejecting.");
+    m_usbCacheSourceId = sourceId;
+    if (!m_preparingUsbEject && !m_externalCacheReady)
+        m_externalCacheTimer->start(25);
+    m_preparingUsbEject = true;
+    if (!m_externalCacheReady)
+        return std::nullopt;
+    if (m_analyzer && m_analyzer->isThreadRunning()) {
+        if (!m_analyzer->threadShouldExit())
+            m_analyzer->requestCancel();
+        return std::nullopt;
+    }
+    return QString{};
+}
+
+void DjEngine::finishUsbEjectPreparation(const QString& sourceId)
+{
+    if (m_usbCacheSourceId == sourceId) {
+        m_preparingUsbEject = false;
+        if (m_externalCacheTimer->isActive())
+            m_externalCacheTimer->setInterval(125);
+    }
 }
 
 void DjEngine::updateExternalCache()
@@ -385,7 +414,7 @@ void DjEngine::updateExternalCache()
     // A full USB cache is opportunistic. Never decode cache-warming pages once
     // the user has requested playback; the cache worker must serve audio
     // read-ahead without competing USB I/O first.
-    if (m_transport->playRequested())
+    if (m_transport->playRequested() && !m_preparingUsbEject)
         return;
     const auto stats = m_audioPageCache.handleStats(m_externalCacheHandle);
     if (stats.totalPages <= 0) {
@@ -512,6 +541,12 @@ void DjEngine::onFastControlTick(const ControlTickContext& context)
 void DjEngine::onTransportControlTick(const ControlTickContext& context)
 {
     (void)context;
+    syncCacheRecovery();
+    const bool loopIsAudible = audibleLoopActive();
+    if (m_lastAudibleLoopActive != loopIsAudible) {
+        m_lastAudibleLoopActive = loopIsAudible;
+        emit loopChanged();
+    }
     // The search cursor is the single position authority until release. Letting
     // updateControlState() sample the stopped/old audio reader here caused the
     // waveform to flicker back to the grab position between MIDI frames.
@@ -629,7 +664,8 @@ void DjEngine::finishWaveformReanalysis(const QString& filePath)
         || QFileInfo(filePath) != QFileInfo(m_trackFilePath))
         return;
     m_analyzer->startAnalysis(m_trackFilePath, m_transport->audioPositionSeconds(),
-        m_trackLoader.currentGeneration(), m_trackData->createAnalysisSeed(), SettingsManager::getInstance().analysisOptions(), true);
+        m_trackLoader.currentGeneration(), m_trackData->createAnalysisSeed(),
+        SettingsManager::getInstance().analysisOptions(), true, !m_readOnlyExternalTrack);
     syncAnalyzerRealtimeInteractionHint();
 }
 

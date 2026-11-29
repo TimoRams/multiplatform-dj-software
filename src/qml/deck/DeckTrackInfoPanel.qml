@@ -384,7 +384,10 @@ Item {
                     }
                     readonly property bool hasNext: info.valid && info.barsToNextSegment > 0
                                                     && String(info.nextSegmentLabel || "") !== ""
-                    visible: !root.analysisRunning && info.valid
+                    readonly property bool externalTrack: root.engine && root.engine.readOnlyExternalTrack === true
+                    readonly property bool hasSegments: root.engine && root.engine.currentSegments
+                                                        && root.engine.currentSegments.length > 0
+                    visible: !root.analysisRunning && info.valid && (!externalTrack || hasSegments)
                              && x >= timeLabel.x + timeLabel.width + root.valuePx(8, 4)
                     anchors.right: parent.right
                     anchors.rightMargin: root.valuePx(8, 4)
@@ -975,6 +978,7 @@ Item {
                 model: songPartStrip.parts
                 Rectangle {
                     required property var modelData
+                    objectName: "deckSongPart"
                     readonly property real startSec: Number(modelData.startTime) || 0
                     readonly property real endSec: Number(modelData.endTime) || 0
                     readonly property bool current: root.displayedPlaybackSeconds >= startSec
@@ -1015,6 +1019,25 @@ Item {
         }
 
         Text {
+            objectName: "deckUsbPathRecoveryLabel"
+            readonly property string detail: root.engine ? (root.engine.usbPathRecovery || "") : ""
+            visible: root.hasTrack && detail.length > 0
+            text: qsTr("USB-Pfad rekonstruiert")
+            Layout.fillWidth: true
+            Layout.leftMargin: root.valuePx(18, 9)
+            Layout.rightMargin: root.valuePx(18, 9)
+            color: UiTheme.warning
+            font.pixelSize: root.valuePx(11, 9)
+            elide: Text.ElideRight
+            Accessible.description: detail
+            HoverHandler { id: recoveryHover }
+            TapHandler { id: recoveryPress }
+            ToolTip.visible: visible && (recoveryHover.hovered || recoveryPress.pressed)
+            ToolTip.delay: 350
+            ToolTip.text: detail
+        }
+
+        Text {
             objectName: "usbEditStatus"
             visible: root.engine && root.engine.usbEditStatus !== undefined
                 && root.engine.usbEditStatus !== ""
@@ -1029,7 +1052,7 @@ Item {
         }
 
         Rectangle {
-            visible: root.engine && root.engine.readOnlyExternalTrack
+            visible: root.hasTrack && root.engine
                      && (root.engine.externalCacheProgress > 0 || root.engine.externalCacheReady)
             Layout.fillWidth: true
             Layout.preferredHeight: visible ? root.valuePx(5, 3) : 0

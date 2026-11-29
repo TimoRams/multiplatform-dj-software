@@ -102,6 +102,7 @@ public:
                                           const QStringList& keys = {});
     Q_INVOKABLE QString filePathAtRow(int row) const;
     Q_INVOKABLE QString trackIdAtRow(int row) const;
+    Q_INVOKABLE QVariantMap trackDetailsAtRow(int row) const;
     Q_INVOKABLE int indexOfTrackId(const QString& trackId) const;
 
     QString sortField()    const { return m_sortField; }

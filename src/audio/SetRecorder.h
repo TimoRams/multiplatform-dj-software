@@ -39,6 +39,7 @@ public:
     Q_INVOKABLE void markTrack();
 signals:
     void changed();
+    void startFailed();
 private:
     void writeLoop(QString basePath, double rate);
     static constexpr std::uint64_t kCapacity = 1u << 19;

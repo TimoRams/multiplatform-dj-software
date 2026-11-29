@@ -949,6 +949,7 @@ ScrollingWaveformItem::ScrollingWaveformItem(QQuickItem* parent)
     : QQuickItem(parent)
 {
     setFlag(ItemHasContents, true);
+    connect(this, &QQuickItem::visibleChanged, this, &ScrollingWaveformItem::requestUpdate);
     m_textureUploadBudgetBytesPerFrame = initialTextureUploadBudgetBytesPerFrame();
     m_textureUploadBudgetBytes.store(
         m_textureUploadBudgetBytesPerFrame, std::memory_order_relaxed);
@@ -1207,6 +1208,11 @@ void ScrollingWaveformItem::markContentReady() noexcept
 
 void ScrollingWaveformItem::publishViewportDemand()
 {
+    // Library and Performance can alternate between views of the same deck.
+    if (!isVisible()) {
+        m_lastPublishedDemand.reset();
+        return;
+    }
     auto* currentEngine = m_engine.data();
     auto* trackData = currentEngine ? currentEngine->getTrackData() : nullptr;
     const auto snapshot = trackData

@@ -261,7 +261,10 @@ set(BROCKDJ_QML_FILES
     src/qml/performance/SamplerEditor.qml
     src/qml/performance/EffectsPage.qml
     src/qml/library/Library.qml
+    src/qml/library/LibraryWorkspaceHeader.qml
+    src/qml/library/LibraryWorkspaceChooser.qml
     src/qml/library/SourcePage.qml
+    src/qml/library/UsbDeviceAction.qml
     src/qml/library/CollectionHealthView.qml
     src/qml/settings/SettingsPanel.qml
     src/qml/settings/MappingEditorWindow.qml

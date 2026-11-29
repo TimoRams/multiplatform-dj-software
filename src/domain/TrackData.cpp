@@ -133,7 +133,8 @@ bool TrackData::applyAnalysisResult(const analysis::AnalysisResult& result)
             m_beatGridSnapshot.reset();
             m_beatAnalysisVersion = result.sections.beatGrid;
             m_beatFingerprint = result.beatFingerprint;
-            m_segments = result.phrases;
+            if (m_segmentOrigin == SegmentOrigin::Local)
+                m_segments = result.phrases;
         }
         if (!result.detectedKey.isEmpty()) {
             m_detectedKey = result.detectedKey;
@@ -645,12 +646,13 @@ void TrackData::reportAnalysisProgress(double progress, bool active)
     QMetaObject::invokeMethod(this, "emitAnalysisProgress", Qt::QueuedConnection);
 }
 
-void TrackData::setSegmentsData(std::vector<TrackSegment> segments)
+void TrackData::setSegmentsData(std::vector<TrackSegment> segments, SegmentOrigin origin)
 {
     assertOwnerThread();
     {
         QMutexLocker locker(&m_mutex);
         m_segments = std::move(segments);
+        m_segmentOrigin = origin;
         if (m_beatGridInfo.lockedByUser)
             alignSegmentsToBeatgridLocked();
     }
@@ -758,6 +760,7 @@ void TrackData::clear()
         m_beatGrid.clear();
         m_beatGridSnapshot.reset();
         m_segments.clear();
+        m_segmentOrigin = SegmentOrigin::Local;
     }
     emit dataCleared();
 }
@@ -1435,7 +1438,7 @@ void TrackData::_updateProgressiveOvr(int from, int to)
 
 void TrackData::alignSegmentsToBeatgridLocked()
 {
-    if (m_segments.empty() || m_beatGrid.size() < 2)
+    if (m_segmentOrigin == SegmentOrigin::Rekordbox || m_segments.empty() || m_beatGrid.size() < 2)
         return;
 
     std::vector<double> anchors;

@@ -82,10 +82,13 @@ int main(int argc, char** argv)
     importedGrid.origin = TrackData::AnalysisOrigin::RekordboxDevice;
     data.setBpmData(128.0, 24'000, 48'000.0, importedBeats,
                     TrackData::ConfidenceInfo{}, importedGrid);
+    data.setSegmentsData({{QStringLiteral("Intro 2"), 1.0f, 1.5f, QStringLiteral("#4A86C5"), 1.0f}},
+                         TrackData::SegmentOrigin::Rekordbox);
     analysis::AnalysisResult localReplacement = result;
     localReplacement.bpm = 90.0;
     localReplacement.firstBeatSample = 4'800;
     localReplacement.beats = {{0.1, true, true, 0, 1, 1, 1.0f}};
+    localReplacement.phrases = {{QStringLiteral("Drop"), 0.1f, 2.5f, {}, 1.0f}};
     ok &= require(data.applyAnalysisResult(localReplacement),
                   "local analysis was not accepted around imported grid");
     const auto preservedBeats = data.getBeatGrid();
@@ -97,6 +100,20 @@ int main(int argc, char** argv)
     ok &= require(preservedGrid.lockedByUser
                       && preservedGrid.origin == TrackData::AnalysisOrigin::RekordboxDevice,
                   "local analysis lost imported beatgrid origin/lock");
+    const auto importedPhrases = data.getSegments();
+    ok &= require(importedPhrases.size() == 1 && importedPhrases.front().label == QStringLiteral("Intro 2")
+                      && importedPhrases.front().startTime == 1.0f && importedPhrases.front().endTime == 1.5f,
+                  "local analysis and grid locking preserve exact imported phrases");
+
+    TrackData externalWithoutPhrases;
+    externalWithoutPhrases.setSegmentsData({}, TrackData::SegmentOrigin::Rekordbox);
+    ok &= require(externalWithoutPhrases.applyAnalysisResult(localReplacement)
+                      && externalWithoutPhrases.getSegments().empty(),
+                  "a gridless USB track cannot acquire locally generated phrases");
+    externalWithoutPhrases.clear();
+    ok &= require(externalWithoutPhrases.applyAnalysisResult(localReplacement)
+                      && externalWithoutPhrases.getSegments().size() == 1,
+                  "loading a local track restores the normal phrase analysis policy");
 
     // An unlocked manual edit is equally authoritative, including provenance.
     importedGrid.lockedByUser = false;

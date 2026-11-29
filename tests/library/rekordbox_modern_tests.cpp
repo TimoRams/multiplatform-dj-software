@@ -60,6 +60,8 @@ QMap<QString, QByteArray> snapshot(const QString& root)
 #endif
 }
 
+bool createTaggedFatMp3(const QString& path);
+
 bool runRekordboxModernTests()
 {
 #ifndef BROCKDJ_HAVE_SQLCIPHER
@@ -75,11 +77,27 @@ bool runRekordboxModernTests()
     const QString audio = mount + QStringLiteral("/Contents/音楽/100% #?.mp3");
     const QString analysis = mount + QStringLiteral("/PIONEER/USBANLZ/001/ANLZ0000.DAT");
     const QString art = mount + QStringLiteral("/PIONEER/art.jpg");
-    for (const auto& path : {audio, analysis, art}) {
+    for (const auto& path : {audio, art}) {
         QFile file(path);
         if (!file.open(QIODevice::WriteOnly) || file.write("fixture") != 7)
             return check(false, "create modern media fixture");
     }
+    const auto writeAnalysis = [](const QString& path, const QByteArray& contents) {
+        QFile file(path);
+        return file.open(QIODevice::WriteOnly) && file.write(contents) == contents.size();
+    };
+    // PQTZ has three beats at 0.5, 1.0 and 1.625 seconds. The unmasked EXT
+    // carries mid-mood Intro and Chorus entries starting at beats 1 and 2.
+    if (!check(writeAnalysis(analysis, QByteArray::fromHex(
+                   "504d41490000000c0000003c5051545a0000001800000030000000000008000000000003"
+                   "00012ee0000001f400022ee0000003e80003258000000659"))
+               && writeAnalysis(mount + QStringLiteral("/PIONEER/USBANLZ/001/ANLZ0000.EXT"),
+                   QByteArray::fromHex(
+                       "504d41490000000c0000005c5053534900000020000000500000001800020002000000000000000300000000"
+                       "000100010001000000000000000000000000000000000000"
+                       "000200020009000000000000000000000000000000000000")),
+               "create modern PQTZ and unmasked PSSI fixture"))
+        return false;
     const QString path = mount + QStringLiteral("/PIONEER/rekordbox/exportLibrary.db");
     // Minimal columns from pyrekordbox's documented OneLibrary schema, with
     // deliberately shuffled IDs and fractional BPM/duration.
@@ -175,7 +193,8 @@ bool runRekordboxModernTests()
                                .contains(QStringLiteral("2 tracks")),
                     "modern-only device is discovered and indexed asynchronously");
         if (!devices.isEmpty()) {
-            manager.chooseDevice(devices[0].toMap().value(QStringLiteral("id")).toString());
+            const auto deviceId = devices[0].toMap().value(QStringLiteral("id")).toString();
+            manager.chooseDevice(deviceId);
             manager.chooseTracks();
             ok &= check(manager.currentTracks().size() == 2
                             && manager.currentArtists().size() == 2,
@@ -185,11 +204,41 @@ bool runRekordboxModernTests()
                             && manager.currentTracks()[0].toMap().value(QStringLiteral("title"))
                                    == QStringLiteral("Missing"),
                         "manager preserves modern playlist order");
+            bool ready = false;
+            QVariantList phrases;
+            QObject::connect(&manager, &DeviceLibraryManager::deckLoadReady,
+                             [&](const QString&, const QVariantMap& request) {
+                phrases = request.value(QStringLiteral("phrases")).toList();
+                ready = true;
+            });
+            manager.requestDeckLoad(QStringLiteral("rekordbox:%1:10").arg(deviceId), QStringLiteral("A"));
+            wait.restart();
+            while (!ready && wait.elapsed() < 5000) {
+                QCoreApplication::processEvents();
+                QThread::msleep(1);
+            }
+            ok &= check(ready && phrases.size() == 2
+                            && phrases.front().toMap().value(QStringLiteral("label")) == QStringLiteral("Intro")
+                            && phrases.back().toMap().value(QStringLiteral("label")) == QStringLiteral("Chorus")
+                            && phrases.back().toMap().value(QStringLiteral("startTime")).toDouble() == 1.0
+                            && phrases.back().toMap().value(QStringLiteral("endTime")).toDouble() == 1.625,
+                        "modern-only device attaches imported phrases to the deck request");
         }
     }
     ok &= check(snapshot(mount) == before,
                 "modern browsing changes no bytes and creates no USB sidecars");
     ok &= check(QFile::setPermissions(path, permissions), "restore fixture permissions");
+    const auto alias = mount + QStringLiteral("/Contents/TEST~1.MP0");
+    ok &= check(createTaggedFatMp3(alias), "create modern FAT recovery MP3 fixture");
+    const auto sizeSql = QByteArray("ALTER TABLE content ADD COLUMN fileSize INTEGER;"
+                                   "UPDATE content SET title='Test Track',artist_id_artist=1,fileSize=")
+        + QByteArray::number(QFileInfo(alias).size())
+        + " WHERE content_id=20; UPDATE artist SET name='Test Artist' WHERE artist_id=1;";
+    ok &= check(execute(path, sizeSql.constData()), "add exported audio size to the modern schema");
+    result = rekordbox::DeviceSource{}.readIndexReadOnly(mount, "usb");
+    ok &= check(result.ok && result.index.tracks.at(1).audioPathRecovered
+                    && result.index.tracks.at(1).audioPath == QFileInfo(alias).canonicalFilePath(),
+                "modern export resolves its missing MP3 to a verified short name");
     ok &= check(execute(path, "INSERT INTO cue VALUES(1);"), "prepare database-backed cue fixture");
     auto databaseCues = rekordbox::DeviceSource{}.readIndexReadOnly(mount, "usb");
     ok &= check(databaseCues.ok && !databaseCues.index.metadataWriteRestriction.isEmpty(),

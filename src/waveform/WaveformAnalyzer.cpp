@@ -124,7 +124,8 @@ WaveformAnalyzer::AnalysisGeneration WaveformAnalyzer::startAnalysis(const QStri
                                                                      std::uint64_t trackGeneration,
                                                                      analysis::AnalysisResult seed,
                                                                      analysis::AnalysisOptions options,
-                                                                     bool reanalyzeExisting)
+                                                                     bool reanalyzeExisting,
+                                                                     bool analyzePhrases)
 {
     shutdownAndJoin();
     const auto newGeneration = m_generation.fetch_add(1, std::memory_order_acq_rel) + 1;
@@ -133,6 +134,7 @@ WaveformAnalyzer::AnalysisGeneration WaveformAnalyzer::startAnalysis(const QStri
     m_seed = std::move(seed);
     m_options = options.normalized();
     m_reanalyzeExisting = reanalyzeExisting;
+    m_analyzePhrases = analyzePhrases;
     const QFileInfo info(filePath);
     m_identity.canonicalFilePath = info.canonicalFilePath().isEmpty()
         ? info.absoluteFilePath() : info.canonicalFilePath();
@@ -304,10 +306,12 @@ void WaveformAnalyzer::run()
     }
     working.seed(seed);
 
-    juce::File file(m_filePath.toStdString());
+    const juce::File file(runFilePath.toStdString());
     if (!file.existsAsFile()) return;
 
     std::unique_ptr<juce::AudioFormatReader> reader(m_formatManager->createReaderFor(file));
+    if (!reader && file.hasFileExtension(".mp0"))
+        reader.reset(m_formatManager->createReaderFor(file.createInputStream()));
     if (!reader) return;
 
     const juce::int64 totalSamples = reader->lengthInSamples;
@@ -444,6 +448,7 @@ void WaveformAnalyzer::run()
             m_options,
             m_reanalyzeExisting || seed.bpm <= 0,
             m_reanalyzeExisting || seed.detectedKey.isEmpty(),
+            m_analyzePhrases,
         };
         if (!analysis_internal::runAnalysisOrchestrator(orchestratorInput))
             return;

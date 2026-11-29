@@ -32,7 +32,6 @@ ApplicationWindow {
     property bool exitManualBackupRequested: false
     property bool allowDirectClose: false
     property bool exitCleanupTriggered: false
-    property bool uncleanShutdownWarningVisible: false
     property bool startupLibraryReady: false
     property bool startupReady: false
     property string startupAudioError: ""
@@ -51,6 +50,33 @@ ApplicationWindow {
     property bool fourDeckMode: false
     property bool allInOneMode: false
     property string activeMainTab: "performance"
+    property string workspaceMode: "performance"
+    property bool workspaceChoicePending: false
+    readonly property bool libraryWorkspaceActive: workspaceMode === "library"
+    readonly property var workspaceDeck: typeof deckA !== "undefined" ? deckA : null
+    onLibraryWorkspaceActiveChanged: if (workspaceDeck) workspaceDeck.setLibraryPlayback(libraryWorkspaceActive)
+    onWorkspaceDeckChanged: if (workspaceDeck) workspaceDeck.setLibraryPlayback(libraryWorkspaceActive)
+    onStartupReadyChanged: if (startupReady) initializeWorkspace()
+
+    function initializeWorkspace() {
+        const mode = settingsManager ? settingsManager.getUiState("startupWorkspace", "ask") : "ask"
+        if (mode === "library" || mode === "performance")
+            selectWorkspace(mode)
+        else
+            workspaceChoicePending = true
+    }
+
+    function selectWorkspace(mode) {
+        if (mode !== "performance" && mode !== "library")
+            return
+        workspaceMode = mode
+        if (mode === "performance") {
+            activeMainTab = "performance"
+            libraryExpanded = false
+        }
+        workspaceChoicePending = false
+        closeTopBarPullDown()
+    }
     property string sourceReturnTab: "performance"
     // Temporary quick-access overlay, controlled by the handle in TopHeader.
     // This intentionally is not persisted: it is a momentary touch affordance.
@@ -63,14 +89,14 @@ ApplicationWindow {
     property bool _desktopShowMixer: true
     property bool _desktopShowFxBar: true
     property bool _uiStateRestoring: false
-    readonly property bool samplerPageActive: activeMainTab === "sampler"
-    readonly property bool fxPageActive: activeMainTab === "fx"
+    readonly property bool samplerPageActive: !libraryWorkspaceActive && activeMainTab === "sampler"
+    readonly property bool fxPageActive: !libraryWorkspaceActive && activeMainTab === "fx"
     readonly property bool utilityPageActive: samplerPageActive || fxPageActive
-    readonly property bool allInOnePanelActive: (window.allInOneMode && window.activeMainTab !== "performance") || utilityPageActive
+    readonly property bool allInOnePanelActive: libraryWorkspaceActive || (window.allInOneMode && window.activeMainTab !== "performance") || utilityPageActive
     readonly property bool libraryPanelActive: window.allInOneMode && window.activeMainTab === "library"
-    readonly property bool settingsPanelActive: window.allInOneMode && window.activeMainTab === "settings"
-    readonly property bool sourcePageActive: window.activeMainTab === "source"
-    readonly property bool effectiveLibraryVisible: !utilityPageActive && (window.allInOneMode ? window.libraryPanelActive : window.showLibrary)
+    readonly property bool settingsPanelActive: !libraryWorkspaceActive && window.allInOneMode && window.activeMainTab === "settings"
+    readonly property bool sourcePageActive: !libraryWorkspaceActive && window.activeMainTab === "source"
+    readonly property bool effectiveLibraryVisible: libraryWorkspaceActive || (!utilityPageActive && (window.allInOneMode ? window.libraryPanelActive : window.showLibrary))
     readonly property bool sourcePanelActive: window.sourcePageActive
     readonly property bool aioTwoDeckWaveformSlots:
         window.allInOneMode && !window.fourDeckMode && !window.allInOnePanelActive
@@ -378,6 +404,7 @@ ApplicationWindow {
     }
 
     AppOverlays {
+        id: appOverlays
         anchors.fill: parent
         appWindow: window
         mainLayout: mainLayout
@@ -516,8 +543,12 @@ ApplicationWindow {
         onActivated: {
             if (window._isTextInputFocused())
                 return
-            if (window.exitPromptVisible)
+            if (window.exitPromptVisible || window.workspaceChoicePending)
                 return
+            if (window.libraryWorkspaceActive) {
+                libraryWorkspaceHeader.togglePlayback()
+                return
+            }
             if (window.allInOneMode)
                 window.toggleAllInOneLibrary()
             else
@@ -599,7 +630,7 @@ ApplicationWindow {
     readonly property bool crossfaderVisible: false
     readonly property bool fxVisible: false
     readonly property int aioDeckControlsHeight:
-        window.allInOneMode && window.showAioDeckControls ? 42 : 0
+        !libraryWorkspaceActive && window.allInOneMode && window.showAioDeckControls ? 42 : 0
     readonly property real waveformMinimumHeight:
         Math.min(window.scaledWaveformHeight, window.adaptiveWaveformHeight)
     readonly property int libraryReserveHeight: !window.effectiveLibraryVisible ? 0 : Math.round(180 * window.uiScale)
@@ -631,6 +662,7 @@ ApplicationWindow {
 
         TopHeader {
             id: topHeader
+            visible: !window.libraryWorkspaceActive
             onSearchRequested: {
                 window.activeMainTab = "library"
                 window.showLibrary = true
@@ -646,6 +678,17 @@ ApplicationWindow {
             z: 10
         }
 
+        LibraryWorkspaceHeader {
+            id: libraryWorkspaceHeader
+            visible: window.libraryWorkspaceActive
+            Layout.fillWidth: true
+            browser: performanceWorkspace.librarySection
+            deck: window.workspaceDeck
+            waveformZoom: window.waveformZoom
+            onPerformanceRequested: window.selectWorkspace("performance")
+            onSettingsRequested: topHeader.showStandaloneSettings()
+        }
+
         PerformanceWorkspace {
             id: performanceWorkspace
             Layout.fillWidth: true
@@ -653,5 +696,12 @@ ApplicationWindow {
             appWindow: window
         }
 
+    }
+
+    LibraryWorkspaceChooser {
+        anchors.centerIn: parent
+        visible: window.workspaceChoicePending && window.startupReady
+                 && !appOverlays.startupOverlayVisible && !window.exitPromptVisible
+        onWorkspaceSelected: mode => window.selectWorkspace(mode)
     }
 }

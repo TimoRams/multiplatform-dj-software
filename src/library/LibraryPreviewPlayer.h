@@ -43,7 +43,10 @@ public:
     QString error() const { return m_error; }
     double level() const { return m_level.load(std::memory_order_relaxed); }
     void setLevel(double value);
-    AuxAudioDestination destination() const noexcept override { return AuxAudioDestination::Headphones; }
+    AuxAudioDestination destination() const noexcept override
+    {
+        return AuxAudioDestination::Headphones;
+    }
     Q_INVOKABLE void preview(const QString& filePath);
     Q_INVOKABLE void stop();
     Q_INVOKABLE double beginMomentaryPreview(const QString& filePath, double progress);

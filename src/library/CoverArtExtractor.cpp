@@ -12,6 +12,19 @@
 #include <taglib/xiphcomment.h>
 #include <taglib/wavfile.h>
 
+namespace {
+
+auto tagLibPath(const QString& path)
+{
+#ifdef Q_OS_WIN
+    return path.toStdWString();
+#else
+    return path.toStdString();
+#endif
+}
+
+} // namespace
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Public API
 // ─────────────────────────────────────────────────────────────────────────────
@@ -20,7 +33,7 @@ std::pair<QByteArray, QString> CoverArtExtractor::extractCoverArt(const QString&
 {
     QString ext = filePath.section('.', -1).toLower();
 
-    if (ext == "mp3")
+    if (ext == "mp3" || ext == "mp0")
         return extractFromMP3(filePath);
     if (ext == "flac")
         return extractFromFLAC(filePath);
@@ -62,7 +75,7 @@ QString CoverArtExtractor::detectImageFormat(const QByteArray& data)
 
 std::pair<QByteArray, QString> CoverArtExtractor::extractFromMP3(const QString& filePath)
 {
-    TagLib::MPEG::File file(filePath.toUtf8().constData());
+    TagLib::MPEG::File file(tagLibPath(filePath).c_str());
     if (!file.isValid()) return {};
 
     auto* tag = file.ID3v2Tag();
@@ -86,7 +99,7 @@ std::pair<QByteArray, QString> CoverArtExtractor::extractFromMP3(const QString& 
 
 std::pair<QByteArray, QString> CoverArtExtractor::extractFromFLAC(const QString& filePath)
 {
-    TagLib::FLAC::File file(filePath.toUtf8().constData());
+    TagLib::FLAC::File file(tagLibPath(filePath).c_str());
     if (!file.isValid()) return {};
 
     auto pictures = file.pictureList();
@@ -107,7 +120,7 @@ std::pair<QByteArray, QString> CoverArtExtractor::extractFromFLAC(const QString&
 
 std::pair<QByteArray, QString> CoverArtExtractor::extractFromMP4(const QString& filePath)
 {
-    TagLib::MP4::File file(filePath.toUtf8().constData());
+    TagLib::MP4::File file(tagLibPath(filePath).c_str());
     if (!file.isValid()) return {};
 
     auto* tag = file.tag();
@@ -131,7 +144,7 @@ std::pair<QByteArray, QString> CoverArtExtractor::extractFromMP4(const QString& 
 
 std::pair<QByteArray, QString> CoverArtExtractor::extractFromOGG(const QString& filePath)
 {
-    TagLib::Ogg::Vorbis::File file(filePath.toUtf8().constData());
+    TagLib::Ogg::Vorbis::File file(tagLibPath(filePath).c_str());
     if (!file.isValid()) return {};
 
     auto* tag = dynamic_cast<TagLib::Ogg::XiphComment*>(file.tag());
@@ -170,7 +183,7 @@ std::pair<QByteArray, QString> CoverArtExtractor::extractFromOGG(const QString& 
 
 std::pair<QByteArray, QString> CoverArtExtractor::extractFromWAV(const QString& filePath)
 {
-    TagLib::RIFF::WAV::File file(filePath.toUtf8().constData());
+    TagLib::RIFF::WAV::File file(tagLibPath(filePath).c_str());
     if (!file.isValid()) return {};
 
     auto* tag = file.ID3v2Tag();

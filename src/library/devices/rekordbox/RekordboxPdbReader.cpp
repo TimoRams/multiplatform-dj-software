@@ -262,7 +262,9 @@ bool parseTrackRow(const QByteArray& data, qsizetype rowBase, qsizetype pageEnd,
     quint8 color = 0;
     quint8 rating = 0;
     quint32 bitrate = 0;
-    if (!readLe32(data, rowBase + 28, &result.artworkId)
+    quint32 fileSize = 0;
+    if (!readLe32(data, rowBase + 16, &fileSize)
+        || !readLe32(data, rowBase + 28, &result.artworkId)
         || !readLe32(data, rowBase + 32, &result.keyId)
         || !readLe32(data, rowBase + 48, &bitrate)
         || !readLe32(data, rowBase + 56, &tempo)
@@ -276,6 +278,7 @@ bool parseTrackRow(const QByteArray& data, qsizetype rowBase, qsizetype pageEnd,
         return false;
     }
     result.track.legacyBpmOffset = static_cast<quint64>(rowBase + 56);
+    result.track.exportedAudioSize = fileSize;
     result.track.bpm = static_cast<double>(tempo) / 100.0;
     result.track.durationSec = duration;
     result.track.bitrateKbps = bitrate > static_cast<quint32>(std::numeric_limits<int>::max())

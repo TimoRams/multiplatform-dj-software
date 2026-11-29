@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cmath>
 #include <thread>
+#include <vector>
 
 struct DeckAudioPipeline::Impl {
     explicit Impl(AudioPageCache& pageCache) : cache(pageCache)
@@ -57,7 +58,57 @@ struct DeckAudioPipeline::Impl {
     bool presentationRunning = false;
     bool presentationWasScratch = false;
     AudioPresentationClock presentation;
-    AudioCommandQueue<64> commands;
+    struct LoopCommand {
+        std::uint64_t revision = 0;
+        AudioCommand command;
+    };
+    RealtimeSnapshotStore<LoopCommand> loopCommands;
+    std::uint64_t appliedLoopRevision = 0;
+    struct CacheRecovery {
+        bool enabled = false;
+        double first = 0.0;
+        double boundary = 0.0;
+        double loopIn = 0.0;
+        double loopOut = 0.0;
+        bool simulated = false;
+    };
+    RealtimeSnapshotStore<CacheRecovery> cacheRecovery;
+    std::vector<AudioPageReadGuard> recoveryPages;
+    std::atomic<CacheRecoveryState> recoveryState { CacheRecoveryState::Normal };
+
+    void applyLoop(double start, double end) noexcept
+    {
+        timeStretch->notifyTransportDiscontinuity();
+        const bool active = end > start;
+        loopStart = active ? start : 0.0;
+        loopEnd = active ? end : 0.0;
+        const double sampleRate = handle.sampleRate();
+        if (playback && active && sampleRate > 0.0) {
+            playback->setLoopRangeSamples(std::llround(start * sampleRate),
+                                          std::llround(end * sampleRate), sampleRate);
+        } else if (playback) {
+            playback->clearLoopRangeSamples();
+        }
+        renderModeRouter->setLoopRangeSeconds(loopStart, loopEnd, active, sampleRate);
+    }
+
+    void applyRunning(bool running) noexcept
+    {
+        if (presentationRunning != running) {
+            presentationRunning = running;
+            renderModeRouter->setNormalPlaybackEnabled(running);
+            timeStretch->setInputPlaybackActive(running && playback != nullptr);
+        }
+        if (running && !transport.isPlaying())
+            transport.start();
+    }
+
+    void resetRecovery() noexcept
+    {
+        recoveryPages.clear();
+        cacheRecovery.update([](auto& recovery) { recovery = {}; });
+        recoveryState.store(CacheRecoveryState::Normal, std::memory_order_release);
+    }
 
     void beginTrackSwap() noexcept
     {
@@ -121,87 +172,85 @@ struct DeckAudioPipeline::Impl {
             timeStretch->setTempoRatio(settings.baseRate * settings.jogRatio);
             appliedPlaybackSettings = settings;
         }
-        AudioCommand command;
-        while (commands.pop(command)) {
-            if (command.generation != 0 && command.generation != trackGeneration)
-                continue;
-            switch (command.type) {
-            case AudioCommandType::Play:
-                presentationRunning = true;
-                // Both flags must flip on the same audio callback: TimeStretchProcessor
-                // pulls its input from RenderModeRouter, so if setInputPlaybackActive
-                // won races ahead of setNormalPlaybackEnabled (e.g. called synchronously
-                // from the control thread), the stretcher starts its keylock seed/bridge
-                // handshake on a block that RenderModeRouter is still rendering as
-                // pause-silence, and seeds the phase vocoder from silence.
-                renderModeRouter->setNormalPlaybackEnabled(true);
-                timeStretch->setInputPlaybackActive(playback != nullptr);
-                if (!transport.isPlaying())
-                    transport.start();
-                break;
-            case AudioCommandType::Pause:
-                presentationRunning = false;
-                renderModeRouter->setNormalPlaybackEnabled(false);
-                timeStretch->setInputPlaybackActive(false);
-                break;
-            case AudioCommandType::Seek: {
-                // Seeks are coalesced below so the latest cursor always wins,
-                // even when a controller floods the bounded command queue.
-                break;
-            }
-            case AudioCommandType::SetLoop:
-            case AudioCommandType::MoveLoop: {
-                double advance = command.sourceReference >= 0.0 && presentationRunning
-                    ? presentationSeconds - command.sourceReference : 0.0;
-                if (advance < 0.0 && loopEnd > loopStart)
-                    advance += loopEnd - loopStart;
-                const double target = command.valueB > command.valueA
-                    ? command.valueA + std::fmod(command.position - command.valueA + std::max(0.0, advance),
-                                                 command.valueB - command.valueA)
-                    : command.position;
-                timeStretch->notifyTransportDiscontinuity();
-                loopStart = command.valueA;
-                loopEnd = command.valueB;
-                const double sampleRate = handle.sampleRate();
-                if (playback && sampleRate > 0.0) {
-                    playback->setLoopRangeSamples(
-                        static_cast<std::int64_t>(std::llround(command.valueA * sampleRate)),
-                        static_cast<std::int64_t>(std::llround(command.valueB * sampleRate)),
-                        sampleRate);
-                }
-                renderModeRouter->setLoopRangeSeconds(command.valueA, command.valueB,
-                                                      true, sampleRate);
-                if (command.type == AudioCommandType::MoveLoop) {
-                    applySeek(target);
-                    appliedSeekGeneration.store(command.seekGeneration, std::memory_order_release);
-                }
-                break;
-            }
-            case AudioCommandType::ClearLoop:
-                timeStretch->notifyTransportDiscontinuity();
-                loopStart = loopEnd = 0.0;
-                if (playback)
-                    playback->clearLoopRangeSamples();
-                renderModeRouter->setLoopRangeSeconds(0.0, 0.0, false,
-                                                      handle.sampleRate());
-                break;
-            case AudioCommandType::BeginScratch:
-            case AudioCommandType::EndScratch:
-            case AudioCommandType::ResetDeck:
-                // Scratch uses its richer generation-tagged snapshot protocol;
-                // structural resets remain control-thread lifecycle operations.
-                break;
-            }
-        }
+        const auto recovery = cacheRecovery.snapshot();
+        const auto state = recoveryState.load(std::memory_order_acquire);
+        applyRunning(transportRequestedRunning.load(std::memory_order_acquire)
+                     && state != CacheRecoveryState::Stopped);
 
-        const auto pendingSeek = seekGeneration.load(std::memory_order_acquire);
-        if (pendingSeek != appliedSeekGeneration.load(std::memory_order_relaxed)) {
+        const auto applyPendingSeek = [&] {
+            const auto pending = seekGeneration.load(std::memory_order_acquire);
+            if (pending == appliedSeekGeneration.load(std::memory_order_relaxed))
+                return;
             const double seconds = commandedPositionSeconds.load(std::memory_order_acquire);
             const double reference = commandedSourceReference.load(std::memory_order_acquire);
             const double advance = reference >= 0.0 && presentationRunning
                 ? std::max(0.0, presentationSeconds - reference) : 0.0;
-            applySeek(std::min(seconds + advance, transport.getLengthInSeconds()));
-            appliedSeekGeneration.store(pendingSeek, std::memory_order_release);
+            const double target = std::min(seconds + advance, transport.getLengthInSeconds());
+            if (state != CacheRecoveryState::Stopped) {
+                applySeek(state == CacheRecoveryState::Looping
+                    ? (target >= recovery.loopIn && target < recovery.loopOut ? target : recovery.loopIn)
+                    : target);
+            }
+            appliedSeekGeneration.store(pending, std::memory_order_release);
+        };
+
+        const auto loop = loopCommands.snapshot();
+        if (loop.revision != appliedLoopRevision) {
+            appliedLoopRevision = loop.revision;
+            const auto& command = loop.command;
+            if (command.generation == trackGeneration && state != CacheRecoveryState::Looping) {
+                const bool clear = command.type == AudioCommandType::ClearLoop;
+                if (!clear && command.type != AudioCommandType::MoveLoop
+                    && command.seekGeneration == seekGeneration.load(std::memory_order_acquire))
+                    applyPendingSeek();
+                const double previousLoopLength = loopEnd - loopStart;
+                applyLoop(clear ? 0.0 : command.valueA, clear ? 0.0 : command.valueB);
+                if (command.type == AudioCommandType::MoveLoop) {
+                    double advance = command.sourceReference >= 0.0 && presentationRunning
+                        ? presentationSeconds - command.sourceReference : 0.0;
+                    if (advance < 0.0 && previousLoopLength > 0.0)
+                        advance += previousLoopLength;
+                    const auto target = loopEnd > loopStart
+                        ? loopStart + std::fmod(std::max(0.0, command.position - loopStart + std::max(0.0, advance)),
+                                               loopEnd - loopStart)
+                        : command.position;
+                    applySeek(target);
+                    appliedSeekGeneration.store(command.seekGeneration, std::memory_order_release);
+                } else if (loopEnd > loopStart
+                           && renderModeRouter->activeRenderMode() != engine::audio::RenderMode::Scratch) {
+                    const bool inside = presentationSeconds >= loopStart && presentationSeconds < loopEnd;
+                    const double entry = appliedPlaybackSettings.reverse
+                        ? std::max(loopStart, loopEnd - 1.0 / std::max(1.0, handle.sampleRate()))
+                        : loopStart;
+                    applySeek(inside ? presentationSeconds : entry);
+                }
+            }
+        }
+
+        applyPendingSeek();
+    }
+
+    void serviceCacheRecovery(int frames, double rate) noexcept
+    {
+        const auto recovery = cacheRecovery.snapshot();
+        if (!recovery.enabled || !presentationRunning
+            || recoveryState.load(std::memory_order_acquire) != CacheRecoveryState::Armed)
+            return;
+        const double advance = (std::max(0, frames) + std::max(0, timeStretch->readAheadHorizon())
+                                + std::max(0, timeStretch->getAudibleLatencySamples()) + 4.0)
+            * std::max(1.0, std::abs(rate)) / outputSampleRate;
+        if (rate > 0.0 && presentationSeconds >= recovery.first
+            && presentationSeconds + advance < recovery.boundary)
+            return;
+        if (recovery.loopOut > recovery.loopIn && rate > 0.0) {
+            applyLoop(recovery.loopIn, recovery.loopOut);
+            const bool inside = presentationSeconds >= recovery.loopIn && presentationSeconds < recovery.loopOut;
+            applySeek(inside ? presentationSeconds : recovery.loopIn);
+            recoveryState.store(CacheRecoveryState::Looping, std::memory_order_release);
+        } else {
+            applyLoop(0.0, 0.0);
+            applyRunning(false);
+            recoveryState.store(CacheRecoveryState::Stopped, std::memory_order_release);
         }
     }
 };
@@ -233,7 +282,7 @@ void DeckAudioPipeline::getNextAudioBlock(const juce::AudioSourceChannelInfo& in
 }
 
 void DeckAudioPipeline::getNextAudioBlockAtTime(
-    const juce::AudioSourceChannelInfo& info, double blockEndTimeSeconds) noexcept
+    const juce::AudioSourceChannelInfo& info, double blockEndTimeSeconds, bool bypassMixer) noexcept
 {
     struct CallbackActivity final {
         explicit CallbackActivity(std::atomic<unsigned int>& count) noexcept
@@ -260,9 +309,13 @@ void DeckAudioPipeline::getNextAudioBlockAtTime(
     const double readAheadRate = m_impl->appliedPlaybackSettings.baseRate
         * m_impl->appliedPlaybackSettings.jogRatio
         * (m_impl->appliedPlaybackSettings.reverse ? -1.0 : 1.0);
+    m_impl->serviceCacheRecovery(info.numSamples, readAheadRate);
     m_impl->renderModeRouter->setReadAheadPosition(m_impl->presentationSeconds, readAheadRate,
         info.numSamples, m_impl->timeStretch->readAheadHorizon());
-    m_impl->mixer->getNextAudioBlock(info);
+    if (bypassMixer)
+        m_impl->timeStretch->getNextAudioBlock(info);
+    else
+        m_impl->mixer->getNextAudioBlock(info);
     const bool scratching = m_impl->renderModeRouter->activeRenderMode()
         == engine::audio::RenderMode::Scratch;
     const double length = m_impl->handle.sampleRate() > 0.0
@@ -317,14 +370,6 @@ void DeckAudioPipeline::setAudioPlayheadSink(std::atomic<double>* sink) noexcept
 void DeckAudioPipeline::setTransportRunning(bool running) noexcept
 {
     m_impl->transportRequestedRunning.store(running, std::memory_order_release);
-    // setInputPlaybackActive() is applied in consumeCommands(), on the same audio
-    // callback as setNormalPlaybackEnabled(), so TimeStretchProcessor and
-    // RenderModeRouter never disagree about play state for even one block.
-    const AudioCommand command {
-        running ? AudioCommandType::Play : AudioCommandType::Pause,
-        0.0, 0.0, m_impl->trackGeneration
-    };
-    (void) m_impl->commands.push(command);
 }
 
 void DeckAudioPipeline::seekToSeconds(double seconds, double sourceReference) noexcept
@@ -358,15 +403,108 @@ bool DeckAudioPipeline::isRangeCached(double start, double end) const noexcept
     return true;
 }
 
+bool DeckAudioPipeline::armCacheRecovery(double position, double beatSeconds, double simulatedEnd)
+{
+    if (cacheRecoveryState() != CacheRecoveryState::Normal)
+        return true;
+    const auto& handle = m_impl->handle;
+    const double rate = handle.sampleRate();
+    if (!handle.isValid() || rate <= 0.0 || !std::isfinite(position)
+        || !std::isfinite(beatSeconds) || beatSeconds <= 0.0)
+        return false;
+
+    const auto sample = static_cast<std::int64_t>(std::clamp(position * rate, 0.0,
+        static_cast<double>(handle.lengthInSamples() - 1)));
+    const auto current = AudioPage::pageIndexForSample(sample);
+    const auto earliest = AudioPage::pageIndexForSample(static_cast<std::int64_t>(
+        std::max(0.0, sample - rate * (beatSeconds * 4.0 + 0.05))));
+    const auto limit = simulatedEnd < 0.0 ? handle.lengthInSamples() : static_cast<std::int64_t>(
+        std::clamp(simulatedEnd * rate, 0.0, static_cast<double>(handle.lengthInSamples())));
+    auto first = sample;
+    auto end = sample;
+    const auto pin = [&](std::int64_t pageIndex) -> bool {
+        auto guard = m_impl->cache.tryGetPage(handle, pageIndex);
+        if (!guard)
+            return false;
+        const auto pageEnd = guard->firstSample + static_cast<std::int64_t>(guard->validSampleCount);
+        if (m_impl->recoveryPages.empty()) {
+            first = guard->firstSample;
+            end = pageEnd;
+        } else {
+            first = std::min(first, guard->firstSample);
+            end = std::max(end, pageEnd);
+        }
+        m_impl->recoveryPages.push_back(std::move(guard));
+        return true;
+    };
+    auto anchor = current;
+    // If removal arrives late, the cursor can already be on the missing page.
+    // Use the nearest preceding cached run instead of discarding usable audio.
+    while (anchor >= earliest && !pin(anchor))
+        --anchor;
+    if (anchor >= earliest) {
+        const auto loopFirst = AudioPage::pageIndexForSample(static_cast<std::int64_t>(
+            std::max(0.0, std::min(static_cast<double>(sample), static_cast<double>(end))
+                              - rate * (beatSeconds * 4.0 + 0.05))));
+        for (auto page = anchor - 1; page >= loopFirst && pin(page); --page) {}
+        if (anchor == current) {
+            for (auto page = current + 1; end < limit && page < handle.pageCount() && pin(page); ++page) {}
+        }
+    }
+
+    Impl::CacheRecovery recovery;
+    recovery.enabled = true;
+    recovery.simulated = simulatedEnd >= 0.0;
+    recovery.first = static_cast<double>(first) / rate;
+    recovery.boundary = static_cast<double>(std::min(end, limit)) / rate;
+    // Leave room for interpolation at the last cached sample.
+    const double loopEnd = recovery.boundary - 4.0 / rate;
+    for (const double beats : {4.0, 2.0, 1.0}) {
+        const double start = loopEnd - beats * beatSeconds;
+        if (start >= recovery.first + 4.0 / rate) {
+            recovery.loopIn = start;
+            recovery.loopOut = loopEnd;
+            break;
+        }
+    }
+    m_impl->cacheRecovery.update([&](auto& next) { next = recovery; });
+    m_impl->recoveryState.store(CacheRecoveryState::Armed, std::memory_order_release);
+    return true;
+}
+
+DeckAudioPipeline::CacheRecoveryState DeckAudioPipeline::cacheRecoveryState() const noexcept
+{
+    return m_impl->recoveryState.load(std::memory_order_acquire);
+}
+
+void DeckAudioPipeline::clearSimulatedCacheRecovery()
+{
+    if (!m_impl->cacheRecovery.controlSnapshot().simulated)
+        return;
+    Impl::ScopedTrackSwap swap { *m_impl };
+    m_impl->resetRecovery();
+}
+
+bool DeckAudioPipeline::confirmedLoopActive() const noexcept
+{
+    const auto position = presentationPosition();
+    return position.trackGeneration == m_impl->trackGeneration && position.loopEnd > position.loopStart;
+}
+
 bool DeckAudioPipeline::moveLoop(double start, double end, double position, double sourceReference) noexcept
 {
     if (m_impl->playback && m_impl->handle.sampleRate() > 0.0) {
         m_impl->playback->prefetchForSeek(static_cast<juce::int64>(
             std::llround(position * m_impl->handle.sampleRate())));
     }
-    return m_impl->commands.push({AudioCommandType::MoveLoop, start, end,
-                                 m_impl->trackGeneration, position,
-                                 m_impl->seekGeneration.load(std::memory_order_acquire), sourceReference});
+    if (m_impl->recoveryState.load(std::memory_order_acquire) == CacheRecoveryState::Looping)
+        return false;
+    m_impl->loopCommands.update([&](auto& loop) {
+        ++loop.revision;
+        loop.command = {AudioCommandType::MoveLoop, start, end, m_impl->trackGeneration, position,
+                        m_impl->seekGeneration.load(std::memory_order_acquire), sourceReference};
+    });
+    return true;
 }
 
 void DeckAudioPipeline::setReverse(bool enabled) noexcept
@@ -409,9 +547,12 @@ void DeckAudioPipeline::setLoopRangeSeconds(double startSeconds, double endSecon
                                          double sourceSampleRate) noexcept
 {
     (void) sourceSampleRate;
-    (void) m_impl->commands.push({active ? AudioCommandType::SetLoop
-                                        : AudioCommandType::ClearLoop,
-                                  startSeconds, endSeconds, m_impl->trackGeneration});
+    m_impl->loopCommands.update([&](auto& loop) {
+        ++loop.revision;
+        loop.command = {active ? AudioCommandType::SetLoop : AudioCommandType::ClearLoop,
+                        startSeconds, endSeconds, m_impl->trackGeneration, 0.0,
+                        m_impl->seekGeneration.load(std::memory_order_acquire)};
+    });
 }
 
 void DeckAudioPipeline::setPlaybackReadPositionSamples(std::int64_t position) noexcept
@@ -434,7 +575,8 @@ DeckAudioPipeline::TransportSnapshot DeckAudioPipeline::transportSnapshot() cons
     return {
         m_impl->playback != nullptr,
         m_impl->playback != nullptr
-            && m_impl->transportRequestedRunning.load(std::memory_order_acquire),
+            && m_impl->transportRequestedRunning.load(std::memory_order_acquire)
+            && cacheRecoveryState() != CacheRecoveryState::Stopped,
         seek
                 != m_impl->appliedSeekGeneration.load(std::memory_order_acquire)
             ? m_impl->commandedPositionSeconds.load(std::memory_order_acquire)
@@ -460,6 +602,8 @@ void DeckAudioPipeline::installPreparedTrack(PreparedTrack track)
     }
 
     Impl::ScopedTrackSwap trackSwap { *m_impl };
+    m_impl->resetRecovery();
+    m_impl->appliedLoopRevision = m_impl->loopCommands.controlSnapshot().revision;
     m_impl->timeStretch->setInputPlaybackActive(false);
     m_impl->renderModeRouter->setNormalPlaybackEnabled(false);
     m_impl->transport.setSource(nullptr);
@@ -479,7 +623,7 @@ void DeckAudioPipeline::installPreparedTrack(PreparedTrack track)
     m_impl->trackGeneration = track.trackGeneration;
     m_impl->presentationSeconds = 0.0;
     m_impl->presentationWasScratch = false;
-    m_impl->loopStart = m_impl->loopEnd = 0.0;
+    m_impl->applyLoop(0.0, 0.0);
     m_impl->presentation.publish({});
     m_impl->hasEverHadTrack.store(true, std::memory_order_release);
     m_impl->transport.setSource(m_impl->playback.get(), 0, nullptr, track.sourceSampleRate);
@@ -506,6 +650,8 @@ void DeckAudioPipeline::clearTrack(std::uint64_t invalidThroughGeneration,
         return;
 
     Impl::ScopedTrackSwap trackSwap { *m_impl };
+    m_impl->resetRecovery();
+    m_impl->appliedLoopRevision = m_impl->loopCommands.controlSnapshot().revision;
     m_impl->trackGeneration = std::max(m_impl->trackGeneration, invalidThroughGeneration);
     m_impl->transportRequestedRunning.store(false, std::memory_order_release);
     m_impl->presentationRunning = false;
@@ -567,7 +713,6 @@ DeckAudioPipeline::RealtimeStats DeckAudioPipeline::realtimeStats() const noexce
     result.bufferGrowthsFromAudioThread += mixer.bufferGrowthsFromAudioThread;
     result.blockingLockAttempts += mixer.blockingLockAttempts;
     result.objectConstructionsFromAudioThread = mixer.objectConstructionsFromAudioThread;
-    result.droppedCommands = m_impl->commands.droppedCommands();
     result.trackGeneration = m_impl->trackGeneration;
     return result;
 }

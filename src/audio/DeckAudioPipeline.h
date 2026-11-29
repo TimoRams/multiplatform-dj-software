@@ -80,7 +80,7 @@ public:
     void releaseResources() override;
     void getNextAudioBlock(const juce::AudioSourceChannelInfo& info) noexcept override;
     void getNextAudioBlockAtTime(const juce::AudioSourceChannelInfo& info,
-                                double blockEndTimeSeconds) noexcept;
+                                double blockEndTimeSeconds, bool bypassMixer = false) noexcept;
     [[nodiscard]] AudioPresentationPosition presentationPosition() const noexcept;
     [[nodiscard]] const juce::AudioBuffer<float>& preFaderBuffer() const noexcept;
     [[nodiscard]] const juce::AudioBuffer<float>& postFaderTailBuffer() const noexcept;
@@ -93,6 +93,11 @@ public:
     void setTransportRunning(bool running) noexcept;
     void seekToSeconds(double seconds, double sourceReference = -1.0) noexcept;
     bool isRangeCached(double start, double end) const noexcept;
+    enum class CacheRecoveryState { Normal, Armed, Looping, Stopped };
+    bool armCacheRecovery(double position, double beatSeconds, double simulatedEnd = -1.0);
+    void clearSimulatedCacheRecovery();
+    [[nodiscard]] CacheRecoveryState cacheRecoveryState() const noexcept;
+    [[nodiscard]] bool confirmedLoopActive() const noexcept;
     bool moveLoop(double start, double end, double position, double sourceReference = -1.0) noexcept;
     void setReverse(bool enabled) noexcept;
     void setPlaybackRate(double rate) noexcept;

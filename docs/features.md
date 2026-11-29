@@ -30,6 +30,14 @@
 ### Library
 
 - Collection, playlists, folder view and a play queue
+- Library Mode shares Deck 1 with Performance. Drop a track onto the player to
+  load it. The player shows track details, Cue and Play, and eight shared Hot
+  Cue pads. Scrub the scrolling waveform or seek in the coloured overview.
+  Both waveforms use the Performance render settings. In Library Mode,
+  Deck 1 plays through the configured master output at the master level and
+  bypasses the DJ mixer.
+- Right-click a local collection track to relink it to a playable replacement
+  while preserving its playlist entries and cue points.
 - Search syntax such as `bpm:120-128`, `artist:x` or `~key:8A` for
   harmonically compatible tracks
 - [USB library compatibility](usb.md) with exports from rekordbox™ (legacy and OneLibrary); optional cue updates, static-grid shifts and static BPM edits, off by default

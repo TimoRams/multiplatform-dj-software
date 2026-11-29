@@ -1,5 +1,7 @@
 #pragma once
 
+#include <QUrl>
+
 #include "library/devices/rekordbox/RekordboxDeviceSource.h"
 
 #include <QObject>
@@ -67,10 +69,16 @@ public:
     [[nodiscard]] bool usbWritesPending() const { return m_pendingUsbWrites > 0; }
     void setUsbLibraryAccess(bool readEnabled, bool writeEnabled);
     void requestUsbEdits(const QString& sessionId, quint64 sequence, const QVariantMap& changes);
+    Q_INVOKABLE void restoreAudioFilename(const QString& trackId, const QUrl& replacement);
     Q_INVOKABLE void recoverUsbEdits(const QString& deviceId);
-    Q_INVOKABLE void rescanNow();
+public slots:
+    void rescanNow();
+
+public:
     Q_INVOKABLE void mountDevice(const QString& deviceId);
-    void setEjectGuard(std::function<bool(const QString&, const QString&)> guard) { m_ejectGuard = std::move(guard); }
+    // Pending preparation is nullopt. An empty string means ready.
+    void setEjectGuard(std::function<std::optional<QString>(const QString&, const QString&)> guard)
+    { m_ejectGuard = std::move(guard); }
     Q_INVOKABLE void ejectDevice(const QString& deviceId);
     Q_INVOKABLE void chooseDevice(const QString& deviceId);
     Q_INVOKABLE void chooseTracks();
@@ -87,8 +95,11 @@ public:
     // inspected; the method performs no filesystem mutations.
     void inspectTestMounts(const QStringList& mountPaths);
     void inspectTestSystemDevices(const QVariantList& devices);
+    void setEjectBackendForTesting(std::function<QString(const QString&)> backend)
+    { m_testEjectBackend = std::move(backend); }
 
 signals:
+    void audioRestoreFinished(const QString& trackId, bool success, const QString& message);
     void usbEditsFinished(const QString& sessionId, quint64 sequence, bool success, const QString& message);
     void devicesChanged();
     void currentTracksChanged();
@@ -100,6 +111,7 @@ signals:
     void statusMessageChanged();
     void deviceRemoved(const QString& deviceId);
     void deviceEjectRequested(const QString& deviceId);
+    void deviceEjectFinished(const QString& deviceId, bool success);
     void deckLoadReady(const QString& deckLetter, const QVariantMap& request);
     void deckLoadFailed(const QString& deckLetter, const QString& message);
 
@@ -109,7 +121,7 @@ private:
     struct EjectOperation;
     struct UsbEditSession;
     struct WorkerTask {
-        enum class Kind { Index, Analysis, Edit, Recover } kind = Kind::Index;
+        enum class Kind { Index, Analysis, Edit, Recover, RestoreAudio } kind = Kind::Index;
         std::shared_ptr<UsbEditSession> editSession;
         QVariantMap changes;
         quint64 sequence = 0;
@@ -118,6 +130,7 @@ private:
         QString mountPath;
         QString deckLetter;
         QString trackId;
+        QString replacementAudioPath;
         std::shared_ptr<const rekordbox::DeviceIndex> index;
     };
 
@@ -126,6 +139,8 @@ private:
     void refreshSystemVolumes();
     void applySystemVolumes(QVector<SystemVolume> volumes);
     void continueEject(const std::shared_ptr<EjectOperation>& operation);
+    void prepareEject(const std::shared_ptr<EjectOperation>& operation);
+    void finishEject(const QStringList& deviceIds, bool success, const QString& message);
     void finishDeviceOperation(const QStringList& deviceIds, bool success,
                                const QString& message);
     void publishDevices();
@@ -138,6 +153,7 @@ private:
                              std::shared_ptr<const rekordbox::DeviceIndex> sourceIndex,
                              rekordbox::AnalysisReader::Result result,
                              std::shared_ptr<UsbEditSession> editSession);
+    void refreshSelectedView(const DeviceState& device);
     void rebuildCurrentTracks();
     void setBusy(bool value);
     void setStatusMessage(QString value);
@@ -149,12 +165,18 @@ private:
     std::shared_ptr<std::atomic<bool>> m_usbWriteAllowed = std::make_shared<std::atomic<bool>>(false);
     QHash<QString, std::shared_ptr<UsbEditSession>> m_usbEditSessions;
     int m_pendingUsbWrites = 0;
-    std::function<bool(const QString&, const QString&)> m_ejectGuard;
+    std::function<std::optional<QString>(const QString&, const QString&)> m_ejectGuard;
+    std::function<QString(const QString&)> m_testEjectBackend;
     QHash<QString, DeviceState> m_devices;
     QStringList m_deviceOrder;
     QVariantList m_devicesView;
     QVariantList m_currentTracks;
     QString m_selectedDeviceId;
+    enum class View { Device, Tracks, Playlists, Playlist, Category };
+    View m_selectedView = View::Device;
+    quint32 m_selectedPlaylistId = 0;
+    QString m_selectedCategory;
+    QString m_selectedCategoryValue;
     QString m_selectedViewName = QStringLiteral("Devices");
     QString m_filterText;
     QString m_sortField = QStringLiteral("title");

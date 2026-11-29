@@ -1,4 +1,5 @@
 #include "library/devices/rekordbox/RekordboxDeviceSource.h"
+#include "analysis/SongStructure.h"
 
 #include <QDir>
 #include <QFile>
@@ -17,6 +18,7 @@
 #endif
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 
 namespace rekordbox {
@@ -26,6 +28,9 @@ constexpr qsizetype kMaxAnalysisBytes = 128 * 1024 * 1024;
 constexpr quint32 kMaxSections = 8192;
 constexpr quint32 kMaxBeats = 2'000'000;
 constexpr quint32 kMaxCues = 2048;
+constexpr qsizetype kPhraseHeaderBytes = 32;
+constexpr qsizetype kPhraseEntryBytes = 24;
+constexpr qsizetype kMaxPhraseSectionBytes = kPhraseHeaderBytes + 65535 * kPhraseEntryBytes;
 
 bool rangeFits(qsizetype offset, qsizetype length, qsizetype size)
 {
@@ -125,6 +130,95 @@ bool parseBeatGrid(const QByteArray& data, qsizetype body, qsizetype sectionEnd,
         analysis->beats.append(beat);
     }
     return true;
+}
+
+QString phraseLabel(quint16 mood, quint16 kind, quint8 k1, quint8 k2, quint8 k3)
+{
+    if (mood == 1) {
+        switch (kind) {
+        case 1: return QStringLiteral("Intro %1").arg(k1 == 1 ? 1 : 2);
+        case 2: return QStringLiteral("Up %1").arg(k2 == 1 ? 3 : (k3 == 1 ? 2 : 1));
+        case 3: return QStringLiteral("Down");
+        case 5: return QStringLiteral("Chorus %1").arg(k1 == 1 ? 1 : 2);
+        case 6: return QStringLiteral("Outro %1").arg(k1 == 1 ? 1 : 2);
+        default: return QStringLiteral("Phrase");
+        }
+    }
+    if (kind >= 2 && kind <= 7) {
+        const int verse = mood == 2 ? kind - 1 : (kind - 2) / 3 + 1;
+        return QStringLiteral("Verse %1").arg(verse);
+    }
+    switch (kind) {
+    case 1: return QStringLiteral("Intro");
+    case 8: return QStringLiteral("Bridge");
+    case 9: return QStringLiteral("Chorus");
+    case 10: return QStringLiteral("Outro");
+    default: return QStringLiteral("Phrase");
+    }
+}
+
+QString phraseColor(const QString& label)
+{
+    using brockdj::structure::colorFor;
+    auto color = colorFor("Verse");
+    if (label.startsWith(QLatin1String("Intro"))) color = colorFor("Intro");
+    if (label.startsWith(QLatin1String("Up"))) color = colorFor("Build");
+    if (label.startsWith(QLatin1String("Chorus"))) color = colorFor("Drop");
+    if (label == QLatin1String("Down") || label == QLatin1String("Bridge")) color = colorFor("Breakdown");
+    if (label.startsWith(QLatin1String("Outro"))) color = colorFor("Outro");
+    return QString::fromLatin1(color.data(), static_cast<qsizetype>(color.size()));
+}
+
+QVector<Phrase> parsePhrases(QByteArray data, quint32 headerLength)
+{
+    quint16 version = 0;
+    quint16 entryBytes = 0;
+    quint16 count = 0;
+    quint16 mood = 0;
+    if (headerLength != kPhraseHeaderBytes
+        || !readBe16(data, 12, &version) || version > 1
+        || !readBe16(data, 14, &entryBytes) || entryBytes != kPhraseEntryBytes
+        || !readBe16(data, 16, &count) || count == 0
+        || data.size() != kPhraseHeaderBytes + count * kPhraseEntryBytes
+        || !readBe16(data, 18, &mood))
+        return {};
+
+    if (mood < 1 || mood > 3) {
+        // Masked PSSI starts at the mood field, after the unmasked count.
+        static constexpr std::array<quint8, 19> mask{
+            0xcb, 0xe1, 0xee, 0xfa, 0xe5, 0xee, 0xad, 0xee, 0xe9, 0xd2,
+            0xe9, 0xeb, 0xe1, 0xe9, 0xf3, 0xe8, 0xe9, 0xf4, 0xe1};
+        for (qsizetype offset = 18; offset < data.size(); ++offset) {
+            const auto key = static_cast<quint8>(mask[(offset - 18) % mask.size()] + count);
+            data[offset] = static_cast<char>(static_cast<quint8>(data.at(offset)) ^ key);
+        }
+        if (!readBe16(data, 18, &mood) || mood < 1 || mood > 3)
+            return {};
+    }
+
+    quint16 endBeat = 0;
+    if (!readBe16(data, 26, &endBeat) || endBeat == 0)
+        return {};
+    QVector<Phrase> phrases;
+    phrases.reserve(count);
+    for (qsizetype i = 0; i < count; ++i) {
+        const auto offset = kPhraseHeaderBytes + i * kPhraseEntryBytes;
+        quint16 startBeat = 0;
+        quint16 kind = 0;
+        quint8 k1 = 0, k2 = 0, k3 = 0;
+        if (!readBe16(data, offset + 2, &startBeat)
+            || !readBe16(data, offset + 4, &kind)
+            || !readU8(data, offset + 7, &k1) || !readU8(data, offset + 9, &k2)
+            || !readU8(data, offset + 19, &k3)
+            || startBeat == 0 || startBeat >= endBeat
+            || (!phrases.isEmpty() && startBeat <= phrases.back().startBeat))
+            return {};
+        if (!phrases.isEmpty())
+            phrases.back().endBeat = startBeat;
+        const auto label = phraseLabel(mood, kind, k1, k2, k3);
+        phrases.append({startBeat, endBeat, label, phraseColor(label)});
+    }
+    return phrases;
 }
 
 bool parseLegacyCueList(const QByteArray& data, qsizetype body, qsizetype sectionEnd,
@@ -406,16 +500,22 @@ AnalysisReader::Result AnalysisReader::readReadOnly(const QString& path) const
             return result;
         }
         QByteArray sectionData = file.read(12);
+        const QByteArray tag = sectionData.first(4);
         if (!readBe32(sectionData, 4, &sectionHeader)
             || !readBe32(sectionData, 8, &sectionLength)
-            || sectionHeader < 12 || sectionLength < sectionHeader
+            || sectionLength < 12
             || !rangeFits(section, sectionLength, declaredLength)) {
             result.error = QStringLiteral("Invalid ANLZ section length");
             return result;
         }
-        const QByteArray tag = sectionData.first(4);
+        if (tag != "PSSI" && (sectionHeader < 12 || sectionLength < sectionHeader)) {
+            result.error = QStringLiteral("Invalid ANLZ section length");
+            return result;
+        }
         const bool supported = tag == "PQTZ" || tag == "PCOB" || tag == "PCO2"
-            || (tag == "PWAV" && sectionLength <= 20 + 4096);
+            || (tag == "PWAV" && sectionLength <= 20 + 4096)
+            || (tag == "PSSI" && sectionLength <= kMaxPhraseSectionBytes
+                && result.analysis.phrases.isEmpty());
         if (!supported) {
             section += sectionLength;
             continue;
@@ -435,6 +535,8 @@ AnalysisReader::Result AnalysisReader::readReadOnly(const QString& path) const
             parsed = parseLegacyCueList(sectionData, body, sectionEnd, &result.analysis, &parseError);
         else if (tag == QByteArrayView("PCO2", 4))
             parsed = parseExtendedCueList(sectionData, body, sectionEnd, &result.analysis, &parseError);
+        else if (tag == "PSSI")
+            result.analysis.phrases = parsePhrases(std::move(sectionData), sectionHeader);
         else if (tag == "PWAV") {
             quint32 columns = 0;
             // Documented PWAV header is 20 bytes; low five bits are height,
@@ -486,6 +588,10 @@ AnalysisReader::Result AnalysisReader::readRelatedReadOnly(
         }
         combined.ok = true;
         mergeAnalysis(&combined.analysis, current.analysis);
+        if (!current.analysis.phrases.isEmpty()
+            && (combined.analysis.phrases.isEmpty()
+                || QFileInfo(candidate).suffix().compare(QLatin1String("EXT"), Qt::CaseInsensitive) == 0))
+            combined.analysis.phrases = current.analysis.phrases;
     }
     if (!found) {
         combined.error = QStringLiteral("No related ANLZ file exists");

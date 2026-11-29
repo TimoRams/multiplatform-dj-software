@@ -4,10 +4,14 @@
 #include "waveform/WaveformCache.h"
 
 #include <QCoreApplication>
+#include <QBuffer>
 #include <QDataStream>
 #include <QDir>
 #include <QFile>
 #include <QTemporaryDir>
+#include <taglib/attachedpictureframe.h>
+#include <taglib/id3v2tag.h>
+#include <taglib/wavfile.h>
 
 #include <chrono>
 #include <array>
@@ -526,6 +530,50 @@ int main(int argc, char** argv)
                       "missing file must have a defined error");
     }
     {
+        const auto audioPath = directory.filePath(QStringLiteral("embedded-cover.wav"));
+        const auto sidecar = directory.filePath(QStringLiteral("unreadable-cover.jpg"));
+        ok &= require(QFile::copy(monoPath, audioPath), "copy cover fixture audio");
+        QImage expected(16, 12, QImage::Format_RGB32);
+        expected.fill(Qt::magenta);
+        QByteArray png;
+        QBuffer imageBuffer(&png);
+        imageBuffer.open(QIODevice::WriteOnly);
+        ok &= require(expected.save(&imageBuffer, "PNG"), "encode cover fixture");
+        {
+#ifdef Q_OS_WIN
+            const auto nativePath = audioPath.toStdWString();
+#else
+            const auto nativePath = audioPath.toStdString();
+#endif
+            TagLib::RIFF::WAV::File taggedAudio(nativePath.c_str());
+            auto* picture = new TagLib::ID3v2::AttachedPictureFrame;
+            picture->setMimeType("image/png");
+            picture->setPicture(TagLib::ByteVector(png.constData(), static_cast<unsigned int>(png.size())));
+            taggedAudio.ID3v2Tag()->addFrame(picture);
+            ok &= require(taggedAudio.save(), "write embedded WAV cover");
+        }
+        QFile broken(sidecar);
+        ok &= require(broken.open(QIODevice::WriteOnly) && broken.write("not artwork") == 11,
+                      "write a broken exported cover");
+        broken.close();
+        ExternalTrackLoadSnapshot external;
+        external.artworkPath = sidecar;
+        ResultWaiter waiter;
+        loader.loadExternalTrack(audioPath, external, waiter.callback());
+        ok &= require(waiter.wait() && waiter.value().succeeded() && waiter.value().coverBytes == png,
+                      "broken exported artwork falls back to the embedded WAV cover");
+        cache.releaseTrack(waiter.value().cacheHandle);
+    }
+    {
+        const auto mislabeledPath = directory.filePath(QStringLiteral("mislabelled.usb"));
+        ok &= require(QFile::copy(monoPath, mislabeledPath), "copy mislabeled audio fixture");
+        ResultWaiter waiter;
+        loader.loadTrack(mislabeledPath, waiter.callback());
+        ok &= require(waiter.wait() && waiter.value().succeeded(),
+                      "supported audio can load by content even with the wrong extension");
+        cache.releaseTrack(waiter.value().cacheHandle);
+    }
+    {
         const QString badPath = directory.filePath(QStringLiteral("damaged.wav"));
         QFile bad(badPath);
         ok &= require(bad.open(QIODevice::WriteOnly), "damaged fixture must open");
@@ -536,6 +584,9 @@ int main(int argc, char** argv)
         ok &= require(waiter.wait(), "damaged file must produce a result");
         ok &= require(waiter.value().error == TrackLoadError::UnsupportedFormat,
                       "damaged file must fail decoder creation");
+        ok &= require(waiter.value().errorMessage.contains(QStringLiteral("damaged.wav"))
+                          && waiter.value().errorMessage.contains(QStringLiteral("decoder")),
+                      "decoder failure names the affected file");
     }
     {
         struct CompletionState {

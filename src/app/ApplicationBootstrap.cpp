@@ -25,8 +25,13 @@
 #include <QtQml/qqml.h>
 #include <QFont>
 #include <QIcon>
+#include <QMimeData>
+#include <QMouseEvent>
+#include <QQuickItem>
 #include <QSize>
 #include <QElapsedTimer>
+#include <QDragEnterEvent>
+#include <QDropEvent>
 #include <QEvent>
 #include <QEventLoop>
 #include <QTimer>
@@ -44,6 +49,7 @@
 
 #include "deck/DjEngine.h"
 #include "audio/AudioEngine.h"
+#include "audio/RenderModeRouter.h"
 #include "audio/TimeStretchProcessor.h"
 #include "library/LibraryManager.h"
 #include "library/devices/DeviceLibraryManager.h"
@@ -777,6 +783,13 @@ int runApplication(int argc, char *argv[])
             for (DjEngine* deck : {runtime.deckA.get(), runtime.deckB.get(),
                                    runtime.deckC.get(), runtime.deckD.get()}) {
                 deck->setLibraryDatabase(runtime.libraryDb.get());
+                QObject::connect(runtime.deviceLibraryManager.get(), &DeviceLibraryManager::deckLoadFailed,
+                    deck, [deck, &runtime](const QString& letter, const QString& message) {
+                        const auto target = letter == "A" ? runtime.deckA.get() : letter == "B" ? runtime.deckB.get()
+                            : letter == "C" ? runtime.deckC.get() : letter == "D" ? runtime.deckD.get() : nullptr;
+                        if (target == deck)
+                            deck->reportTrackLoadError(message);
+                    });
                 QObject::connect(deck, &DjEngine::usbEditsRequested,
                     runtime.deviceLibraryManager.get(), &DeviceLibraryManager::requestUsbEdits);
                 QObject::connect(runtime.deviceLibraryManager.get(), &DeviceLibraryManager::usbEditsFinished,
@@ -796,8 +809,12 @@ int runApplication(int argc, char *argv[])
                                  &DeviceLibraryManager::deviceRemoved,
                                  deck, &DjEngine::externalSourceUnavailable);
                 QObject::connect(runtime.deviceLibraryManager.get(),
-                                 &DeviceLibraryManager::deviceEjectRequested,
-                                 deck, &DjEngine::ejectExternalSource);
+                                 &DeviceLibraryManager::deviceEjectFinished,
+                                 deck, [deck](const QString& sourceId, bool success) {
+                    deck->finishUsbEjectPreparation(sourceId);
+                    if (success)
+                        deck->externalSourceUnavailable(sourceId);
+                });
             }
 
             runtime.fxManager->registerEngines(runtime.deckA.get(), runtime.deckB.get(),
@@ -805,16 +822,33 @@ int runApplication(int argc, char *argv[])
             if (runtime.midiManager)
                 runtime.midiManager->connectFxManager(runtime.fxManager.get());
 
-            runtime.deviceLibraryManager->setEjectGuard([&runtime](const QString& sourceId, const QString& mountPath) {
-                const QString root = QDir::cleanPath(QFileInfo(mountPath).absoluteFilePath()) + "/";
+            runtime.deviceLibraryManager->setEjectGuard([&runtime](const QString& sourceId, const QString& mountPath)
+                -> std::optional<QString> {
+                QString root = QDir::cleanPath(QFileInfo(mountPath).absoluteFilePath());
+                if (!root.endsWith(QLatin1Char('/')))
+                    root.append(QLatin1Char('/'));
                 const auto onDevice = [&root](const QString& path) {
-                    return !path.isEmpty() && QFileInfo(path).absoluteFilePath().startsWith(root);
+                    return !path.isEmpty() && QFileInfo(path).absoluteFilePath().startsWith(root,
+#ifdef Q_OS_WIN
+                        Qt::CaseInsensitive
+#else
+                        Qt::CaseSensitive
+#endif
+                    );
                 };
-                for (auto* deck : {runtime.deckA.get(), runtime.deckB.get(), runtime.deckC.get(), runtime.deckD.get()})
-                    if (deck && deck->isPlaying()
-                        && (deck->externalSourceId() == sourceId || onDevice(deck->trackFilePath()))) return false;
-                return !runtime.audioEngine || !runtime.audioEngine->recorder().recording()
-                    || !onDevice(runtime.audioEngine->recorder().filePath());
+                if (runtime.audioEngine && runtime.audioEngine->recorder().recording()
+                    && onDevice(runtime.audioEngine->recorder().filePath()))
+                    return QStringLiteral("Stop the recording on this device before ejecting.");
+                bool ready = true;
+                for (auto* deck : {runtime.deckA.get(), runtime.deckB.get(), runtime.deckC.get(), runtime.deckD.get()}) {
+                    if (!deck || (deck->externalSourceId() != sourceId && !onDevice(deck->trackFilePath())))
+                        continue;
+                    const auto result = deck->prepareUsbEject(sourceId);
+                    if (result && !result->isEmpty())
+                        return result;
+                    ready &= result.has_value();
+                }
+                return ready ? std::optional<QString>(QString{}) : std::nullopt;
             });
             const auto applyMonitoring = [&settingsManager, &runtime] {
                 AudioEngine::setSplitCue(settingsManager.splitCue());
@@ -973,6 +1007,8 @@ int runApplication(int argc, char *argv[])
 
             runtime.controlClock->start();
             qDebug() << "[startup] Audio device setup finished" << startupTimer.elapsed() << "ms";
+            if (startupCloseSmoke && !startupEarlyCloseSmoke)
+                runtime.appConfig->completeFirstRun(false);
             if (runtime.rootObjectForStartup)
                 runtime.rootObjectForStartup->setProperty("startupReady", true);
             if (startupCloseSmoke) {
@@ -984,6 +1020,202 @@ int runApplication(int argc, char *argv[])
                             runtime.rootObjectForStartup.data());
                         if (!window) {
                             qCritical() << "[startup-smoke] Initialized root is not a window";
+                            app.exit(2);
+                            return;
+                        }
+                        const auto selectStartupWorkspace = [window, &runtime](const QString& mode) {
+                            runtime.settingsManager->setUiState(QStringLiteral("startupWorkspace"), mode);
+                            return QMetaObject::invokeMethod(window, "initializeWorkspace")
+                                && !window->property("workspaceChoicePending").toBool()
+                                && window->property("workspaceMode").toString() == mode;
+                        };
+                        auto* chooser = window->findChild<QObject*>(QStringLiteral("workspaceStartupChooser"));
+                        auto* libraryHeader = window->findChild<QObject*>(QStringLiteral("libraryWorkspaceHeader"));
+                        auto* browser = libraryHeader ? libraryHeader->property("browser").value<QObject*>() : nullptr;
+                        const auto selectSource = [browser](bool usb) {
+                            return browser && QMetaObject::invokeMethod(browser, "selectWorkspaceSource",
+                                                                        Q_ARG(QVariant, QVariant(usb)))
+                                && browser->property("activeTab").toString()
+                                    == (usb ? QStringLiteral("usb") : QStringLiteral("library"));
+                        };
+                        const auto verifyLibraryBrowser = [browser] {
+                            if (!browser)
+                                return false;
+                            auto* menu = browser->findChild<QObject*>(QStringLiteral("workspaceTrackContextMenu"));
+                            auto* automatic = browser->findChild<QObject*>(QStringLiteral("usbRepairAutomaticMode"));
+                            browser->setProperty("ctxTrackId", QStringLiteral("rekordbox:fixture:10"));
+                            browser->setProperty("ctxUsbNeedsRepair", true);
+                            const bool compact = menu && menu->property("count").toInt() == 3;
+                            browser->setProperty("ctxTrackId", QString{});
+                            browser->setProperty("ctxUsbNeedsRepair", false);
+
+                            const QVariantList playlists{
+                                QVariantMap{{"id", "other"}, {"parentId", ""}, {"sortOrder", 2}, {"name", "Other"}},
+                                QVariantMap{{"id", "deep"}, {"parentId", "child"}, {"name", "Deep"}},
+                                QVariantMap{{"id", "child"}, {"parentId", "root"}, {"folder", true}, {"name", "Child"}},
+                                QVariantMap{{"id", "root"}, {"parentId", ""}, {"sortOrder", 1}, {"folder", true}, {"name", "Root"}}
+                            };
+                            const QVariantMap expanded{{"root", true}, {"child", true}};
+                            QVariant tree;
+                            const bool built = QMetaObject::invokeMethod(browser, "buildWorkspaceUsbTree",
+                                Q_RETURN_ARG(QVariant, tree), Q_ARG(QVariant, QVariant(playlists)),
+                                Q_ARG(QVariant, QVariant(expanded)));
+                            const auto entries = tree.toList();
+                            return compact && automatic && automatic->property("checked").toBool()
+                                && built && entries.size() == 4
+                                && entries.at(0).toMap().value("entry").toMap().value("id").toString() == "root"
+                                && entries.at(2).toMap().value("entry").toMap().value("id").toString() == "deep"
+                                && entries.at(2).toMap().value("guides").toList().size() == 2;
+                        };
+                        const auto deliverLibraryDrop = [&runtime, window, libraryHeader] {
+                            auto* target = libraryHeader
+                                ? libraryHeader->findChild<QQuickItem*>(QStringLiteral("libraryTrackDrop")) : nullptr;
+                            const auto* overview = libraryHeader
+                                ? libraryHeader->findChild<QObject*>(QStringLiteral("libraryOverviewWaveform")) : nullptr;
+                            const auto* scrolling = libraryHeader
+                                ? libraryHeader->findChild<QObject*>(QStringLiteral("libraryScrollingWaveform")) : nullptr;
+                            if (!target || !overview || !scrolling) {
+                                std::fprintf(stderr, "[startup-smoke] Library drop target or waveforms unavailable\n");
+                                return false;
+                            }
+                            QElapsedTimer timer;
+                            timer.start();
+                            while ((!target->isVisible() || target->width() <= 0 || target->height() <= 0)
+                                   && timer.elapsed() < 2500) {
+                                QCoreApplication::processEvents();
+                                QThread::msleep(2);
+                            }
+                            if (overview->property("engine").value<QObject*>() != runtime.deckA.get()
+                                || scrolling->property("engine").value<QObject*>() != runtime.deckA.get()) {
+                                std::fprintf(stderr, "[startup-smoke] Library waveforms did not bind to Deck 1\n");
+                                return false;
+                            }
+                            const QPoint position = target->mapToScene(
+                                QPointF(target->width() / 2, target->height() / 2)).toPoint();
+                            QTemporaryDir dropDirectory;
+                            if (!dropDirectory.isValid())
+                                return false;
+                            const QString path = dropDirectory.filePath(QStringLiteral("Missing # drag fixture.mp3"));
+                            QMimeData data;
+                            data.setUrls({QUrl::fromLocalFile(path)});
+                            QDragEnterEvent entered(position, Qt::CopyAction, &data, Qt::LeftButton, Qt::NoModifier);
+                            QCoreApplication::sendEvent(window, &entered);
+                            if (!entered.isAccepted()) {
+                                std::fprintf(stderr, "[startup-smoke] Library drag enter rejected at %d,%d\n",
+                                             position.x(), position.y());
+                                return false;
+                            }
+                            QDropEvent dropped(QPointF(position), Qt::CopyAction, &data, Qt::LeftButton, Qt::NoModifier);
+                            QCoreApplication::sendEvent(window, &dropped);
+                            if (!dropped.isAccepted()) {
+                                std::fprintf(stderr, "[startup-smoke] Library drop rejected\n");
+                                return false;
+                            }
+                            timer.restart();
+                            while (runtime.deckA->trackLoadError().isEmpty() && timer.elapsed() < 1500) {
+                                QCoreApplication::processEvents();
+                                QThread::msleep(2);
+                            }
+                            if (!runtime.deckA->trackLoadError().contains(path)) {
+                                std::fprintf(stderr, "[startup-smoke] Dropped path did not reach Deck 1: %s\n",
+                                             qPrintable(runtime.deckA->trackLoadError()));
+                                return false;
+                            }
+                            auto* scrub = libraryHeader->findChild<QQuickItem*>(
+                                QStringLiteral("libraryScrollingWaveformScrub"));
+                            SetRecorder audioFixture;
+                            audioFixture.configure(48000);
+                            if (!scrub || !audioFixture.startRecording(dropDirectory.path()))
+                                return false;
+                            juce::AudioBuffer<float> samples(2, 512);
+                            samples.clear();
+                            for (int block = 0; block < 64; ++block)
+                                audioFixture.capture(samples, 512);
+                            audioFixture.stopRecording();
+                            runtime.deckA->loadTrack(audioFixture.filePath());
+                            timer.restart();
+                            while (!runtime.deckA->hasTrack() && timer.elapsed() < 2500) {
+                                QCoreApplication::processEvents();
+                                QThread::msleep(2);
+                            }
+                            if (!runtime.deckA->hasTrack() || !scrub->isEnabled())
+                                return false;
+                            const QPointF grab = scrub->mapToScene({scrub->width() / 2, scrub->height() / 2});
+                            const auto sendMouse = [window](QEvent::Type type, QPointF pos, Qt::MouseButton button,
+                                                            Qt::MouseButtons buttons) {
+                                QMouseEvent mouse(type, pos, window->mapToGlobal(pos), button, buttons, Qt::NoModifier);
+                                QCoreApplication::sendEvent(window, &mouse);
+                            };
+                            sendMouse(QEvent::MouseButtonPress, grab, Qt::LeftButton, Qt::LeftButton);
+                            const bool caught = runtime.deckA->isScrubbing();
+                            const auto& router = runtime.deckA->audioEndpoint().renderModeRouter();
+                            const double atGrab = router.displayPositionSeconds();
+                            const QPointF moved = grab - QPointF(22, 0);
+                            sendMouse(QEvent::MouseMove, moved, Qt::NoButton, Qt::LeftButton);
+                            const bool advanced = router.displayPositionSeconds() > atGrab;
+                            sendMouse(QEvent::MouseButtonRelease, moved, Qt::LeftButton, Qt::NoButton);
+                            if (!caught || !advanced || runtime.deckA->isScrubbing()) {
+                                std::fprintf(stderr, "[startup-smoke] Library waveform did not scrub Deck 1\n");
+                                return false;
+                            }
+                            runtime.deckA->finishScrubWithoutInertia();
+                            auto* padRepeater = libraryHeader->findChild<QObject*>(QStringLiteral("libraryHotCuePads"));
+                            QQuickItem* firstPad = nullptr;
+                            double previousX = -1;
+                            for (int index = 0; index < 8; ++index) {
+                                QQuickItem* pad = nullptr;
+                                if (padRepeater)
+                                    QMetaObject::invokeMethod(padRepeater, "itemAt",
+                                        Q_RETURN_ARG(QQuickItem*, pad), Q_ARG(int, index));
+                                if (!pad || !pad->isEnabled() || pad->width() < 32
+                                    || (firstPad && (pad->x() <= previousX || pad->y() != firstPad->y()))) {
+                                    std::fprintf(stderr, "[startup-smoke] Library Hot Cue %d did not fit on one row (width %.1f)\n",
+                                                 index + 1, pad ? pad->width() : 0.0);
+                                    return false;
+                                }
+                                if (!firstPad)
+                                    firstPad = pad;
+                                previousX = pad->x();
+                            }
+                            auto* cue = libraryHeader->findChild<QQuickItem*>(QStringLiteral("libraryWorkspaceCue"));
+                            auto* play = libraryHeader->findChild<QQuickItem*>(QStringLiteral("libraryWorkspacePlay"));
+                            const auto* title = libraryHeader->findChild<QObject*>(QStringLiteral("libraryPlayerTrackTitle"));
+                            if (!cue || !cue->isEnabled() || !play || !play->isEnabled() || !title
+                                || title->property("text").toString().isEmpty())
+                                return false;
+                            const auto tap = [&sendMouse](const QQuickItem* target) {
+                                const auto center = target->mapToScene({target->width() / 2, target->height() / 2});
+                                sendMouse(QEvent::MouseButtonPress, center, Qt::LeftButton, Qt::LeftButton);
+                                sendMouse(QEvent::MouseButtonRelease, center, Qt::LeftButton, Qt::NoButton);
+                            };
+                            tap(cue);
+                            tap(firstPad);
+                            if (runtime.deckA->mainCueSec() < 0.0
+                                || !runtime.deckA->hotCues().value(0).toMap().value("set").toBool()) {
+                                std::fprintf(stderr, "[startup-smoke] Library CUE and Hot Cue did not reach Deck 1\n");
+                                return false;
+                            }
+                            tap(play);
+                            if (!runtime.deckA->isPlaying()) {
+                                std::fprintf(stderr, "[startup-smoke] Library Play did not start Deck 1\n");
+                                return false;
+                            }
+                            tap(play);
+                            if (runtime.deckA->isPlaying())
+                                return false;
+                            return true;
+                        };
+                        if (!window->property("workspaceChoicePending").toBool()
+                            || !chooser || !QMetaObject::invokeMethod(chooser, "workspaceSelected",
+                                                                     Q_ARG(QString, QStringLiteral("library")))
+                            || window->property("workspaceMode").toString() != QStringLiteral("library")
+                            || !selectSource(true) || !selectSource(false)
+                            || !verifyLibraryBrowser()
+                            || !selectStartupWorkspace(QStringLiteral("library"))
+                            || !libraryHeader || libraryHeader->property("deck").value<QObject*>() != runtime.deckA.get()
+                            || !deliverLibraryDrop()
+                            || !selectStartupWorkspace(QStringLiteral("performance"))) {
+                            qCritical() << "[startup-smoke] Library workspace, player drop or saved startup modes did not route correctly";
                             app.exit(2);
                             return;
                         }

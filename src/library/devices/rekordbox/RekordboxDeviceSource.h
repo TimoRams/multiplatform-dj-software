@@ -4,6 +4,7 @@
 
 #include <QString>
 #include <QCache>
+#include <functional>
 #include <memory>
 
 namespace rekordbox {
@@ -70,6 +71,14 @@ public:
     [[nodiscard]] static QString resolveContainedPath(const QString& mountPath,
                                                       const QString& devicePath,
                                                       bool requireFile = true);
+    [[nodiscard]] static QString repairAudioRelativePath(const QString& mountPath,
+                                                          const QString& exportedPath);
+    [[nodiscard]] ReadResult restoreAudioFilename(const QString& mountPath,
+                                                   const QString& deviceId,
+                                                   const QString& trackId,
+                                                   const std::function<bool()>& allowed,
+                                                   const QString& replacementPath = {}) const;
+    static void resolveTrackMedia(const QString& mountPath, Track& track);
 };
 
 // Reads the presentation identity of a connected device — the name and

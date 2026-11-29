@@ -266,7 +266,8 @@ public:
     // Called from the analyzer thread; throttles GUI notifications.
     void reportAnalysisProgress(double progress, bool active);
 
-    void setSegmentsData(std::vector<TrackSegment> segments);
+    enum class SegmentOrigin { Local, Rekordbox };
+    void setSegmentsData(std::vector<TrackSegment> segments, SegmentOrigin origin = SegmentOrigin::Local);
 
     std::vector<TrackSegment> getSegments() const {
         QMutexLocker locker(&m_mutex);
@@ -444,6 +445,7 @@ private:
     // shared snapshot. Invalidated (reset to null) by every m_beatGrid edit.
     mutable std::shared_ptr<const std::vector<BeatMarker>> m_beatGridSnapshot;
     std::vector<TrackSegment> m_segments;
+    SegmentOrigin m_segmentOrigin = SegmentOrigin::Local;
 
     QString m_detectedKey;
     QString m_beatFingerprint, m_keyFingerprint;

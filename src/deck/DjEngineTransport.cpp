@@ -176,7 +176,12 @@ TrackData* DjEngine::getTrackData() const
 
 void DjEngine::resetTrackLoadState()
 {
+    resetExternalCache();
+    m_loadedAudioCacheHandle = {};
     m_emergencyLoop = false;
+    m_lastAudibleLoopActive = false;
+    m_usbCacheInterrupted = false;
+    m_cacheRecoveryStopped = false;
     m_slipHotCuePad = -1;
     m_gateCuePad = -1;
     m_replacementLoadFailed = false;
@@ -196,6 +201,7 @@ void DjEngine::resetTrackLoadState()
     m_performanceKey.clear();
     m_lastActiveLoopPosition = -1;
     m_externalSourceId.clear();
+    m_usbPathRecovery.clear();
     m_usbEditSession.clear();
     m_usbInitialCues.clear();
     m_usbCuesModified = false;
@@ -205,6 +211,10 @@ void DjEngine::resetTrackLoadState()
     m_usbLoopHotCueSlots.clear();
     emit usbEditStateChanged();
     m_readOnlyExternalTrack = false;
+    if (!m_usbRemovalNotice.isEmpty()) {
+        m_usbRemovalNotice.clear();
+        emit usbRemovalNoticeChanged();
+    }
     // Reset every cue/loop state under the new track generation, including
     // deferred quantized commands and any active loop.
     m_cueLoopController.beginTrack(m_trackLoader.currentGeneration());
@@ -309,8 +319,14 @@ void DjEngine::togglePlay()
 
 void DjEngine::play()
 {
-    if (inputExternal())
+    if (inputExternal() || (m_usbCacheInterrupted && m_cacheRecoveryStopped))
         return;
+    if (m_audioPipeline->cacheRecoveryState() == DeckAudioPipeline::CacheRecoveryState::Stopped) {
+        if (m_usbCacheInterrupted)
+            return;
+        m_audioPipeline->clearSimulatedCacheRecovery();
+        m_cacheRecoveryStopped = false;
+    }
     const bool scratchActive = m_scratch.scrubbing() || m_scratch.releaseGlide();
     const bool changed = scratchActive
         ? m_transport->setPlayingDuringScratch(true)
@@ -441,6 +457,8 @@ void DjEngine::setPosition(float progress)
 void DjEngine::setPositionInternal(double progress, bool resetSlipPosition,
                                    const DeckCueLoopController::ActiveLoopState* movedLoop, double sourceReference)
 {
+    if (m_usbCacheInterrupted)
+        return;
     cancelQuantizedCueJump();
     double len = m_transport->trackLengthSeconds();
     if (len > 0.0) {
@@ -731,6 +749,8 @@ void DjEngine::setQuantizeEnabled(bool enabled)
 
 void DjEngine::setReverse(bool on)
 {
+    if (on && m_usbCacheInterrupted)
+        return;
     if (m_transport->reverse() == on)
         return;
     const bool wasSlipDiverted = isSlipDiverted();
@@ -765,17 +785,29 @@ void DjEngine::loadTrack(const QString& rawPath)
     beginTrackLoad(rawPath);
 }
 
+void DjEngine::setLibraryPlayback(bool enabled)
+{
+    AudioEngine::setLibraryPlayback(enabled);
+}
+
+QString DjEngine::localPathForDrop(const QUrl& url) const
+{
+    return url.isLocalFile() ? url.toLocalFile() : QString();
+}
+
+void DjEngine::reportTrackLoadError(const QString& message)
+{
+    m_trackLoadError = message;
+    emit trackLoadErrorChanged();
+}
+
 void DjEngine::loadExternalTrack(const QVariantMap& request)
 {
     if (!SettingsManager::getInstance().usbLibraryReadEnabled()
         || !request.value(QStringLiteral("readOnlyExternal")).toBool()
         || request.value(QStringLiteral("sourceType")).toString()
             != QStringLiteral("rekordboxDevice")) {
-        const QString error = QStringLiteral("Rejected untrusted external track request");
-        if (m_trackLoadError != error) {
-            m_trackLoadError = error;
-            emit trackLoadErrorChanged();
-        }
+        reportTrackLoadError(QStringLiteral("Rejected untrusted external track request"));
         return;
     }
 
@@ -785,6 +817,7 @@ void DjEngine::loadExternalTrack(const QVariantMap& request)
     external.sourceId = request.value(QStringLiteral("sourceId")).toString();
     external.sourceAwareId = request.value(QStringLiteral("trackId")).toString();
     external.artworkPath = request.value(QStringLiteral("artworkPath")).toString();
+    external.usbPathRecovery = request.value(QStringLiteral("usbPathRecovery")).toString();
     external.metadata.title = request.value(QStringLiteral("title")).toString();
     external.metadata.artist = request.value(QStringLiteral("artist")).toString();
     external.metadata.album = request.value(QStringLiteral("album")).toString();
@@ -890,24 +923,110 @@ void DjEngine::loadExternalTrack(const QVariantMap& request)
         request.value(QStringLiteral("memoryCues")).toList());
     external.analysis.loops = decodeCues(
         request.value(QStringLiteral("loops")).toList());
+    if (external.analysis.hasBeatgrid()) {
+        const auto phrases = request.value(QStringLiteral("phrases")).toList();
+        auto& segments = external.analysis.phrases;
+        segments.reserve(static_cast<std::size_t>(phrases.size()));
+        float previousEnd = 0.0f;
+        for (const auto& value : phrases) {
+            const auto map = value.toMap();
+            bool startOk = false;
+            bool endOk = false;
+            const float start = map.value(QStringLiteral("startTime")).toFloat(&startOk);
+            const float end = map.value(QStringLiteral("endTime")).toFloat(&endOk);
+            const auto label = map.value(QStringLiteral("label")).toString();
+            if (!startOk || !endOk || !std::isfinite(start) || !std::isfinite(end) || start < previousEnd
+                || end <= start || label.isEmpty()) {
+                segments.clear();
+                break;
+            }
+            segments.push_back({label, start, end, map.value(QStringLiteral("colorHex")).toString(), 1.0f});
+            previousEnd = end;
+        }
+    }
     beginTrackLoad(path, std::move(external));
 }
 
 void DjEngine::externalSourceUnavailable(const QString& sourceId)
 {
-    if (!m_readOnlyExternalTrack || sourceId != m_externalSourceId)
+    if (m_usbCacheInterrupted || (sourceId != m_externalSourceId && sourceId != m_usbCacheSourceId))
         return;
-    const bool looping = !m_externalCacheReady && isPlaying()
-        && (emergencyLoopActive() || startEmergencyLoop(getPosition()));
-    if (!m_externalCacheReady && !looping)
-        pause();
+    finishUsbEjectPreparation(sourceId);
+    if (m_externalCacheTimer)
+        m_externalCacheTimer->stop();
+    if (!m_usbEditSession.isEmpty()) {
+        m_usbEditSession.clear();
+        emit usbEditStateChanged();
+    }
+    if (!m_externalCacheReady && !m_usbCacheInterrupted
+        && m_audioPageCache.sealTrack(m_loadedAudioCacheHandle)) {
+        m_externalCacheReady = true;
+        m_externalCacheProgress = 1.0;
+        emit externalCacheProgressChanged();
+    }
+    if (!m_externalCacheReady && !m_usbCacheInterrupted) {
+        const double position = m_transport->audioPositionSeconds();
+        cancelQuantizedCueJump();
+        if (fastSearchActive())
+            endFastSearch();
+        if (m_scratch.scrubbing() || m_scratch.releaseGlide())
+            terminateScratchSession(position);
+        if (m_slipLoopActive)
+            endSlipLoop();
+        if (m_slipHotCuePad >= 0)
+            endSlipHotCue(m_slipHotCuePad);
+        setReverse(false);
+        m_usbCacheInterrupted = true;
+        m_cacheRecoveryStopped = !m_audioPipeline->armCacheRecovery(position, beatDurationAround(position));
+        if (m_cacheRecoveryStopped)
+            pause();
+        else
+            ensureTransportRunningForPlayIntent();
+    }
     const QString error = m_externalCacheReady
         ? QStringLiteral("USB device removed; this track is fully cached and will continue playing")
-        : looping ? QStringLiteral("USB device removed; Emergency Loop active")
-                  : QStringLiteral("USB device removed; uncached deck stopped safely");
-    if (m_trackLoadError != error) {
-        m_trackLoadError = error;
-        emit trackLoadErrorChanged();
+        : m_cacheRecoveryStopped ? QStringLiteral("USB device removed; uncached deck stopped safely")
+                                 : QStringLiteral("USB device removed; Emergency Loop armed at the cache boundary");
+    if (m_usbRemovalNotice != error) {
+        m_usbRemovalNotice = error;
+        emit usbRemovalNoticeChanged();
+    }
+}
+
+bool DjEngine::audibleLoopActive() const noexcept
+{
+    const auto& loop = m_cueLoopController.activeLoop();
+    if (loop.active && (loop.inSec < 0.0 || isReverse()))
+        return true;
+    return m_audioPipeline->confirmedLoopActive();
+}
+
+void DjEngine::syncCacheRecovery()
+{
+    using State = DeckAudioPipeline::CacheRecoveryState;
+    const auto state = m_audioPipeline->cacheRecoveryState();
+    if (state == State::Looping && !m_emergencyLoop) {
+        const auto presentation = m_audioPipeline->presentationPosition();
+        if (presentation.loopEnd <= presentation.loopStart)
+            return;
+        m_cueLoopController.activeLoop() = {true, true, presentation.loopStart,
+            presentation.loopEnd, beatCountBetween(presentation.loopStart, presentation.loopEnd)};
+        m_emergencyLoop = true;
+        emit loopChanged();
+        if (m_usbCacheInterrupted) {
+            m_usbRemovalNotice = QStringLiteral("USB device removed; Emergency Loop active");
+            emit usbRemovalNoticeChanged();
+        }
+    } else if (state == State::Stopped && !m_cacheRecoveryStopped) {
+        m_cacheRecoveryStopped = true;
+        m_cueLoopController.activeLoop().active = false;
+        pause();
+        if (m_usbCacheInterrupted) {
+            m_usbRemovalNotice = QStringLiteral("USB device removed; not enough cached audio for an Emergency Loop");
+            emit usbRemovalNoticeChanged();
+        } else {
+            reportTrackLoadError(QStringLiteral("Not enough cached audio for the Emergency Loop test"));
+        }
     }
 }
 
@@ -929,7 +1048,6 @@ void DjEngine::beginTrackLoad(
     }
     m_trackLoader.setAutoCueOptions(SettingsManager::getInstance().autoCueEnabled(),
                                     SettingsManager::getInstance().autoCueThresholdDb());
-    resetExternalCache();
     QPointer<DjEngine> safeThis(this);
     AudioPageCache* const cache = &m_audioPageCache;
     auto completion = [safeThis, cache](TrackLoadResult result) mutable {
@@ -1005,10 +1123,7 @@ void DjEngine::applyPreparedTrack(TrackLoadResult result)
     if (!result.succeeded()) {
         m_replacementLoadFailed = m_hasTrack;
         qWarning() << "[DeckTrackLoader] load failed:" << result.errorMessage;
-        if (m_trackLoadError != result.errorMessage) {
-            m_trackLoadError = result.errorMessage;
-            emit trackLoadErrorChanged();
-        }
+        reportTrackLoadError(result.errorMessage);
         return;
     }
 
@@ -1048,6 +1163,7 @@ void DjEngine::applyPreparedTrack(TrackLoadResult result)
     updateTrackDuration(result.metadata.durationSec);
     attachCacheToTransport(preparedCacheHandle, result.metadata.sampleRate,
                            result.metadata.durationSec);
+    m_loadedAudioCacheHandle = preparedCacheHandle;
     clearLoop();
     cancelStems();
     m_stemHandle = preparedCacheHandle;
@@ -1062,6 +1178,7 @@ void DjEngine::applyPreparedTrack(TrackLoadResult result)
         m_usbEditStatus.clear();
         emit usbEditStateChanged();
         m_externalSourceId = result.external->sourceId;
+        m_usbPathRecovery = result.external->usbPathRecovery;
         beginExternalCache(preparedCacheHandle);
         m_currentTrackId.clear();
         m_playLogged = false;
@@ -1079,6 +1196,10 @@ void DjEngine::applyPreparedTrack(TrackLoadResult result)
                                     confidence, imported.beatGridInfo);
             hasReusableAnalysis = true;
         }
+        auto& phrases = result.external->analysis.phrases;
+        if (!phrases.empty() && phrases.back().endTime > result.metadata.durationSec + 0.001)
+            phrases.clear();
+        m_trackData->setSegmentsData(std::move(phrases), TrackData::SegmentOrigin::Rekordbox);
         installExternalCues(*result.external);
         m_performanceKey = QStringLiteral("external:") + result.external->sourceAwareId;
     } else {
@@ -1169,7 +1290,8 @@ void DjEngine::applyPreparedTrackVisuals(TrackVisualResult result)
     if (acceptLoadedWaveform && !(hasReusableWaveform && m_currentLoadHasReusableAnalysis) && m_analyzer) {
         m_analyzer->startAnalysis(
             result.canonicalPath, m_transport->audioPositionSeconds(),
-            result.generation, m_trackData->createAnalysisSeed(), SettingsManager::getInstance().analysisOptions());
+            result.generation, m_trackData->createAnalysisSeed(),
+            SettingsManager::getInstance().analysisOptions(), false, !m_readOnlyExternalTrack);
         syncAnalyzerRealtimeInteractionHint();
     }
 

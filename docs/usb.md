@@ -13,13 +13,44 @@ Open **Settings → USB**.
 - **Read USB libraries exported by rekordbox™** is enabled by default. Switch
   it off to stop export-library indexing and loading. Ordinary file browsing
   remains available, and an already loaded track can keep playing.
-- **Allow cue and static-grid updates on USB** is disabled by default.
+- **Allow writing to USB libraries** is disabled by default.
   Enable it explicitly, then reload USB tracks before editing them. Disabling
   reading also disables writing. Re-enabling reading does not enable writing.
 
 In read-only mode, performance edits remain local to BrockDJ. Enabling USB
 updates and reloading makes the device's cues authoritative; old local cue
 overrides are not copied to the USB automatically.
+
+## Exported phrases
+
+Both Device Library and OneLibrary can reference tracks with phrase data in
+their optional extended analysis files (`ANLZ*.EXT`). BrockDJ uses the exported
+beatgrid to show the original section boundaries and labels below the overview
+waveform. Select a section to seek to its start. USB tracks without usable
+exported phrases have an empty phrase display. Phrase import only reads the
+exported files.
+
+## Restore a missing audio file
+
+Right-click an affected track and choose **USB-Track reparieren**. The dialog
+shows where Rekordbox expects the audio file on the stick. Enable USB writing
+to run the repair.
+
+**Automatisch reparieren** is selected by default. BrockDJ checks the audio
+format, file size, title and artist. If tags are incomplete, it checks the
+original basename and exported duration as well. If the automatic search
+yields no unique match, switch to **Originaldatei manuell auswählen** and
+choose the original. For manually selected files with missing tags, BrockDJ
+validates the format, size and duration even if the basename changed.
+
+Repair supports MP3, WAV, AIFF, FLAC, AAC or ALAC in M4A/MP4, and Ogg
+Vorbis or Opus. Supported playback formats depend on the DJ player.
+
+The repair copies the verified audio to the expected path so Rekordbox can
+find it when it opens the USB export again. The original is kept and existing
+destination files are protected. If an artist or album folder is missing,
+repair recreates it under the existing `Contents` folder after verifying the
+source audio. The USB volume must be mounted read-write.
 
 ## What can be saved
 
@@ -49,9 +80,12 @@ Audio, artwork, waveform payloads, unrelated analysis sections, playlists and
 other track metadata are preserved. BrockDJ does not export new libraries or
 rebuild waveform files.
 
-The deck shows pending saves and failures. Wait for saves to finish before
-ejecting. The device manager blocks eject during queued or running metadata
-updates and flushes accepted saves during normal application shutdown.
+Hold **Eject** in the Source or USB browser until the button fills. BrockDJ waits for queued saves and
+fills the audio cache for tracks loaded from that device. A fully cached track
+can keep playing after removal, and the deck shows a removal notice. Remove
+the device when the operating system confirms safe removal. If the track
+cannot fit in the cache, unload it and retry. A recording on the device must
+be stopped before ejecting.
 
 ## Compatibility limits
 

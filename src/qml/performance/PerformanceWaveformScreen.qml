@@ -307,6 +307,7 @@ Item {
         readonly property color playingColor: UiTheme.play
         readonly property bool externalSourceTrack: engine && engine.hasTrack
                                                     && engine.readOnlyExternalTrack
+        readonly property string usbPathRecovery: externalSourceTrack ? (engine.usbPathRecovery || "") : ""
         readonly property color sourceColor: externalSourceTrack ? UiTheme.blue : UiTheme.textSecondary
 
         // Ejecting mid-playback would cut the output, so the button only arms once
@@ -323,6 +324,8 @@ Item {
                 return "NO SOURCE"
             if (!engine.readOnlyExternalTrack)
                 return "LOCAL"
+            if (usbPathRecovery)
+                return qsTr("USB-Pfad rekonstruiert")
 
             var sourceId = engine.externalSourceId || ""
             if (typeof deviceLibraryManager !== "undefined" && deviceLibraryManager) {
@@ -506,14 +509,20 @@ Item {
                     }
                     PerformanceText {
                         width: parent.width
+                        objectName: "deckTrackSource"
                         text: root.loadedSourceLabel()
-                        color: UiTheme.textLabel
+                        color: root.usbPathRecovery ? UiTheme.warning : UiTheme.textLabel
                         font.pixelSize: 8; font.letterSpacing: 0.5
                         elide: Text.ElideRight
+                        Accessible.description: root.usbPathRecovery
                     }
                 }
                 MouseArea {
                     anchors.fill: parent
+                    hoverEnabled: root.usbPathRecovery.length > 0
+                    ToolTip.visible: (containsMouse || pressed) && root.usbPathRecovery.length > 0
+                    ToolTip.delay: 350
+                    ToolTip.text: root.usbPathRecovery
                     onClicked: root.selectedRequested()
                 }
             }

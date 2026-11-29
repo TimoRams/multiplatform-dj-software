@@ -71,13 +71,19 @@ bool SetRecorder::startRecording(const QString& directory)
     m_startError.clear(); m_failure.store(0);
     m_recordingRate = m_rate.load(std::memory_order_acquire);
     if (!std::isfinite(m_recordingRate) || m_recordingRate < 8000 || m_recordingRate > 384000) {
-        m_startError = QStringLiteral("Start the audio engine before recording"); emit changed(); return false;
+        m_startError = QStringLiteral("Start the audio engine before recording");
+        emit changed();
+        emit startFailed();
+        return false;
     }
     const QString requested = directory.isEmpty() ? m_directory : directory;
     const QString folder = requested.isEmpty()
         ? QStandardPaths::writableLocation(QStandardPaths::MusicLocation) + "/BrockDJ/Recordings" : requested;
     if (!QDir().mkpath(folder) || QStorageInfo(folder).bytesAvailable() < 16 * 1024 * 1024) {
-        m_startError = QStringLiteral("Choose a writable recording folder with at least 16 MiB free"); emit changed(); return false;
+        m_startError = QStringLiteral("Choose a writable recording folder with at least 16 MiB free");
+        emit changed();
+        emit startFailed();
+        return false;
     }
     m_path = QDir(folder).absoluteFilePath("Set-" + QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss-zzz") + "-" + QUuid::createUuid().toString(QUuid::Id128).left(8) + ".wav");
     m_written.store(0); m_read.store(0); m_frames.store(0); m_peak.store(0); m_markAt.store(UINT64_MAX);

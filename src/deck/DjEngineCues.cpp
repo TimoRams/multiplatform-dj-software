@@ -52,6 +52,8 @@
 
 void DjEngine::activateLoopRange(double inSec, double outSec, bool jumpToIn)
 {
+    if (m_usbCacheInterrupted && m_emergencyLoop)
+        return;
     const double trackLen = m_transport->trackLengthSeconds();
     if (trackLen <= 0.0)
         return;
@@ -269,7 +271,16 @@ double DjEngine::beatCountBetween(double startSec, double endSec) const
 
 bool DjEngine::testEmergencyLoop()
 {
-    return startEmergencyLoop(getPosition());
+    if (!m_hasTrack || m_usbCacheInterrupted || isReverse() || isScratchVisualActive()
+        || slipLoopActive() || m_slipHotCuePad >= 0 || fastSearchActive())
+        return false;
+    const double position = m_transport->audioPositionSeconds();
+    const double beat = beatDurationAround(position);
+    clearLoop();
+    if (!m_audioPipeline->armCacheRecovery(position, beat, position + beat))
+        return false;
+    play();
+    return true;
 }
 
 bool DjEngine::startEmergencyLoop(double end)
@@ -296,6 +307,8 @@ bool DjEngine::startEmergencyLoop(double end)
 
 void DjEngine::startLoopAt(double startSec, double lengthBeats)
 {
+    if (m_usbCacheInterrupted && m_emergencyLoop)
+        return;
     if (m_pendingLoopMove || m_pendingBeatJump) cancelQuantizedCueJump();
     const double trackLen = m_transport->trackLengthSeconds();
     if (trackLen <= 0.0)
@@ -336,6 +349,8 @@ void DjEngine::startLoopAt(double startSec, double lengthBeats)
 
 void DjEngine::setLoopIn()
 {
+    if (m_usbCacheInterrupted && m_emergencyLoop)
+        return;
     double pos = static_cast<double>(getVisualPosition());
     if (m_quantizeEnabled)
         pos = quantizedBeatAt(pos);
@@ -362,6 +377,8 @@ void DjEngine::setLoopIn()
 
 void DjEngine::setLoopOut()
 {
+    if (m_usbCacheInterrupted && m_emergencyLoop)
+        return;
     const double trackLen = m_transport->trackLengthSeconds();
     if (trackLen <= 0.0)
         return;
@@ -459,6 +476,8 @@ void DjEngine::setBeatLoop(double beats)
 
 void DjEngine::beginSlipLoop(double beats)
 {
+    if (m_usbCacheInterrupted)
+        return;
     if (!std::isfinite(beats) || beats <= 0.0)
         return;
     if (m_slipLoopActive) {
@@ -510,6 +529,12 @@ void DjEngine::doubleLoopLength()
 
 void DjEngine::clearLoop()
 {
+    if (m_usbCacheInterrupted && m_emergencyLoop)
+        return;
+    if (!m_usbCacheInterrupted) {
+        m_audioPipeline->clearSimulatedCacheRecovery();
+        m_cacheRecoveryStopped = false;
+    }
     if (m_pendingLoopMove || m_pendingBeatJump) cancelQuantizedCueJump();
     m_emergencyLoop = false;
     if (!m_cueLoopController.activeLoop().active && !m_cueLoopController.activeLoop().inSet && m_cueLoopController.activeLoop().lengthBeats == 0.0)
@@ -529,6 +554,12 @@ void DjEngine::clearLoop()
 
 void DjEngine::deactivateLoop()
 {
+    if (m_usbCacheInterrupted && m_emergencyLoop)
+        return;
+    if (!m_usbCacheInterrupted) {
+        m_audioPipeline->clearSimulatedCacheRecovery();
+        m_cacheRecoveryStopped = false;
+    }
     if (m_pendingLoopMove || m_pendingBeatJump) cancelQuantizedCueJump();
     m_emergencyLoop = false;
     if (!m_cueLoopController.activeLoop().active)
@@ -544,6 +575,8 @@ void DjEngine::deactivateLoop()
 
 void DjEngine::reactivateLoop()
 {
+    if (m_usbCacheInterrupted && m_emergencyLoop)
+        return;
     m_emergencyLoop = false;
     if (m_cueLoopController.activeLoop().active || m_cueLoopController.activeLoop().inSec >= m_cueLoopController.activeLoop().outSec)
         return;
@@ -555,6 +588,8 @@ void DjEngine::reactivateLoop()
 
 void DjEngine::beatJump(double beats)
 {
+    if (m_usbCacheInterrupted)
+        return;
     const double trackLen = m_transport->trackLengthSeconds();
     if (trackLen <= 0.0 || !std::isfinite(beats))
         return;
@@ -660,6 +695,8 @@ void DjEngine::setBeatJumpBeats(double beats)
 
 void DjEngine::beginFastSearch()
 {
+    if (m_usbCacheInterrupted)
+        return;
     const double trackLen = m_transport->trackLengthSeconds();
     if (trackLen <= 0.0 || fastSearchActive())
         return;

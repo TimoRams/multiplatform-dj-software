@@ -76,6 +76,7 @@ struct ImportedTrackAnalysisSnapshot {
     QVector<ImportedCueSnapshot> memoryCues;
     QVector<ImportedCueSnapshot> loops;
     QVector<TrackData::RgbWaveformFrame> overviewWaveform;
+    std::vector<TrackSegment> phrases;
 
     [[nodiscard]] bool hasBeatgrid() const noexcept {
         return bpm > 0.0 && !beats.empty();
@@ -87,6 +88,7 @@ struct ExternalTrackLoadSnapshot {
     QString sourceId;
     QString sourceAwareId;
     QString artworkPath;
+    QString usbPathRecovery;
     TrackMetadataSnapshot metadata;
     ImportedTrackAnalysisSnapshot analysis;
     bool readOnly = true;

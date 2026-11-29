@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QHash>
+#include <QSet>
 #include <QByteArray>
 #include <QString>
 #include <QVector>
@@ -34,6 +35,13 @@ struct Cue {
     QString color;
 };
 
+struct Phrase {
+    int startBeat = 0;
+    int endBeat = 0;
+    QString label;
+    QString color;
+};
+
 struct Analysis {
     QVector<Beat> beats;
     QVector<Cue> hotCues;
@@ -41,6 +49,7 @@ struct Analysis {
     QVector<Cue> loops;
     // PWAV overview columns (0..31), not PCM or a scrolling waveform.
     QByteArray waveformPreview;
+    QVector<Phrase> phrases;
 };
 
 struct Track {
@@ -60,7 +69,10 @@ struct Track {
     QString relativeAudioPath;
     QString relativeAnalysisPath;
     QString relativeArtworkPath;
+    qint64 exportedAudioSize = 0;
     QString audioPath;
+    QString audioPathError;
+    bool audioPathRecovered = false;
     QString analysisPath;
     QString artworkPath;
     // Validated absolute offset in a legacy export.pdb; zero for modern rows.
@@ -87,6 +99,7 @@ struct DeviceIndex {
     QVector<Playlist> playlists;
     QHash<quint32, qsizetype> trackById;
     QHash<QString, qsizetype> trackBySourceAwareId;
+    QSet<QString> conflictingFatAudioPaths;
 };
 
 // Background colour a device was assigned in the exporting library software.

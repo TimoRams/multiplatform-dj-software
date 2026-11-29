@@ -322,6 +322,8 @@ void AudioEngine::renderWithMicrophone(const juce::AudioSourceChannelInfo& buffe
     float callbackPeakR = 0.0f;
     float minimumGainReduction = 1.0f;
     const AudioParameters parameters = s_parameterStore.snapshot();
+    s_limiterLatencySamples.store(parameters.libraryPlayback ? 0 : m_masterMixer.limiterLatencySamples(),
+                                  std::memory_order_relaxed);
     const double callbackTime = juce::Time::getMillisecondCounterHiRes() * 0.001;
     const double sampleRate = m_sampleRate.load(std::memory_order_relaxed);
     for (int offset = 0; offset < totalSamples; offset += kProcessingChunkSize) {
@@ -348,6 +350,13 @@ void AudioEngine::renderWithMicrophone(const juce::AudioSourceChannelInfo& buffe
         const auto* endpoint = endpoints[index];
         const float channelGain = endpoint && endpoint->mixerPtr()
             ? endpoint->mixer().channelFaderGain() : 0.0f;
+        if (parameters.libraryPlayback) {
+            s_deckOnAir[index].store(index == 0 && parameters.masterGain > kRoutingEpsilon,
+                                     std::memory_order_release);
+            s_deckAirGain[index].store(index == 0 ? parameters.masterGain : 0.0f,
+                                      std::memory_order_relaxed);
+            continue;
+        }
         const float crossfaderGain = m_masterMixer.crossfaderGain(index);
         s_deckOnAir[index].store(channelGain > kRoutingEpsilon
                                     && crossfaderGain > kRoutingEpsilon,
@@ -425,7 +434,10 @@ void AudioEngine::processChunk(
         deckBuffer.clear(0, 0, samples);
         deckBuffer.clear(1, 0, samples);
         juce::AudioSourceChannelInfo info(&deckBuffer, 0, samples);
-        endpoint->getNextAudioBlockAtTime(info, blockEndTimeSeconds);
+        endpoint->getNextAudioBlockAtTime(info, blockEndTimeSeconds,
+                                          parameters.libraryPlayback && index == 0);
+        if (parameters.libraryPlayback)
+            continue;
         bool nonFinite = sanitizeStereo(deckBuffer, samples);
         const auto& preFader = endpoint->preFaderBuffer();
         if (preFader.getNumChannels() < 1 || preFader.getNumSamples() < samples) {
@@ -440,15 +452,47 @@ void AudioEngine::processChunk(
         pfl[index] = &preFader;
     }
 
-    m_masterMixer.mixPrograms(programs, tailReturns, parameters, m_masterBuf, samples);
-    m_previewBus.clear(0, 0, samples);
-    m_previewBus.clear(1, 0, samples);
     const bool privateHeadphones = parameters.headphonesFirstChannel > 0
         && (parameters.masterFirstChannel <= 0 || std::abs(parameters.headphonesFirstChannel - parameters.masterFirstChannel) >= 2)
         && (parameters.boothFirstChannel <= 0 || std::abs(parameters.headphonesFirstChannel - parameters.boothFirstChannel) >= 2);
-    if (aux && (aux->destination() != AuxAudioDestination::Headphones || privateHeadphones))
-        aux->mixAuxAudio(aux->destination() == AuxAudioDestination::Headphones
-                            ? m_previewBus : m_masterBuf, m_previewScratch, samples);
+    if (parameters.libraryPlayback) {
+        for (int channel = 0; channel < 2; ++channel) {
+            auto* direct = m_masterBuf.getWritePointer(channel);
+            const float* deck = endpoints[0] && endpoints[0]->hasEverHadTrack()
+                ? m_deckBuffers[0].getReadPointer(channel) : nullptr;
+            for (int sample = 0; sample < samples; ++sample) {
+                const float value = deck ? deck[sample] * parameters.masterGain : 0.0f;
+                direct[sample] = std::isfinite(value) ? std::clamp(value, -1.0f, 1.0f) : 0.0f;
+            }
+        }
+        peakL = std::max(peakL, m_masterBuf.getMagnitude(0, 0, samples));
+        peakR = std::max(peakR, m_masterBuf.getMagnitude(1, 0, samples));
+        s_microphonePeak.store(0.0f, std::memory_order_relaxed);
+        m_recorder.capture(m_masterBuf, samples);
+        m_loudnessMeter.process(m_masterBuf.getReadPointer(0), m_masterBuf.getReadPointer(1), samples,
+                                [](double energy) { s_loudnessBlocks.push(static_cast<float>(energy)); });
+        AudioOutputRouter::writeStereo(m_masterBuf, output, outputStart, samples,
+                                       parameters.masterFirstChannel);
+        if (aux && privateHeadphones && aux->destination() == AuxAudioDestination::Headphones) {
+            m_previewBus.clear(0, 0, samples);
+            m_previewBus.clear(1, 0, samples);
+            aux->mixAuxAudio(m_previewBus, m_previewScratch, samples);
+            m_previewBus.applyGain(0, samples, parameters.headphoneGain);
+            AudioOutputRouter::writeStereo(m_previewBus, output, outputStart, samples,
+                                           parameters.headphonesFirstChannel);
+        }
+        return;
+    }
+
+    m_masterMixer.mixPrograms(programs, tailReturns, parameters, m_masterBuf, samples);
+    m_previewBus.clear(0, 0, samples);
+    m_previewBus.clear(1, 0, samples);
+    if (aux) {
+        const auto destination = aux->destination();
+        if (destination != AuxAudioDestination::Headphones || privateHeadphones)
+            aux->mixAuxAudio(destination == AuxAudioDestination::Headphones
+                                ? m_previewBus : m_masterBuf, m_previewScratch, samples);
+    }
     m_samplerCue.clear(0, 0, samples);
     m_samplerCue.clear(1, 0, samples);
     m_sampler.render(m_masterBuf, m_samplerCue, samples,
@@ -534,6 +578,11 @@ float AudioEngine::gainReduction()
 int AudioEngine::limiterLatencySamples()
 {
     return s_limiterLatencySamples.load(std::memory_order_relaxed);
+}
+
+void AudioEngine::setLibraryPlayback(bool enabled)
+{
+    s_parameterStore.update([enabled](AudioParameters& p) { p.libraryPlayback = enabled; });
 }
 
 double AudioEngine::callbackAverageUsec()

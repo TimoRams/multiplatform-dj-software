@@ -1,4 +1,5 @@
 #include "library/devices/DeviceLibraryManager.h"
+#include "library/PlainTrackSearch.h"
 #include "library/devices/rekordbox/RekordboxAnalysisWriter.h"
 #include <QUuid>
 
@@ -11,6 +12,22 @@
 #include <QMetaObject>
 #include <QPointer>
 #include <QStorageInfo>
+#include <QUrl>
+#include <QDeadlineTimer>
+#include <QProcess>
+#if defined(Q_OS_WIN)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <winioctl.h>
+#include <setupapi.h>
+#include <cfgmgr32.h>
+#include <QFutureWatcher>
+#include <QtConcurrentRun>
+#elif defined(Q_OS_MACOS)
+#include <DiskArbitration/DiskArbitration.h>
+#endif
 
 #if defined(BROCKDJ_HAS_QT_DBUS)
 #include <QDBusArgument>
@@ -44,6 +61,91 @@ Q_DECLARE_METATYPE(UDisksManagedObjects)
 #endif
 
 namespace {
+
+#if defined(Q_OS_WIN)
+std::optional<DWORD> diskNumber(const wchar_t* path, bool requireHotplug = false)
+{
+    const HANDLE handle = CreateFileW(path, 0, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                      nullptr, OPEN_EXISTING, 0, nullptr);
+    if (handle == INVALID_HANDLE_VALUE)
+        return {};
+    STORAGE_DEVICE_NUMBER number{};
+    STORAGE_HOTPLUG_INFO hotplug{};
+    DWORD size = 0;
+    const bool valid = DeviceIoControl(handle, IOCTL_STORAGE_GET_DEVICE_NUMBER, nullptr, 0,
+                                        &number, sizeof(number), &size, nullptr)
+        && number.DeviceType == FILE_DEVICE_DISK
+        && (!requireHotplug || (DeviceIoControl(handle, IOCTL_STORAGE_GET_HOTPLUG_INFO,
+                   nullptr, 0, &hotplug, sizeof(hotplug), &size, nullptr) && hotplug.DeviceHotplug));
+    CloseHandle(handle);
+    return valid ? std::optional<DWORD>(number.DeviceNumber) : std::nullopt;
+}
+
+QString ejectWindowsDisk(DWORD disk)
+{
+    // GUID_DEVINTERFACE_DISK.
+    constexpr GUID diskClass{0x53f56307, 0xb6bf, 0x11d0, {0x94, 0xf2, 0x00, 0xa0, 0xc9, 0x1e, 0xfb, 0x8b}};
+    const auto devices = SetupDiGetClassDevsW(&diskClass, nullptr, nullptr,
+                                               DIGCF_PRESENT | DIGCF_DEVICEINTERFACE);
+    if (devices == INVALID_HANDLE_VALUE)
+        return QStringLiteral("Windows could not enumerate storage devices.");
+    QString error = QStringLiteral("The removable disk is no longer available.");
+    for (DWORD i = 0; ; ++i) {
+        SP_DEVICE_INTERFACE_DATA interfaceData{sizeof(SP_DEVICE_INTERFACE_DATA)};
+        if (!SetupDiEnumDeviceInterfaces(devices, nullptr, &diskClass, i, &interfaceData))
+            break;
+        DWORD size = 0;
+        SetupDiGetDeviceInterfaceDetailW(devices, &interfaceData, nullptr, 0, &size, nullptr);
+        if (size < sizeof(SP_DEVICE_INTERFACE_DETAIL_DATA_W) || size > 65536)
+            continue;
+        std::vector<DWORD> storage((size + sizeof(DWORD) - 1) / sizeof(DWORD));
+        auto* detail = reinterpret_cast<SP_DEVICE_INTERFACE_DETAIL_DATA_W*>(storage.data());
+        detail->cbSize = sizeof(SP_DEVICE_INTERFACE_DETAIL_DATA_W);
+        SP_DEVINFO_DATA info{sizeof(SP_DEVINFO_DATA)};
+        if (!SetupDiGetDeviceInterfaceDetailW(devices, &interfaceData, detail, size, nullptr, &info)
+            || diskNumber(detail->DevicePath, true) != std::optional<DWORD>(disk))
+            continue;
+        PNP_VETO_TYPE veto{};
+        WCHAR name[MAX_PATH]{};
+        const auto result = CM_Request_Device_EjectW(info.DevInst, &veto, name, MAX_PATH, 0);
+        error = result == CR_SUCCESS ? QString{}
+            : QStringLiteral("Windows refused safe removal (code %1, veto %2).").arg(result).arg(int(veto));
+        break;
+    }
+    SetupDiDestroyDeviceInfoList(devices);
+    return error;
+}
+#endif
+
+QString nativeRemovableDisk(const QStorageInfo& storage)
+{
+#if defined(Q_OS_WIN)
+    const auto root = storage.rootPath();
+    if (root.size() != 3 || root.at(1) != QLatin1Char(':'))
+        return {};
+    const auto volume = QStringLiteral("\\\\.\\") + root.left(2);
+    const auto number = diskNumber(reinterpret_cast<const wchar_t*>(volume.utf16()), true);
+    return number ? QString::number(*number) : QString{};
+#elif defined(Q_OS_MACOS)
+    const auto session = DASessionCreate(kCFAllocatorDefault);
+    if (!session)
+        return {};
+    const auto volume = DADiskCreateFromBSDName(kCFAllocatorDefault, session, storage.device().constData());
+    const auto disk = volume ? DADiskCopyWholeDisk(volume) : nullptr;
+    const auto description = disk ? DADiskCopyDescription(disk) : nullptr;
+    const auto internal = description ? CFDictionaryGetValue(description, kDADiskDescriptionDeviceInternalKey) : nullptr;
+    const auto name = disk ? DADiskGetBSDName(disk) : nullptr;
+    const auto result = internal == kCFBooleanFalse && name ? QString::fromLatin1(name) : QString{};
+    if (description) CFRelease(description);
+    if (disk) CFRelease(disk);
+    if (volume) CFRelease(volume);
+    CFRelease(session);
+    return result;
+#else
+    Q_UNUSED(storage)
+    return {};
+#endif
+}
 
 #if defined(BROCKDJ_HAS_QT_DBUS)
 constexpr auto kUDisksService = "org.freedesktop.UDisks2";
@@ -264,6 +366,8 @@ struct DeviceLibraryManager::EjectOperation {
     QString driveObjectPath;
     bool canPowerOff = false;
     bool ejectable = false;
+    QHash<QString, QString> mountPaths;
+    QDeadlineTimer deadline{60'000};
 };
 
 DeviceLibraryManager::DeviceLibraryManager(QObject* parent)
@@ -283,6 +387,19 @@ DeviceLibraryManager::DeviceLibraryManager(bool automaticDiscovery, QObject* par
     m_pollTimer.setTimerType(Qt::VeryCoarseTimer);
     connect(&m_pollTimer, &QTimer::timeout, this, &DeviceLibraryManager::rescanNow);
     if (automaticDiscovery) {
+#if defined(BROCKDJ_HAS_QT_DBUS)
+        auto bus = QDBusConnection::systemBus();
+        const auto service = QString::fromLatin1(kUDisksService);
+        const auto root = QString::fromLatin1(kUDisksRoot);
+        const auto objectManager = QString::fromLatin1(kObjectManagerInterface);
+        bus.connect(service, root, objectManager, QStringLiteral("InterfacesRemoved"),
+                    this, SLOT(rescanNow()));
+        bus.connect(service, root, objectManager, QStringLiteral("InterfacesAdded"),
+                    this, SLOT(rescanNow()));
+        bus.connect(service, {}, QStringLiteral("org.freedesktop.DBus.Properties"),
+                    QStringLiteral("PropertiesChanged"), {QString::fromLatin1(kFilesystemInterface)},
+                    {}, this, SLOT(rescanNow()));
+#endif
         m_pollTimer.start();
         QTimer::singleShot(0, this, &DeviceLibraryManager::rescanNow);
     }
@@ -517,6 +634,7 @@ void DeviceLibraryManager::applySystemVolumes(QVector<SystemVolume> volumes)
             emit selectedDeviceChanged();
 
         if (wasMounted && !mounted && m_selectedDeviceId == id) {
+            m_selectedView = View::Device;
             m_viewTrackIds.clear();
             m_currentTracks.clear();
             m_selectedViewName = state.name;
@@ -541,6 +659,7 @@ void DeviceLibraryManager::applySystemVolumes(QVector<SystemVolume> volumes)
         emit deviceRemoved(id);
         if (selected) {
             m_selectedDeviceId.clear();
+            m_selectedView = View::Device;
             m_viewTrackIds.clear();
             m_currentTracks.clear();
             m_selectedViewName = QStringLiteral("Devices");
@@ -624,6 +743,8 @@ void DeviceLibraryManager::inspectStorageVolumes(const QList<QStorageInfo>& volu
         state.mountPath = root;
         state.fileSystemType = QString::fromLatin1(storage.fileSystemType());
         state.ready = true;
+        state.driveObjectPath = nativeRemovableDisk(storage);
+        state.systemManaged = !state.driveObjectPath.isEmpty();
         state.volumeReadOnly = storage.isReadOnly();
         const bool legacy = hasFile(root, QStringLiteral("PIONEER/rekordbox/export.pdb"));
         const bool plus = hasFile(root, QStringLiteral("PIONEER/rekordbox/exportLibrary.db"));
@@ -653,6 +774,7 @@ void DeviceLibraryManager::inspectStorageVolumes(const QList<QStorageInfo>& volu
         emit deviceRemoved(id);
         if (m_selectedDeviceId == id) {
             m_selectedDeviceId.clear();
+            m_selectedView = View::Device;
             m_viewTrackIds.clear();
             m_currentTracks.clear();
             m_selectedViewName = QStringLiteral("Devices");
@@ -726,6 +848,7 @@ void DeviceLibraryManager::inspectMountPaths(const QStringList& paths)
         emit deviceRemoved(id);
         if (m_selectedDeviceId == id) {
             m_selectedDeviceId.clear();
+            m_selectedView = View::Device;
             m_viewTrackIds.clear();
             m_currentTracks.clear();
             m_selectedViewName = QStringLiteral("Devices");
@@ -786,7 +909,6 @@ void DeviceLibraryManager::mountDevice(const QString& deviceId)
 
 void DeviceLibraryManager::ejectDevice(const QString& deviceId)
 {
-#if defined(BROCKDJ_HAS_QT_DBUS)
     const auto selected = m_devices.constFind(deviceId);
     if (selected == m_devices.cend() || !selected->systemManaged
         || selected->driveObjectPath.isEmpty() || !selected->ready) {
@@ -806,15 +928,11 @@ void DeviceLibraryManager::ejectDevice(const QString& deviceId)
             || state->driveObjectPath != operation->driveObjectPath) {
             continue;
         }
-        if (m_ejectGuard && !m_ejectGuard(id, state->mountPath)) {
-            setStatusMessage(QStringLiteral("Stop playback and recording on this USB device before ejecting"));
+        if (state->operationPending)
             return;
-        }
-        if (state->scanning || state->pendingAnalysisReads > 0) {
-            setStatusMessage(QStringLiteral("Wait for USB reads and metadata saves to finish"));
-            return;
-        }
         operation->deviceIds.append(id);
+        if (state->ready)
+            operation->mountPaths.insert(id, state->mountPath);
         if (state->ready && !state->systemObjectPath.isEmpty())
             operation->fileSystemObjects.append(state->systemObjectPath);
     }
@@ -828,20 +946,53 @@ void DeviceLibraryManager::ejectDevice(const QString& deviceId)
         if (state == m_devices.end())
             continue;
         state->operationPending = true;
-        state->status = QStringLiteral("Ejecting…");
+        state->status = QStringLiteral("Preparing safe removal…");
         emit deviceEjectRequested(id);
     }
-    setStatusMessage(QStringLiteral("Ejecting USB device…"));
+    setStatusMessage(QStringLiteral("Preparing safe removal…"));
     publishDevices();
-    continueEject(operation);
-#else
-    Q_UNUSED(deviceId)
-    setStatusMessage(QStringLiteral("Eject is not available on this platform"));
-#endif
+    prepareEject(operation);
+}
+
+void DeviceLibraryManager::prepareEject(const std::shared_ptr<EjectOperation>& operation)
+{
+    bool ready = true;
+    for (auto mount = operation->mountPaths.cbegin(); mount != operation->mountPaths.cend(); ++mount) {
+        const auto state = m_devices.constFind(mount.key());
+        if (state == m_devices.cend() || !state->ready || state->mountPath != mount.value()
+            || state->driveObjectPath != operation->driveObjectPath) {
+            finishEject(operation->deviceIds, false, QStringLiteral("The USB device changed before eject."));
+            return;
+        }
+        ready &= !state->scanning && state->pendingAnalysisReads == 0;
+        if (m_ejectGuard) {
+            const auto check = m_ejectGuard(mount.key(), mount.value());
+            if (check && !check->isEmpty()) {
+                finishEject(operation->deviceIds, false, *check);
+                return;
+            }
+            ready &= check.has_value();
+        }
+    }
+    if (ready) {
+        setStatusMessage(QStringLiteral("Ejecting USB device…"));
+        continueEject(operation);
+    } else if (operation->deadline.hasExpired()) {
+        finishEject(operation->deviceIds, false,
+            QStringLiteral("The USB device is still in use or the track could not be fully cached."));
+    } else {
+        QTimer::singleShot(250, this, [this, operation] { prepareEject(operation); });
+    }
 }
 
 void DeviceLibraryManager::continueEject(const std::shared_ptr<EjectOperation>& operation)
 {
+    if (m_testEjectBackend) {
+        const auto error = m_testEjectBackend(operation->driveObjectPath);
+        finishEject(operation->deviceIds, error.isEmpty(),
+                    error.isEmpty() ? QStringLiteral("Safe to remove") : error);
+        return;
+    }
 #if defined(BROCKDJ_HAS_QT_DBUS)
     if (!operation->fileSystemObjects.isEmpty()) {
         const QString object = operation->fileSystemObjects.takeFirst();
@@ -853,7 +1004,7 @@ void DeviceLibraryManager::continueEject(const std::shared_ptr<EjectOperation>& 
             const QDBusPendingReply<> reply = *watcher;
             watcher->deleteLater();
             if (reply.isError()) {
-                finishDeviceOperation(
+                finishEject(
                     operation->deviceIds, false,
                     operationError(QStringLiteral("Eject"), reply.error()));
                 refreshSystemVolumes();
@@ -865,7 +1016,7 @@ void DeviceLibraryManager::continueEject(const std::shared_ptr<EjectOperation>& 
     }
 
     if (!operation->canPowerOff && !operation->ejectable) {
-        finishDeviceOperation(operation->deviceIds, true,
+        finishEject(operation->deviceIds, true,
                               QStringLiteral("Safe to remove"));
         refreshSystemVolumes();
         return;
@@ -880,19 +1031,53 @@ void DeviceLibraryManager::continueEject(const std::shared_ptr<EjectOperation>& 
         const QDBusPendingReply<> reply = *watcher;
         watcher->deleteLater();
         if (reply.isError()) {
-            finishDeviceOperation(
+            finishEject(
                 operation->deviceIds, false,
                 operationError(QStringLiteral("Eject"), reply.error()));
             refreshSystemVolumes();
             return;
         }
-        finishDeviceOperation(operation->deviceIds, true,
+        finishEject(operation->deviceIds, true,
                               QStringLiteral("Safe to remove"));
         refreshSystemVolumes();
     });
+#elif defined(Q_OS_MACOS)
+    auto* process = new QProcess(this);
+    connect(process, &QProcess::finished, this, [this, process, operation](int code, QProcess::ExitStatus status) {
+        const bool success = code == 0 && status == QProcess::NormalExit;
+        finishEject(operation->deviceIds, success, success ? QStringLiteral("Safe to remove")
+            : QStringLiteral("macOS refused safe removal: %1").arg(QString::fromUtf8(process->readAllStandardError()).trimmed()));
+        process->deleteLater();
+        refreshSystemVolumes();
+    });
+    connect(process, &QProcess::errorOccurred, this, [this, process, operation](QProcess::ProcessError error) {
+        if (error != QProcess::FailedToStart)
+            return;
+        finishEject(operation->deviceIds, false, process->errorString());
+        process->deleteLater();
+    });
+    process->start(QStringLiteral("/usr/sbin/diskutil"),
+                   {QStringLiteral("eject"), operation->driveObjectPath});
+#elif defined(Q_OS_WIN)
+    auto* watcher = new QFutureWatcher<QString>(this);
+    connect(watcher, &QFutureWatcher<QString>::finished, this, [this, watcher, operation] {
+        const auto error = watcher->result();
+        watcher->deleteLater();
+        finishEject(operation->deviceIds, error.isEmpty(),
+                              error.isEmpty() ? QStringLiteral("Safe to remove") : error);
+        refreshSystemVolumes();
+    });
+    watcher->setFuture(QtConcurrent::run(ejectWindowsDisk, operation->driveObjectPath.toULong()));
 #else
-    Q_UNUSED(operation)
+    finishEject(operation->deviceIds, false, QStringLiteral("Safe USB removal is unavailable."));
 #endif
+}
+
+void DeviceLibraryManager::finishEject(const QStringList& deviceIds, bool success, const QString& message)
+{
+    finishDeviceOperation(deviceIds, success, message);
+    for (const auto& id : deviceIds)
+        emit deviceEjectFinished(id, success);
 }
 
 void DeviceLibraryManager::finishDeviceOperation(const QStringList& deviceIds,
@@ -910,8 +1095,6 @@ void DeviceLibraryManager::finishDeviceOperation(const QStringList& deviceIds,
     }
     setStatusMessage(message);
     publishDevices();
-    if (!success)
-        return;
 }
 
 void DeviceLibraryManager::publishDevices()
@@ -943,8 +1126,6 @@ void DeviceLibraryManager::publishDevices()
         item.insert(QStringLiteral("canMount"), state.systemManaged && !state.ready
                                                    && !state.operationPending);
         item.insert(QStringLiteral("canEject"), state.systemManaged && state.ready
-                                                   && !state.scanning
-                                                   && state.pendingAnalysisReads == 0
                                                    && !state.operationPending);
         item.insert(QStringLiteral("actionLabel"), state.ready ? QStringLiteral("EJECT")
                                                                  : QStringLiteral("MOUNT"));
@@ -1084,6 +1265,32 @@ void DeviceLibraryManager::workerLoop()
             }, Qt::QueuedConnection);
             continue;
         }
+        if (task.kind == WorkerTask::Kind::RestoreAudio) {
+            const auto result = rekordbox::AnalysisWriter::hasPendingTransaction(task.mountPath)
+                ? rekordbox::ReadResult{false, tr("Stelle zuerst den unterbrochenen USB-Schreibvorgang in den Einstellungen wieder her.")}
+                : rekordbox::DeviceSource{}.restoreAudioFilename(
+                    task.mountPath, task.deviceId, task.trackId,
+                    [this] { return m_usbWriteAllowed->load(); }, task.replacementAudioPath);
+            QMetaObject::invokeMethod(this, [safeThis, task, result] {
+                if (!safeThis)
+                    return;
+                --safeThis->m_pendingUsbWrites;
+                auto device = safeThis->m_devices.find(task.deviceId);
+                if (device != safeThis->m_devices.end() && device->mountPath == task.mountPath) {
+                    if (device->pendingAnalysisReads > 0)
+                        --device->pendingAnalysisReads;
+                    if (result.ok)
+                        safeThis->queueIndex(task.deviceId);
+                }
+                const QString message = result.ok
+                    ? tr("Die Audiodatei liegt jetzt am erwarteten USB-Pfad. Die Quelldatei wurde behalten.\n\n%1").arg(result.error)
+                    : result.error;
+                safeThis->setStatusMessage(message);
+                safeThis->publishDevices();
+                emit safeThis->audioRestoreFinished(task.trackId, result.ok, message);
+            }, Qt::QueuedConnection);
+            continue;
+        }
         if (task.kind == WorkerTask::Kind::Index) {
             rekordbox::DeviceSource::Result result;
             if (m_usbReadAllowed.load())
@@ -1109,8 +1316,14 @@ void DeviceLibraryManager::workerLoop()
             const auto found = task.index->trackBySourceAwareId.constFind(task.trackId);
             if (found != task.index->trackBySourceAwareId.cend()) {
                 track = task.index->tracks.at(*found);
+                rekordbox::DeviceSource::resolveTrackMedia(task.index->mountPath, track);
+                if (track.audioPathRecovered && task.index->conflictingFatAudioPaths.contains(track.audioPath)) {
+                    track.audioPath.clear();
+                    track.audioPathError = QStringLiteral("Several Rekordbox paths match the same FAT short-name MP3: %1")
+                                               .arg(track.relativeAudioPath);
+                }
                 if (!track.analysisPath.isEmpty()) {
-                    if (m_usbWriteAllowed->load()) {
+                    if (!track.audioPathRecovered && m_usbWriteAllowed->load()) {
                         editRevisionBefore = rekordbox::AnalysisWriter::revision(task.index->mountPath, track);
                         const auto fresh = rekordbox::DeviceSource{}.readIndexReadOnly(task.index->mountPath, task.deviceId);
                         if (!fresh.ok) {
@@ -1187,15 +1400,8 @@ void DeviceLibraryManager::applyIndexResult(QString deviceId, quint64 generation
     found->scanning = false;
     if (!result.ok) {
         found->status = result.error;
-        if (m_selectedDeviceId == deviceId) {
-            m_selectedViewName = found->name;
-            m_viewTrackIds.clear();
-            m_currentTracks.clear();
-            m_preservePlaylistOrder = false;
+        if (m_selectedDeviceId == deviceId)
             setStatusMessage(result.error);
-            emit currentNavigationChanged();
-            emit currentTracksChanged();
-        }
     } else {
         found->index = std::make_shared<const rekordbox::DeviceIndex>(std::move(result.index));
         found->status = QStringLiteral("%1 tracks · %2 playlists")
@@ -1203,15 +1409,8 @@ void DeviceLibraryManager::applyIndexResult(QString deviceId, quint64 generation
                             .arg(found->index->playlists.size());
         if (!found->index->warning.isEmpty())
             found->status += QStringLiteral(" · ") + found->index->warning;
-        if (m_selectedDeviceId == deviceId) {
-            m_selectedViewName = found->name;
-            m_viewTrackIds.clear();
-            m_currentTracks.clear();
-            m_preservePlaylistOrder = false;
-            setStatusMessage(QStringLiteral("Choose All Tracks or Playlists"));
-            emit currentNavigationChanged();
-            emit currentTracksChanged();
-        }
+        if (m_selectedDeviceId == deviceId)
+            refreshSelectedView(*found);
     }
     bool anyScanning = false;
     for (auto it = m_devices.cbegin(); it != m_devices.cend(); ++it)
@@ -1228,6 +1427,7 @@ void DeviceLibraryManager::chooseDevice(const QString& deviceId)
         return;
     }
     m_selectedDeviceId = deviceId;
+    m_selectedView = View::Device;
     m_selectedViewName = found->name;
     m_viewTrackIds.clear();
     m_currentTracks.clear();
@@ -1248,81 +1448,118 @@ std::shared_ptr<const rekordbox::DeviceIndex> DeviceLibraryManager::selectedInde
 
 void DeviceLibraryManager::chooseTracks()
 {
-    const auto index = selectedIndex();
-    if (!index)
+    const auto device = m_devices.constFind(m_selectedDeviceId);
+    if (device == m_devices.cend() || !device->index)
         return;
-    m_viewTrackIds.clear();
-    m_viewTrackIds.reserve(index->tracks.size());
-    for (const auto& track : index->tracks)
-        m_viewTrackIds.append(track.id);
-    m_selectedViewName = QStringLiteral("All Tracks");
+    m_selectedView = View::Tracks;
     m_preservePlaylistOrder = false;
     m_sortField = QStringLiteral("title");
     m_sortAscending = true;
     emit sortChanged();
-    emit currentNavigationChanged();
-    rebuildCurrentTracks();
+    refreshSelectedView(*device);
 }
 
 void DeviceLibraryManager::choosePlaylists()
 {
-    const auto index = selectedIndex();
-    if (!index)
+    const auto device = m_devices.constFind(m_selectedDeviceId);
+    if (device == m_devices.cend() || !device->index)
         return;
-    m_viewTrackIds.clear();
-    m_currentTracks.clear();
-    m_selectedViewName = QStringLiteral("Playlists");
+    m_selectedView = View::Playlists;
     m_preservePlaylistOrder = false;
-    setStatusMessage(QStringLiteral("%1 playlists").arg(index->playlists.size()));
-    emit currentNavigationChanged();
-    emit currentTracksChanged();
+    refreshSelectedView(*device);
 }
 
 void DeviceLibraryManager::choosePlaylist(const QString& playlistId)
 {
-    const auto index = selectedIndex();
+    const auto device = m_devices.constFind(m_selectedDeviceId);
     bool ok = false;
     const quint32 id = playlistId.toUInt(&ok);
-    if (!index || !ok)
+    if (device == m_devices.cend() || !device->index || !ok)
         return;
-    const auto found = std::find_if(index->playlists.cbegin(), index->playlists.cend(),
-                                    [id](const auto& value) { return value.id == id; });
-    if (found == index->playlists.cend() || found->folder)
+    const auto& playlists = device->index->playlists;
+    const auto playlist = std::ranges::find(playlists, id, &rekordbox::Playlist::id);
+    if (playlist == playlists.cend() || playlist->folder)
         return;
-    m_viewTrackIds = found->trackIds;
-    m_selectedViewName = found->name;
+    m_selectedView = View::Playlist;
+    m_selectedPlaylistId = id;
     m_preservePlaylistOrder = true;
     m_sortField = QStringLiteral("playlistOrder");
     m_sortAscending = true;
     emit sortChanged();
-    emit currentNavigationChanged();
-    rebuildCurrentTracks();
+    refreshSelectedView(*device);
 }
 
 void DeviceLibraryManager::chooseCategory(const QString& category, const QString& value)
 {
-    const auto index = selectedIndex();
-    if (!index)
+    const auto device = m_devices.constFind(m_selectedDeviceId);
+    if (device == m_devices.cend() || !device->index)
         return;
-    const QString wanted = normalized(value == QStringLiteral("(Unknown)") ? QString() : value);
-    m_viewTrackIds.clear();
-    for (const auto& track : index->tracks) {
-        QString field;
-        if (category == QStringLiteral("artist"))
-            field = track.artist;
-        else if (category == QStringLiteral("album"))
-            field = track.album;
-        else if (category == QStringLiteral("genre"))
-            field = track.genre;
-        else if (category == QStringLiteral("folder"))
-            field = QFileInfo(QDir::fromNativeSeparators(track.relativeAudioPath)).path();
-        if (normalized(field) == wanted)
-            m_viewTrackIds.append(track.id);
-    }
-    m_selectedViewName = value;
+    m_selectedView = View::Category;
+    m_selectedCategory = category;
+    m_selectedCategoryValue = value;
     m_preservePlaylistOrder = false;
+    refreshSelectedView(*device);
+}
+
+void DeviceLibraryManager::refreshSelectedView(const DeviceState& device)
+{
+    const auto index = device.index;
+    const auto& playlists = index->playlists;
+    m_viewTrackIds.clear();
+    QString status;
+    switch (m_selectedView) {
+    case View::Device:
+        m_selectedViewName = device.name;
+        status = QStringLiteral("Choose All Tracks or Playlists");
+        break;
+    case View::Playlists:
+        m_selectedViewName = QStringLiteral("Playlists");
+        status = QStringLiteral("%1 playlists").arg(playlists.size());
+        break;
+    case View::Tracks:
+        m_selectedViewName = QStringLiteral("All Tracks");
+        m_viewTrackIds.reserve(index->tracks.size());
+        for (const auto& track : index->tracks)
+            m_viewTrackIds.append(track.id);
+        break;
+    case View::Playlist: {
+        const auto playlist = std::ranges::find(playlists, m_selectedPlaylistId, &rekordbox::Playlist::id);
+        if (playlist == playlists.cend() || playlist->folder) {
+            status = QStringLiteral("The selected playlist is no longer on this USB");
+        } else {
+            m_selectedViewName = playlist->name;
+            m_viewTrackIds = playlist->trackIds;
+        }
+        break;
+    }
+    case View::Category: {
+        const QString wanted = normalized(m_selectedCategoryValue == QStringLiteral("(Unknown)")
+            ? QString() : m_selectedCategoryValue);
+        for (const auto& track : index->tracks) {
+            QString field;
+            if (m_selectedCategory == QStringLiteral("artist"))
+                field = track.artist;
+            else if (m_selectedCategory == QStringLiteral("album"))
+                field = track.album;
+            else if (m_selectedCategory == QStringLiteral("genre"))
+                field = track.genre;
+            else if (m_selectedCategory == QStringLiteral("folder"))
+                field = QFileInfo(QDir::fromNativeSeparators(track.relativeAudioPath)).path();
+            if (normalized(field) == wanted)
+                m_viewTrackIds.append(track.id);
+        }
+        m_selectedViewName = m_selectedCategoryValue;
+        break;
+    }
+    }
     emit currentNavigationChanged();
-    rebuildCurrentTracks();
+    if (status.isEmpty()) {
+        rebuildCurrentTracks();
+    } else {
+        m_currentTracks.clear();
+        setStatusMessage(status);
+        emit currentTracksChanged();
+    }
 }
 
 void DeviceLibraryManager::setFilterText(const QString& text)
@@ -1370,6 +1607,23 @@ QVariantMap DeviceLibraryManager::trackMap(const rekordbox::Track& track) const
     row.insert(QStringLiteral("trackColor"), track.color);
     row.insert(QStringLiteral("filePath"), track.audioPath);
     row.insert(QStringLiteral("artworkPath"), track.artworkPath);
+    row.insert(QStringLiteral("artworkUrl"), track.artworkPath.isEmpty() ? QString{}
+        : QUrl::fromLocalFile(track.artworkPath).toString(QUrl::FullyEncoded));
+    row.insert(QStringLiteral("loadIssue"), track.audioPathError);
+    const auto device = m_devices.constFind(m_selectedDeviceId);
+    const QString repairPath = device == m_devices.cend() ? QString{}
+        : rekordbox::DeviceSource::repairAudioRelativePath(device->mountPath, track.relativeAudioPath);
+    row.insert(QStringLiteral("expectedAudioPath"),
+               repairPath.isEmpty() ? track.relativeAudioPath : u'/' + repairPath);
+    if (track.audioPathRecovered && !track.audioPath.isEmpty()) {
+        auto exportedPath = track.relativeAudioPath;
+        exportedPath.replace(QLatin1Char('\\'), QLatin1Char('/'));
+        const bool fatShortName = track.audioPath.endsWith(QLatin1String(".mp0"), Qt::CaseInsensitive);
+        row.insert(QStringLiteral("usbPathRecovery"), tr("%1\nExport: %2\nDatei: %3").arg(
+            fatShortName ? tr("FAT-Kurzname") : tr("Zuordnung über Dateinamen"),
+            exportedPath.section(QLatin1Char('/'), -1),
+            QFileInfo(track.audioPath).fileName()));
+    }
     row.insert(QStringLiteral("isAnalyzed"), !track.analysisPath.isEmpty());
     row.insert(QStringLiteral("available"), !track.audioPath.isEmpty());
     return row;
@@ -1387,19 +1641,16 @@ void DeviceLibraryManager::rebuildCurrentTracks()
     }
     QVector<const rekordbox::Track*> rows;
     rows.reserve(m_viewTrackIds.size());
-    const QString query = normalized(m_filterText);
+    const auto terms = brockdj::library::trackSearchTerms(m_filterText);
     for (quint32 id : std::as_const(m_viewTrackIds)) {
         const auto found = index->trackById.constFind(id);
         if (found == index->trackById.cend())
             continue;
         const auto& track = index->tracks.at(*found);
-        if (!query.isEmpty()) {
-            const QString haystack = QStringLiteral("%1\n%2\n%3\n%4\n%5\n%6")
-                .arg(track.title, track.artist, track.album, track.genre,
-                     track.key, track.comment).toCaseFolded();
-            if (!haystack.contains(query))
-                continue;
-        }
+        if (!terms.isEmpty() && !brockdj::library::matchesTrackSearch(
+                {track.title, track.artist, track.album, track.genre, track.key, track.comment,
+                 QFileInfo(track.relativeAudioPath).fileName()}, terms))
+            continue;
         rows.append(&track);
     }
 
@@ -1515,25 +1766,28 @@ bool DeviceLibraryManager::selectedDeviceReady() const
 void DeviceLibraryManager::requestDeckLoad(const QString& sourceAwareTrackId,
                                             const QString& deckLetter)
 {
+    const auto fail = [this, &deckLetter](const QString& message) {
+        setStatusMessage(message);
+        emit deckLoadFailed(deckLetter, message);
+    };
     if (!m_usbReadEnabled) {
-        emit deckLoadFailed(deckLetter, QStringLiteral("USB library reading is disabled in Settings > USB"));
+        fail(QStringLiteral("USB library reading is disabled in Settings > USB"));
         return;
     }
     const auto chosen = m_devices.constFind(m_selectedDeviceId);
     if (chosen != m_devices.cend() && rekordbox::AnalysisWriter::hasPendingTransaction(chosen->mountPath)) {
-        emit deckLoadFailed(deckLetter, QStringLiteral("Interrupted USB edit: restore it in Settings > USB before loading"));
+        fail(QStringLiteral("Interrupted USB edit: restore it in Settings > USB before loading"));
         return;
     }
     const auto index = selectedIndex();
     const auto device = m_devices.constFind(m_selectedDeviceId);
-    if (!index || device == m_devices.cend()) {
-        emit deckLoadFailed(deckLetter, QStringLiteral("Device is unavailable"));
+    if (!index || device == m_devices.cend() || device->operationPending) {
+        fail(QStringLiteral("The USB device is unavailable or is being ejected"));
         return;
     }
     const auto track = index->trackBySourceAwareId.constFind(sourceAwareTrackId);
-    if (track == index->trackBySourceAwareId.cend()
-        || index->tracks.at(*track).audioPath.isEmpty()) {
-        emit deckLoadFailed(deckLetter, QStringLiteral("Track is unavailable on the device"));
+    if (track == index->trackBySourceAwareId.cend()) {
+        fail(QStringLiteral("The selected track is no longer in this USB library"));
         return;
     }
     WorkerTask task;
@@ -1568,6 +1822,17 @@ void DeviceLibraryManager::applyAnalysisResult(
     publishDevices();
     if (device == m_devices.end() || !sourceIndex || device->index != sourceIndex) {
         emit deckLoadFailed(deckLetter, QStringLiteral("Device was removed during track load"));
+        return;
+    }
+    if (device->operationPending) {
+        emit deckLoadFailed(deckLetter, QStringLiteral("The USB device is being ejected"));
+        return;
+    }
+    if (track.audioPath.isEmpty()) {
+        const auto message = QStringLiteral("%1 — %2").arg(track.title,
+            track.audioPathError.isEmpty() ? QStringLiteral("The USB audio file is unavailable.") : track.audioPathError);
+        setStatusMessage(message);
+        emit deckLoadFailed(deckLetter, message);
         return;
     }
     if (!result.ok) {
@@ -1618,6 +1883,26 @@ void DeviceLibraryManager::applyAnalysisResult(
     request.insert(QStringLiteral("memoryCues"), cuesToVariant(result.analysis.memoryCues));
     request.insert(QStringLiteral("loops"), cuesToVariant(result.analysis.loops));
     request.insert(QStringLiteral("waveformPreview"), result.analysis.waveformPreview);
+    QVariantList phrases;
+    phrases.reserve(result.analysis.phrases.size());
+    const auto& grid = result.analysis.beats;
+    for (const auto& phrase : result.analysis.phrases) {
+        if (phrase.startBeat <= 0 || phrase.endBeat <= phrase.startBeat || phrase.endBeat > grid.size()) {
+            phrases.clear();
+            break;
+        }
+        const double start = grid.at(phrase.startBeat - 1).positionSec;
+        const double end = grid.at(phrase.endBeat - 1).positionSec;
+        if (end <= start) {
+            phrases.clear();
+            break;
+        }
+        phrases.append(QVariantMap{{QStringLiteral("startTime"), start},
+                                   {QStringLiteral("endTime"), end},
+                                   {QStringLiteral("label"), phrase.label},
+                                   {QStringLiteral("colorHex"), phrase.color}});
+    }
+    request.insert(QStringLiteral("phrases"), phrases);
     setStatusMessage(result.analysis.beats.isEmpty()
         ? QStringLiteral("Loading track without Rekordbox beatgrid")
         : QStringLiteral("Rekordbox beatgrid ready"));
@@ -1724,6 +2009,48 @@ void DeviceLibraryManager::requestUsbEdits(const QString& sessionId, quint64 seq
     setStatusMessage(QStringLiteral("Saving USB cue/grid metadata…"));
     publishDevices();
 }
+void DeviceLibraryManager::restoreAudioFilename(const QString& trackId, const QUrl& replacement)
+{
+    if (!replacement.isEmpty() && !replacement.isLocalFile()) {
+        emit audioRestoreFinished(trackId, false, tr("Wähle eine lokal verfügbare Originaldatei."));
+        return;
+    }
+    auto device = m_devices.find(m_selectedDeviceId);
+    if (device != m_devices.end() && device->ready
+        && (device->volumeReadOnly || QStorageInfo(device->mountPath).isReadOnly()
+            || !QFileInfo(device->mountPath).isWritable())) {
+        emit audioRestoreFinished(trackId, false,
+            tr("Der USB-Stick ist nur lesbar eingehängt. Am Stick kann erst wieder geschrieben werden, wenn das Betriebssystem ihn beschreibbar einhängt."));
+        return;
+    }
+    if (!m_usbWriteAllowed->load()) {
+        emit audioRestoreFinished(trackId, false, tr("Aktiviere zuerst den USB-Schreibzugriff in den Einstellungen."));
+        return;
+    }
+    if (device == m_devices.end() || !device->index || !device->ready
+        || device->operationPending || device->scanning
+        || device->pendingAnalysisReads || !device->index->trackBySourceAwareId.contains(trackId)) {
+        emit audioRestoreFinished(trackId, false, tr("Wähle den betroffenen Track auf einem verfügbaren, beschreibbaren USB-Stick."));
+        return;
+    }
+
+    WorkerTask task;
+    task.kind = WorkerTask::Kind::RestoreAudio;
+    task.deviceId = device->id;
+    task.mountPath = device->mountPath;
+    task.trackId = trackId;
+    task.replacementAudioPath = replacement.toLocalFile();
+    {
+        std::lock_guard lock(m_workerMutex);
+        m_tasks.push_back(std::move(task));
+    }
+    ++m_pendingUsbWrites;
+    ++device->pendingAnalysisReads;
+    m_workerCondition.notify_one();
+    setStatusMessage(tr("USB-Dateiname wird wiederhergestellt…"));
+    publishDevices();
+}
+
 void DeviceLibraryManager::recoverUsbEdits(const QString& deviceId)
 {
     const auto device = m_devices.constFind(deviceId);

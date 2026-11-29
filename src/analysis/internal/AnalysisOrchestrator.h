@@ -24,6 +24,7 @@ struct AnalysisOrchestratorInput
     analysis::AnalysisOptions options;
     bool analyzeBeatGrid = true;
     bool analyzeKey = true;
+    bool analyzePhrases = true;
 };
 
 bool runAnalysisOrchestrator(const AnalysisOrchestratorInput& input);

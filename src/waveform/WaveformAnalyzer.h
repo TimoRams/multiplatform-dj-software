@@ -56,7 +56,8 @@ public:
                                        std::uint64_t trackGeneration = 0,
                                        analysis::AnalysisResult seed = {},
                                        analysis::AnalysisOptions options = {},
-                                       bool reanalyzeExisting = false);
+                                       bool reanalyzeExisting = false,
+                                       bool analyzePhrases = true);
     void requestCancel() noexcept;
     void shutdownAndJoin();
     void stopAnalysis() { shutdownAndJoin(); }
@@ -98,6 +99,7 @@ private:
    QString m_filePath;
    analysis::AnalysisOptions m_options;
    bool m_reanalyzeExisting = false;
+   bool m_analyzePhrases = true;
    int m_pointsPerSecond;
    std::atomic<double> m_seekHintSec{0.0};
    std::atomic<bool> m_realtimeInteractionActive{false};

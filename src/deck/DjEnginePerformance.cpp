@@ -227,6 +227,8 @@ void DjEngine::restorePostScrubPlaybackState(double finalCursorSeconds)
 
 void DjEngine::pauseForScrub(double anchorPositionSec)
 {
+    if (m_usbCacheInterrupted)
+        return;
     // Capture before scratch / pre-roll flags change (negative pre-roll is valid).
     const double visualAtGrab = getVisualPosition();
     const double len          = m_transport->trackLengthSeconds();

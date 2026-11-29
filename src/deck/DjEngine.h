@@ -10,6 +10,7 @@
 #include "fx/FxTypes.h"
 #include "stems/StemsController.h"
 
+#include <QUrl>
 #include <QObject>
 #include <QPointer>
 #include <QImage>
@@ -65,7 +66,7 @@ class DjEngine : public QObject
     Q_PROPERTY(bool quantizeEnabled READ quantizeEnabled WRITE setQuantizeEnabled NOTIFY quantizeEnabledChanged)
     Q_PROPERTY(bool syncEnabled READ syncEnabled WRITE setSyncEnabled NOTIFY syncChanged)
     Q_PROPERTY(bool syncMaster READ isSyncMaster NOTIFY syncMasterChanged)
-    Q_PROPERTY(bool loopActive READ loopActive NOTIFY loopChanged)
+    Q_PROPERTY(bool loopActive READ audibleLoopActive NOTIFY loopChanged)
     Q_PROPERTY(bool loopInSet READ loopInSet NOTIFY loopChanged)
     Q_PROPERTY(double loopLengthBeats READ loopLengthBeats NOTIFY loopChanged)
     Q_PROPERTY(double loopInPosition READ loopInPosition NOTIFY loopChanged)
@@ -99,6 +100,8 @@ class DjEngine : public QObject
     Q_PROPERTY(QString externalSourceId READ externalSourceId NOTIFY trackMetadataChanged)
     Q_PROPERTY(double externalCacheProgress READ externalCacheProgress NOTIFY externalCacheProgressChanged)
     Q_PROPERTY(bool externalCacheReady READ externalCacheReady NOTIFY externalCacheProgressChanged)
+    Q_PROPERTY(QString usbRemovalNotice READ usbRemovalNotice NOTIFY usbRemovalNoticeChanged)
+    Q_PROPERTY(QString usbPathRecovery READ usbPathRecovery NOTIFY trackMetadataChanged)
 
     Q_PROPERTY(double waveformPointsPerSecond READ waveformPointsPerSecond CONSTANT)
     Q_PROPERTY(double preRollSeconds READ getPreRollSeconds CONSTANT)
@@ -373,6 +376,10 @@ public:
     [[nodiscard]] QString externalSourceId() const { return m_externalSourceId; }
     [[nodiscard]] double externalCacheProgress() const { return m_externalCacheProgress; }
     [[nodiscard]] bool externalCacheReady() const { return m_externalCacheReady; }
+    [[nodiscard]] QString usbRemovalNotice() const { return m_usbRemovalNotice; }
+    [[nodiscard]] QString usbPathRecovery() const { return m_usbPathRecovery; }
+    std::optional<QString> prepareUsbEject(const QString& sourceId);
+    void finishUsbEjectPreparation(const QString& sourceId);
     [[nodiscard]] double  getTempoPercent() const { return m_tempoPercent; }
     [[nodiscard]] double  tempoRangePercent() const { return m_tempoRangePercent; }
     // Beat phase: 0.0 = on the beat, 0.5 = halfway between beats, approaches 1.0 just before the next beat.
@@ -404,6 +411,7 @@ public:
     [[nodiscard]] bool syncEnabled() const { return m_syncController->snapshot().syncEnabled; }
     [[nodiscard]] bool isSyncMaster() const { return m_syncController->snapshot().isMaster; }
     [[nodiscard]] bool loopActive() const { return m_cueLoopController.activeLoop().active; }
+    [[nodiscard]] bool audibleLoopActive() const noexcept;
     [[nodiscard]] bool loopInSet() const { return m_cueLoopController.activeLoop().inSet; }
     [[nodiscard]] double loopLengthBeats() const { return m_cueLoopController.activeLoop().lengthBeats; }
     [[nodiscard]] double loopInPosition() const { return m_cueLoopController.activeLoop().inSec; }
@@ -432,6 +440,7 @@ public:
     [[nodiscard]] QString lastAudioDeviceError() const;
     [[nodiscard]] QString audioDeviceFallbackMessage() const;
     [[nodiscard]] QString trackLoadError() const { return m_trackLoadError; }
+    void reportTrackLoadError(const QString& message);
 
     void setCoverArtProvider(CoverArtProvider* provider, const QString& deckId);
     void setLibraryCoverService(LibraryCoverService* service);
@@ -443,6 +452,8 @@ public slots:
     Q_INVOKABLE void externalSourceUnavailable(const QString& sourceId);
     Q_INVOKABLE void ejectExternalSource(const QString& sourceId);
     void togglePlay();
+    void setLibraryPlayback(bool enabled);
+    Q_INVOKABLE QString localPathForDrop(const QUrl& url) const;
     void setPosition(float progress);
     void setTempoPercent(double percent);
     Q_INVOKABLE void setTempoRangePercent(double percent);
@@ -591,6 +602,7 @@ signals:
     void tempoRangeChanged();
     void trackLoaded();
     void trackEjected();
+    void usbRemovalNoticeChanged();
     void stemsStateChanged();
     void stemGainsChanged();
     void trackMetadataChanged();
@@ -777,12 +789,17 @@ private:
     qint64 m_usbGridOffsetMs = 0;
     QHash<int, int> m_usbLoopHotCueSlots;
     QString m_externalSourceId;
+    QString m_usbPathRecovery;
     bool m_readOnlyExternalTrack = false;
     AudioCacheHandle m_externalCacheHandle;
+    AudioCacheHandle m_loadedAudioCacheHandle;
     QTimer* m_externalCacheTimer = nullptr;
     std::int64_t m_externalCacheNextPage = 0;
     double m_externalCacheProgress = 0.0;
     bool m_externalCacheReady = false;
+    bool m_preparingUsbEject = false;
+    QString m_usbCacheSourceId;
+    QString m_usbRemovalNotice;
 
     // Tempo control: ±6/8/16/32/100% (WIDE) selectable range
     double m_tempoPercent = 0.0;
@@ -885,6 +902,10 @@ private:
     double m_gateCuePosition = 0.0;
     bool startEmergencyLoop(double end);
     bool m_emergencyLoop = false;
+    bool m_lastAudibleLoopActive = false;
+    bool m_usbCacheInterrupted = false;
+    bool m_cacheRecoveryStopped = false;
+    void syncCacheRecovery();
     bool m_replacementLoadFailed = false;
     void startLoopAt(double startSec, double lengthBeats);
     void applyLoopRangeToAudioSource();

@@ -93,6 +93,7 @@ public:
     static bool antiClipEnabled();
     static float gainReduction();
     static int limiterLatencySamples();
+    static void setLibraryPlayback(bool enabled);
     static double callbackAverageUsec();
     static double callbackWorstUsec();
     static uint64_t callbackCount();

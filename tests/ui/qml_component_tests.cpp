@@ -2288,7 +2288,6 @@ bool appOverlaysRuntimeTests(const std::string& source)
             property bool exitPromptVisible: false
             property bool exitShutdownInProgress: false
             property bool exitManualBackupRequested: false
-            property bool uncleanShutdownWarningVisible: false
             property bool startupReady: false
             property string startupAudioError: ""
             property real exitProgress: 0
@@ -2344,13 +2343,42 @@ bool appOverlaysRuntimeTests(const std::string& source)
             function recoveryWarningMessage() { return "Recovered from an interrupted shutdown" }
         }
     )"), "AppOverlays recovery sink instantiates");
-    if (!appWindow || !mainLayout || !appConfig || !libraryDb)
+    const auto makeDeck = [&] {
+        return createQmlObject(engine, QStringLiteral(R"(
+            import QtQml
+            QtObject {
+                property string trackLoadError: ""
+                property string usbRemovalNotice: ""
+                property string audioDeviceFallbackMessage: ""
+                signal audioDeviceFallbackChanged()
+                function retryLoad() { trackLoadErrorChanged() }
+            }
+        )"), "notification deck fixture instantiates");
+    };
+    auto deckA = makeDeck();
+    auto deckB = makeDeck();
+    auto preview = createQmlObject(engine, QStringLiteral(R"(
+        import QtQml
+        QtObject { property string error: "" }
+    )"), "notification preview fixture instantiates");
+    auto recorder = createQmlObject(engine, QStringLiteral(R"(
+        import QtQml
+        QtObject {
+            property string error: ""
+            signal startFailed()
+        }
+    )"), "notification recorder fixture instantiates");
+    if (!appWindow || !mainLayout || !appConfig || !libraryDb || !deckA || !deckB || !preview || !recorder)
         return false;
     QQmlContext context(engine.rootContext());
     context.setContextProperty(QStringLiteral("appWindow"), appWindow.get());
     context.setContextProperty(QStringLiteral("mainLayout"), mainLayout.get());
     context.setContextProperty(QStringLiteral("appConfig"), appConfig.get());
     context.setContextProperty(QStringLiteral("libraryDb"), libraryDb.get());
+    context.setContextProperty(QStringLiteral("deckA"), deckA.get());
+    context.setContextProperty(QStringLiteral("deckB"), deckB.get());
+    context.setContextProperty(QStringLiteral("libraryPreview"), preview.get());
+    context.setContextProperty(QStringLiteral("setRecorder"), recorder.get());
     QQmlComponent component(&engine);
     component.setData(QByteArray::fromStdString(source), QUrl());
     // Qt 6.4 createWithInitialProperties dereferences its creator if loading failed.
@@ -2381,20 +2409,11 @@ bool appOverlaysRuntimeTests(const std::string& source)
         return visit(visit, host);
     };
     auto* startupObject = findWithProperty("welcomeActive");
-    QObject* statusItem = nullptr;
-    for (QObject* child : host->children()) {
-        if (child->metaObject()->indexOfProperty("appWindow") >= 0
-            && child->metaObject()->indexOfProperty("uncleanShutdownWarning") >= 0
-            && child->metaObject()->indexOfProperty("welcomeActive") < 0) {
-            statusItem = child;
-            break;
-        }
-    }
+    auto* statusItem = host->findChild<QQuickItem*>("notificationHost");
     QObject* exitObject = nullptr;
     for (QObject* child : host->children()) {
-        if (child->metaObject()->indexOfProperty("appWindow") >= 0
-            && child->metaObject()->indexOfProperty("welcomeActive") < 0
-            && child->metaObject()->indexOfProperty("uncleanShutdownWarning") < 0) {
+        if (child != statusItem && child != startupObject
+            && child->metaObject()->indexOfProperty("appWindow") >= 0) {
             exitObject = child;
             break;
         }
@@ -2440,40 +2459,87 @@ bool appOverlaysRuntimeTests(const std::string& source)
     QMetaObject::invokeMethod(loadingTimer, "finishLoading");
     ok &= require(mainLayout->property("visible").toBool()
                       && startupItem->property("welcomeActive").toBool()
-                      && appWindow->property("uncleanShutdownWarningVisible").toBool(),
+                      && !statusItem->isVisible(),
                   "runtime readiness reveals the real layout, first-run welcome and recovery warning");
     auto* startupTransition = startupItem->findChild<QQuickItem*>("startupTransition");
     ok &= require(startupTransition && QTest::qWaitFor([&] {
                       return !startupTransition->isVisible();
                   }, 1000),
                   "startup fade completes and releases the overlay after runtime readiness");
-    appWindow->setProperty("startupAudioError", QStringLiteral("No output device is active."));
-    QCoreApplication::processEvents();
-    QObject* audioWarningText = nullptr;
-    const auto findAudioWarning = [&audioWarningText](auto&& self, QObject* object) -> void {
-        if (object->property("text").toString().startsWith(QStringLiteral("Audio is unavailable:"))) {
-            audioWarningText = object;
-            return;
-        }
-        for (QObject* child : object->children()) {
-            if (!audioWarningText)
-                self(self, child);
-        }
+    startupItem->setProperty("welcomeActive", false);
+    appWindow->setProperty("startupAudioError", QStringLiteral("No output device is active"));
+    auto* stack = statusItem->findChild<QQuickItem*>("notificationStack");
+    const auto card = [stack](const QString& key) -> QQuickItem* {
+        if (!stack)
+            return nullptr;
+        const auto visit = [&](auto&& self, QQuickItem* item) -> QQuickItem* {
+            if (item->objectName() == QStringLiteral("notification_") + key)
+                return item;
+            for (auto* child : item->childItems()) {
+                if (auto* match = self(self, child))
+                    return match;
+            }
+            return nullptr;
+        };
+        return visit(visit, stack);
     };
-    findAudioWarning(findAudioWarning, host.get());
-    ok &= require(audioWarningText && audioWarningText->property("visible").toBool()
-                      && mainLayout->property("visible").toBool(),
-                  "audio initialization errors remain visible without blocking the ready application");
-    appWindow->setProperty("uncleanShutdownWarningVisible", true);
+    const auto close = [&](const QString& key) {
+        QTest::qWait(30);
+        auto* notice = card(key);
+        return notice && clickItem(window, notice->findChild<QQuickItem*>("notificationClose"),
+                                   "notification can be dismissed with its close button");
+    };
     QCoreApplication::processEvents();
-    QObject* warning = statusItem->property("uncleanShutdownWarning").value<QObject*>();
-    ok &= require(warning && warning->property("visible").toBool()
-                      && warning->property("visibleMessage").toString()
-                          == QStringLiteral("Recovered from an interrupted shutdown"),
-                  "startup recovery state reaches the status overlay's live warning object");
+    ok &= require(stack && stack->isVisible() && card("startupAudio") && card("recovery"),
+                  "audio initialization and recovery appear together after startup");
+    deckB->setProperty("trackLoadError", QStringLiteral("Deck B cannot open its file"));
+    deckA->setProperty("trackLoadError", QStringLiteral("Deck A cannot open its file"));
+    QCoreApplication::processEvents();
+    ok &= require(card("deckLoad0") && card("deckLoad1"), "simultaneous deck errors have independent cards");
+    ok &= close("deckLoad0");
+    ok &= require(QTest::qWaitFor([&] { return !card("deckLoad0") && card("deckLoad1"); }, 1000),
+                  "dismissing one deck preserves the other deck warning");
+    QMetaObject::invokeMethod(deckA.get(), "retryLoad");
+    ok &= require(card("deckLoad0"), "a new identical deck failure appears again");
+    recorder->setProperty("error", QStringLiteral("Recording is unavailable"));
+    QCoreApplication::processEvents();
+    ok &= close("recorder");
+    QMetaObject::invokeMethod(recorder.get(), "startFailed");
+    ok &= require(card("recorder"), "a repeated failed recording attempt appears again");
+    preview->setProperty("error", QStringLiteral("Cannot start preview"));
+    deckA->setProperty("usbRemovalNotice", QStringLiteral("USB device removed"));
+    deckA->setProperty("audioDeviceFallbackMessage", QStringLiteral("Using a fallback audio output"));
+    QMetaObject::invokeMethod(deckA.get(), "audioDeviceFallbackChanged");
+    QCoreApplication::processEvents();
+    auto* fallback = statusItem->findChild<QObject*>("audioFallbackDismissTimer");
+    ok &= require(card("preview") && card("usbRemoval0") && card("audioFallback")
+                      && fallback && fallback->property("interval").toInt() == 12000,
+                  "preview, USB and timed audio fallback use the common stack");
+    if (fallback)
+        QMetaObject::invokeMethod(fallback, "triggered");
+    ok &= require(!card("audioFallback") && card("usbRemoval0"), "fallback expiration preserves other warnings");
+    auto* hostItem = qobject_cast<QQuickItem*>(host.get());
+    window.resize(270, 390);
+    hostItem->setSize(QSizeF(270, 390));
+    preview->setProperty("error", QStringLiteral("/Contents/") + QString(320, QChar('a')) + QStringLiteral(".mp3"));
+    QTest::qWait(30);
+    auto* longNotice = card("preview");
+    auto* closeButton = longNotice ? longNotice->findChild<QQuickItem*>("notificationClose") : nullptr;
+    ok &= require(stack && stack->property("interactive").toBool() && longNotice && longNotice->height() > 60
+                      && closeButton && closeButton->width() >= 44 && closeButton->height() >= 44
+                      && std::abs(stack->x() * 2 + stack->width() - hostItem->width()) < 1,
+                  "narrow notification cards wrap paths and keep a centered scrollable stack and touch-sized close");
+    if (closeButton) {
+        closeButton->forceActiveFocus();
+        QTest::keyClick(&window, Qt::Key_Space);
+        QCoreApplication::processEvents();
+        ok &= require(!card("preview"), "the focused close button works with the keyboard");
+    }
+    window.resize(800, 600);
+    hostItem->setSize(QSizeF(800, 600));
     appWindow->setProperty("exitPromptVisible", true);
     QCoreApplication::processEvents();
-    ok &= require(exitItem->isVisible() && exitItem->property("focus").toBool(),
+    ok &= require(exitItem->isVisible() && exitItem->property("focus").toBool() && !statusItem->isVisible(),
                   "exit prompt visibility and focus follow the application window");
     auto* backdrop = exitItem->findChild<QObject*>("exitBackdrop");
     if (!require(backdrop != nullptr, "exit uses the shared GPU backdrop"))
@@ -2503,7 +2569,6 @@ bool appOverlaysRuntimeTests(const std::string& source)
                   "exit uses bounded supersampled live capture with prefiltered fullscreen blur");
     if (!software) {
         startupItem->setProperty("welcomeActive", false);
-        appWindow->setProperty("uncleanShutdownWarningVisible", false);
         QTest::qWait(80);
         const QImage first = window.grabWindow();
         if (!require(!first.isNull(), "exit blur renders a framebuffer"))
@@ -2830,6 +2895,8 @@ bool qmlMergeRuntimeTests()
 {
     const QString qmlDirectory = QString::fromUtf8(BROCKDJ_SOURCE_DIR)
         + QStringLiteral("/src/qml/");
+    qmlRegisterType(QUrl::fromLocalFile(qmlDirectory + QStringLiteral("library/UsbDeviceAction.qml")),
+                    "DJSoftware", 1, 0, "UsbDeviceAction");
     qmlRegisterType<ScrollingWaveformItemStub>("DJSoftware", 1, 0,
                                                "ScrollingWaveformItem");
     qmlRegisterType<ScrollingWaveformItemStub>("DJSoftware", 1, 0, "OverviewWaveformItem");
@@ -3667,6 +3734,7 @@ bool qmlMergeRuntimeTests()
                 property bool quantizeEnabled: true
                 property bool readOnlyExternalTrack: false
                 property real externalCacheProgress: 0
+                property string usbPathRecovery: ""
                 property bool externalCacheReady: false
                 property bool seekPreviewActive: false
                 property real seekPreviewPosition: 0
@@ -3675,6 +3743,8 @@ bool qmlMergeRuntimeTests()
                 property real stemsProgress: 0
                 property bool beatGridAvailable: false
                 property var currentSegments: []
+                property real lastSeek: -1
+                property bool seekCommitted: false
                 property QtObject trackData: QtObject {
                     property bool analyzing: false
                     property real analysisProgress: 0
@@ -3682,13 +3752,14 @@ bool qmlMergeRuntimeTests()
                 function beatDisplayInfo() {
                     return { valid: beatGridAvailable, phraseNumber: 1,
                              barInPhrase: 2, beatInBar: 1,
-                             barsToNextSegment: -1, nextSegmentLabel: "" }
+                             barsToNextSegment: currentSegments.length ? 1 : -1,
+                             nextSegmentLabel: currentSegments.length ? currentSegments[0].label : "" }
                 }
                 function getVisualPositionQml() { return visualPosition }
                 function getPlayheadPositionAtomic() { return 49.123 }
-                function beginSeekPreview(value) {}
+                function beginSeekPreview(value) { lastSeek = value }
                 function updateSeekPreview(value) {}
-                function commitSeekPreview() {}
+                function commitSeekPreview() { seekCommitted = true }
                 function cancelSeekPreview() {}
             }
         )"), "lower deck display fixture instantiates");
@@ -3720,6 +3791,13 @@ bool qmlMergeRuntimeTests()
             QTest::qWait(30);
         };
         fit(1024);
+        auto* recoveryA = infoA->findChild<QQuickItem*>("deckUsbPathRecoveryLabel");
+        auto* recoveryB = infoB->findChild<QQuickItem*>("deckUsbPathRecoveryLabel");
+        infoEngine->setProperty("usbPathRecovery", QStringLiteral("FAT-Kurzname\nExport: Track.mp3\nDatei: TRACK~1.MP0"));
+        ok &= require(recoveryA && recoveryA->isVisible() && recoveryB && !recoveryB->isVisible(),
+                      "only the deck with a recovered track shows the USB path notice");
+        infoEngine->setProperty("usbPathRecovery", QString());
+        ok &= require(recoveryA && !recoveryA->isVisible(), "the USB path notice clears on track change");
         auto* title = infoA->findChild<QObject*>("deckInfoTrackTitle");
         infoEngine->setProperty("trackTitle", QString(180, QChar('X')) + "\ncontinued title");
         QCoreApplication::processEvents();
@@ -3980,6 +4058,32 @@ bool qmlMergeRuntimeTests()
         QCoreApplication::processEvents();
         ok &= require(stemsIndicator && !stemsIndicator->isVisible(),
                       "failed stem jobs no longer show an active progress bar");
+        fit(1280);
+        const auto* songPartStrip = infoA->findChild<QQuickItem*>("deckSongPartStrip");
+        infoEngine->setProperty("readOnlyExternalTrack", true);
+        QTest::qWait(30);
+        ok &= require(songPartStrip && !songPartStrip->isVisible() && !phraseCounter->isVisible(),
+                      "a USB track without imported phrases has no phrase strip or counter");
+        infoEngine->setProperty("currentSegments", QVariantList{QVariantMap{
+            {"label", "Chorus 1"}, {"startTime", 100.0}, {"endTime", 140.0}, {"colorHex", "#E0533D"}}});
+        infoTrackData->setProperty("analyzing", true);
+        QTest::qWait(50);
+        const auto* phraseLabel = infoA->findChild<QQuickItem*>("deckPhraseLabel");
+        ok &= require(songPartStrip && songPartStrip->isVisible() && !phraseCounter->isVisible(),
+                      "the imported strip remains visible while the analysis progress occupies the counter");
+        infoTrackData->setProperty("analyzing", false);
+        QTest::qWait(30);
+        ok &= require(phraseCounter->isVisible()
+                          && phraseLabel && phraseLabel->property("text") == QStringLiteral("CHORUS 1 1"),
+                      "the counter shows the imported section after waveform analysis");
+        ok &= clickItem(infoWindow, findVisualItem(qobject_cast<QQuickItem*>(infoA.get()), "deckSongPart"),
+                        "the imported section can be clicked");
+        ok &= require(infoEngine->property("seekCommitted").toBool()
+                          && std::abs(infoEngine->property("lastSeek").toDouble() - 100.0 / 248.0) < 0.0001,
+                      "clicking the section seeks to its exact imported start");
+        infoEngine->setProperty("readOnlyExternalTrack", false);
+        infoEngine->setProperty("currentSegments", QVariantList());
+        infoTrackData->setProperty("analyzing", false);
         if (!captureDir.isEmpty()) {
             QDir().mkpath(captureDir);
             fit(1280);
@@ -4028,6 +4132,32 @@ bool qmlMergeRuntimeTests()
         ok &= require(usbOpens.count() == 1
                           && deviceLibrary->property("selectedDeviceId").toString() == "usb-test",
                       "controller source navigation still opens the selected USB library");
+        auto* action = findVisualItem(sourceItem, "usbDeviceAction");
+        if (!require(action && action->isVisible() && action->isEnabled(), "USB eject button is available"))
+            return false;
+        QSignalSpy ejects(action, SIGNAL(ejectRequested()));
+        const auto center = action->mapToScene(action->boundingRect().center()).toPoint();
+        QTest::mouseClick(&sourceWindow, Qt::LeftButton, Qt::NoModifier, center);
+        ok &= require(ejects.isEmpty(), "an ordinary click cannot eject USB");
+        QTest::mousePress(&sourceWindow, Qt::LeftButton, Qt::NoModifier, center);
+        QTest::qWait(230);
+        const auto fill = action->property("fillProgress").toDouble();
+        ok &= require(fill > 0.0 && fill < 1.0 && ejects.isEmpty(), "eject fills while held");
+        QTest::mouseRelease(&sourceWindow, Qt::LeftButton, Qt::NoModifier, center);
+        QTest::qWait(500);
+        ok &= require(action->property("fillProgress").toDouble() == 0.0 && ejects.isEmpty(),
+                      "releasing early resets the fill and cancels eject");
+        QTest::mousePress(&sourceWindow, Qt::LeftButton, Qt::NoModifier, center);
+        QTest::mouseMove(&sourceWindow, QPoint(1, 1));
+        QTest::mouseMove(&sourceWindow, center);
+        QTest::qWait(750);
+        QTest::mouseRelease(&sourceWindow, Qt::LeftButton, Qt::NoModifier, center);
+        ok &= require(ejects.isEmpty(), "dragging off cancels eject even when returning inside");
+        QTest::mousePress(&sourceWindow, Qt::LeftButton, Qt::NoModifier, center);
+        QTest::qWait(780);
+        ok &= require(ejects.count() == 1, "a full hold requests eject before release");
+        QTest::mouseRelease(&sourceWindow, Qt::LeftButton, Qt::NoModifier, center);
+        ok &= require(ejects.count() == 1, "release does not request eject a second time");
 
         const QString captureDir = qEnvironmentVariable("BROCKDJ_UI_CAPTURE_DIR");
         if (!captureDir.isEmpty()) {
@@ -5141,7 +5271,10 @@ int main(int argc, char** argv)
                       && occurrences(fxUnit, "accent: root.accentColor") == 2,
                   "merged QML components remain local, independently scoped, and non-nested");
     ok &= require(!qmlManifest.empty()
-                      && occurrences(qmlManifest, "src/qml/") == 27
+                      && occurrences(qmlManifest, "src/qml/") == 30
+                      && qmlManifest.find("src/qml/library/LibraryWorkspaceHeader.qml") != std::string::npos
+                      && qmlManifest.find("src/qml/library/LibraryWorkspaceChooser.qml") != std::string::npos
+                      && qmlManifest.find("src/qml/library/UsbDeviceAction.qml") != std::string::npos
                       && qmlManifest.find("src/qml/library/CollectionHealthView.qml") != std::string::npos
                       && qmlManifest.find("src/qml/performance/PerformanceBackdrop.qml") != std::string::npos
                       && qmlManifest.find("src/qml/performance/SamplerPanel.qml") != std::string::npos
@@ -5158,7 +5291,7 @@ int main(int argc, char** argv)
                       && qmlManifest.find("UiShortcutManager.qml") == std::string::npos
                       && qmlManifest.find("TurntableIndicator.qml") == std::string::npos
                       && qmlManifest.find("CrossfaderBar.qml") == std::string::npos,
-                  "central manifest packages 27 QML resources including shared icons and backdrop and excludes merged components");
+                  "central manifest packages the shared controls and excludes merged components");
     ok &= require(deckQuickPanel.find("property real beatJumpBeats") == std::string::npos
                       && deckQuickPanel.find("root.engine.beatJumpBeats") != std::string::npos
                       && engineHeader.find("Q_PROPERTY(double beatJumpBeats") != std::string::npos,
@@ -5168,7 +5301,7 @@ int main(int argc, char** argv)
                       && flx10Mapping.find("paramId=\"deckA_jog_fast_search\" status=\"0xB0\" control=\"0x29\" type=\"encoder-relative\"") != std::string::npos
                       && flx10Mapping.find("paramId=\"deckB_beatjump_search_forward\" status=\"0x91\" control=\"0x71\" type=\"momentary\"") != std::string::npos,
                   "FLX10 Beat Jump buttons retain release events for click-versus-hold routing");
-    ok &= require(std::count(main.begin(), main.end(), '\n') < 660,
+    ok &= require(std::count(main.begin(), main.end(), '\n') < 725,
                   "main.qml remains a bounded application shell");
     ok &= require(main.find("PerformanceWorkspace") != std::string::npos
                       && main.find("AppOverlays {") != std::string::npos
@@ -5180,14 +5313,11 @@ int main(int argc, char** argv)
                       != std::string::npos
                       && appOverlays.find("elapsedMs() >= 9000") == std::string::npos
                       && appOverlays.find("if (!window.startupReady)") != std::string::npos
-                      && appOverlays.find("window.startupAudioError.length > 0")
-                          != std::string::npos
-                      && componentSection(appOverlays, "StatusOverlay").find("z: 1001")
+                      && componentSection(appOverlays, "StatusOverlay").find("notificationStack")
                           != std::string::npos
                       && componentSection(appOverlays, "ExitOverlay").find("z: 1000")
                           != std::string::npos
-                      && appOverlays.find("uncleanShutdownWarning: statusOverlay.uncleanShutdownWarning")
-                          != std::string::npos,
+                      && appOverlays.find("onRecoveryWarning:") != std::string::npos,
                   "the unified overlay host preserves independent layers and warning ownership");
     ok &= require(!shortcuts.empty()
                       && shortcuts.find("Ctrl+=") != std::string::npos
@@ -5393,7 +5523,7 @@ int main(int argc, char** argv)
                   "standalone Source reflects the active Local or USB library");
     ok &= require(library.find("readonly property bool usbTrackViewVisible")
                           != std::string::npos
-                      && occurrences(library, "visible: libraryRoot.usbTrackViewVisible") == 3,
+                      && occurrences(library, "visible: libraryRoot.usbTrackViewVisible") == 4,
                   "USB track chrome cannot reserve space above the playlist browser");
     ok &= require(library.find("function enterUsbPlaylistFolder(folder)")
                           != std::string::npos
@@ -5410,7 +5540,7 @@ int main(int argc, char** argv)
                           != std::string::npos
                       && library.find("deviceLibraryManager.ejectDevice(modelData.id)")
                           != std::string::npos
-                      && library.find("modelData.operationPending ? \"…\"")
+                      && library.find("UsbDeviceAction {")
                           != std::string::npos
                       && library.find("deviceLibraryManager.selectedDeviceReady")
                           != std::string::npos,
