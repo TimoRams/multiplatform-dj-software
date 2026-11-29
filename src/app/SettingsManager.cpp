@@ -562,10 +562,49 @@ void SettingsManager::persistActiveAudioConfiguration(const QString& deviceType,
 
 void SettingsManager::setAudioDeviceService(AudioDeviceService* service)
 {
+    if (m_audioDeviceService == service)
+        return;
+    if (m_audioDeviceService)
+        disconnect(m_audioDeviceService, nullptr, this, nullptr);
     m_audioDeviceService = service;
-    if (service)
-        service->setMicrophoneChannel(std::clamp(getUiState("micChannel", "0").toInt(), 0, 64));
+    if (service) {
+        connect(service, &AudioDeviceService::configurationChanged,
+                this, &SettingsManager::activeAudioSetupChanged);
+        connect(service, &AudioDeviceService::deviceListChanged,
+                this, &SettingsManager::activeAudioSetupChanged);
+        connect(service, &QObject::destroyed, this, &SettingsManager::activeAudioSetupChanged);
+    }
     applyMicrophoneSettings();
+    emit activeAudioSetupChanged();
+}
+
+QVariantMap SettingsManager::activeAudioSetup() const
+{
+    const auto* service = m_audioDeviceService.data();
+    auto* device = service ? service->manager().getCurrentAudioDevice() : nullptr;
+    if (!device || !device->isOpen())
+        return {{QStringLiteral("open"), false}};
+
+    const auto routing = service->outputRouting();
+    const auto inputChannels = device->getActiveInputChannels();
+    const auto names = device->getInputChannelNames();
+    QStringList activeInputs;
+    for (int channel = inputChannels.findNextSetBit(0); channel >= 0;
+         channel = inputChannels.findNextSetBit(channel + 1)) {
+        activeInputs.append(channel < names.size()
+            ? QString::fromUtf8(names[channel].toRawUTF8()) : QString::number(channel + 1));
+    }
+    return {
+        {QStringLiteral("open"), true},
+        {QStringLiteral("backend"), QString::fromUtf8(device->getTypeName().toRawUTF8())},
+        {QStringLiteral("device"), service->currentOutputDevice()},
+        {QStringLiteral("sampleRate"), service->currentSampleRate()},
+        {QStringLiteral("bufferSize"), service->currentBufferSize()},
+        {QStringLiteral("master"), routing.masterFirstChannel},
+        {QStringLiteral("headphones"), routing.headphonesFirstChannel},
+        {QStringLiteral("booth"), routing.boothFirstChannel},
+        {QStringLiteral("inputs"), activeInputs.join(QStringLiteral(", "))}
+    };
 }
 
 

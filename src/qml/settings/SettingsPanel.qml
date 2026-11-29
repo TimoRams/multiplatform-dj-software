@@ -8,6 +8,16 @@ Item {
     implicitWidth: 800
     implicitHeight: 600
     property bool active: visible
+    property bool categoriesOpen: false
+    onCompactNavigationChanged: if (!compactNavigation) categoriesOpen = false
+    readonly property bool compactNavigation: width < 760 || height < 530
+    readonly property bool compactContent: width - (compactNavigation ? 0 : 209) < 600
+    readonly property int pageMargin: compactContent ? 12 : 28
+    readonly property var activeAudio: settingsManager && settingsManager.activeAudioSetup
+                                      ? settingsManager.activeAudioSetup : ({ open: false })
+    function channelPair(channel) {
+        return channel > 0 ? channel + "–" + (channel + 1) : "Off"
+    }
 
     component ClockSwitch: Switch {
         id: clockSwitch
@@ -45,7 +55,11 @@ Item {
 
 
     Component.onCompleted: updateAudioSettingsActivity()
-    onActiveChanged: updateAudioSettingsActivity()
+    onActiveChanged: {
+        if (!active)
+            categoriesOpen = false
+        updateAudioSettingsActivity()
+    }
 
     function updateAudioSettingsActivity() {
         if (active) {
@@ -113,63 +127,33 @@ Item {
     component AudioRoleRow: RowLayout {
         id: audioRoleRow
         required property var modelData
-        property var roleDefinition: modelData
         Layout.fillWidth: true
-        Layout.columnSpan: 3
-        spacing: 12
+        spacing: 8
 
-        property alias outputCombo: outputCombo
         property alias channelCombo: channelCombo
 
         Text {
-            Layout.preferredWidth: 76
-            text: audioRoleRow.roleDefinition.label
+            Layout.preferredWidth: 100
+            text: audioRoleRow.modelData.label
             color: UiTheme.textSecondary
-            font.family: UiTheme.uiFontFamily
-            font.pixelSize: 12
-        }
-
-        ComboBox {
-            id: outputCombo
-            Layout.fillWidth: true
-            Layout.minimumWidth: 180
-            placeholderText: "No device selected"
-            model: settingsWindow.audioOutputDeviceOptions
-            onCurrentIndexChanged: {
-                if (settingsWindow.audioUiSyncing)
-                    return
-                if (currentIndex >= 0 && currentIndex < settingsWindow.audioOutputDeviceOptions.length) {
-                    settingsWindow.setRoleSelections(
-                        audioRoleRow.roleDefinition.key,
-                        settingsWindow.audioOutputDeviceOptions[currentIndex],
-                        settingsWindow.getRoleSelections(audioRoleRow.roleDefinition.key).firstChannel)
-                    settingsWindow.refreshRoleChannelPairs(audioRoleRow.roleDefinition.key)
-                }
-            }
         }
 
         ComboBox {
             id: channelCombo
             Layout.fillWidth: true
-            Layout.minimumWidth: 130
+            Layout.minimumWidth: 0
+            Layout.minimumHeight: UiTheme.touchTarget
+            Accessible.name: audioRoleRow.modelData.label + " channels"
             placeholderText: "No channels"
-            model: settingsWindow[audioRoleRow.roleDefinition.channelPairsProperty]
-            onCurrentIndexChanged: {
-                if (settingsWindow.audioUiSyncing)
-                    return
-                var options = settingsWindow[audioRoleRow.roleDefinition.channelPairsProperty]
-                if (currentIndex >= 0 && currentIndex < options.length) {
-                    var selections = settingsWindow.getRoleSelections(audioRoleRow.roleDefinition.key)
-                    settingsWindow.setRoleSelections(
-                        audioRoleRow.roleDefinition.key,
-                        selections.outputDevice,
-                        settingsWindow.parseFirstChannel(options[currentIndex]))
-                }
+            model: settingsWindow[audioRoleRow.modelData.channelPairsProperty]
+            onActivated: index => {
+                const role = audioRoleRow.modelData.key
+                const options = settingsWindow[audioRoleRow.modelData.channelPairsProperty]
+                if (index >= 0 && index < options.length)
+                    settingsWindow.setRoleSelections(role, settingsWindow.pendingMasterOutputDevice,
+                                                     settingsWindow.parseFirstChannel(options[index]))
             }
         }
-
-        Component.onCompleted:
-            settingsWindow.refreshRoleOutputAndPairs(audioRoleRow.roleDefinition.key)
     }
 
     Component.onDestruction: {
@@ -226,15 +210,17 @@ Item {
     }
 
     readonly property var categories: [
-        { label: "Audio Setup",     icon: "audio" },
-        { label: "MIDI Controller", icon: "controller" },
-        { label: "Library",         icon: "library" },
-        { label: "Analyse",         icon: "analysis" },
-        { label: "DJ / Sync",       icon: "sync" },
-        { label: "Legal",           icon: "legal" },
-        { label: "Live / Recording", icon: "audio" },
-        { label: "Stems",           icon: "analysis" },
-        { label: "USB",             icon: "library" },
+        { page: 0, label: "Audio & Monitoring", icon: "audio" },
+        { page: 1, label: "Controllers", icon: "controller" },
+        { page: 4, label: "Decks & Sync", icon: "sync" },
+        { page: 9, label: "Cues & Loops", icon: "sync" },
+        { page: 6, label: "Recording", icon: "audio" },
+        { page: 2, label: "Library", icon: "library" },
+        { page: 10, label: "Workspace", icon: "library" },
+        { page: 8, label: "USB Libraries", icon: "library" },
+        { page: 3, label: "Track Analysis", icon: "analysis" },
+        { page: 7, label: "Stems", icon: "analysis" },
+        { page: 5, label: "About & License", icon: "legal" }
     ]
 
     readonly property bool isJackDeviceSelected: String(pendingAudioDeviceType).toLowerCase().indexOf("jack") >= 0
@@ -365,9 +351,7 @@ Item {
         if (!row)
             return selections
 
-        if (row.outputCombo.currentIndex >= 0
-                && row.outputCombo.currentIndex < audioOutputDeviceOptions.length)
-            selections.outputDevice = audioOutputDeviceOptions[row.outputCombo.currentIndex]
+        selections.outputDevice = pendingMasterOutputDevice
 
         var definition = roleDefinition(role)
         var pairOptions = settingsWindow[definition.channelPairsProperty]
@@ -397,9 +381,8 @@ Item {
         setRoleSelections(role, selections.outputDevice, selections.firstChannel)
 
         audioUiSyncing = true
-        var row = roleRow(role)
-        if (row)
-            row.outputCombo.currentIndex = Math.max(0, indexForText(outputOptions, selections.outputDevice))
+        if (role === "master")
+            masterOutputCombo.currentIndex = Math.max(0, indexForText(outputOptions, selections.outputDevice))
         refreshRoleChannelPairs(role)
         audioUiSyncing = false
     }
@@ -409,6 +392,7 @@ Item {
             return
 
         var selections = getRoleSelections(role)
+        selections.outputDevice = pendingMasterOutputDevice
         var pairOptions = getOutputPairOptions(selections.outputDevice)
 
         var pairText = pairTextForFirstChannel(pairOptions, selections.firstChannel)
@@ -582,8 +566,8 @@ Item {
         var boothOutputDevice = boothSelections.outputDevice
         var boothFirstChannel = boothSelections.firstChannel
 
-        var sampleRate = sampleRateOptions[sampleRateCombo.currentIndex].value
-        var bufferSize = bufferSizeOptions[bufferSizeCombo.currentIndex].value
+        var sampleRate = sampleRateOptions[sampleRateCombo.currentIndex]?.value ?? pendingAudioSampleRate
+        var bufferSize = bufferSizeOptions[bufferSizeCombo.currentIndex]?.value ?? pendingAudioBufferSize
 
         pendingAudioDeviceType = deviceType
         pendingMasterOutputDevice = masterOutputDevice
@@ -654,7 +638,7 @@ Item {
 
             var warningText = (deckToApply && deckToApply.audioDeviceFallbackMessage)
                 ? deckToApply.audioDeviceFallbackMessage : ""
-            var note = "Applied: Sound API selected once, role devices and channels updated."
+            var note = "Audio setup applied."
             if (isJackDeviceSelected) {
                 var actualSRNote = (deckToApply && deckToApply.getCurrentAudioSampleRate)
                     ? deckToApply.getCurrentAudioSampleRate() : 0
@@ -671,9 +655,6 @@ Item {
                 }
             } else if (warningText) {
                 note = warningText
-            } else if ((headphonesOutputDevice && masterOutputDevice && headphonesOutputDevice !== masterOutputDevice)
-                || (boothOutputDevice && masterOutputDevice && boothOutputDevice !== masterOutputDevice)) {
-                note = "Applied: Pre-cue uses channel pairs on the master device. Separate devices are not yet supported."
             }
             audioApplyStatus.text = note
             audioApplyStatus.color = warningText ? UiTheme.warning : UiTheme.green
@@ -686,170 +667,107 @@ Item {
         }
     }
 
-    RowLayout {
+    ColumnLayout {
         anchors.fill: parent
         spacing: 0
 
-        // ── LEFT SIDEBAR ────────────────────────────────────────────────────
-        Rectangle {
-            Layout.preferredWidth: settingsWindow.width < 900 ? 168 : 208
+        RowLayout {
+            visible: settingsWindow.compactNavigation
+            Layout.fillWidth: true
+            Layout.leftMargin: settingsWindow.pageMargin
+            Layout.rightMargin: settingsWindow.pageMargin
+            Layout.topMargin: 6
+            Layout.bottomMargin: 6
+
+            Button {
+                objectName: "settingsCategoryPicker"
+                Layout.fillWidth: true
+                Layout.minimumHeight: UiTheme.touchTarget
+                Accessible.name: settingsWindow.categoriesOpen ? "Back" : "Settings category"
+                text: settingsWindow.categoriesOpen ? "‹  Back"
+                    : (settingsWindow.categories.find(category => category.page === settingsWindow.selectedCategory)?.label
+                       ?? "Settings") + "  ›"
+                onClicked: settingsWindow.categoriesOpen = !settingsWindow.categoriesOpen
+            }
+        }
+
+        ListView {
+            id: compactCategoryList
+            objectName: "settingsCompactCategoryList"
+            visible: settingsWindow.compactNavigation && settingsWindow.categoriesOpen
+            Layout.fillWidth: true
             Layout.fillHeight: true
-            color: UiTheme.panel
-
-            // Top: app / window title
-            Rectangle {
-                id: sidebarHeader
-                anchors.top: parent.top
-                anchors.left: parent.left
-                anchors.right: parent.right
-                height: 48
-                color: UiTheme.panelInset
-
-                Text {
-                    anchors.centerIn: parent
-                    text: "SETTINGS"
-                    color: UiTheme.textPrimary
-                    font.family: UiTheme.uiFontFamily
-                    font.pixelSize: 13
-                    font.bold: true
-                    font.letterSpacing: 2
+            Layout.leftMargin: settingsWindow.pageMargin
+            Layout.rightMargin: settingsWindow.pageMargin
+            clip: true
+            model: settingsWindow.categories
+            boundsBehavior: Flickable.StopAtBounds
+            ScrollBar.vertical: ScrollBar {}
+            delegate: ItemDelegate {
+                required property var modelData
+                objectName: "settingsCategory_" + modelData.page
+                width: compactCategoryList.width
+                height: UiTheme.touchTarget
+                text: modelData.label
+                highlighted: modelData.page === settingsWindow.selectedCategory
+                onClicked: {
+                    settingsWindow.selectedCategory = modelData.page
+                    settingsWindow.categoriesOpen = false
                 }
             }
+        }
 
-            // Separator
+        RowLayout {
+            visible: !settingsWindow.compactNavigation || !settingsWindow.categoriesOpen
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            spacing: 0
+
             Rectangle {
-                anchors.top: sidebarHeader.bottom
-                anchors.left: parent.left
-                anchors.right: parent.right
-                height: 1
-                color: UiTheme.separatorSubtle
-            }
+                visible: !settingsWindow.compactNavigation
+                Layout.preferredWidth: 208
+                Layout.fillHeight: true
+                color: UiTheme.panel
 
-            // Category list
-            Column {
-                anchors.top: sidebarHeader.bottom
-                anchors.topMargin: 12
-                anchors.left: parent.left
-                anchors.right: parent.right
-                spacing: 2
-
-                Repeater {
-                    model: settingsWindow.categories
-
-                    delegate: Rectangle {
-                        required property var modelData
-                        required property int index
-
-                        width: parent.width
-                        height: UiTheme.touchTarget
-                        color: settingsWindow.selectedCategory === index
-                               ? UiTheme.surfaceRaised
-                               : containsMouse ? UiTheme.panelRaised : "transparent"
-                        property bool containsMouse: false
-
-                        // Active indicator bar (left edge)
-                        Rectangle {
-                            anchors.left: parent.left
-                            anchors.top: parent.top
-                            anchors.bottom: parent.bottom
-                            width: 3
-                            radius: 0
-                            color: UiTheme.blue
-                            visible: settingsWindow.selectedCategory === index
-                        }
-
-                        Row {
-                            anchors.verticalCenter: parent.verticalCenter
-                            anchors.left: parent.left
-                            anchors.leftMargin: 18
-                            spacing: 10
-
-                            UiIcon {
-                                kind: modelData.icon
-                                ink: settingsWindow.selectedCategory === index ? UiTheme.blue : UiTheme.textLabel
-                                width: 18; height: 18
-                                anchors.verticalCenter: parent.verticalCenter
-                            }
-
-                            Text {
-                                text: modelData.label
-                                color: settingsWindow.selectedCategory === index
-                                       ? UiTheme.textPrimary : UiTheme.textSecondary
-                                font.family: UiTheme.uiFontFamily
-                                font.pixelSize: 12
-                                font.bold: settingsWindow.selectedCategory === index
-                                anchors.verticalCenter: parent.verticalCenter
-                            }
-                        }
-
-                        MouseArea {
-                            anchors.fill: parent
-                            cursorShape: Qt.PointingHandCursor
-                            hoverEnabled: true
-                            onEntered: parent.containsMouse = true
-                            onExited:  parent.containsMouse = false
-                            onClicked: settingsWindow.selectedCategory = index
+                ColumnLayout {
+                    anchors.fill: parent
+                    anchors.margins: 8
+                    Label {
+                        text: "Settings"
+                        color: UiTheme.textPrimary
+                        font.pixelSize: 18
+                        Layout.margins: 8
+                    }
+                    ListView {
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        clip: true
+                        model: settingsWindow.categories
+                        currentIndex: settingsWindow.categories.findIndex(
+                            category => category.page === settingsWindow.selectedCategory)
+                        ScrollBar.vertical: ScrollBar {}
+                        delegate: ItemDelegate {
+                            required property var modelData
+                            width: ListView.view.width
+                            height: UiTheme.touchTarget
+                            text: modelData.label
+                            highlighted: modelData.page === settingsWindow.selectedCategory
+                            onClicked: settingsWindow.selectedCategory = modelData.page
                         }
                     }
                 }
             }
-
-            // Bottom: version tag
-            Button {
-                anchors.left: parent.left
-                anchors.right: parent.right
-                anchors.bottom: parent.bottom
-                anchors.bottomMargin: 34
-                anchors.leftMargin: 14
-                anchors.rightMargin: 14
-                height: 32
-                text: "Settings-Ordner öffnen"
-
-                background: Rectangle {
-                    color: UiTheme.buttonBg(false, parent.hovered, parent.down)
-                    border.color: parent.activeFocus ? UiTheme.borderActive
-                                : parent.hovered ? UiTheme.borderHover : UiTheme.borderSubtle
-                    radius: 0
-                }
-
-                contentItem: Text {
-                    text: parent.text
-                    color: UiTheme.textPrimary
-                    font.family: UiTheme.uiFontFamily
-                    font.pixelSize: 12
-                    horizontalAlignment: Text.AlignHCenter
-                    verticalAlignment: Text.AlignVCenter
-                }
-
-                onClicked: {
-                    if (midiManager)
-                        midiManager.openSettingsDirectory()
-                }
+            Rectangle {
+                visible: !settingsWindow.compactNavigation
+                Layout.preferredWidth: 1
+                Layout.fillHeight: true
+                color: UiTheme.separatorSubtle
             }
 
-            Text {
-                anchors.bottom: parent.bottom
-                anchors.bottomMargin: 12
-                anchors.horizontalCenter: parent.horizontalCenter
-                text: "Brock DJ Engine"
-                color: UiTheme.textMuted
-                font.pixelSize: 10
-                font.family: UiTheme.numericFontFamily
-            }
-        }
-
-        // Sidebar / content separator
-        Rectangle {
-            Layout.preferredWidth: 1
-            Layout.fillHeight: true
-            color: UiTheme.separatorSubtle
-        }
-
-        // ── RIGHT CONTENT AREA ───────────────────────────────────────────────
-        StackLayout {
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            currentIndex: settingsWindow.selectedCategory
+            StackLayout {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                currentIndex: settingsWindow.selectedCategory
 
             // ── Page 0: Audio Setup ────────────────────────────────────────
             Item {
@@ -863,8 +781,10 @@ Item {
                     // horizontal scrollbar/flick is disabled outright, so
                     // overflow can only ever resolve vertically.
                     ScrollView {
+                        objectName: "audioSettingsScroll"
                         anchors.fill: parent
-                        anchors.margins: 30
+                        anchors.margins: settingsWindow.pageMargin
+                        anchors.bottomMargin: audioFooter.height + settingsWindow.pageMargin
                         clip: true
                         contentWidth: availableWidth
                         ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
@@ -876,7 +796,7 @@ Item {
                         RowLayout {
                             Layout.fillWidth: true
                             Text {
-                                text: "Audio Setup"
+                                text: "Audio & Monitoring"
                                 color: UiTheme.textPrimary
                                 font.family: UiTheme.uiFontFamily
                                 font.pixelSize: 18
@@ -885,9 +805,53 @@ Item {
                             }
                             Button {
                                 text: "Reload devices"
+                                Layout.minimumHeight: settingsWindow.compactContent ? UiTheme.touchTarget : 32
                                 onClicked: settingsWindow.reloadAudioDeviceLists()
                             }
                         }
+                        Rectangle {
+                            objectName: "activeAudioCard"
+                            Layout.fillWidth: true
+                            implicitHeight: activeSetupDetails.implicitHeight + 24
+                            color: UiTheme.panelInset
+                            border.color: UiTheme.borderSubtle
+
+                            ColumnLayout {
+                                id: activeSetupDetails
+                                anchors.fill: parent
+                                anchors.margins: 12
+                                spacing: 4
+                                Label { text: "Active audio"; color: UiTheme.textPrimary; font.bold: true }
+                                Label {
+                                    objectName: "activeAudioDevice"
+                                    Layout.fillWidth: true
+                                    wrapMode: Text.Wrap
+                                    color: settingsWindow.activeAudio.open ? UiTheme.textPrimary : UiTheme.warning
+                                    text: settingsWindow.activeAudio.open
+                                        ? settingsWindow.activeAudio.device + " · " + settingsWindow.activeAudio.backend
+                                        : "No audio device open"
+                                }
+                                Label {
+                                    Layout.fillWidth: true
+                                    visible: settingsWindow.activeAudio.open === true
+                                    wrapMode: Text.Wrap
+                                    color: UiTheme.textSecondary
+                                    text: visible ? (settingsWindow.activeAudio.sampleRate / 1000) + " kHz · "
+                                          + settingsWindow.activeAudio.bufferSize + " frames" : ""
+                                }
+                                Label {
+                                    Layout.fillWidth: true
+                                    visible: settingsWindow.activeAudio.open === true
+                                    wrapMode: Text.Wrap
+                                    color: UiTheme.textSecondary
+                                    text: visible ? "Master " + settingsWindow.channelPair(settingsWindow.activeAudio.master)
+                                          + " · Headphones " + settingsWindow.channelPair(settingsWindow.activeAudio.headphones)
+                                          + " · Booth " + settingsWindow.channelPair(settingsWindow.activeAudio.booth)
+                                          + " · Input " + (settingsWindow.activeAudio.inputs || "Off") : ""
+                                }
+                            }
+                        }
+
                         Text {
                             visible: !settingsWindow.audioOutputsAvailable
                                 || !settingsWindow.selectedAudioBackendHasOutputs
@@ -905,7 +869,8 @@ Item {
                             wrapMode: Text.WordWrap
                         }
                         Text {
-                            visible: settingsWindow.audioBackendOutputSummary.length > 0
+                            visible: !settingsWindow.selectedAudioBackendHasOutputs
+                                && settingsWindow.audioBackendOutputSummary.length > 0
                             text: "API outputs: " + settingsWindow.audioBackendOutputSummary.join("  |  ")
                             color: UiTheme.textDim
                             font.family: UiTheme.uiFontFamily
@@ -918,6 +883,12 @@ Item {
                             Layout.fillWidth: true
                             height: 1
                             color: UiTheme.separatorSubtle
+                        }
+
+                        Label {
+                            text: "Device setup"
+                            color: UiTheme.textPrimary
+                            font.bold: true
                         }
 
                           // Global sound API
@@ -935,6 +906,7 @@ Item {
 
                               ComboBox {
                                   id: audioDeviceTypeCombo
+                                  Layout.minimumHeight: settingsWindow.compactContent ? UiTheme.touchTarget : 32
                                   Layout.fillWidth: true
                                   model: settingsWindow.audioDeviceTypeOptions
                                   onCurrentIndexChanged: {
@@ -954,25 +926,44 @@ Item {
                               }
                           }
 
-                          GridLayout {
-                              Layout.fillWidth: true
-                              columns: 3
-                              columnSpacing: 12
-                              rowSpacing: 10
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Label {
+                                text: "Output device"
+                                Layout.preferredWidth: 100
+                                color: UiTheme.textSecondary
+                            }
+                            ComboBox {
+                                id: masterOutputCombo
+                                objectName: "pendingAudioOutput"
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                Layout.minimumHeight: UiTheme.touchTarget
+                                Accessible.name: "Audio output device"
+                                placeholderText: "No device selected"
+                                model: settingsWindow.audioOutputDeviceOptions
+                                onActivated: index => {
+                                    if (index < 0 || index >= settingsWindow.audioOutputDeviceOptions.length)
+                                        return
+                                    settingsWindow.pendingMasterOutputDevice = settingsWindow.audioOutputDeviceOptions[index]
+                                    settingsWindow.refreshRoleChannelPairs("master")
+                                    settingsWindow.refreshRoleChannelPairs("headphones")
+                                    settingsWindow.refreshRoleChannelPairs("booth")
+                                }
+                            }
+                        }
 
-                              Text { text: "Role"; color: UiTheme.textDim; font.family: UiTheme.uiFontFamily
-                    font.pixelSize: 11 }
-                              Text { text: "Device"; color: UiTheme.textDim; font.family: UiTheme.uiFontFamily
-                    font.pixelSize: 11 }
-                              Text { text: "Channels"; color: UiTheme.textDim; font.family: UiTheme.uiFontFamily
-                    font.pixelSize: 11 }
+                        Label {
+                            text: "Output channels"
+                            color: UiTheme.textPrimary
+                            font.bold: true
+                        }
 
-                              Repeater {
-                                  id: audioRoleRepeater
-                                  model: settingsWindow.audioRoleDefinitions
-                                  delegate: AudioRoleRow { }
-                              }
-                          }
+                        Repeater {
+                            id: audioRoleRepeater
+                            model: settingsWindow.audioRoleDefinitions
+                            delegate: AudioRoleRow {}
+                        }
 
                         // Sample Rate row
                         RowLayout {
@@ -989,6 +980,7 @@ Item {
 
                             ComboBox {
                                 id: sampleRateCombo
+                                Layout.minimumHeight: settingsWindow.compactContent ? UiTheme.touchTarget : 32
                                 Layout.fillWidth: true
                                 height: 32
                                 model: settingsWindow.sampleRateOptions
@@ -1048,6 +1040,7 @@ Item {
 
                             ComboBox {
                                 id: bufferSizeCombo
+                                Layout.minimumHeight: settingsWindow.compactContent ? UiTheme.touchTarget : 32
                                 Layout.fillWidth: true
                                 height: 32
                                 model: settingsWindow.bufferSizeOptions
@@ -1088,40 +1081,6 @@ Item {
                             }
                         }
 
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: 16
-
-                            Text {
-                                text: "Keylock Engine"
-                                color: UiTheme.textLabel
-                                font.family: UiTheme.uiFontFamily
-                                font.pixelSize: 12
-                                Layout.preferredWidth: 130
-                            }
-
-                            ComboBox {
-                                id: timeStretchBackendCombo
-                                Layout.fillWidth: true
-                                height: 32
-                                model: ["Signalsmith (Standard)", "Rubber Band"]
-                                currentIndex: settingsManager && settingsManager.timeStretchBackend === "rubberband" ? 1 : 0
-                                onActivated: {
-                                    if (settingsManager)
-                                        settingsManager.timeStretchBackend = currentIndex === 1 ? "rubberband" : "signalsmith"
-                                }
-                            }
-                        }
-
-                        Text {
-                            text: "Signalsmith is the default keylock engine. The selection applies to all decks immediately; Rubber Band remains available for compatibility."
-                            color: UiTheme.textDim
-                            font.family: UiTheme.uiFontFamily
-                            font.pixelSize: 11
-                            wrapMode: Text.WordWrap
-                            Layout.fillWidth: true
-                        }
-
                         Text {
                             text: settingsWindow.isJackDeviceSelected
                                 ? "JACK sample rate and frames/period follow the server. Configure latency in JACK/PipeWire; the active value is shown after Apply."
@@ -1133,48 +1092,117 @@ Item {
                             Layout.fillWidth: true
                         }
 
+                        Label {
+                            text: "Monitoring"
+                            color: UiTheme.textPrimary
+                            font.pixelSize: 16
+                        }
+                    CheckBox { text: "Split cue — cue left, master right"; checked: settingsManager ? settingsManager.splitCue : false; onClicked: settingsManager.splitCue = checked }
+                    CheckBox { text: "Mono master"; checked: settingsManager ? settingsManager.masterMono : false; onClicked: settingsManager.masterMono = checked }
+                    RowLayout {
+                        Text { text: "Preview level"; color: UiTheme.textSecondary }
+                        Slider {
+                            from: 0; to: 1
+                            value: typeof libraryPreview !== "undefined" && libraryPreview ? libraryPreview.level : 0.72
+                            onMoved: if (typeof libraryPreview !== "undefined" && libraryPreview) libraryPreview.level = value
+                        }
+                    }
+                    GroupBox {
+                        title: "Microphone"
+                        Layout.fillWidth: true
+                        visible: !!settingsManager && !!settingsManager.applyMicrophoneSettings
+                        function save(key, value) {
+                            settingsManager.setUiState(key, String(value))
+                            settingsManager.applyMicrophoneSettings()
+                        }
+                        id: microphone
+                        ColumnLayout {
+                            width: parent.width
+                            RowLayout {
+                                Label { text: "Mono input (0 = off)" }
+                                SpinBox {
+                                    from: 0; to: 64
+                                    value: microphone.visible ? Number(settingsManager.getUiState("micChannel", "0")) : 0
+                                    onValueModified: microphone.save("micChannel", value)
+                                }
+                            }
+                            RowLayout {
+                                Label { text: "Gain (%)" }
+                                SpinBox {
+                                    from: 0; to: 400; stepSize: 5
+                                    value: microphone.visible ? Number(settingsManager.getUiState("micGain", "100")) : 100
+                                    onValueModified: microphone.save("micGain", value)
+                                }
+                                ProgressBar {
+                                    id: micMeter
+                                    from: 0; to: 1
+                                    Timer {
+                                        interval: 100; repeat: true; running: microphone.visible
+                                        onTriggered: micMeter.value = settingsManager.microphonePeak()
+                                    }
+                                }
+                            }
+                            Label {
+                                text: "Apply Audio to open the selected mono input."
+                                Layout.fillWidth: true
+                                wrapMode: Text.WordWrap
+                            }
+                            GridLayout {
+                                Layout.fillWidth: true
+                                columns: settingsWindow.compactContent ? 2 : 4
+                                Repeater {
+                                    model: [{key: "micMute", label: "Mute", initial: "1"},
+                                            {key: "micTalkover", label: "Talkover", initial: "0"},
+                                            {key: "micBooth", label: "Booth", initial: "0"},
+                                            {key: "micRecording", label: "Recording", initial: "0"}]
+                                    CheckBox {
+                                        required property var modelData
+                                        text: modelData.label
+                                        checked: microphone.visible && settingsManager.getUiState(modelData.key, modelData.initial) === "1"
+                                        onClicked: microphone.save(modelData.key, checked ? 1 : 0)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    }
+                    }
+
+                    Rectangle {
+                        id: audioFooter
+                        objectName: "audioApplyFooter"
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.bottom: parent.bottom
+                        implicitHeight: footerLayout.implicitHeight + 16
+                        height: implicitHeight
+                        color: UiTheme.panel
+                        border.color: UiTheme.separatorSubtle
+
                         RowLayout {
-                            Layout.fillWidth: true
-                            spacing: 12
-
-                            Item { Layout.fillWidth: true }
-
+                            id: footerLayout
+                            anchors.fill: parent
+                            anchors.margins: 8
+                            anchors.leftMargin: settingsWindow.pageMargin
+                            anchors.rightMargin: settingsWindow.pageMargin
+                            Label {
+                                id: audioApplyStatus
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                text: settingsWindow.activeAudio.open
+                                    ? settingsWindow.activeAudio.device + " · " + settingsWindow.activeAudio.backend
+                                    : "No audio device open"
+                                color: UiTheme.textSecondary
+                                wrapMode: Text.Wrap
+                            }
                             Button {
+                                objectName: "audioApplyButton"
+                                Layout.minimumHeight: UiTheme.touchTarget
                                 text: "Apply Audio"
-                                Layout.preferredWidth: 130
-                                Layout.preferredHeight: 32
-
-                                background: Rectangle {
-                                    color: UiTheme.buttonBg(false, parent.hovered, parent.down)
-                                    border.color: parent.activeFocus ? UiTheme.borderActive
-                                                : parent.hovered ? UiTheme.borderHover : UiTheme.borderSubtle
-                                    radius: 0
-                                }
-
-                                contentItem: Text {
-                                    text: parent.text
-                                    color: UiTheme.textPrimary
-                                    font.family: UiTheme.uiFontFamily
-                                    font.pixelSize: 12
-                                    font.bold: true
-                                    horizontalAlignment: Text.AlignHCenter
-                                    verticalAlignment: Text.AlignVCenter
-                                }
-
+                                enabled: settingsWindow.selectedAudioBackendHasOutputs
                                 onClicked: settingsWindow.applyAudioSettings()
                             }
                         }
-
-                        Text {
-                            id: audioApplyStatus
-                            text: ""
-                            color: UiTheme.green
-                            font.family: UiTheme.uiFontFamily
-                            font.pixelSize: 11
-                            wrapMode: Text.WordWrap
-                            Layout.fillWidth: true
-                        }
-                    }
                     }
                 }
             }
@@ -1190,7 +1218,7 @@ Item {
 
                 ScrollView {
                     anchors.fill: parent
-                    anchors.margins: 30
+                    anchors.margins: settingsWindow.pageMargin
                     clip: true
                     contentWidth: availableWidth
                     ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
@@ -1624,8 +1652,10 @@ Item {
                         }
                     }
 
-                    RowLayout {
-                        spacing: 16
+                    GridLayout {
+                        Layout.fillWidth: true
+                        columns: settingsWindow.compactContent ? 1 : 2
+                        columnSpacing: 12
                         Text {
                             text: "LED Tests"
                             color: UiTheme.textLabel
@@ -1799,7 +1829,7 @@ Item {
             Item {
                 ScrollView {
                     anchors.fill: parent
-                    anchors.margins: 30
+                    anchors.margins: settingsWindow.pageMargin
                     clip: true
                     contentWidth: availableWidth
                     ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
@@ -1883,14 +1913,14 @@ Item {
             Item {
                 ScrollView {
                     anchors.fill: parent
-                    anchors.margins: 30
+                    anchors.margins: settingsWindow.pageMargin
                     clip: true
                     contentWidth: availableWidth
                     ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
                     ColumnLayout {
                         width: parent.width
                         spacing: 20
-                        Label { text: "Analyse"; color: UiTheme.textPrimary; font.bold: true }
+                        Label { text: "Track Analysis"; color: UiTheme.textPrimary; font.bold: true }
                         RowLayout {
                             Layout.fillWidth: true
                             Label { text: "Profil"; color: UiTheme.textLabel; Layout.preferredWidth: 130 }
@@ -1901,10 +1931,19 @@ Item {
                                 onActivated: if (settingsManager) settingsManager.analysisProfile = currentIndex === 1 ? "legacy" : "electronic"
                             }
                         }
-                        RowLayout {
-                            Label { text: "BPM-Bereich"; color: UiTheme.textLabel; Layout.preferredWidth: 130 }
+                        GridLayout {
+                            Layout.fillWidth: true
+                            columns: settingsWindow.compactContent ? 3 : 4
+                            Label {
+                                text: "BPM-Bereich"
+                                color: UiTheme.textLabel
+                                Layout.columnSpan: settingsWindow.compactContent ? 3 : 1
+                                Layout.preferredWidth: settingsWindow.compactContent ? -1 : 130
+                            }
                             SpinBox {
                                 objectName: "analysisMinBpmSpin"
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
                                 from: 30; to: settingsManager ? settingsManager.analysisMaxBpm - 1 : 254
                                 value: settingsManager ? settingsManager.analysisMinBpm : 48
                                 editable: true
@@ -1913,6 +1952,8 @@ Item {
                             Label { text: "bis"; color: UiTheme.textLabel }
                             SpinBox {
                                 objectName: "analysisMaxBpmSpin"
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
                                 from: settingsManager ? settingsManager.analysisMinBpm + 1 : 49; to: 300
                                 value: settingsManager ? settingsManager.analysisMaxBpm : 255
                                 editable: true
@@ -1934,7 +1975,7 @@ Item {
             Item {
                 ScrollView {
                     anchors.fill: parent
-                    anchors.margins: 30
+                    anchors.margins: settingsWindow.pageMargin
                     clip: true
                     contentWidth: availableWidth
                     ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
@@ -1944,13 +1985,78 @@ Item {
                         spacing: 16
 
                         Text {
-                            text: "DJ / Sync"
+                            text: "Decks & Sync"
                             color: UiTheme.textPrimary
                             font.family: UiTheme.uiFontFamily
                             font.pixelSize: 18
                             font.bold: true
                         }
 
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 16
+
+                            Text {
+                                text: "Keylock Engine"
+                                color: UiTheme.textLabel
+                                font.family: UiTheme.uiFontFamily
+                                font.pixelSize: 12
+                                Layout.preferredWidth: 130
+                            }
+
+                            ComboBox {
+                                id: timeStretchBackendCombo
+                                Layout.minimumHeight: settingsWindow.compactContent ? UiTheme.touchTarget : 32
+                                Layout.fillWidth: true
+                                height: 32
+                                model: ["Signalsmith (Standard)", "Rubber Band"]
+                                currentIndex: settingsManager && settingsManager.timeStretchBackend === "rubberband" ? 1 : 0
+                                onActivated: {
+                                    if (settingsManager)
+                                        settingsManager.timeStretchBackend = currentIndex === 1 ? "rubberband" : "signalsmith"
+                                }
+                            }
+                        }
+
+                        Text {
+                            text: "Signalsmith is the default keylock engine. The selection applies to all decks immediately; Rubber Band remains available for compatibility."
+                            color: UiTheme.textDim
+                            font.family: UiTheme.uiFontFamily
+                            font.pixelSize: 11
+                            wrapMode: Text.WordWrap
+                            Layout.fillWidth: true
+                        }
+
+                    Text { text: "Deck behavior"; color: UiTheme.textPrimary; font.pixelSize: 16 }
+                    CheckBox {
+                        text: "Load lock"
+                        ToolTip.visible: hovered
+                        ToolTip.text: "Stop the deck before replacing or ejecting its track."
+                        checked: settingsManager ? settingsManager.loadLock : true
+                        onClicked: settingsManager.loadLock = checked
+                    }
+                    CheckBox { text: "Smart Cue"; checked: settingsManager ? settingsManager.smartCue : false; onClicked: settingsManager.smartCue = checked }
+                    CheckBox { text: "Auto Cue"; checked: settingsManager ? settingsManager.autoCueEnabled : true; onClicked: settingsManager.autoCueEnabled = checked }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Text {
+                            text: "Auto Cue threshold (dB)"
+                            color: UiTheme.textSecondary
+                            Layout.fillWidth: true
+                            wrapMode: Text.WordWrap
+                        }
+                        SpinBox { from: -80; to: -20; stepSize: 5; value: settingsManager ? settingsManager.autoCueThresholdDb : -60; onValueModified: settingsManager.autoCueThresholdDb = value }
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Text {
+                            text: "Track-end warning (seconds; 0 disables)"
+                            color: UiTheme.textSecondary
+                            Layout.fillWidth: true
+                            wrapMode: Text.WordWrap
+                        }
+                        SpinBox { from: 0; to: 120; value: settingsManager ? settingsManager.endWarningSeconds : 30; onValueModified: settingsManager.endWarningSeconds = value }
+                    }
                         Rectangle {
                             Layout.fillWidth: true
                             height: 1
@@ -2180,13 +2286,17 @@ Item {
                                 text: "Sync drum machines, grooveboxes and synths (e.g. Korg Electribe) to the master tempo. Clock follows Ableton Link, then the master deck, then the sampler's internal BPM. START is sent on the next bar."
                             }
 
-                            RowLayout {
+                            GridLayout {
                                 Layout.fillWidth: true
-                                spacing: 12
-                                ClockLabel { text: "Send MIDI clock" }
+                                columns: settingsWindow.compactContent ? 2 : 3
+                                columnSpacing: 12
+                                rowSpacing: 4
+                                ClockLabel { Layout.columnSpan: settingsWindow.compactContent ? 2 : 1; text: "Send MIDI clock" }
                                 ComboBox {
                                     objectName: "midiClockOutputCombo"
                                     Layout.preferredWidth: 220
+                                    Layout.fillWidth: settingsWindow.compactContent
+                                    Layout.minimumWidth: 0
                                     readonly property var devices: midiClockSection.clock ? midiClockSection.clock.outputDevices : []
                                     model: devices.length > 0 ? devices : ["No MIDI output found"]
                                     enabled: devices.length > 0
@@ -2224,13 +2334,17 @@ Item {
                                 text: midiClockSection.clock ? midiClockSection.clock.outputStatus : ""
                             }
 
-                            RowLayout {
+                            GridLayout {
                                 Layout.fillWidth: true
-                                spacing: 12
-                                ClockLabel { text: "Follow external MIDI clock (sampler sequencer)" }
+                                columns: settingsWindow.compactContent ? 2 : 3
+                                columnSpacing: 12
+                                rowSpacing: 4
+                                ClockLabel { Layout.columnSpan: settingsWindow.compactContent ? 2 : 1; text: "Follow external MIDI clock (sampler sequencer)" }
                                 ComboBox {
                                     objectName: "midiClockInputCombo"
                                     Layout.preferredWidth: 220
+                                    Layout.fillWidth: settingsWindow.compactContent
+                                    Layout.minimumWidth: 0
                                     readonly property var devices: midiClockSection.clock ? midiClockSection.clock.inputDevices : []
                                     model: devices.length > 0 ? devices : ["No MIDI input found"]
                                     enabled: devices.length > 0
@@ -2270,7 +2384,7 @@ Item {
             Item {
                 ScrollView {
                     anchors.fill: parent
-                    anchors.margins: 30
+                    anchors.margins: settingsWindow.pageMargin
                     clip: true
                     contentWidth: availableWidth
                     ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
@@ -2329,9 +2443,17 @@ Item {
                         text: "License and third-party notices are documented in the NOTICE file."
                     }
 
-                    RowLayout {
+                    GridLayout {
                         Layout.fillWidth: true
-                        spacing: 10
+                        columns: settingsWindow.compactContent ? 1 : 3
+                        columnSpacing: 10
+                        rowSpacing: 6
+
+                        Button {
+                            text: "Open settings folder"
+                            Layout.minimumHeight: UiTheme.touchTarget
+                            onClicked: if (midiManager) midiManager.openSettingsDirectory()
+                        }
 
                         Button {
                             text: "Open Project Source"
@@ -2389,7 +2511,6 @@ Item {
                 contentWidth: width
                 contentHeight: liveContent.implicitHeight + 32
                 boundsBehavior: Flickable.StopAtBounds
-                property var selectedEngine: [deckA, deckB, deckC, deckD][liveDeck.currentIndex]
                 readonly property var recorder: typeof setRecorder !== "undefined" ? setRecorder : null
                 ScrollBar.vertical: ScrollBar {}
                 ColumnLayout {
@@ -2397,83 +2518,7 @@ Item {
                     x: 16; y: 16
                     width: Math.max(0, parent.width - 32)
                     spacing: 12
-                    GroupBox {
-                        title: "Microphone"
-                        Layout.fillWidth: true
-                        visible: !!settingsManager && !!settingsManager.applyMicrophoneSettings
-                        function save(key, value) {
-                            settingsManager.setUiState(key, String(value))
-                            settingsManager.applyMicrophoneSettings()
-                        }
-                        id: microphone
-                        ColumnLayout {
-                            RowLayout {
-                                Label { text: "Mono input (0 = off)" }
-                                SpinBox {
-                                    from: 0; to: 64
-                                    value: microphone.visible ? Number(settingsManager.getUiState("micChannel", "0")) : 0
-                                    onValueModified: microphone.save("micChannel", value)
-                                }
-                                Label { text: "Apply the audio setup after changing the input." }
-                            }
-                            RowLayout {
-                                Label { text: "Gain (%)" }
-                                SpinBox {
-                                    from: 0; to: 400; stepSize: 5
-                                    value: microphone.visible ? Number(settingsManager.getUiState("micGain", "100")) : 100
-                                    onValueModified: microphone.save("micGain", value)
-                                }
-                                ProgressBar {
-                                    id: micMeter
-                                    from: 0; to: 1
-                                    Timer {
-                                        interval: 100; repeat: true; running: microphone.visible
-                                        onTriggered: micMeter.value = settingsManager.microphonePeak()
-                                    }
-                                }
-                            }
-                            RowLayout {
-                                Repeater {
-                                    model: [{key: "micMute", label: "Mute", initial: "1"},
-                                            {key: "micTalkover", label: "Talkover", initial: "0"},
-                                            {key: "micBooth", label: "Booth", initial: "0"},
-                                            {key: "micRecording", label: "Recording", initial: "0"}]
-                                    CheckBox {
-                                        required property var modelData
-                                        text: modelData.label
-                                        checked: microphone.visible && settingsManager.getUiState(modelData.key, modelData.initial) === "1"
-                                        onClicked: microphone.save(modelData.key, checked ? 1 : 0)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    Text { text: "LIVE SAFETY & MONITORING"; color: UiTheme.textPrimary; font.family: UiTheme.uiFontFamily; font.pixelSize: 16 }
-                    CheckBox {
-                        text: "Load lock — stop a deck before replacing or ejecting its track"
-                        checked: settingsManager ? settingsManager.loadLock : true
-                        onClicked: settingsManager.loadLock = checked
-                    }
-                    CheckBox { text: "Split cue — cue left, master right"; checked: settingsManager ? settingsManager.splitCue : false; onClicked: settingsManager.splitCue = checked }
-                    CheckBox { text: "Mono master"; checked: settingsManager ? settingsManager.masterMono : false; onClicked: settingsManager.masterMono = checked }
-                    CheckBox { text: "Smart Cue — use the Hot Cue as the main cue"; checked: settingsManager ? settingsManager.smartCue : false; onClicked: settingsManager.smartCue = checked }
-                    CheckBox { text: "Auto Cue — skip leading silence on load"; checked: settingsManager ? settingsManager.autoCueEnabled : true; onClicked: settingsManager.autoCueEnabled = checked }
-                    RowLayout {
-                        Text { text: "Auto Cue threshold (dB)"; color: UiTheme.textSecondary }
-                        SpinBox { from: -80; to: -20; stepSize: 5; value: settingsManager ? settingsManager.autoCueThresholdDb : -60; onValueModified: settingsManager.autoCueThresholdDb = value }
-                    }
-                    RowLayout {
-                        Text { text: "Track-end warning (seconds; 0 disables)"; color: UiTheme.textSecondary }
-                        SpinBox { from: 0; to: 120; value: settingsManager ? settingsManager.endWarningSeconds : 30; onValueModified: settingsManager.endWarningSeconds = value }
-                    }
-                    RowLayout {
-                        Text { text: "Preview level"; color: UiTheme.textSecondary }
-                        Slider {
-                            from: 0; to: 1
-                            value: typeof libraryPreview !== "undefined" && libraryPreview ? libraryPreview.level : 0.72
-                            onMoved: if (typeof libraryPreview !== "undefined" && libraryPreview) libraryPreview.level = value
-                        }
-                    }
+                    Text { text: "Recording"; color: UiTheme.textPrimary; font.pixelSize: 18; font.bold: true }
                     Text { text: "SET RECORDER"; color: UiTheme.textPrimary; font.pixelSize: 16 }
                     TextField {
                         id: recordingFolder; Layout.fillWidth: true
@@ -2537,42 +2582,13 @@ Item {
                         color: tracklist && tracklist.nowPlayingExportError !== "" ? UiTheme.error : UiTheme.textLabel
                     }
                     Text { Layout.fillWidth: true; wrapMode: Text.Wrap; text: "Records the software master as 24-bit stereo WAV. A .cue and .txt tracklist is written next to the recording: a track is listed once it has been the loudest deck on air for 8 seconds. Headphone preview is excluded. Sources mixed only by external hardware require a recording return input."; color: UiTheme.textLabel }
-                    Text { text: "MEMORY CUES & ACTIVE LOOPS"; color: UiTheme.textPrimary; font.pixelSize: 16 }
-                    ComboBox { id: liveDeck; model: ["Deck A", "Deck B", "Deck C", "Deck D"] }
-                    RowLayout {
-                        Button { text: "PREVIOUS CUE"; enabled: !!liveSettings.selectedEngine && liveSettings.selectedEngine.hasTrack; onClicked: liveSettings.selectedEngine.jumpMemoryCue(-1) }
-                        Button { text: "NEXT CUE"; enabled: !!liveSettings.selectedEngine && liveSettings.selectedEngine.hasTrack; onClicked: liveSettings.selectedEngine.jumpMemoryCue(1) }
-                        Button { text: "STORE CUE"; enabled: !!liveSettings.selectedEngine && liveSettings.selectedEngine.hasTrack; onClicked: liveSettings.selectedEngine.storeMemoryCue("Memory Cue") }
-                    }
-                    Repeater {
-                        model: liveSettings.selectedEngine ? liveSettings.selectedEngine.memoryCues : []
-                        RowLayout {
-                            required property var modelData
-                            required property int index
-                            Layout.fillWidth: true
-                            Text { text: Number(modelData.positionSec).toFixed(2) + " s"; color: UiTheme.cue; Layout.preferredWidth: 64 }
-                            TextField { Layout.fillWidth: true; text: modelData.label; onEditingFinished: liveSettings.selectedEngine.renameMemoryCue(index, text) }
-                            Button { text: "DELETE"; onClicked: liveSettings.selectedEngine.deleteMemoryCue(index) }
-                        }
-                    }
-                    Repeater {
-                        model: liveSettings.selectedEngine ? liveSettings.selectedEngine.savedLoops : []
-                        CheckBox {
-                            required property var modelData
-                            required property int index
-                            visible: modelData.set
-                            text: "Active Loop " + (index + 1) + " · " + (modelData.label || "Saved loop")
-                            checked: modelData.armed === true
-                            onClicked: liveSettings.selectedEngine.setSavedLoopArmed(index, checked)
-                        }
-                    }
                 }
             }
             // Stems: user-installed model, independent of runtime packaging.
             Item {
                 ScrollView {
                     anchors.fill: parent
-                    anchors.margins: 30
+                    anchors.margins: settingsWindow.pageMargin
                     clip: true
                     contentWidth: availableWidth
                     ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
@@ -2793,12 +2809,12 @@ Item {
                         }
                         RowLayout {
                             Layout.fillWidth: true
-                            ClockLabel { text: "Allow cue and static-grid updates on USB" }
+                            ClockLabel { text: "Allow writing to USB libraries" }
                             ClockSwitch {
                                 objectName: "usbLibraryWriteSwitch"
                                 enabled: settingsManager.usbLibraryReadEnabled
                                 checked: settingsManager.usbLibraryWriteEnabled
-                                Accessible.name: "Allow USB metadata updates"
+                                Accessible.name: "Allow writing to USB libraries"
                                 onToggled: settingsManager.usbLibraryWriteEnabled = checked
                             }
                         }
@@ -2806,7 +2822,7 @@ Item {
                             text: "Off by default. When enabled, cue changes and saved loops are saved back to supported USB exports. Reload USB tracks after enabling updates. Static beat grids can be shifted or have their BPM changed. Dynamic-grid editing is not supported."
                         }
                         ClockStatus {
-                            text: "Audio and waveform data are preserved. BPM edits also update the matching library BPM entries; other library data is preserved. Unsupported files or changes made by another application are not overwritten. Wait for pending USB saves before ejecting."
+                            text: "BPM edits also update matching library BPM entries. From the track menu you can restore missing audio filenames when the audio can be verified. Wait for pending writes before ejecting."
                         }
                         ClockStatus {
                             text: "Independent compatibility feature. BrockDJ is not affiliated with or endorsed by AlphaTheta Corporation or Pioneer DJ. rekordbox is a trademark or registered trademark of AlphaTheta Corporation."
@@ -2817,6 +2833,8 @@ Item {
                             text: "An interrupted metadata update blocks new library loads and edits on that device until it is restored. Select the device in the library, enable USB updates, then restore it here."
                         }
                         Button {
+                            Layout.fillWidth: settingsWindow.compactContent
+                            Layout.minimumWidth: 0
                             text: "Restore interrupted edit on selected USB"
                             objectName: "usbRecoverEditsButton"
                             enabled: settingsManager.usbLibraryWriteEnabled && usbSettingsPage.usbManager
@@ -2833,6 +2851,95 @@ Item {
                 }
             }
 
+            Flickable {
+                id: cueSettings
+                clip: true
+                contentWidth: width
+                contentHeight: cueContent.implicitHeight + 2 * settingsWindow.pageMargin
+                boundsBehavior: Flickable.StopAtBounds
+                property var selectedEngine: [deckA, deckB, deckC, deckD][liveDeck.currentIndex]
+                ScrollBar.vertical: ScrollBar {}
+                ColumnLayout {
+                    id: cueContent
+                    x: settingsWindow.pageMargin
+                    y: settingsWindow.pageMargin
+                    width: Math.max(0, cueSettings.width - 2 * settingsWindow.pageMargin)
+                    spacing: 12
+                    Text { text: "Cues & Loops"; color: UiTheme.textPrimary; font.pixelSize: 16 }
+                    ComboBox { id: liveDeck; model: ["Deck A", "Deck B", "Deck C", "Deck D"] }
+                    GridLayout {
+                        Layout.fillWidth: true
+                        columns: settingsWindow.compactContent ? 2 : 3
+                        Button { text: "PREVIOUS CUE"; enabled: !!cueSettings.selectedEngine && cueSettings.selectedEngine.hasTrack; onClicked: cueSettings.selectedEngine.jumpMemoryCue(-1) }
+                        Button { text: "NEXT CUE"; enabled: !!cueSettings.selectedEngine && cueSettings.selectedEngine.hasTrack; onClicked: cueSettings.selectedEngine.jumpMemoryCue(1) }
+                        Button { text: "STORE CUE"; enabled: !!cueSettings.selectedEngine && cueSettings.selectedEngine.hasTrack; onClicked: cueSettings.selectedEngine.storeMemoryCue("Memory Cue") }
+                    }
+                    Repeater {
+                        model: cueSettings.selectedEngine ? cueSettings.selectedEngine.memoryCues : []
+                        RowLayout {
+                            required property var modelData
+                            required property int index
+                            Layout.fillWidth: true
+                            Text { text: Number(modelData.positionSec).toFixed(2) + " s"; color: UiTheme.cue; Layout.preferredWidth: 64 }
+                            TextField { Layout.fillWidth: true; text: modelData.label; onEditingFinished: cueSettings.selectedEngine.renameMemoryCue(index, text) }
+                            Button { text: "DELETE"; onClicked: cueSettings.selectedEngine.deleteMemoryCue(index) }
+                        }
+                    }
+                    Repeater {
+                        model: cueSettings.selectedEngine ? cueSettings.selectedEngine.savedLoops : []
+                        CheckBox {
+                            required property var modelData
+                            required property int index
+                            visible: modelData.set
+                            text: "Active Loop " + (index + 1) + " · " + (modelData.label || "Saved loop")
+                            checked: modelData.armed === true
+                            onClicked: cueSettings.selectedEngine.setSavedLoopArmed(index, checked)
+                        }
+                    }
+                }
+            }
+
+            // ── Page 10: Workspace ────────────────────────────────────────
+            Item {
+                id: workspaceSettings
+                property string startupMode: settingsManager && settingsManager.getUiState
+                    ? settingsManager.getUiState("startupWorkspace", "ask") : "ask"
+
+                ColumnLayout {
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.margins: settingsWindow.pageMargin
+                    spacing: 12
+                    Text {
+                        text: qsTr("Beim Start öffnen")
+                        color: UiTheme.textPrimary
+                        font.pixelSize: 16
+                    }
+                    ButtonGroup { id: startupModes }
+                    Repeater {
+                        model: [
+                            { key: "ask", label: qsTr("Arbeitsbereich wählen") },
+                            { key: "performance", label: qsTr("Performance Mode") },
+                            { key: "library", label: qsTr("Library Mode") }
+                        ]
+                        RadioButton {
+                            required property var modelData
+                            objectName: "startupWorkspaceSetting_" + modelData.key
+                            ButtonGroup.group: startupModes
+                            text: modelData.label
+                            checked: workspaceSettings.startupMode === modelData.key
+                            onClicked: {
+                                workspaceSettings.startupMode = modelData.key
+                                if (settingsManager && settingsManager.setUiState)
+                                    settingsManager.setUiState("startupWorkspace", modelData.key)
+                            }
+                        }
+                    }
+                }
+            }
+
+        }
         }
     }
 }

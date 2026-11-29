@@ -500,7 +500,7 @@ bool audioRoleTests(const std::string& source)
     const auto roleModel = source.find("model: settingsWindow.audioRoleDefinitions");
     const auto roleRepeater = source.rfind("Repeater {", roleModel);
     const auto repeaterId = source.find("id: audioRoleRepeater", roleRepeater);
-    const auto repeaterEnd = source.find("\n                              }", roleModel);
+    const auto repeaterEnd = source.find("\n                        }", roleModel);
     const auto rowBegin = source.find("    component AudioRoleRow: RowLayout {");
     const auto rowEnd = source.find("\n    }", rowBegin);
     if (!require(roleModel != std::string::npos && roleRepeater != std::string::npos
@@ -537,6 +537,7 @@ bool audioRoleTests(const std::string& source)
                 ALSA: ["None"],
                 JACK: ["None", "USB"]
             })
+            property var masterOutputCombo: ({currentIndex: 0})
             property var rows: [
                 {outputCombo: {currentIndex: 0}, channelCombo: {currentIndex: 0}},
                 {outputCombo: {currentIndex: 0}, channelCombo: {currentIndex: 0}},
@@ -590,16 +591,16 @@ bool audioRoleTests(const std::string& source)
         "role rows resolve through the repeater without a second lifetime registry");
     ok &= require(evaluate(
         "var s = selectedRoleSelections('master');"
-        "s.outputDevice === 'None' && s.firstChannel === -1"
+        "s.outputDevice === 'USB' && s.firstChannel === -1"
         " && pendingMasterOutputDevice === 'USB' && pendingMasterFirstChannel === 1"),
         "Apply selection reads combos without mutating pending preferences");
     ok &= require(evaluate(
-        "rows[0].outputCombo.currentIndex = 1; rows[0].channelCombo.currentIndex = 2;"
+        "masterOutputCombo.currentIndex = 1; rows[0].channelCombo.currentIndex = 2;"
         "var s = selectedRoleSelections('master');"
         "s.outputDevice === 'USB' && s.firstChannel === 3"),
         "selected role returns the actual output and channel pair");
     ok &= require(evaluate(
-        "rows[0].outputCombo.currentIndex = 99; rows[0].channelCombo.currentIndex = 99;"
+        "masterOutputCombo.currentIndex = 99; rows[0].channelCombo.currentIndex = 99;"
         "var s = selectedRoleSelections('master');"
         "s.outputDevice === 'USB' && s.firstChannel === 1"),
         "stale combo indexes cannot replace pending routing with undefined values");
@@ -619,14 +620,15 @@ bool audioRoleTests(const std::string& source)
         " && headphonesChannelPairOptions.length === 3 && !audioUiSyncing"),
         "Headphones None remains disabled rather than inheriting Master normalization");
     ok &= require(evaluate(
-        "setRoleSelections('booth', 'Other', 7); refreshRoleChannelPairs('booth');"
-        "pendingBoothFirstChannel === 7 && rows[2].channelCombo.currentIndex === 1"
-        " && boothChannelPairOptions[1] === '7-8' && !audioUiSyncing"),
-        "Booth retains its independent device channel pairs");
+        "setRoleSelections('booth', 'Other', 3); refreshRoleChannelPairs('booth');"
+        "pendingBoothOutputDevice === 'USB' && pendingBoothFirstChannel === 3"
+        " && rows[2].channelCombo.currentIndex === 2"
+        " && boothChannelPairOptions[2] === '3-4' && !audioUiSyncing"),
+        "Booth offers channel pairs of the selected physical output");
     ok &= require(evaluate(
         "audioOutputDeviceOptions = ['None'];"
         "setRoleSelections('master', 'Saved USB', 3); refreshRoleOutputAndPairs('master');"
-        "pendingMasterOutputDevice === 'Saved USB' && rows[0].outputCombo.currentIndex === 0"),
+        "pendingMasterOutputDevice === 'Saved USB' && masterOutputCombo.currentIndex === 0"),
         "incomplete device enumeration does not overwrite a saved output name");
     ok &= require(evaluate(
         "audioOutputDeviceOptions = ['None', 'Saved USB'];"
@@ -654,7 +656,7 @@ bool audioRoleTests(const std::string& source)
         "audioOutputDeviceOptions = ['None', 'USB', 'Other'];"
         "setRoleSelections('master', 'Unavailable', 3); refreshRoleOutputAndPairs('master');"
         "pendingMasterOutputDevice === 'USB' && pendingMasterFirstChannel === 3"
-        " && rows[0].outputCombo.currentIndex === 1 && rows[0].channelCombo.currentIndex === 2"
+        " && masterOutputCombo.currentIndex === 1 && rows[0].channelCombo.currentIndex === 2"
         " && !audioUiSyncing"),
         "completed device enumeration reconciles output and pair indexes together");
     ok &= require(evaluate(
@@ -667,7 +669,7 @@ bool audioRoleTests(const std::string& source)
         "import QtQuick\nimport QtQuick.Layouts\nimport DJSoftware\nItem {")
         + properties + methods
         + QString::fromStdString(source.substr(rowBegin, rowEnd + 6 - rowBegin)) + '\n'
-        + QString::fromStdString(source.substr(roleRepeater, repeaterEnd + 32 - roleRepeater))
+        + QString::fromStdString(source.substr(roleRepeater, repeaterEnd + 26 - roleRepeater))
         + '}').toUtf8(), QUrl());
     settings.reset(visualComponent.create());
     if (!require(settings != nullptr, "production audio-role rows instantiate")) {
@@ -675,21 +677,22 @@ bool audioRoleTests(const std::string& source)
         return false;
     }
     ok &= require(evaluate(
-        "audioRoleRepeater.count === 3 && roleRow('master').roleDefinition.key === 'master'"
-        " && roleRow('headphones').roleDefinition.key === 'headphones'"
-        " && roleRow('booth').roleDefinition.key === 'booth'"),
+        "audioRoleRepeater.count === 3 && roleRow('master').modelData.key === 'master'"
+        " && roleRow('headphones').modelData.key === 'headphones'"
+        " && roleRow('booth').modelData.key === 'booth'"),
         "the real row repeater exposes all three independent roles");
     ok &= require(evaluate(
         "setRoleSelections('master', 'USB', 3); refreshRoleOutputAndPairs('master');"
         "var s = selectedRoleSelections('master');"
         "s.outputDevice === 'USB' && s.firstChannel === 3"
-        " && roleRow('master').outputCombo.currentIndex === 1"
+        " && masterOutputCombo.currentIndex === 1"
         " && roleRow('master').channelCombo.currentIndex === 2"),
         "device refresh updates the actual role combos used by Apply");
     ok &= require(evaluate(
-        "roleRow('headphones').outputCombo.currentIndex = 2;"
+        "refreshRoleChannelPairs('headphones');"
         "roleRow('headphones').channelCombo.currentIndex = 1;"
-        "pendingHeadphonesOutputDevice === 'Other' && pendingHeadphonesFirstChannel === 7"
+        "roleRow('headphones').channelCombo.activated(1);"
+        "pendingHeadphonesOutputDevice === 'USB' && pendingHeadphonesFirstChannel === 1"
         " && pendingMasterOutputDevice === 'USB' && pendingMasterFirstChannel === 3"),
         "production combo callbacks update only their assigned role");
     return ok;
@@ -4467,10 +4470,14 @@ bool stemsSettingsRuntimeTests()
     auto settings = createQmlObject(engine, R"(
         import QtQml
         QtObject {
+            property var activeAudioSetup: ({ open: false })
             property bool stemsEnabled: true
             property bool stemsGpuAcceleration: false
             property bool usbLibraryReadEnabled: true
             property bool usbLibraryWriteEnabled: false
+            property string startupWorkspace: "ask"
+            function getUiState(key, fallback) { return key === "startupWorkspace" ? startupWorkspace : fallback }
+            function setUiState(key, value) { if (key === "startupWorkspace") startupWorkspace = value }
             onUsbLibraryReadEnabledChanged: if (!usbLibraryReadEnabled) usbLibraryWriteEnabled = false
         }
     )", "stem settings fixture instantiates");
@@ -4566,6 +4573,116 @@ bool stemsSettingsRuntimeTests()
     ok &= require(!settings->property("usbLibraryReadEnabled").toBool()
                       && !settings->property("usbLibraryWriteEnabled").toBool() && !usbWrite->isEnabled(),
                   "disabling USB reading also disables write access");
+    panel->setProperty("selectedCategory", 10);
+    auto* ask = findVisualItem(root, "startupWorkspaceSetting_ask");
+    auto* libraryMode = findVisualItem(root, "startupWorkspaceSetting_library");
+    auto* performanceMode = findVisualItem(root, "startupWorkspaceSetting_performance");
+    ok &= require(ask && ask->property("checked").toBool() && libraryMode && performanceMode,
+                  "workspace settings expose all three startup choices");
+    if (libraryMode && performanceMode) {
+        QMetaObject::invokeMethod(libraryMode, "clicked");
+        ok &= require(libraryMode->property("checked").toBool()
+                          && settings->property("startupWorkspace").toString() == "library",
+                      "selecting Library Mode persists the startup preference");
+        QMetaObject::invokeMethod(performanceMode, "clicked");
+        ok &= require(performanceMode->property("checked").toBool() && !libraryMode->property("checked").toBool()
+                          && settings->property("startupWorkspace").toString() == "performance",
+                      "Performance Mode replaces the saved choice");
+    }
+    panel->setProperty("selectedCategory", 0);
+    panel->setProperty("pendingMasterOutputDevice", QStringLiteral("Unapplied device"));
+    auto* picker = findVisualItem(root, "settingsCategoryPicker");
+    auto* categories = findVisualItem(root, "settingsCompactCategoryList");
+    auto* footer = findVisualItem(root, "audioApplyFooter");
+    auto* apply = findVisualItem(root, "audioApplyButton");
+    auto* scroll = findVisualItem(root, "audioSettingsScroll");
+    auto* activeDevice = findVisualItem(root, "activeAudioDevice");
+    if (!require(picker && categories && footer && apply && scroll && activeDevice,
+                 "audio settings expose the status and pinned Apply controls"))
+        return false;
+
+    QQuickWindow settingsHost;
+    root->setParentItem(settingsHost.contentItem());
+    settingsHost.show();
+    auto* touchDevice = QTest::createTouchDevice(QInputDevice::DeviceType::TouchScreen);
+    for (const QSizeF size : {QSizeF(320, 240), QSizeF(480, 272), QSizeF(360, 400),
+                              QSizeF(640, 480), QSizeF(1200, 800)}) {
+        settingsHost.resize(size.toSize());
+        root->setSize(size);
+        QTest::qWait(50);
+        const auto footerBounds = footer->mapRectToItem(root, QRectF(0, 0, footer->width(), footer->height()));
+        const auto scrollBounds = scroll->mapRectToItem(root, QRectF(0, 0, scroll->width(), scroll->height()));
+        const auto applyBounds = apply->mapRectToItem(root, QRectF(0, 0, apply->width(), apply->height()));
+        const bool fits = picker->isVisible() == (size.width() < 760)
+            && footer->isVisible() && apply->isVisible()
+            && std::abs(footerBounds.bottom() - size.height()) < 1
+            && scrollBounds.bottom() <= footerBounds.top()
+            && applyBounds.right() <= size.width();
+        if (!fits)
+            std::cerr << "Settings at " << size.width() << " × " << size.height()
+                      << " picker=" << picker->isVisible()
+                      << " footer bottom=" << footerBounds.bottom()
+                      << " scroll bottom=" << scrollBounds.bottom()
+                      << " apply right=" << applyBounds.right() << '\n';
+        ok &= require(fits, "Settings navigation adapts and Apply stays below the scroll viewport");
+        if (size.height() <= 272) {
+            ok &= clickItem(settingsHost, picker, "compact Settings opens the category list");
+            QTest::qWait(50);
+            ok &= require(categories->isVisible() && !footer->isVisible()
+                              && categories->height() > 44
+                              && categories->property("contentHeight").toReal() > categories->height(),
+                          "categories use the Settings viewport and can scroll on small screens");
+            const auto start = categories->mapToScene(
+                QPointF(categories->width() / 2, categories->height() * 0.8)).toPoint();
+            const auto finish = categories->mapToScene(
+                QPointF(categories->width() / 2, categories->height() * 0.2)).toPoint();
+            QMetaObject::invokeMethod(categories, "positionViewAtBeginning");
+            const qreal initialY = categories->property("contentY").toReal();
+            QTest::touchEvent(&settingsHost, touchDevice).press(0, start, &settingsHost);
+            for (int step = 1; step <= 6; ++step) {
+                QTest::qWait(20);
+                QTest::touchEvent(&settingsHost, touchDevice)
+                    .move(0, start + (finish - start) * step / 6, &settingsHost);
+            }
+            const qreal draggedY = categories->property("contentY").toReal();
+            QTest::touchEvent(&settingsHost, touchDevice).release(0, finish, &settingsHost);
+            QMetaObject::invokeMethod(categories, "cancelFlick");
+            if (draggedY <= initialY)
+                std::cerr << "Settings swipe at " << size.width() << " × " << size.height()
+                          << " left contentY at " << draggedY << '\n';
+            ok &= require(draggedY > initialY, "a touch swipe scrolls the compact category list");
+            ok &= require(QMetaObject::invokeMethod(categories, "positionViewAtEnd"),
+                          "compact category list can scroll to its last category");
+            QTest::qWait(50);
+            ok &= clickItem(settingsHost, findVisualItem(categories, "settingsCategory_5"),
+                            "About & License is reachable after scrolling");
+            ok &= require(panel->property("selectedCategory").toInt() == 5 && !categories->isVisible(),
+                          "selecting a category opens its page and closes the list");
+            ok &= clickItem(settingsHost, picker, "category picker reopens from the selected page");
+            ok &= clickItem(settingsHost, picker, "Back returns to the selected page");
+            ok &= require(panel->property("selectedCategory").toInt() == 5 && !categories->isVisible(),
+                          "Back preserves the selected category");
+            ok &= clickItem(settingsHost, picker, "category picker can reopen after Back");
+            ok &= require(QMetaObject::invokeMethod(categories, "positionViewAtBeginning"),
+                          "compact category list can scroll back to Audio");
+            QTest::qWait(50);
+            ok &= clickItem(settingsHost, findVisualItem(categories, "settingsCategory_0"),
+                            "Audio & Monitoring can be selected again");
+            ok &= require(panel->property("selectedCategory").toInt() == 0 && apply->isVisible(),
+                          "the pending Apply action returns when Audio is selected");
+        }
+    }
+    settings->setProperty("activeAudioSetup", QVariantMap{
+        {"open", true}, {"device", "Live interface"}, {"backend", "Test backend"},
+        {"sampleRate", 48000}, {"bufferSize", 256}, {"master", 1},
+        {"headphones", 3}, {"booth", -1}, {"inputs", "Mic 1"}});
+    QCoreApplication::processEvents();
+    ok &= require(activeDevice->property("text").toString() == QStringLiteral("Live interface · Test backend"),
+                  "active audio reports the opened interface independently of the pending selection");
+    settings->setProperty("activeAudioSetup", QVariantMap{{"open", false}});
+    QCoreApplication::processEvents();
+    ok &= require(activeDevice->property("text").toString() == QStringLiteral("No audio device open"),
+                  "active audio clears the displayed interface when the device closes");
     return ok;
 }
 
@@ -5415,8 +5532,8 @@ int main(int argc, char** argv)
                           != std::string::npos
                       && settingsPanel.find("deckA.getAvailableAudioOutputDevices(backend)")
                           != std::string::npos
-                      && settingsPanel.find("Layout.minimumWidth: 180") != std::string::npos
-                      && settingsPanel.find("Layout.minimumWidth: 130") != std::string::npos
+                      && settingsPanel.find("id: masterOutputCombo") != std::string::npos
+                      && settingsPanel.find("id: channelCombo") != std::string::npos
                       && settingsPanel.find("placeholderText: \"No device selected\"")
                           != std::string::npos
                       && settingsPanel.find("placeholderText: \"No channels\"")

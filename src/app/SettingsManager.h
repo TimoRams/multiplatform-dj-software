@@ -6,6 +6,7 @@
 #include <QString>
 #include <QStringList>
 #include <QPointer>
+#include <QVariantMap>
 #include "analysis/AnalysisOptions.h"
 
 class AudioDeviceService;
@@ -13,6 +14,7 @@ class AudioDeviceService;
 class SettingsManager : public QObject
 {
     Q_OBJECT
+    Q_PROPERTY(QVariantMap activeAudioSetup READ activeAudioSetup NOTIFY activeAudioSetupChanged)
     Q_PROPERTY(QString audioDeviceType READ getAudioDeviceType WRITE setAudioDeviceType NOTIFY audioSettingsChanged)
     Q_PROPERTY(QString audioOutputDevice READ getAudioOutputDevice WRITE setAudioOutputDevice NOTIFY audioSettingsChanged)
     Q_PROPERTY(QString audioMasterDeviceType READ getAudioMasterDeviceType WRITE setAudioMasterDeviceType NOTIFY audioSettingsChanged)
@@ -141,6 +143,7 @@ public:
                                          int sampleRate,
                                          int bufferSize);
     void setAudioDeviceService(AudioDeviceService* service);
+    QVariantMap activeAudioSetup() const;
     Q_INVOKABLE float microphonePeak() const;
     Q_INVOKABLE void applyMicrophoneSettings();
 
@@ -224,6 +227,7 @@ public:
     void setCrossfaderAssignD(const QString& assign);
 
 signals:
+    void activeAudioSetupChanged();
     void usbSettingsChanged();
     void liveSettingsChanged();
     void analysisSettingsChanged();

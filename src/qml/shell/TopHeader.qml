@@ -233,10 +233,10 @@ Rectangle {
         Window {
             id: standaloneSettingsWindow
             title: "Settings"
-            width: 800
-            height: 600
-            minimumWidth: 600
-            minimumHeight: 400
+            minimumWidth: 280
+            minimumHeight: 200
+            width: Math.max(minimumWidth, Math.min(800, (Screen.desktopAvailableWidth || 824) - 24))
+            height: Math.max(minimumHeight, Math.min(600, (Screen.desktopAvailableHeight || 648) - 48))
             visible: false
             color: UiTheme.surfaceInset
             flags: Qt.Dialog

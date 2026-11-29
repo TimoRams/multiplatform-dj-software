@@ -56,7 +56,7 @@
 ### Live and hardware
 
 - Set recording to 24-bit WAV with track markers
-- Optional microphone input with gain, mute, talkover and independent Booth and recording sends. Select the mono input in Live / Recording and apply the audio setup.
+- Optional microphone input with gain, mute, talkover and independent Booth and recording sends. Select the mono input under Audio & Monitoring and choose Apply Audio.
 - MIDI learn and controller mappings
 - Pioneer DDJ-FLX10 integration, including the jog wheel displays
 - Desktop layout and a compact all-in-one (AIO) layout for small screens

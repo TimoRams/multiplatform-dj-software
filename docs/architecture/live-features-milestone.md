@@ -16,7 +16,7 @@ sources, lighting and event zone/microphone processing remain later milestones.
   and recording.
 - Load lock defaults on. The deck facade guards local/external loads and manual
   eject; prepared results are checked again if the deck started during loading.
-  Disable load lock explicitly in Live / Recording for an intentional exception.
+  Disable load lock explicitly under Decks & Sync for an intentional exception.
 - USB eject checks every partition on the physical drive for active decks and
   recording files. Native mount/eject remains subject to platform support.
 - Unexpected removal of a partially cached imported track pauses that deck;
@@ -47,7 +47,7 @@ Mappable command IDs are `deckA_memory_store`, `deckA_memory_previous`,
 `deckA_memory_next`, `deckA_active_loop_arm1` through `deckA_active_loop_arm8`
 (also B/C/D), `recording_toggle` and `recording_track_mark`.
 No unverified FLX10 MIDI note assignments are added. Names and loop arming are
-available in the on-screen Live / Recording page.
+available on the Cues & Loops settings page.
 
 ## Recorder and lifetime
 
