@@ -345,6 +345,31 @@ void LibraryDatabase::requestQuickCheck()
         m_quickCheckRequestId = m_nextDatabaseRequestId - 1;
 }
 
+QString LibraryDatabase::trackStatusSql()
+{
+    // Beatgrid and key have independent Legacy and Electronic versions.
+    // A track can legitimately have no detected key or no fitted tempo.
+    const auto current = analysis::AnalysisSectionVersions::current();
+    static const QString sql = QStringLiteral(
+        "CASE WHEN COALESCE(l.file_path,'')='' OR EXISTS "
+        "(SELECT 1 FROM MissingFiles mf WHERE mf.file_path=l.file_path) THEN 'missing' "
+        "WHEN COALESCE(t.is_analyzed,0)=0 THEN 'unanalyzed' "
+        "WHEN COALESCE(t.analysis_version,0)<%1 "
+        "OR COALESCE(t.analysis_section_versions,'') NOT LIKE '%;p=%2;%' "
+        "OR (t.bpm>0 AND t.analysis_section_versions NOT LIKE '%;b=%3;%' "
+        "AND t.analysis_section_versions NOT LIKE '%;b=4;%') "
+        "OR (length(trim(t.key))>0 AND t.analysis_section_versions NOT LIKE '%;k=%4;%' "
+        "AND t.analysis_section_versions NOT LIKE '%;k=2;%') THEN 'stale' ELSE 'current' END AS library_status")
+        .arg(analysis::kCurrentAnalysisVersion).arg(current.phrase).arg(current.beatGrid).arg(current.key);
+    return sql;
+}
+
+bool LibraryDatabase::libraryAnalysisPending(const QString& trackId) const
+{
+    return std::find(m_pendingLibraryWrites.cbegin(), m_pendingLibraryWrites.cend(), trackId)
+        != m_pendingLibraryWrites.cend();
+}
+
 bool LibraryDatabase::requestAnalysisPersistence(const QString& trackId,
                                                  const analysis::AnalysisResult& result, AnalysisWriter writer)
 {

@@ -217,6 +217,13 @@ int LibraryDatabase::clearHealthIgnores(const QString& check)
     return removed;
 }
 
+void LibraryDatabase::scanMissingFilesIfDue()
+{
+    const qint64 lastScan = getSetting(kLastMissingScanKey).toLongLong();
+    if (QDateTime::currentSecsSinceEpoch() - lastScan > 600)
+        scanMissingFiles();
+}
+
 bool LibraryDatabase::scanMissingFiles()
 {
     if (!beginHealthTask(QStringLiteral("scan")))

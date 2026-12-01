@@ -47,7 +47,7 @@ Rectangle {
     }
 
     function tableViewportWidth(viewWidth) {
-        return Math.max(0, viewWidth - 6 - (viewWidth >= 520 ? 36 : 6))
+        return Math.max(0, viewWidth - 16 - (viewWidth >= 520 ? 36 : 6))
     }
 
     function restoreColumns() {
@@ -2409,6 +2409,27 @@ Rectangle {
             libraryDb.setSetting("library_view_mode", viewMode)
     }
 
+    Timer {
+        running: libraryRoot.visible && libraryRoot.workspaceMode
+        interval: 500
+        onTriggered: if (libraryDb) libraryDb.scanMissingFilesIfDue()
+    }
+
+    Timer {
+        id: statusRefresh
+        interval: 80
+        onTriggered: {
+            switch (libraryRoot.activeTab) {
+            case "playlist": libraryRoot.loadPlaylistTracks(); break
+            case "favorites": libraryRoot.loadFavorites(); break
+            case "history": libraryRoot.loadHistory(libraryRoot.historyPeriod); break
+            case "crate": libraryRoot.loadCrate(); break
+            case "queue": libraryRoot.loadQueue(); break
+            case "smartcoll": libraryRoot.loadSmartCollectionTracks(libraryRoot.currentSmartCollectionId); break
+            }
+        }
+    }
+
     Connections {
         target: libraryDb
         function onPlaylistsChanged() {
@@ -2425,10 +2446,8 @@ Rectangle {
             libraryRoot.currentPlaylistName = selected.name
             libraryRoot.loadPlaylistTracks()
         }
-        function onAnalysisUpdated(trackId) {
-            if (libraryRoot.activeTab === "playlist")
-                libraryRoot.loadPlaylistTracks()
-        }
+        function onAnalysisUpdated(trackId) { statusRefresh.restart() }
+        function onCollectionHealthChanged() { statusRefresh.restart() }
         function onFavoritesChanged() {
             if (libraryRoot.activeTab === "favorites") libraryRoot.loadFavorites()
         }
@@ -2772,7 +2791,7 @@ Rectangle {
         onVisibleChanged: if (visible) scrollTo(libraryRoot.columnOffset)
 
         Item {
-            x: 6
+            x: 16
             width: columnHeader.viewportWidth
             height: parent.height - (columnHeader.maxOffset > 0 ? 9 : 0)
             clip: true
@@ -3538,6 +3557,11 @@ Rectangle {
         property string rowKey: ""
         property int    rowBitrateKbps: 0
         property bool   rowIsAnalyzed: false
+        property string rowStatus: ""
+        readonly property string statusText: rowLoadIssue ? rowLoadIssue : rowStatus === "missing" ? qsTr("Audiodatei nicht gefunden")
+            : rowStatus === "stale" ? qsTr("Analyse veraltet · Track erneut analysieren")
+            : rowStatus === "current" ? qsTr("Analyse aktuell")
+            : rowStatus === "unanalyzed" ? qsTr("Noch nicht analysiert") : ""
         property string rowFilePath: ""
         property string rowArtworkUrl: ""
         property string rowLoadIssue: ""
@@ -3763,7 +3787,7 @@ Rectangle {
         }
 
         Loader {
-            x: 6
+            x: 16
             width: libraryRoot.tableViewportWidth(tr.viewWidth)
             height: parent.height
             active: libraryRoot.workspaceColumnTable
@@ -3986,15 +4010,6 @@ Rectangle {
                     cache: false
                 }
 
-                Rectangle {
-                    anchors.top: parent.top; anchors.right: parent.right
-                    anchors.topMargin: 3; anchors.rightMargin: 3
-                    width: 6; height: 6; radius: 0
-                    visible: !tr.rowIsAnalyzed
-                    color: libraryRoot.textDim
-                    z: 2
-                }
-
                 Text {
                     anchors.centerIn: parent
                     visible: trCoverImage.status !== Image.Ready || tr.rowCoverUrl === ""
@@ -4204,6 +4219,25 @@ Rectangle {
                     }
                 }
             }
+        }
+
+        Rectangle {
+            id: trackStatusDot
+            objectName: "libraryTrackStatusDot"
+            x: libraryRoot.workspaceColumnTable ? 5 : 3
+            anchors.verticalCenter: parent.verticalCenter
+            width: 7; height: width; radius: width / 2
+            z: 5
+            visible: tr.statusText.length > 0
+            color: tr.rowStatus === "missing" ? Design.UiTheme.error
+                : tr.rowStatus === "stale" ? Design.UiTheme.warning
+                : tr.rowStatus === "current" ? Design.UiTheme.green : Design.UiTheme.textMuted
+            Accessible.role: Accessible.StaticText
+            Accessible.name: tr.statusText
+            HoverHandler { id: statusHover; margin: 3 }
+            ToolTip.visible: statusHover.hovered
+            ToolTip.delay: 300
+            ToolTip.text: tr.statusText
         }
 
         MouseArea {
@@ -6486,6 +6520,7 @@ Rectangle {
                             required property string key
                             required property int    bitrateKbps
                             required property bool   isAnalyzed
+                            required property string libraryStatus
                             required property string filePath
                             required property string trackColor
                             required property int    rating
@@ -6506,6 +6541,7 @@ Rectangle {
                             rowKey: key
                             rowBitrateKbps: bitrateKbps
                             rowIsAnalyzed: isAnalyzed
+                            rowStatus: libraryStatus
                             rowFilePath: filePath
                             rowColor: trackColor
                             rowRating: rating
@@ -6749,6 +6785,7 @@ Rectangle {
                             rowKey: key
                             rowBitrateKbps: bitrateKbps
                             rowIsAnalyzed: isAnalyzed
+                            rowStatus: modelData.libraryStatus || ""
                             rowFilePath: filePath
                             rowColor: trackColor
                             rowRating: trackRating
@@ -6974,6 +7011,7 @@ Rectangle {
                             rowKey:         modelData.key      || ""
                             rowBitrateKbps: modelData.bitrateKbps || 0
                             rowIsAnalyzed:  modelData.isAnalyzed  || false
+                            rowStatus: modelData.libraryStatus || ""
                             rowFilePath:    modelData.filePath || ""
                             rowColor:       modelData.color    || ""
                             rowRating:      modelData.rating   || 0
@@ -7528,6 +7566,7 @@ Rectangle {
                                     rowFilePath: modelData.filePath || ""
                                     rowArtworkUrl: modelData.artworkUrl || ""
                                     rowLoadIssue: modelData.loadIssue || ""
+                                    rowStatus: rowLoadIssue ? "missing" : ""
                                     rowUsbPathRecovery: modelData.usbPathRecovery || ""
                                     rowUsbExpectedPath: modelData.expectedAudioPath || ""
                                     rowColor: modelData.trackColor || ""

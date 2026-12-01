@@ -29,6 +29,7 @@ bool sameRowData(const LibraryRow& a, const LibraryRow& b)
         && a.key == b.key
         && a.bitrateKbps == b.bitrateKbps
         && a.isAnalyzed == b.isAnalyzed
+        && a.libraryStatus == b.libraryStatus
         && a.filePath == b.filePath
         && a.genre == b.genre
         && a.album == b.album
@@ -90,6 +91,7 @@ QVariant LibraryTableModel::data(const QModelIndex& index, int role) const
     case KeyRole:        return row.key;
     case BitrateRole:    return row.bitrateKbps;
     case AnalyzedRole:   return row.isAnalyzed;
+    case LibraryStatusRole: return row.libraryStatus;
     case FilePathRole:   return row.filePath;
     case GenreRole:      return row.genre;
     case AlbumRole:      return row.album;
@@ -141,6 +143,7 @@ QHash<int, QByteArray> LibraryTableModel::roleNames() const
         { KeyRole,         "key"         },
         { BitrateRole,     "bitrateKbps" },
         { AnalyzedRole,    "isAnalyzed"  },
+        { LibraryStatusRole, "libraryStatus" },
         { FilePathRole,    "filePath"    },
         { GenreRole,       "genre"       },
         { AlbumRole,       "album"       },
@@ -540,7 +543,7 @@ void LibraryTableModel::requestPage(bool loosenSearch)
         "       COALESCE(t.energy,0) AS energy, COALESCE(t.color,'') AS color,"
         "       COALESCE(t.notes,'') AS notes, COALESCE(t.play_count,0) AS play_count,"
         "       COALESCE(t.last_played,0) AS last_played,"
-        "       COALESCE(t.date_added,0) AS date_added"
+        "       COALESCE(t.date_added,0) AS date_added, " + LibraryDatabase::trackStatusSql() +
         " FROM Tracks t"
         " JOIN Locations l ON t.id = l.track_id";
 
@@ -585,6 +588,7 @@ void LibraryTableModel::applyLibraryPage(std::uint64_t generation,
         row.key         = q.value(QStringLiteral("key")).toString();
         row.bitrateKbps = q.value(QStringLiteral("bitrate_kbps")).toInt();
         row.isAnalyzed  = q.value(QStringLiteral("is_analyzed")).toBool();
+        row.libraryStatus = q.value(QStringLiteral("library_status")).toString();
         row.filePath    = q.value(QStringLiteral("file_path")).toString();
         row.genre       = q.value(QStringLiteral("genre")).toString();
         row.album       = q.value(QStringLiteral("album")).toString();

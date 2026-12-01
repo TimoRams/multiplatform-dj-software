@@ -15,6 +15,7 @@ struct LibraryRow {
     QString key;
     int     bitrateKbps  = 0;
     bool    isAnalyzed   = false;
+    QString libraryStatus;
     QString filePath;
     QString genre;
     QString album;
@@ -66,6 +67,7 @@ public:
         PlayCountRole,
         LastPlayedRole,
         DateAddedRole,
+        LibraryStatusRole,
     };
 
     explicit LibraryTableModel(QObject* parent = nullptr);

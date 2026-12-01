@@ -4183,6 +4183,7 @@ QtObject {
     signal collectionHealthChanged()
     signal healthTaskFinished(string task, var result)
     function collectionHealthSummary() { return summary }
+    function scanMissingFilesIfDue() { return scanMissingFiles() }
     function scanMissingFiles() { calls = calls.concat(["scan"]); return true }
     function refreshTagsFromFiles() { calls = calls.concat(["tags"]); return true }
     function removeMissingTracks() { calls = calls.concat(["remove"]); return 2 }

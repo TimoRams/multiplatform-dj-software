@@ -847,6 +847,7 @@ double LibraryDatabase::mainCuePointForTrack(const QString& trackId) const
 QVariantMap LibraryDatabase::buildTrackMap(const QSqlQuery& q) const
 {
     QVariantMap m;
+    m["libraryStatus"] = q.value(QStringLiteral("library_status")).toString();
     m["trackId"]     = q.value(0).toString();
     m["title"]       = q.value(1).toString();
     m["artist"]      = q.value(2).toString();
@@ -1158,7 +1159,7 @@ QVariantList LibraryDatabase::getPlaylistTracks(const QString& playlistId) const
         "       COALESCE(t.genre,''), COALESCE(t.album,''), COALESCE(t.comment,''),"
         "       COALESCE(t.rating,0), COALESCE(t.energy,0), COALESCE(t.color,''),"
         "       COALESCE(t.notes,''), COALESCE(t.play_count,0),"
-        "       COALESCE(t.last_played,0), COALESCE(t.date_added,0)"
+        "       COALESCE(t.last_played,0), COALESCE(t.date_added,0), " + trackStatusSql() +
         " FROM PlaylistItems pi"
         " JOIN Tracks t ON pi.track_id = t.id"
         " LEFT JOIN Locations l ON t.id = l.track_id"
@@ -1342,7 +1343,7 @@ QVariantList LibraryDatabase::getTracksForTag(const QString& tagId) const
         "       COALESCE(t.genre,''), COALESCE(t.album,''), COALESCE(t.comment,''),"
         "       COALESCE(t.rating,0), COALESCE(t.energy,0), COALESCE(t.color,''),"
         "       COALESCE(t.notes,''), COALESCE(t.play_count,0),"
-        "       COALESCE(t.last_played,0), COALESCE(t.date_added,0)"
+        "       COALESCE(t.last_played,0), COALESCE(t.date_added,0), " + trackStatusSql() +
         " FROM TrackTags tt"
         " JOIN Tracks t ON tt.track_id = t.id"
         " LEFT JOIN Locations l ON t.id = l.track_id"
@@ -1419,7 +1420,7 @@ QVariantList LibraryDatabase::getFavoriteTracks() const
         "       COALESCE(t.genre,''), COALESCE(t.album,''), COALESCE(t.comment,''),"
         "       COALESCE(t.rating,0), COALESCE(t.energy,0), COALESCE(t.color,''),"
         "       COALESCE(t.notes,''), COALESCE(t.play_count,0),"
-        "       COALESCE(t.last_played,0), COALESCE(t.date_added,0)"
+        "       COALESCE(t.last_played,0), COALESCE(t.date_added,0), " + trackStatusSql() +
         " FROM Favorites f"
         " JOIN Tracks t ON f.track_id = t.id"
         " LEFT JOIN Locations l ON t.id = l.track_id"
@@ -1489,7 +1490,7 @@ QVariantList LibraryDatabase::getPrepareCrateTracks() const
         "       COALESCE(t.genre,''), COALESCE(t.album,''), COALESCE(t.comment,''),"
         "       COALESCE(t.rating,0), COALESCE(t.energy,0), COALESCE(t.color,''),"
         "       COALESCE(t.notes,''), COALESCE(t.play_count,0),"
-        "       COALESCE(t.last_played,0), COALESCE(t.date_added,0)"
+        "       COALESCE(t.last_played,0), COALESCE(t.date_added,0), " + trackStatusSql() +
         " FROM PrepareCrate pc"
         " JOIN Tracks t ON pc.track_id = t.id"
         " LEFT JOIN Locations l ON t.id = l.track_id"
@@ -1595,7 +1596,7 @@ QVariantList LibraryDatabase::getQueueTracks() const
         "       COALESCE(t.genre,''), COALESCE(t.album,''), COALESCE(t.comment,''),"
         "       COALESCE(t.rating,0), COALESCE(t.energy,0), COALESCE(t.color,''),"
         "       COALESCE(t.notes,''), COALESCE(t.play_count,0),"
-        "       COALESCE(t.last_played,0), COALESCE(t.date_added,0)"
+        "       COALESCE(t.last_played,0), COALESCE(t.date_added,0), " + trackStatusSql() +
         " FROM TrackQueue tq"
         " JOIN Tracks t ON tq.track_id = t.id"
         " LEFT JOIN Locations l ON t.id = l.track_id"
@@ -1676,7 +1677,7 @@ QVariantList LibraryDatabase::getPlayHistory(const QString& period) const
         "       COALESCE(t.genre,''), COALESCE(t.album,''), COALESCE(t.comment,''),"
         "       COALESCE(t.rating,0), COALESCE(t.energy,0), COALESCE(t.color,''),"
         "       COALESCE(t.notes,''), COALESCE(t.play_count,0),"
-        "       ph.played_at, COALESCE(t.date_added,0), ph.id"
+        "       ph.played_at, COALESCE(t.date_added,0), ph.id, " + trackStatusSql() +
         " FROM PlayHistory ph"
         " JOIN Tracks t ON ph.track_id = t.id"
         " LEFT JOIN Locations l ON t.id = l.track_id"
@@ -1844,7 +1845,7 @@ QVariantList LibraryDatabase::evaluateSmartCollection(const QString& rulesJson) 
         "       COALESCE(t.genre,''), COALESCE(t.album,''), COALESCE(t.comment,''),"
         "       COALESCE(t.rating,0), COALESCE(t.energy,0), COALESCE(t.color,''),"
         "       COALESCE(t.notes,''), COALESCE(t.play_count,0),"
-        "       COALESCE(t.last_played,0), COALESCE(t.date_added,0)"
+        "       COALESCE(t.last_played,0), COALESCE(t.date_added,0), " + trackStatusSql() +
         " FROM Tracks t"
         " LEFT JOIN Locations l ON t.id = l.track_id";
     if (!whereClauses.isEmpty())

@@ -1025,6 +1025,11 @@ bool testAnalysisSettingsAndPersistence(QString& error)
         LibraryDatabase database;
         if (!require(database.open(), "analysis database migration failed")) return false;
         if (!require(database.addTrack("analysis-track", "Analysis", "Fixture", 10, directory.filePath("track.wav")), "analysis fixture track insertion failed")) return false;
+        if (!require(database.addToFavorites("analysis-track"), "cannot favorite status fixture")) return false;
+        const auto status = [&] {
+            return database.getFavoriteTracks().value(0).toMap().value("libraryStatus").toString();
+        };
+        if (!require(status() == "unanalyzed", "a new track must show pending analysis")) return false;
         int writes = 0;
         QObject::connect(&database, &LibraryDatabase::analysisUpdated, &database, [&](const QString&) { ++writes; });
         const auto wait = [&](int count) {
@@ -1036,6 +1041,7 @@ bool testAnalysisSettingsAndPersistence(QString& error)
         };
         analysis::AnalysisResult manual;
         manual.complete = manual.validated = true;
+        manual.sections.phrase = 1;
         manual.bpm = 128; manual.sampleRate = 44100; manual.firstBeatSample = 8820;
         manual.detectedKey = "8A"; manual.beatFingerprint = "manual";
         manual.beatGrid.lockedByUser = manual.beatGrid.userModified = true;
@@ -1045,6 +1051,7 @@ bool testAnalysisSettingsAndPersistence(QString& error)
             marker.beatInBar = i % 4 + 1; manual.beats.push_back(marker);
         }
         if (!require(database.requestAnalysisPersistence("analysis-track", manual) && wait(1), "manual grid fixture did not persist")) return false;
+        if (!require(status() == "stale", "previous phrase version must be flagged")) return false;
         auto automatic = manual;
         automatic.bpm = 90; automatic.firstBeatSample = 100; automatic.sampleRate = 48000;
         automatic.beatGrid.lockedByUser = automatic.beatGrid.userModified = false;
@@ -1060,6 +1067,15 @@ bool testAnalysisSettingsAndPersistence(QString& error)
             && snapshot.key == "9A" && snapshot.keyFingerprint == automatic.keyFingerprint,
             "automatic analysis overwrote a protected grid or lost the new key provenance")) return false;
 
+        auto lockedUpdate = manual;
+        lockedUpdate.identity.optionsFingerprint = automatic.identity.optionsFingerprint;
+        lockedUpdate.detectedKey = automatic.detectedKey;
+        lockedUpdate.sections.phrase = analysis::AnalysisSectionVersions::current().phrase;
+        lockedUpdate.phrases = {{QStringLiteral("Intro"), 0.0f, 5.0f, {}, 1.0f}};
+        if (!require(database.requestAnalysisPersistence("analysis-track", lockedUpdate, LibraryDatabase::AnalysisWriter::Library)
+                     && !database.requestAnalysisPersistence("analysis-track", manual)
+                     && wait(3) && status() == "current",
+                     "a refreshed locked track must become current and reject an older automatic write")) return false;
         // Collection health: the fixture's audio file was never written, so it is missing
         // until relocation finds it in a subfolder.
         QVariantMap healthResult;
@@ -1074,7 +1090,7 @@ bool testAnalysisSettingsAndPersistence(QString& error)
         };
         if (!require(database.collectionHealthSummary().value("missing").toInt() == 0
             && database.scanMissingFiles() && waitHealth()
-            && healthResult.value("missing").toInt() == 1
+            && status() == "missing" && healthResult.value("missing").toInt() == 1
             && database.collectionHealthSummary().value("missing").toInt() == 1,
             "missing-file scan did not flag the absent fixture")) return false;
         if (!require(database.setHealthIssueIgnored("analysis-track", "missing", true)
@@ -1087,7 +1103,7 @@ bool testAnalysisSettingsAndPersistence(QString& error)
         if (!require(moved.open(QIODevice::WriteOnly), "relocation fixture not writable")) return false;
         moved.close();
         if (!require(database.relocateMissingTracks(directory.path()) && waitHealth()
-            && healthResult.value("relocated").toInt() == 1
+            && status() == "current" && healthResult.value("relocated").toInt() == 1
             && database.collectionHealthSummary().value("missing").toInt() == 0
             && database.trackIdForFilePath(directory.filePath("moved/track.wav")) == "analysis-track",
             "relocation did not repoint the missing track")) return false;

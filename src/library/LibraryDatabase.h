@@ -56,6 +56,7 @@ public:
 
     bool tryGetAnalysisData(const QString& trackId, AnalysisSnapshot* out) const;
     enum class AnalysisWriter { Deck, Library, ManualGrid };
+    static QString trackStatusSql();
     bool libraryAnalysisPending(const QString& trackId) const;
     bool requestAnalysisPersistence(const QString& trackId,
                                     const analysis::AnalysisResult& result,
@@ -216,6 +217,7 @@ public:
     Q_INVOKABLE int clearHealthIgnores(const QString& check);
     // Background jobs; each ends with healthTaskFinished(task, result).
     // Returns false when another health job is running.
+    Q_INVOKABLE void scanMissingFilesIfDue();
     Q_INVOKABLE bool scanMissingFiles();                                   // "scan"
     Q_INVOKABLE bool relinkTrackFile(const QString& trackId, const QString& oldPath,
                                      const QString& replacementUrl);

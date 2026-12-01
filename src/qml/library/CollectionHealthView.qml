@@ -39,9 +39,7 @@ Rectangle {
     function maybeScan() {
         if (!database || busy)
             return
-        const secs = summary.lastMissingScan || 0
-        if (Date.now() / 1000 - secs > 600)
-            database.scanMissingFiles()
+        database.scanMissingFilesIfDue()
     }
 
     function runFix(check) {
