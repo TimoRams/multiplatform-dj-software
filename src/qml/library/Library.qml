@@ -500,7 +500,8 @@ Rectangle {
     readonly property int sidebarW:   touchMode ? 0 : workspaceMode ? Math.min(workspaceTreeWidth, workspaceTreeLimit) : 216
     property string viewMode: "compact"
     property string workspaceViewMode: "compact"
-    readonly property string trackViewMode: workspaceMode ? workspaceViewMode : viewMode
+    property string aioViewMode: "normal"
+    readonly property string trackViewMode: workspaceMode ? workspaceViewMode : touchMode ? aioViewMode : viewMode
 
     function setWorkspaceViewMode(mode) {
         workspaceViewMode = mode
@@ -553,6 +554,8 @@ Rectangle {
 
     function trackRowHeight() {
         if (touchMode) {
+            if (trackViewMode === "compact")
+                return Math.min(52, Design.UiTheme.touchTarget)
             if (aioBrowseDrilled)
                 return 96
             if ((aioLibSplitBrowse || aioPlaylistSplitBrowse) && aioBrowseFocusKey.length > 0)
@@ -1159,9 +1162,6 @@ Rectangle {
         aioBrowseSelection = aioBrowseEntryKey(entry)
         aioBrowseFocusKey = aioBrowseSelection
         aioApplyBrowseFilter(entry, true)
-        if (touchMode && (aioBrowseScreen === "artist" || aioBrowseScreen === "album"
-                          || aioBrowseScreen === "key"))
-            viewMode = "normal"
         aioFocusZone = "tracks"
         ensureActiveTrackForCurrentTab()
     }
@@ -1192,9 +1192,6 @@ Rectangle {
         aioBrowseSelection = aioBrowseEntryKey(entry)
         aioBrowseFocusKey = aioBrowseSelection
         aioApplyBrowseFilter(entry, true)
-        if (touchMode && (aioBrowseScreen === "artist" || aioBrowseScreen === "album"
-                          || aioBrowseScreen === "key"))
-            viewMode = "normal"
         aioFocusZone = "tracks"
         ensureActiveTrackForCurrentTab()
     }
@@ -1522,7 +1519,6 @@ Rectangle {
         target: typeof window !== "undefined" ? window : null
         function onAllInOneModeChanged() {
             if (window && window.allInOneMode) {
-                libraryRoot.viewMode = "normal"
                 libraryRoot.aioBrowseScreen = "home"
                 libraryRoot.aioWarmBrowseCaches()
             }
@@ -2335,6 +2331,8 @@ Rectangle {
             workspaceInspectorWidth = Math.max(168, Math.min(340, Number(settingsManager.getUiState("libraryInspectorWidth", "214")) || 214))
             workspaceInspectorVisible = settingsManager.getUiState("libraryInspectorVisible", "true") !== "false"
             restoreColumns()
+            aioViewMode = settingsManager.getUiState("libraryAioViewMode", "normal") === "compact"
+                ? "compact" : "normal"
             workspaceViewMode = settingsManager.getUiState("libraryWorkspaceViewMode", "compact") === "normal"
                 ? "normal" : "compact"
             titleFraction = Math.max(0.2, Math.min(0.8, Number(settingsManager.getUiState("libraryTitleFraction", "0.52")) || 0.52))
@@ -2648,6 +2646,25 @@ Rectangle {
                 focusedPanel = "tracks"
                 event.accepted = true
             }
+        }
+    }
+
+    component AioViewToggle: Design.Button {
+        id: viewToggle
+        readonly property bool compactRows: libraryRoot.aioViewMode === "compact"
+        Layout.preferredWidth: 82
+        Layout.preferredHeight: 32
+        labelSize: 11
+        text: compactRows ? qsTr("Kompakt") : qsTr("Groß")
+        emphasized: compactRows
+        Accessible.name: compactRows ? qsTr("Zur großen Trackansicht wechseln")
+                                     : qsTr("Zur kompakten Trackansicht wechseln")
+        ToolTip.visible: hovered
+        ToolTip.text: Accessible.name
+        onClicked: {
+            libraryRoot.closeAllSwipes()
+            libraryRoot.aioViewMode = compactRows ? "normal" : "compact"
+            libraryRoot.saveWorkspacePanelSetting("libraryAioViewMode", libraryRoot.aioViewMode)
         }
     }
 
@@ -5774,6 +5791,12 @@ Rectangle {
 
                     Item { Layout.fillWidth: true }
 
+                    AioViewToggle {
+                        objectName: "aioLibraryViewToggle"
+                        visible: libraryRoot.touchMode && (libraryRoot.activeTab === "library"
+                            || libraryRoot.activeTab === "playlist" || libraryRoot._varlistTabs.includes(libraryRoot.activeTab))
+                    }
+
                     // ── View mode toggle ───────────────────────────────────
                     Rectangle {
                         Layout.preferredWidth: libraryRoot.touchMode ? 72 : 54
@@ -7399,6 +7422,10 @@ Rectangle {
                                         elide: Text.ElideRight
                                         color: libraryRoot.textDim
                                         font.pixelSize: window.sp(9)
+                                    }
+                                    AioViewToggle {
+                                        objectName: "aioUsbLibraryViewToggle"
+                                        visible: libraryRoot.touchMode
                                     }
                                     Design.Button {
                                         visible: libraryRoot.workspaceColumnTable
