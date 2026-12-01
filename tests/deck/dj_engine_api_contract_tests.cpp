@@ -176,7 +176,7 @@ int main(int argc, char** argv)
     const auto inputBridgeSource = readFile(
         QStringLiteral(SOURCE_DIR "/src/controllers/flx10/Flx10InputOwnershipBridge.cpp"));
     ok &= require(header.contains(QStringLiteral("inputExternal"))
-                      && transportSource.contains(QStringLiteral("if (inputExternal())\n        return;"))
+                      && transportSource.contains(QStringLiteral("if (inputExternal() || (m_usbCacheInterrupted && m_cacheRecoveryStopped))\n        return;"))
                       && transportSource.contains(QStringLiteral("AudioEngine::setDeckInputSuppressed"))
                       && transportSource.contains(QStringLiteral("if (ownership == 2)\n        pause();")),
                   "external FLX10 input pauses, blocks play and silences the deck");
