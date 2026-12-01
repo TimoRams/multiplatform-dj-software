@@ -38,7 +38,7 @@ Rectangle {
             overviewHeight = Math.max(24, Math.min(104,
                 Number(settingsManager.getUiState("libraryOverviewHeight", "46")) || 46))
     }
-    implicitHeight: headerLayout.implicitHeight + 12
+    implicitHeight: headerLayout.implicitHeight + 20
     color: UiTheme.surfaceInset
 
     Rectangle {
@@ -63,9 +63,26 @@ Rectangle {
     }
 
     component PrepButton: Button {
+        id: prepControl
+        property bool quiet: false
         touchTarget: header.compact && !!hostWindow && hostWindow.allInOneMode
         labelSize: 11
-        implicitHeight: touchTarget ? 34 : 26
+        implicitHeight: touchTarget ? 36 : 28
+        background: Rectangle {
+            color: prepControl.down ? UiTheme.controlHover
+                : prepControl.hovered || prepControl.emphasized ? UiTheme.surfaceRaised
+                : prepControl.quiet ? "transparent" : UiTheme.surfaceInset
+            border.color: prepControl.visualFocus ? UiTheme.focus
+                : prepControl.quiet ? "transparent" : UiTheme.borderSubtle
+            Rectangle {
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                height: 2
+                visible: prepControl.enabled && prepControl.emphasized
+                color: prepControl.accentColor
+            }
+        }
     }
 
     component ToolButton: PrepButton {
@@ -78,6 +95,7 @@ Rectangle {
     component PreparationTab: PrepButton {
         required property int page
         objectName: "libraryPreparationTab" + page
+        quiet: true
         emphasized: header.preparationPage === page
         onClicked: header.preparationPage = page
     }
@@ -111,16 +129,17 @@ Rectangle {
     ColumnLayout {
         id: headerLayout
         anchors.fill: parent
-        anchors.margins: 6
-        spacing: 5
+        anchors.margins: 10
+        spacing: 8
 
         RowLayout {
             Layout.fillWidth: true
+            Layout.minimumHeight: 30
             spacing: 6
 
             UiIcon {
                 kind: "library"
-                ink: UiTheme.blue
+                ink: UiTheme.textSecondary
                 Layout.preferredWidth: 17
                 Layout.preferredHeight: 17
             }
@@ -129,7 +148,7 @@ Rectangle {
                 text: qsTr("Library")
                 color: UiTheme.textPrimary
                 font.family: UiTheme.uiFontFamily
-                font.pixelSize: 17
+                font.pixelSize: 15
                 font.weight: Font.DemiBold
             }
             RowLayout {
@@ -137,12 +156,14 @@ Rectangle {
                 spacing: 2
                 PrepButton {
                     objectName: "libraryCompactView"
+                    quiet: true
                     text: qsTr("Kompakt")
                     emphasized: header.browser && header.browser.workspaceViewMode === "compact"
                     onClicked: header.browser.setWorkspaceViewMode("compact")
                 }
                 PrepButton {
                     objectName: "libraryLargeView"
+                    quiet: true
                     text: qsTr("Groß")
                     emphasized: header.browser && header.browser.workspaceViewMode === "normal"
                     onClicked: header.browser.setWorkspaceViewMode("normal")
@@ -204,16 +225,22 @@ Rectangle {
             PrepButton { text: qsTr("Performance"); onClicked: header.performanceRequested() }
         }
 
+        Rectangle {
+            Layout.fillWidth: true
+            Layout.preferredHeight: 1
+            color: UiTheme.borderSubtle
+        }
+
         GridLayout {
             Layout.fillWidth: true
             columns: header.stacked ? 1 : 2
-            columnSpacing: 6
-            rowSpacing: 4
+            columnSpacing: 10
+            rowSpacing: 6
 
             Rectangle {
                 Layout.fillWidth: header.stacked
                 Layout.preferredWidth: header.stacked ? header.width : Math.max(162, Math.min(232, header.width * 0.23))
-                implicitHeight: trackInfo.implicitHeight + 12
+                implicitHeight: trackInfo.implicitHeight + 16
                 Layout.fillHeight: true
                 color: UiTheme.surface
                 border.color: UiTheme.borderSubtle
@@ -222,8 +249,8 @@ Rectangle {
                 ColumnLayout {
                     id: trackInfo
                     anchors.fill: parent
-                    anchors.margins: 6
-                    spacing: 4
+                    anchors.margins: 8
+                    spacing: 5
 
                     RowLayout {
                         Layout.fillWidth: true
@@ -289,6 +316,7 @@ Rectangle {
                         spacing: 5
                         PrepButton {
                             objectName: "libraryTrackBpm"
+                            quiet: true
                             Layout.minimumWidth: 52
                             text: header.gridReady ? Number(header.deck.trackData.bpm).toFixed(2) + " BPM" : "— BPM"
                             enabled: header.hasTrack && (!header.deck.readOnlyExternalTrack || header.gridEditable)
@@ -299,12 +327,13 @@ Rectangle {
                             text: header.hasTrack ? header.deck.trackKey : ""
                             visible: text.length > 0
                             textFormat: Text.PlainText
-                            color: UiTheme.blue
+                            color: UiTheme.textSecondary
                             font.pixelSize: 11
                             font.weight: Font.DemiBold
                         }
                         Item { Layout.fillWidth: true }
                         PrepButton {
+                            quiet: true
                             text: header.browser
                                 ? (header.remainingTime ? "−" : "") + header.browser.formatPreviewTime(
                                     Math.max(0, header.remainingTime ? header.duration - header.positionSec

@@ -465,14 +465,14 @@ Rectangle {
 
     // ── Theme ───────────────────────────────────────────────────────────────
     readonly property color bgBase:      Design.UiTheme.displayBackground
-    readonly property color bgSidebar:   Design.UiTheme.navigationSurface
+    readonly property color bgSidebar:   workspaceMode ? Design.UiTheme.surfaceInset : Design.UiTheme.navigationSurface
     readonly property color bgSidebarHv: Design.UiTheme.controlHover
     readonly property color bgToolbar:   Design.UiTheme.surface
-    readonly property color bgHeader:    Design.UiTheme.navigationSurface
+    readonly property color bgHeader:    workspaceMode ? Design.UiTheme.surface : Design.UiTheme.navigationSurface
     readonly property color bgRowEven:   Design.UiTheme.displayBackground
-    readonly property color bgRowOdd:    Design.UiTheme.displayBackground
+    readonly property color bgRowOdd:    workspaceMode ? Design.UiTheme.surfaceInset : Design.UiTheme.displayBackground
     readonly property color bgRowHover:  Design.UiTheme.surfaceRaised
-    readonly property color bgRowActive: Design.UiTheme.browserSelectionSurface
+    readonly property color bgRowActive: workspaceMode ? Design.UiTheme.blueDim : Design.UiTheme.browserSelectionSurface
     readonly property color borderSub:   Design.UiTheme.borderSubtle
     readonly property color borderMain:  Design.UiTheme.borderSubtle
     readonly property color borderHigh:  Design.UiTheme.borderStrong
@@ -489,7 +489,7 @@ Rectangle {
     readonly property color accentKey:   Design.UiTheme.blue
     readonly property color accentKeyMatch: Design.UiTheme.green
     readonly property color accentKeyCompat: Design.UiTheme.deckD
-    readonly property color sidebarSel:  Design.UiTheme.browserSelectionSurface
+    readonly property color sidebarSel:  bgRowActive
     readonly property color textMeta:    Design.UiTheme.textLabel
     readonly property color textNav:     Design.UiTheme.textSecondary
 
@@ -3732,13 +3732,16 @@ Rectangle {
                 id: trContent
                 width: tr.viewWidth > 0 ? tr.viewWidth : tr.width
                 height: parent.height
-                color: tr.rowSelected ? libraryRoot.bgRowActive : libraryRoot.bgBase
+                color: tr.rowSelected ? libraryRoot.bgRowActive
+                    : libraryRoot.workspaceMode && trMouse.containsMouse ? libraryRoot.bgRowHover
+                    : tr.rowIndex % 2 ? libraryRoot.bgRowOdd : libraryRoot.bgRowEven
                 opacity: trDragPayload.dragging ? 0.4 : 1.0
 
         Rectangle {
             anchors.left: parent.left; anchors.top: parent.top; anchors.bottom: parent.bottom
             width: tr.rowColor !== "" ? 3 : 2
-            color: tr.rowSelected ? Design.UiTheme.browserSelectionAccent
+            color: tr.rowSelected
+                 ? (libraryRoot.workspaceMode ? libraryRoot.accentBlue : Design.UiTheme.browserSelectionAccent)
                  : tr.rowColor !== "" ? tr.rowColor
                  : libraryRoot.accentBlue
             visible: tr.rowSelected || tr.rowColor !== ""
@@ -4630,9 +4633,19 @@ Rectangle {
         background: Rectangle {
             radius: Design.UiTheme.radiusSmall
             color: tile.down || tile.hovered ? Design.UiTheme.controlHover
-                 : tile.emphasized ? Design.UiTheme.blueDim : Design.UiTheme.surfaceRaised
+                 : tile.emphasized ? libraryRoot.bgRowActive : "transparent"
             border.color: tile.visualFocus ? Design.UiTheme.focus
-                        : tile.emphasized ? Design.UiTheme.blue : libraryRoot.borderSub
+                        : tile.hovered || tile.emphasized ? libraryRoot.borderSub : "transparent"
+            Rectangle {
+                anchors.left: parent.left
+                anchors.top: parent.top
+                anchors.bottom: parent.bottom
+                anchors.topMargin: 8
+                anchors.bottomMargin: 8
+                width: 2
+                visible: tile.emphasized
+                color: libraryRoot.accentBlue
+            }
         }
 
         contentItem: Item {
@@ -4668,8 +4681,14 @@ Rectangle {
             visible: libraryRoot.workspaceMode
             Layout.preferredWidth: 80
             Layout.fillHeight: true
-            color: Design.UiTheme.surfaceInset
-            border.color: libraryRoot.borderMain
+            color: libraryRoot.bgSidebar
+
+            Rectangle {
+                anchors.right: parent.right
+                width: 1
+                height: parent.height
+                color: libraryRoot.borderMain
+            }
 
             ColumnLayout {
                 anchors.horizontalCenter: parent.horizontalCenter
@@ -5542,12 +5561,22 @@ Rectangle {
 
             RowLayout {
                 Layout.fillWidth: true
+                visible: !libraryRoot.workspaceMode || libraryRoot.bankPlaylist !== null
+                    || libraryRoot.playlistBank.some(slot => !!slot)
+                Layout.leftMargin: libraryRoot.workspaceMode ? 8 : 0
+                Layout.rightMargin: Layout.leftMargin
+                Layout.topMargin: libraryRoot.workspaceMode ? 4 : 0
                 spacing: 4
                 Repeater {
                     model: 4
                     Button {
                         id: bankButton
                         required property int index
+                        background: Rectangle {
+                            color: bankButton.down || bankButton.hovered
+                                ? libraryRoot.bgRowHover : libraryRoot.bgToolbar
+                            border.color: bankButton.visualFocus ? Design.UiTheme.focus : libraryRoot.borderSub
+                        }
                         readonly property var slot: libraryRoot.playlistBank[index]
                         readonly property bool available: libraryRoot.bankSlotAvailable(slot)
                         Layout.fillWidth: true
@@ -5630,10 +5659,16 @@ Rectangle {
 
                     // ── Tab icon + title ───────────────────────────────────
                     Row {
+                        id: libraryToolbarTitle
                         Layout.alignment: Qt.AlignVCenter
-                        spacing: 7
+                        Layout.preferredWidth: libraryRoot.workspaceMode ? libraryToolbarLabel.implicitWidth : implicitWidth
+                        Layout.minimumWidth: libraryRoot.workspaceMode ? 64 : implicitWidth
+                        Layout.maximumWidth: libraryRoot.workspaceMode ? 176 : implicitWidth
+                        clip: true
+                        spacing: libraryRoot.workspaceMode ? 0 : 7
 
                         Rectangle {
+                            visible: !libraryRoot.workspaceMode
                             width: libraryRoot.touchMode ? 28 : 22
                             height: libraryRoot.touchMode ? 28 : 22
                             radius: 0
@@ -5659,9 +5694,13 @@ Rectangle {
                         }
 
                         Text {
+                            id: libraryToolbarLabel
+                            width: libraryRoot.workspaceMode ? libraryToolbarTitle.width : implicitWidth
+                            elide: Text.ElideRight
+                            textFormat: Text.PlainText
                             text: libraryRoot.touchMode
                                   ? libraryRoot.aioScreenTitle()
-                                  : (libraryRoot.activeTab === "library"    ? "Library"
+                                  : (libraryRoot.activeTab === "library"    ? (libraryRoot.workspaceMode ? qsTr("Sammlung") : "Library")
                                     : libraryRoot.activeTab === "playlist"   ? libraryRoot.currentPlaylistName
                                     : libraryRoot.activeTab === "favorites"  ? "Favorites"
                                     : libraryRoot.activeTab === "history"    ? "History"
@@ -5689,7 +5728,7 @@ Rectangle {
                     // ── Analyse button (combined with progress fill) ────────
                     Rectangle {
                         id: analyzeBtn
-                        Layout.preferredWidth: libraryRoot.touchMode ? 148 : 176
+                        Layout.preferredWidth: libraryRoot.workspaceMode ? 98 : libraryRoot.touchMode ? 148 : 176
                         Layout.preferredHeight: libraryRoot.touchMode ? 40 : 32
                         Layout.alignment: Qt.AlignVCenter
                         radius: 0; clip: true
@@ -5748,7 +5787,7 @@ Rectangle {
                                 anchors.verticalCenter: parent.verticalCenter
                             }
                             Text {
-                                visible: libraryAnalyzer !== null && libraryAnalyzer !== undefined
+                                visible: !libraryRoot.workspaceMode && libraryAnalyzer !== null && libraryAnalyzer !== undefined
                                          && libraryAnalyzer.running && libraryAnalyzer.total > 0
                                 text: Math.round((libraryAnalyzer ? libraryAnalyzer.progress : 0) * 100)
                                       + "%  " + Math.min(libraryAnalyzer ? libraryAnalyzer.total : 0,
@@ -5779,14 +5818,14 @@ Rectangle {
                         onClicked: libraryRoot.openColumnMenu()
                     }
 
-                    StemPreanalysisButton {}
+                    StemPreanalysisButton { visible: !libraryRoot.workspaceMode && ctl !== null
+                        && libraryRoot.activeTab !== "streaming" && libraryRoot.activeTab !== "health" }
 
                     Design.Button {
-                        visible: libraryRoot.workspaceMode && libraryRoot.activeTab === "playlist"
-                                 && !!libraryRoot.currentPlaylistId
-                        text: qsTr("Playlist ⋯")
+                        visible: libraryRoot.workspaceMode && workspaceTools.actions.length > 0
+                        text: qsTr("Aktionen")
                         labelSize: 11
-                        onClicked: libraryRoot.openCurrentPlaylistActions()
+                        onClicked: libraryRoot._popupMenuAt(workspaceTools)
                     }
 
                     Item { Layout.fillWidth: true }
@@ -5848,6 +5887,9 @@ Rectangle {
 
                     // ── Search field ───────────────────────────────────────
                     Rectangle {
+                        Layout.fillWidth: libraryRoot.workspaceMode
+                        Layout.minimumWidth: libraryRoot.workspaceMode ? 78 : 0
+                        Layout.maximumWidth: libraryRoot.workspaceMode ? 320 : Infinity
                         Layout.preferredWidth: libraryRoot.touchMode
                                                    ? Math.min(360, Math.max(200, parent.width * 0.45))
                                                    : Math.min(260, Math.max(150, parent.width * 0.28))
@@ -7875,61 +7917,75 @@ Rectangle {
                         font.weight: Font.DemiBold
                     }
 
-                    Rectangle {
+                    RowLayout {
                         Layout.fillWidth: true
-                        Layout.preferredHeight: width
-                        visible: workspaceInspector.hasSelection
-                        radius: Design.UiTheme.radiusSmall
-                        color: Design.UiTheme.surfaceInset
-                        border.color: libraryRoot.borderSub
-                        clip: true
+                        spacing: 8
+                        Rectangle {
+                            Layout.preferredWidth: 52
+                            Layout.preferredHeight: 52
+                            visible: workspaceInspector.hasSelection
+                            radius: Design.UiTheme.radiusSmall
+                            color: Design.UiTheme.surfaceInset
+                            border.color: libraryRoot.borderSub
+                            clip: true
 
-                        Text {
-                            anchors.centerIn: parent
-                            visible: detailCover.status !== Image.Ready
-                            text: "♪"
-                            color: libraryRoot.textDim
-                            font.pixelSize: 28
+                            Text {
+                                anchors.centerIn: parent
+                                visible: detailCover.status !== Image.Ready
+                                text: "♪"
+                                color: libraryRoot.textDim
+                                font.pixelSize: 20
+                            }
+                            Image {
+                                id: detailCover
+                                objectName: "workspaceInspectorCover"
+                                anchors.fill: parent
+                                anchors.margins: 1
+                                source: !workspaceInspector.visible ? "" : workspaceInspector.explicitArtwork
+                                    && !workspaceInspector.explicitArtworkFailed
+                                    ? workspaceInspector.explicitArtwork : workspaceInspector.embeddedArtwork
+                                visible: status === Image.Ready
+                                sourceSize: Qt.size(320, 320)
+                                asynchronous: true
+                                fillMode: Image.PreserveAspectCrop
+                                onStatusChanged: {
+                                    if (status === Image.Error && source.toString() === workspaceInspector.explicitArtwork)
+                                        workspaceInspector.explicitArtworkFailed = true
+                                }
+                            }
                         }
-                        Image {
-                            id: detailCover
-                            objectName: "workspaceInspectorCover"
-                            anchors.fill: parent
-                            anchors.margins: 1
-                            source: !workspaceInspector.visible ? "" : workspaceInspector.explicitArtwork
-                                && !workspaceInspector.explicitArtworkFailed
-                                ? workspaceInspector.explicitArtwork : workspaceInspector.embeddedArtwork
-                            visible: status === Image.Ready
-                            sourceSize: Qt.size(320, 320)
-                            asynchronous: true
-                            fillMode: Image.PreserveAspectCrop
-                            onStatusChanged: {
-                                if (status === Image.Error && source.toString() === workspaceInspector.explicitArtwork)
-                                    workspaceInspector.explicitArtworkFailed = true
+
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            spacing: 3
+                            Text {
+                                objectName: "workspaceInspectorTitle"
+                                Layout.fillWidth: true
+                                text: workspaceInspector.track.title
+                                      || workspaceInspector.trackPath.split("/").pop() || qsTr("Track auswählen")
+                                color: libraryRoot.textPrimary
+                                font.pixelSize: 13
+                                font.weight: Font.DemiBold
+                                textFormat: Text.PlainText
+                                wrapMode: Text.Wrap
+                                maximumLineCount: 3
+                                elide: Text.ElideRight
+                            }
+                            Text {
+                                Layout.fillWidth: true
+                                visible: text.length > 0
+                                text: [workspaceInspector.track.artist, workspaceInspector.track.album].filter(Boolean).join(" · ")
+                                color: libraryRoot.textSecond
+                                font.pixelSize: 12
+                                textFormat: Text.PlainText
+                                wrapMode: Text.Wrap
+                                maximumLineCount: 3
+                                elide: Text.ElideRight
                             }
                         }
                     }
 
-                    Text {
-                        objectName: "workspaceInspectorTitle"
-                        Layout.fillWidth: true
-                        text: workspaceInspector.track.title
-                              || workspaceInspector.trackPath.split("/").pop() || qsTr("Track auswählen")
-                        color: libraryRoot.textPrimary
-                        font.pixelSize: 16
-                        font.weight: Font.DemiBold
-                        textFormat: Text.PlainText
-                        wrapMode: Text.Wrap
-                    }
-                    Text {
-                        Layout.fillWidth: true
-                        visible: text.length > 0
-                        text: [workspaceInspector.track.artist, workspaceInspector.track.album].filter(Boolean).join(" · ")
-                        color: libraryRoot.textSecond
-                        font.pixelSize: 12
-                        textFormat: Text.PlainText
-                        wrapMode: Text.Wrap
-                    }
                     RowLayout {
                         Layout.fillWidth: true
                         visible: workspaceInspector.hasSelection
@@ -7950,6 +8006,12 @@ Rectangle {
                             enabled: !!workspaceInspector.trackPath
                             onClicked: libraryRoot.togglePreview(workspaceInspector.trackPath)
                         }
+                    }
+                    Rectangle {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 1
+                        visible: workspaceInspector.hasSelection
+                        color: libraryRoot.borderSub
                     }
                     Repeater {
                         model: [
@@ -8026,6 +8088,30 @@ Rectangle {
             }
             onObjectAdded: (index, object) => actionMenu.insertItem(index, object)
             onObjectRemoved: (index, object) => actionMenu.removeItem(object)
+        }
+    }
+
+    WorkspaceActionMenu {
+        id: workspaceTools
+        actions: {
+            if (!libraryRoot.workspaceMode)
+                return []
+            const items = []
+            const ctl = libraryRoot.stemsController
+            if (ctl && libraryRoot.activeTab !== "streaming" && libraryRoot.activeTab !== "health") {
+                items.push({
+                    label: ctl.preanalysisRunning ? qsTr("Stems-Analyse stoppen") : qsTr("Stems vorbereiten"),
+                    handler: () => {
+                        if (ctl.preanalysisRunning)
+                            ctl.cancelPreanalysis()
+                        else
+                            libraryRoot.startStemPreanalysisCurrentView()
+                    }
+                })
+            }
+            if (libraryRoot.activeTab === "playlist" && libraryRoot.currentPlaylistId)
+                items.push({ label: qsTr("Playlist verwalten…"), handler: () => libraryRoot.openCurrentPlaylistActions() })
+            return items
         }
     }
 
