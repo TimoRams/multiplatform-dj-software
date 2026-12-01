@@ -374,6 +374,9 @@ bool LibraryDatabase::requestAnalysisPersistence(const QString& trackId,
     const QString gridWritable = manualWrite ? QStringLiteral("1")
         : (manual || result.bpm <= 0.0 || result.beats.empty()) ? QStringLiteral("0")
         : QStringLiteral("COALESCE(beatgrid_locked_by_user,0)=0 AND COALESCE(beatgrid_user_modified,0)=0");
+    const QString phraseWritable = manualWrite ? QStringLiteral("1")
+        : manual ? QStringLiteral("(COALESCE(beatgrid_locked_by_user,0)<>0 OR COALESCE(beatgrid_user_modified,0)<>0)")
+        : QStringLiteral("(COALESCE(beatgrid_locked_by_user,0)=0 AND COALESCE(beatgrid_user_modified,0)=0)");
     command.statements.push_back({
         QStringLiteral("UPDATE Tracks SET bpm=CASE WHEN %1 THEN :bpm ELSE bpm END,"
                        "key=CASE WHEN length(trim(:key))>0 THEN :key ELSE key END,"
@@ -381,9 +384,9 @@ bool LibraryDatabase::requestAnalysisPersistence(const QString& trackId,
                        "key_analysis_fingerprint=CASE WHEN length(trim(:key))>0 THEN :keyFingerprint ELSE key_analysis_fingerprint END,"
                        "is_analyzed=1,first_beat_sample=CASE WHEN %1 THEN :first ELSE first_beat_sample END,"
                        "analysis_sample_rate=CASE WHEN %1 THEN :rate ELSE analysis_sample_rate END,analysis_version=:version,"
-                       "analysis_section_versions=CASE WHEN %1 THEN :sections "
-                       "WHEN length(trim(:key))>0 THEN replace(replace(analysis_section_versions,';k=1;',';k=%2;'),';k=2;',';k=%2;') "
-                       "ELSE analysis_section_versions END,"
+                       "analysis_section_versions=CASE WHEN %1 OR (%3 AND :hasPhrases AND COALESCE(analysis_section_versions,'')='') THEN :sections "
+                       "ELSE replace(CASE WHEN length(trim(:key))>0 THEN replace(replace(analysis_section_versions,';k=1;',';k=%2;'),';k=2;',';k=%2;') "
+                       "ELSE analysis_section_versions END,';p=1;',CASE WHEN %3 AND :hasPhrases THEN ';p=%4;' ELSE ';p=1;' END) END,"
                        "bpm_confidence=CASE WHEN %1 THEN :bc ELSE bpm_confidence END,"
                        "beat_confidence=CASE WHEN %1 THEN :bec ELSE beat_confidence END,"
                        "downbeat_confidence=CASE WHEN %1 THEN :dc ELSE downbeat_confidence END,"
@@ -391,8 +394,8 @@ bool LibraryDatabase::requestAnalysisPersistence(const QString& trackId,
                        "beatgrid_type=CASE WHEN %1 THEN :type ELSE beatgrid_type END,"
                        "beatgrid_user_modified=CASE WHEN %1 THEN :modified ELSE beatgrid_user_modified END,"
                        "beatgrid_locked_by_user=CASE WHEN %1 THEN :locked ELSE beatgrid_locked_by_user END,"
-                       "track_segments=CASE WHEN %1 THEN :segments ELSE track_segments END WHERE id=:id")
-                       .arg(gridWritable).arg(result.sections.key),
+                       "track_segments=CASE WHEN %3 AND :hasPhrases THEN :segments ELSE track_segments END WHERE id=:id")
+                       .arg(gridWritable).arg(result.sections.key).arg(phraseWritable).arg(result.sections.phrase),
         {{QStringLiteral(":bpm"), result.bpm}, {QStringLiteral(":key"), result.detectedKey},
          {QStringLiteral(":first"), result.firstBeatSample}, {QStringLiteral(":rate"), result.sampleRate},
          {QStringLiteral(":version"), static_cast<int>(result.identity.analysisVersion)},
@@ -406,6 +409,7 @@ bool LibraryDatabase::requestAnalysisPersistence(const QString& trackId,
          {QStringLiteral(":type"), gridType},
          {QStringLiteral(":modified"), result.beatGrid.userModified ? 1 : 0},
          {QStringLiteral(":locked"), result.beatGrid.lockedByUser ? 1 : 0},
+         {QStringLiteral(":hasPhrases"), !result.phrases.empty()},
          {QStringLiteral(":segments"), trackSegmentsToJson(result.phrases)},
          {QStringLiteral(":id"), trackId}}});
 

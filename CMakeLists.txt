@@ -1072,6 +1072,7 @@ add_test(NAME library_analysis_manager COMMAND BrockDJ_library_analysis_manager_
 
 add_executable(BrockDJ_electronic_analysis_tests
     tests/analysis/electronic_analysis_tests.cpp
+    src/analysis/internal/FeatureAnalysis.cpp
     src/analysis/internal/ElectronicAnalysis.cpp
     src/analysis/internal/BeatAnalysis.cpp)
 target_include_directories(BrockDJ_electronic_analysis_tests PRIVATE src)

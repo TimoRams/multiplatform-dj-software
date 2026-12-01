@@ -313,6 +313,7 @@ ElectronicFeatures extractElectronicFeatures(juce::AudioFormatReader& reader,
     }
     const auto length = static_cast<std::int64_t>(std::ceil(features.durationSec * sr));
     double attackEnergy = 0;
+    double broadbandEnergy = 0;
     for (std::int64_t frame = 0; frame < length;) {
         if (cooperate && !cooperate()) return {};
         const int count = static_cast<int>(std::min<std::int64_t>(1024, length - frame));
@@ -322,6 +323,7 @@ ElectronicFeatures extractElectronicFeatures(juce::AudioFormatReader& reader,
             for (int channel = 0; channel < channels; ++channel) {
                 const float value = blockChannels[channel][sample];
                 ringChannels[channel][ringPosition] = value;
+                broadbandEnergy += static_cast<double>(value) * value;
                 const float filtered = low[channel].processSample(high[channel].processSample(value));
                 attackEnergy += static_cast<double>(filtered) * filtered / channels;
             }
@@ -342,6 +344,8 @@ ElectronicFeatures extractElectronicFeatures(juce::AudioFormatReader& reader,
                 }
             };
             if ((frame + 1) % hop == 0) {
+                features.rms.push_back(static_cast<float>(std::sqrt(broadbandEnergy / (channels * hop))));
+                broadbandEnergy = 0;
                 const int featureIndex = static_cast<int>((frame + 1) / hop - 1);
                 if (frame + 1 >= 1024) spectrum(1024, onsetFft);
                 else std::fill(magnitude.begin(), magnitude.end(), 0.0f);
@@ -380,7 +384,8 @@ ElectronicFeatures extractElectronicFeatures(juce::AudioFormatReader& reader,
     features.spectralFlux = features.onsetStrength;
     features.transientStrength = features.onsetStrength;
     features.energyNovelty = features.onsetStrength;
-    features.rms = features.lowEnergy;
+    features.rms.resize(features.lowEnergy.size());
+    normalize(features.rms);
     return out;
 }
 

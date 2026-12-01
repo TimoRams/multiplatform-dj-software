@@ -1287,7 +1287,9 @@ void DjEngine::applyPreparedTrackVisuals(TrackVisualResult result)
 
     const bool hasReusableWaveform = result.waveformCacheLoaded
         || result.waveformRenderCacheAvailable;
-    if (acceptLoadedWaveform && !(hasReusableWaveform && m_currentLoadHasReusableAnalysis) && m_analyzer) {
+    const bool needsLocalPhrases = !m_readOnlyExternalTrack && m_currentSegments.isEmpty();
+    if (acceptLoadedWaveform && m_analyzer
+        && (!hasReusableWaveform || !m_currentLoadHasReusableAnalysis || needsLocalPhrases)) {
         m_analyzer->startAnalysis(
             result.canonicalPath, m_transport->audioPositionSeconds(),
             result.generation, m_trackData->createAnalysisSeed(),

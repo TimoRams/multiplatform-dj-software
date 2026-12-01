@@ -226,7 +226,7 @@ int main(int argc, char** argv)
         ok &= require(!analysis::AnalysisSectionVersions::fromStorageString({}).waveformCurrent(),
                       "missing section metadata is distinguishable from current data");
         const auto boosted = analysis::AnalysisSectionVersions::fromStorageString(
-            QStringLiteral("g=1;s=1;o=1;b=3;k=1;p=1;r=1"));
+            QStringLiteral("g=1;s=1;o=1;b=3;k=1;p=%1;r=1").arg(current.phrase));
         ok &= require(!boosted.waveformCurrent() && boosted.beatGridCurrent()
                           && boosted.keyCurrent() && boosted.phraseCurrent(),
                       "boosted waveform caches expire without invalidating beatgrid, key or phrase analysis");

@@ -29,11 +29,11 @@ struct AnalysisSectionVersions final {
     std::uint32_t overview = 2;
     std::uint32_t beatGrid = 3;
     std::uint32_t key = 1;
-    std::uint32_t phrase = 1;
+    std::uint32_t phrase = 2;
     std::uint32_t renderArtifacts = 1;
 
     [[nodiscard]] static constexpr AnalysisSectionVersions current() noexcept
-    { return {2, 2, 2, 3, 1, 1, 1}; }
+    { return {2, 2, 2, 3, 1, 2, 1}; }
 
     [[nodiscard]] constexpr bool waveformCurrent() const noexcept
     {

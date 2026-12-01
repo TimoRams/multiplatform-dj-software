@@ -59,8 +59,9 @@ private:
         bool hasSignal = false;
     };
 
-    std::vector<PhraseBlock> buildBlocks(const std::vector<double>& beatTimestamps,
+    std::vector<PhraseBlock> buildBlocks(const std::vector<double>& downbeats,
                                          double durationSec) const;
+    std::vector<PhraseBlock> groupBars(const std::vector<PhraseBlock>& bars) const;
     void extractFeatures(juce::AudioFormatReader& reader,
                          std::vector<PhraseBlock>& blocks) const;
     void normalizeAndLabel(std::vector<PhraseBlock>& blocks) const;

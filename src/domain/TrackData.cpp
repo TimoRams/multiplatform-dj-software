@@ -58,8 +58,10 @@ void TrackData::setAnalysisProvenance(const analysis::AnalysisSectionVersions& s
 {
     assertOwnerThread();
     QMutexLocker locker(&m_mutex);
-    m_beatAnalysisVersion = sections.beatGrid;
-    m_keyAnalysisVersion = sections.key;
+    const auto current = analysis::AnalysisSectionVersions::current();
+    m_beatAnalysisVersion = sections.beatGrid ? sections.beatGrid : current.beatGrid;
+    m_keyAnalysisVersion = sections.key ? sections.key : current.key;
+    m_phraseAnalysisVersion = sections.phrase ? sections.phrase : 1;
     m_beatFingerprint = beatFingerprint;
     m_keyFingerprint = keyFingerprint;
 }
@@ -90,6 +92,7 @@ analysis::AnalysisResult TrackData::createAnalysisSeed() const
     seed.detectedKey = m_detectedKey;
     seed.sections.beatGrid = m_beatAnalysisVersion;
     seed.sections.key = m_keyAnalysisVersion;
+    seed.sections.phrase = m_phraseAnalysisVersion;
     seed.beatFingerprint = m_beatFingerprint;
     seed.keyFingerprint = m_keyFingerprint;
     return seed;
@@ -122,7 +125,15 @@ bool TrackData::applyAnalysisResult(const analysis::AnalysisResult& result)
         m_progressiveNormalizationStates.clear();
         m_progressiveDirtyLineChunks.clear();
         m_progressivePendingLineChunks.clear();
-        if (!m_beatGridInfo.lockedByUser && !m_beatGridInfo.userModified) {
+        const bool protectedGrid = m_beatGridInfo.lockedByUser || m_beatGridInfo.userModified;
+        const bool matchingGrid = !protectedGrid
+            || std::ranges::equal(m_beatGrid, result.beats, {},
+                                  &BeatMarker::positionSec, &BeatMarker::positionSec);
+        if (m_segmentOrigin == SegmentOrigin::Local && matchingGrid && !result.phrases.empty()) {
+            m_segments = result.phrases;
+            m_phraseAnalysisVersion = result.sections.phrase;
+        }
+        if (!protectedGrid) {
             m_sampleRate = result.sampleRate;
             m_bpm = result.bpm;
             m_firstBeatSample = result.firstBeatSample;
@@ -133,8 +144,6 @@ bool TrackData::applyAnalysisResult(const analysis::AnalysisResult& result)
             m_beatGridSnapshot.reset();
             m_beatAnalysisVersion = result.sections.beatGrid;
             m_beatFingerprint = result.beatFingerprint;
-            if (m_segmentOrigin == SegmentOrigin::Local)
-                m_segments = result.phrases;
         }
         if (!result.detectedKey.isEmpty()) {
             m_detectedKey = result.detectedKey;
@@ -755,7 +764,7 @@ void TrackData::clear()
         m_beatGridInfo = {};
         m_detectedKey.clear();
         m_beatFingerprint.clear(); m_keyFingerprint.clear();
-        m_beatAnalysisVersion = 3; m_keyAnalysisVersion = 1;
+        m_beatAnalysisVersion = 3; m_keyAnalysisVersion = 1; m_phraseAnalysisVersion = 1;
         m_isKeyAnalyzed = false;
         m_beatGrid.clear();
         m_beatGridSnapshot.reset();

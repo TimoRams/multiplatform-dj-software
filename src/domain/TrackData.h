@@ -450,6 +450,7 @@ private:
     QString m_detectedKey;
     QString m_beatFingerprint, m_keyFingerprint;
     std::uint32_t m_beatAnalysisVersion = 3, m_keyAnalysisVersion = 1;
+    std::uint32_t m_phraseAnalysisVersion = 1;
     bool    m_isKeyAnalyzed;
 
     mutable QMutex m_mutex;

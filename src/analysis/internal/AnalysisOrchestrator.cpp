@@ -22,7 +22,7 @@ bool runAnalysisOrchestrator(const AnalysisOrchestratorInput& input)
     const double sampleRate = input.sampleRate;
     const double duration = input.duration;
     const bool haveFullWaveform = input.haveFullWaveform;
-    if (!input.analyzeBeatGrid && !input.analyzeKey) return true;
+    if (!input.analyzeBeatGrid && !input.analyzeKey && !input.analyzePhrases) return true;
 
     auto threadShouldExit = [&]() { return thread.threadShouldExit(); };
     const auto cooperateWithAudio = [&]() {
@@ -48,11 +48,11 @@ bool runAnalysisOrchestrator(const AnalysisOrchestratorInput& input)
                 const qint64 first = static_cast<qint64>(std::llround(fitted.beats.front().positionSec * sampleRate));
                 m_trackData->setBpmData(fitted.bpm, first, sampleRate, std::move(fitted.beats), confidence, std::move(fitted.grid));
                 m_trackData->markBeatAnalysis(input.options);
-                if (input.analyzePhrases) {
-                    PhraseAnalyzer phrases;
-                    m_trackData->setSegmentsData(phrases.analyze(features.rhythm, m_trackData->getBeatGrid(), duration));
-                }
             }
+        }
+        if (input.analyzePhrases) {
+            PhraseAnalyzer phrases;
+            m_trackData->setSegmentsData(phrases.analyze(features.rhythm, m_trackData->getBeatGrid(), duration));
         }
         m_trackData->reportAnalysisProgress(.94, true);
         const auto key = analysis::detectElectronicKey(features);
@@ -67,7 +67,7 @@ bool runAnalysisOrchestrator(const AnalysisOrchestratorInput& input)
     if (!cooperateWithAudio())
         return false;
 
-    if (input.analyzeBeatGrid) {
+    if (input.analyzeBeatGrid || input.analyzePhrases) {
         analysis::AnalysisFeatureExtractor::Options featOpts;
         featOpts.frameSize = 2048;
         // 512 samples gives the grid a roughly 12 ms temporal resolution at
@@ -91,170 +91,168 @@ bool runAnalysisOrchestrator(const AnalysisOrchestratorInput& input)
 
         m_trackData->reportAnalysisProgress(0.79, true);
 
-        const auto tempo = tempoEstimator.estimate(features);
+        const auto protectedGrid = m_trackData->getBeatGridInfo();
+        if (input.analyzeBeatGrid && !protectedGrid.lockedByUser && !protectedGrid.userModified) {
+            const auto tempo = tempoEstimator.estimate(features);
 
-        struct CandidateGrid final {
-            double bpm = 0.0;
-            double tempoPrior = 0.0;
-            double combined = -1.0;
-            analysis::BeatTrackingResult tracked;
-            analysis::BeatGridFitResult fitted;
-        };
-        const auto evaluateCandidate = [&](double candidateBpm, double tempoPrior) {
-            CandidateGrid candidate;
-            candidate.bpm = candidateBpm;
-            candidate.tempoPrior = tempoPrior;
-            candidate.tracked = beatTracker.track(features, candidateBpm);
-            double refinedBpm = candidateBpm;
-            if (candidate.tracked.beats.size() >= 8) {
-                const double span = candidate.tracked.beats.back().positionSec
-                    - candidate.tracked.beats.front().positionSec;
-                const double observedBpm = span > 0.0
-                    ? (static_cast<double>(candidate.tracked.beats.size() - 1) * 60.0) / span
-                    : 0.0;
-                // Regression only corrects feature-hop quantisation.  It may
-                // not fold a metrical ratio into another pulse interpretation.
-                if (observedBpm > 0.0
-                    && std::abs(observedBpm - candidateBpm) / candidateBpm < 0.08)
-                    refinedBpm = observedBpm;
-            }
-            candidate.fitted = gridFitter.fit(features, candidate.tracked.beats, refinedBpm);
-            candidate.combined = 0.68 * candidate.fitted.confidence
-                               + 0.12 * candidate.fitted.phaseScore
-                               + 0.12 * candidate.tracked.confidence
-                               + 0.08 * candidate.tempoPrior;
-            return candidate;
-        };
+            struct CandidateGrid final {
+                double bpm = 0.0;
+                double tempoPrior = 0.0;
+                double combined = -1.0;
+                analysis::BeatTrackingResult tracked;
+                analysis::BeatGridFitResult fitted;
+            };
+            const auto evaluateCandidate = [&](double candidateBpm, double tempoPrior) {
+                CandidateGrid candidate;
+                candidate.bpm = candidateBpm;
+                candidate.tempoPrior = tempoPrior;
+                candidate.tracked = beatTracker.track(features, candidateBpm);
+                double refinedBpm = candidateBpm;
+                if (candidate.tracked.beats.size() >= 8) {
+                    const double span = candidate.tracked.beats.back().positionSec
+                        - candidate.tracked.beats.front().positionSec;
+                    const double observedBpm = span > 0.0
+                        ? (static_cast<double>(candidate.tracked.beats.size() - 1) * 60.0) / span
+                        : 0.0;
+                    // Regression only corrects feature-hop quantisation.  It may
+                    // not fold a metrical ratio into another pulse interpretation.
+                    if (observedBpm > 0.0
+                        && std::abs(observedBpm - candidateBpm) / candidateBpm < 0.08)
+                        refinedBpm = observedBpm;
+                }
+                candidate.fitted = gridFitter.fit(features, candidate.tracked.beats, refinedBpm);
+                candidate.combined = 0.68 * candidate.fitted.confidence
+                                   + 0.12 * candidate.fitted.phaseScore
+                                   + 0.12 * candidate.tracked.confidence
+                                   + 0.08 * candidate.tempoPrior;
+                return candidate;
+            };
 
-        CandidateGrid selected;
-        // Metric alternatives now enter TempoEstimator explicitly.  Grid
-        // verification remains the deciding signal, which prevents a preferred
-        // BPM range from silently rewriting half, double or triplet pulse.
-        // Keep the bounded six-candidate budget from the previous pipeline:
-        // ratio alternatives compete for those slots, but cannot turn a deck
-        // analysis into an unbounded background DSP job.
-        const int candidateCount = std::max(1, std::min<int>(6, tempo.candidates.size()));
-        for (int candidateIndex = 0; candidateIndex < candidateCount; ++candidateIndex) {
-            if (!cooperateWithAudio()) return false;
-            m_trackData->reportAnalysisProgress(
-                0.79 + (static_cast<double>(candidateIndex) / static_cast<double>(candidateCount)) * 0.09,
-                true);
-            const double candidateBpm = tempo.candidates.empty()
-                ? tempo.bpm
-                : tempo.candidates[static_cast<size_t>(candidateIndex)].bpm;
-            const double tempoPrior = tempo.candidates.empty()
-                ? 1.0
-                : std::clamp(tempo.candidates[static_cast<size_t>(candidateIndex)].score
-                             / std::max(0.001, tempo.candidates.front().score), 0.0, 1.0);
-            auto candidate = evaluateCandidate(candidateBpm, tempoPrior);
-            if (candidate.combined > selected.combined)
-                selected = std::move(candidate);
-        }
-
-        // A detected 127.94 BPM can create visible multi-minute drift against
-        // an intentional 128.00 master grid.  Verify nearby whole/half BPMs
-        // using exactly the same tracker/fitter evidence; never snap merely
-        // because an attractive integer is close.  The margin is conservative
-        // so noise cannot replace an equally good continuous estimate.
-        if (selected.bpm > 0.0) {
-            if (!cooperateWithAudio()) return false;
-            const double snapped = std::round(selected.bpm * 2.0) * 0.5;
-            if (std::abs(snapped - selected.bpm) <= 0.18 && snapped > 0.0) {
-                auto verified = evaluateCandidate(snapped, selected.tempoPrior);
-                constexpr double kIntegerVerificationMargin = 0.01;
-                if (verified.combined >= selected.combined + kIntegerVerificationMargin)
-                    selected = std::move(verified);
-            }
-        }
-
-        auto tracked = std::move(selected.tracked);
-        auto fitted = std::move(selected.fitted);
-        const double bestCombinedGridScore = selected.combined;
-        const double selectedTempoPrior = selected.tempoPrior;
-
-        auto downbeat = downbeatDetector.detectAndAnnotate(features, fitted.beats);
-        const auto validation = analysis::validateBeatGrid(fitted.beats, fitted.bpm, duration);
-        if (!validation.ok)
-            qWarning() << "[WaveformAnalyzer] Beatgrid validation:" << validation.message;
-
-        const bool gridPublishable = validation.ok
-            && fitted.confidence >= 0.18f
-            && tracked.confidence >= 0.10f
-            && bestCombinedGridScore >= 0.16;
-        if (!gridPublishable) {
-            qWarning() << "[WaveformAnalyzer] Suppressing low-confidence beatgrid"
-                       << "fit=" << fitted.confidence
-                       << "tracked=" << tracked.confidence
-                       << "combined=" << bestCombinedGridScore;
-            fitted.beats.clear();
-            fitted.grid = {};
-            fitted.firstBeatSample = 0;
-        }
-
-        TrackData::ConfidenceInfo confidence;
-        confidence.bpmConfidence = static_cast<float>(std::clamp(
-            0.45 * static_cast<double>(tempo.confidence) * selectedTempoPrior
-                + 0.55 * static_cast<double>(fitted.confidence),
-            0.0, 1.0));
-        confidence.beatConfidence = tracked.confidence;
-        confidence.downbeatConfidence = downbeat.confidence;
-        confidence.gridConfidence = fitted.confidence;
-
-        if (!fitted.beats.empty()) {
-            fitted.firstBeatSample = static_cast<qint64>(
-                std::llround(fitted.beats.front().positionSec * sampleRate));
-        }
-
-        const double finalBpm = fitted.bpm > 0.0 ? fitted.bpm : tempo.bpm;
-        if (finalBpm > 0.0) {
-            if (!m_trackData->beatgridLockedByUser() && !m_trackData->getBeatGridInfo().userModified) {
-                m_trackData->setBpmData(finalBpm,
-                                        fitted.firstBeatSample,
-                                        sampleRate,
-                                        std::move(fitted.beats),
-                                        confidence,
-                                        std::move(fitted.grid));
-                m_trackData->markBeatAnalysis(input.options);
-            }
-
-            QString candidateLog;
-            const int show = std::min<int>(5, tempo.candidates.size());
-            for (int i = 0; i < show; ++i) {
-                const double relConfidence = tempo.candidates.empty()
-                    ? 0.0
-                    : std::clamp(tempo.candidates[static_cast<size_t>(i)].score
+            CandidateGrid selected;
+            // Metric alternatives now enter TempoEstimator explicitly.  Grid
+            // verification remains the deciding signal, which prevents a preferred
+            // BPM range from silently rewriting half, double or triplet pulse.
+            // Keep the bounded six-candidate budget from the previous pipeline:
+            // ratio alternatives compete for those slots, but cannot turn a deck
+            // analysis into an unbounded background DSP job.
+            const int candidateCount = std::max(1, std::min<int>(6, tempo.candidates.size()));
+            for (int candidateIndex = 0; candidateIndex < candidateCount; ++candidateIndex) {
+                if (!cooperateWithAudio()) return false;
+                m_trackData->reportAnalysisProgress(
+                    0.79 + (static_cast<double>(candidateIndex) / static_cast<double>(candidateCount)) * 0.09,
+                    true);
+                const double candidateBpm = tempo.candidates.empty()
+                    ? tempo.bpm
+                    : tempo.candidates[static_cast<size_t>(candidateIndex)].bpm;
+                const double tempoPrior = tempo.candidates.empty()
+                    ? 1.0
+                    : std::clamp(tempo.candidates[static_cast<size_t>(candidateIndex)].score
                                  / std::max(0.001, tempo.candidates.front().score), 0.0, 1.0);
-                candidateLog += QStringLiteral("%1(%2,%3) ")
-                    .arg(tempo.candidates[static_cast<size_t>(i)].bpm, 0, 'f', 2)
-                    .arg(relConfidence, 0, 'f', 2)
-                    .arg(tempo.candidates[static_cast<size_t>(i)].source);
+                auto candidate = evaluateCandidate(candidateBpm, tempoPrior);
+                if (candidate.combined > selected.combined)
+                    selected = std::move(candidate);
             }
 
-            const bool downbeatTrusted = downbeat.confidence >= 0.42f;
-            qDebug() << "[WaveformAnalyzer] Internal rhythm analysis"
-                     << "version=" << analysis::kCurrentAnalysisVersion
-                     << "bpm=" << finalBpm
-                     << "selectedOffsetSec=" << fitted.selectedOffsetSec
-                     << "stableRegion=" << fitted.stableRegionStartSec << "->" << fitted.stableRegionEndSec
-                     << "phaseScore=" << fitted.phaseScore
-                     << "bpmConf=" << confidence.bpmConfidence
-                     << "beatConf=" << confidence.beatConfidence
-                     << "downbeatConf=" << confidence.downbeatConfidence
-                     << "downbeatTrusted=" << downbeatTrusted
-                     << "gridConf=" << confidence.gridConfidence
-                     << "gridType=" << (fitted.grid.type == TrackData::BeatGridType::DynamicTempo ? "dynamic" : "constant")
-                     << "candidates=" << candidateLog;
+            // A detected 127.94 BPM can create visible multi-minute drift against
+            // an intentional 128.00 master grid.  Verify nearby whole/half BPMs
+            // using exactly the same tracker/fitter evidence; never snap merely
+            // because an attractive integer is close.  The margin is conservative
+            // so noise cannot replace an equally good continuous estimate.
+            if (selected.bpm > 0.0) {
+                if (!cooperateWithAudio()) return false;
+                const double snapped = std::round(selected.bpm * 2.0) * 0.5;
+                if (std::abs(snapped - selected.bpm) <= 0.18 && snapped > 0.0) {
+                    auto verified = evaluateCandidate(snapped, selected.tempoPrior);
+                    constexpr double kIntegerVerificationMargin = 0.01;
+                    if (verified.combined >= selected.combined + kIntegerVerificationMargin)
+                        selected = std::move(verified);
+                }
+            }
+
+            auto tracked = std::move(selected.tracked);
+            auto fitted = std::move(selected.fitted);
+            const double bestCombinedGridScore = selected.combined;
+            const double selectedTempoPrior = selected.tempoPrior;
+
+            auto downbeat = downbeatDetector.detectAndAnnotate(features, fitted.beats);
+            const auto validation = analysis::validateBeatGrid(fitted.beats, fitted.bpm, duration);
+            if (!validation.ok)
+                qWarning() << "[WaveformAnalyzer] Beatgrid validation:" << validation.message;
+
+            const bool gridPublishable = validation.ok
+                && fitted.confidence >= 0.18f
+                && tracked.confidence >= 0.10f
+                && bestCombinedGridScore >= 0.16;
+            if (!gridPublishable) {
+                qWarning() << "[WaveformAnalyzer] Suppressing low-confidence beatgrid"
+                           << "fit=" << fitted.confidence
+                           << "tracked=" << tracked.confidence
+                           << "combined=" << bestCombinedGridScore;
+                fitted.beats.clear();
+                fitted.grid = {};
+                fitted.firstBeatSample = 0;
+            }
+
+            TrackData::ConfidenceInfo confidence;
+            confidence.bpmConfidence = static_cast<float>(std::clamp(
+                0.45 * static_cast<double>(tempo.confidence) * selectedTempoPrior
+                    + 0.55 * static_cast<double>(fitted.confidence),
+                0.0, 1.0));
+            confidence.beatConfidence = tracked.confidence;
+            confidence.downbeatConfidence = downbeat.confidence;
+            confidence.gridConfidence = fitted.confidence;
+
+            if (!fitted.beats.empty()) {
+                fitted.firstBeatSample = static_cast<qint64>(
+                    std::llround(fitted.beats.front().positionSec * sampleRate));
+            }
+
+            const double finalBpm = fitted.bpm > 0.0 ? fitted.bpm : tempo.bpm;
+            if (finalBpm > 0.0) {
+                if (!m_trackData->beatgridLockedByUser() && !m_trackData->getBeatGridInfo().userModified) {
+                    m_trackData->setBpmData(finalBpm,
+                                            fitted.firstBeatSample,
+                                            sampleRate,
+                                            std::move(fitted.beats),
+                                            confidence,
+                                            std::move(fitted.grid));
+                    m_trackData->markBeatAnalysis(input.options);
+                }
+
+                QString candidateLog;
+                const int show = std::min<int>(5, tempo.candidates.size());
+                for (int i = 0; i < show; ++i) {
+                    const double relConfidence = tempo.candidates.empty()
+                        ? 0.0
+                        : std::clamp(tempo.candidates[static_cast<size_t>(i)].score
+                                     / std::max(0.001, tempo.candidates.front().score), 0.0, 1.0);
+                    candidateLog += QStringLiteral("%1(%2,%3) ")
+                        .arg(tempo.candidates[static_cast<size_t>(i)].bpm, 0, 'f', 2)
+                        .arg(relConfidence, 0, 'f', 2)
+                        .arg(tempo.candidates[static_cast<size_t>(i)].source);
+                }
+
+                const bool downbeatTrusted = downbeat.confidence >= 0.42f;
+                qDebug() << "[WaveformAnalyzer] Internal rhythm analysis"
+                         << "version=" << analysis::kCurrentAnalysisVersion
+                         << "bpm=" << finalBpm
+                         << "selectedOffsetSec=" << fitted.selectedOffsetSec
+                         << "stableRegion=" << fitted.stableRegionStartSec << "->" << fitted.stableRegionEndSec
+                         << "phaseScore=" << fitted.phaseScore
+                         << "bpmConf=" << confidence.bpmConfidence
+                         << "beatConf=" << confidence.beatConfidence
+                         << "downbeatConf=" << confidence.downbeatConfidence
+                         << "downbeatTrusted=" << downbeatTrusted
+                         << "gridConf=" << confidence.gridConfidence
+                         << "gridType=" << (fitted.grid.type == TrackData::BeatGridType::DynamicTempo ? "dynamic" : "constant")
+                         << "candidates=" << candidateLog;
+            }
         }
 
         if (input.analyzePhrases) {
-            std::vector<TrackSegment> segments;
-            const auto beatGrid = m_trackData->getBeatGrid();
-            if (beatGrid.size() >= 17 && duration > 12.0) {
-                if (!cooperateWithAudio()) return false;
-                PhraseAnalyzer phraseAnalyzer;
-                segments = phraseAnalyzer.analyze(features, beatGrid, duration);
-            }
-            m_trackData->setSegmentsData(std::move(segments));
+            if (!cooperateWithAudio()) return false;
+            PhraseAnalyzer phraseAnalyzer;
+            m_trackData->setSegmentsData(phraseAnalyzer.analyze(features, m_trackData->getBeatGrid(), duration));
         }
     }
 

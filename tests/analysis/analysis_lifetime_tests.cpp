@@ -117,6 +117,20 @@ int main(int argc, char** argv)
         const auto segments = phraseAnalyzer.analyze(features, beats, 16.0);
         ok &= require(!segments.empty(),
                       "exact 16-beat phrase boundary must stay in range");
+        ok &= require(!segments.empty() && segments.front().startTime == 0.0f
+                      && segments.back().endTime == 16.0f
+                      && segments.front().label == QStringLiteral("Section"),
+                      "flat energy should cover the full track without inventing a drop");
+        const auto gridless = phraseAnalyzer.analyze(features, {}, 11.1);
+        ok &= require(!gridless.empty() && gridless.front().startTime == 0.0f
+                      && std::abs(gridless.back().endTime - 11.1f) < 0.001f,
+                      "short tracks without a beatgrid should receive a phrase timeline");
+        std::fill(features.rms.begin() + 800, features.rms.end(), 0.05f);
+        std::fill(features.lowEnergy.begin() + 800, features.lowEnergy.end(), 0.02f);
+        const auto shortChange = phraseAnalyzer.analyze(features, beats, 16.0);
+        ok &= require(shortChange.size() == 2 && shortChange.front().endTime == 8.0f
+                      && shortChange.back().endTime == 16.0f,
+                      "a strong single-block change should survive the phrase analysis");
     }
     {
         AnalyzerResultMailbox mailbox;
@@ -296,6 +310,9 @@ int main(int argc, char** argv)
             ready.wait_for(lock, std::chrono::seconds(10), [&] { return finished; });
         }
         analyzer.shutdownAndJoin();
+        if (!finished || !publishedDetail || (!hasUsbOverview && !publishedOverview))
+            std::cerr << "MP0 result: finished=" << finished << " detail=" << publishedDetail
+                      << " overview=" << publishedOverview << '\n';
         ok &= require(finished && publishedDetail && (hasUsbOverview || publishedOverview),
                       "MP0 publishes overview and detail on a cold load and detail with an imported overview");
     }

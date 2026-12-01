@@ -264,7 +264,7 @@ AnalysisFeatures AnalysisFeatureExtractor::extract(juce::AudioFormatReader& read
 
 namespace {
 
-constexpr int kPhraseBeats = 16;
+constexpr size_t kBarsPerBlock = 4;
 constexpr float kLowPassCutoffHz = 250.0f;
 constexpr float kSignalFloorNorm = 0.06f;
 
@@ -297,11 +297,16 @@ std::vector<TrackSegment> PhraseAnalyzer::analyze(juce::AudioFormatReader& reade
                                                   const std::vector<double>& beatTimestamps,
                                                   double durationSec) const
 {
-    auto blocks = buildBlocks(beatTimestamps, durationSec);
+    std::vector<double> downbeats;
+    for (size_t i = 0; i < beatTimestamps.size(); i += 4)
+        downbeats.push_back(beatTimestamps[i]);
+    auto blocks = buildBlocks(downbeats, durationSec);
     if (blocks.empty())
         return {};
 
     extractFeatures(reader, blocks);
+    if (downbeats.size() >= 2)
+        blocks = groupBars(blocks);
     normalizeAndLabel(blocks);
     return analysis::toSongParts(smoothAndMergeSegments(blocks, durationSec));
 }
@@ -310,26 +315,25 @@ std::vector<TrackSegment> PhraseAnalyzer::analyze(const analysis::AnalysisFeatur
                                                   const std::vector<TrackData::BeatMarker>& beats,
                                                   double durationSec) const
 {
-    std::vector<double> downbeatAligned;
-    downbeatAligned.reserve(beats.size());
+    if (features.rms.empty())
+        return {};
 
-    size_t start = 0;
-    for (size_t i = 0; i < beats.size(); ++i) {
-        if (beats[i].isDownbeat) {
-            start = i;
-            break;
-        }
+    std::vector<double> downbeats;
+    for (const auto& beat : beats) {
+        if (beat.isDownbeat)
+            downbeats.push_back(beat.positionSec);
     }
-    for (size_t i = start; i < beats.size(); ++i)
-        downbeatAligned.push_back(beats[i].positionSec);
-
-    auto blocks = buildBlocks(downbeatAligned, durationSec);
+    if (downbeats.empty()) {
+        for (size_t i = 0; i < beats.size(); i += 4)
+            downbeats.push_back(beats[i].positionSec);
+    }
+    auto blocks = buildBlocks(downbeats, durationSec);
     if (blocks.empty())
         return {};
 
     for (auto& block : blocks) {
         const size_t startFrame = features.secondsToFrame(block.startTime);
-        const size_t endFrame = std::min(features.rms.size(), features.secondsToFrame(block.endTime) + 1);
+        const size_t endFrame = std::min(features.rms.size(), features.secondsToFrame(block.endTime));
         if (startFrame >= endFrame || endFrame > features.rms.size())
             continue;
 
@@ -338,8 +342,10 @@ std::vector<TrackSegment> PhraseAnalyzer::analyze(const analysis::AnalysisFeatur
         double onset = 0.0;
         for (size_t i = startFrame; i < endFrame; ++i) {
             rms += features.rms[i];
-            low += features.lowEnergy[i];
-            onset += features.onsetStrength[i];
+            if (i < features.lowEnergy.size())
+                low += features.lowEnergy[i];
+            if (i < features.onsetStrength.size())
+                onset += features.onsetStrength[i];
         }
         const double inv = 1.0 / static_cast<double>(endFrame - startFrame);
         block.overallRms = static_cast<float>(rms * inv);
@@ -347,6 +353,8 @@ std::vector<TrackSegment> PhraseAnalyzer::analyze(const analysis::AnalysisFeatur
         block.hasSignal = (block.overallRms > 0.04f || onset * inv > 0.05);
     }
 
+    if (downbeats.size() >= 2)
+        blocks = groupBars(blocks);
     normalizeAndLabel(blocks);
     auto segments = smoothAndMergeSegments(blocks, durationSec);
     for (auto& segment : segments) {
@@ -364,35 +372,94 @@ std::vector<TrackSegment> PhraseAnalyzer::analyze(const analysis::AnalysisFeatur
 
 
 std::vector<PhraseAnalyzer::PhraseBlock> PhraseAnalyzer::buildBlocks(
-    const std::vector<double>& beatTimestamps, double durationSec) const
+    const std::vector<double>& downbeats, double durationSec) const
 {
     std::vector<PhraseBlock> blocks;
-    if (beatTimestamps.size() <= static_cast<size_t>(kPhraseBeats) || durationSec <= 0.0)
+    if (!std::isfinite(durationSec) || durationSec <= 0.02)
         return blocks;
 
-    const size_t phraseBeats = static_cast<size_t>(kPhraseBeats);
-    blocks.reserve((beatTimestamps.size() - 1) / phraseBeats);
-
-    // A block needs both its start marker and the marker kPhraseBeats later.
-    // Checking the end index directly avoids accepting index size() when the
-    // number of supplied beat markers is an exact multiple of kPhraseBeats.
-    for (size_t i = 0; i < beatTimestamps.size()
-         && phraseBeats < beatTimestamps.size() - i;
-         i += phraseBeats) {
-        const float start = static_cast<float>(beatTimestamps[i]);
-        const float end = static_cast<float>(beatTimestamps[i + phraseBeats]);
-        if (!std::isfinite(start) || !std::isfinite(end)
-            || end <= start + 0.01f)
-            continue;
-
+    const auto append = [&blocks](double start, double end) {
+        if (end - start <= 0.01)
+            return;
         PhraseBlock block;
-        block.startTime = std::clamp(start, 0.0f, static_cast<float>(durationSec));
-        block.endTime = std::clamp(end, block.startTime, static_cast<float>(durationSec));
-        block.label = QStringLiteral("Phrase");
-        block.colorHex = colorForLabel(block.label);
+        block.startTime = static_cast<float>(start);
+        block.endTime = static_cast<float>(end);
         blocks.push_back(block);
+    };
+
+    double start = 0.0;
+    if (downbeats.size() >= 2) {
+        for (size_t i = 1; i < downbeats.size(); ++i) {
+            const double end = downbeats[i];
+            if (std::isfinite(end) && end - start > 0.01 && durationSec - end > 0.01) {
+                append(start, end);
+                start = end;
+            }
+        }
+    } else {
+        constexpr double fallbackBlockSeconds = 8.0;
+        for (double end = fallbackBlockSeconds; end < durationSec - 0.01; end += fallbackBlockSeconds) {
+            append(start, end);
+            start = end;
+        }
+    }
+    append(start, durationSec);
+    return blocks;
+}
+
+// Keep four-bar context for classification, but let a sustained change on any
+// downbeat replace nearby coarse boundaries. A single fill has the old energy
+// on both sides, so it cannot establish a new section by itself.
+std::vector<PhraseAnalyzer::PhraseBlock> PhraseAnalyzer::groupBars(
+    const std::vector<PhraseBlock>& bars) const
+{
+    float maxOverall = 0.0f;
+    float maxLow = 0.0f;
+    for (const auto& bar : bars) {
+        maxOverall = std::max(maxOverall, bar.overallRms);
+        maxLow = std::max(maxLow, bar.lowBandRms);
+    }
+    std::vector<bool> transition(bars.size(), false);
+    for (size_t i = 2; i + 1 < bars.size(); ++i) {
+        const auto sustainedChange = [&](auto field, float scale) {
+            const float a = bars[i - 2].*field, b = bars[i - 1].*field;
+            const float c = bars[i].*field, d = bars[i + 1].*field;
+            const float separation = std::max(std::min(c, d) - std::max(a, b),
+                                              std::min(a, b) - std::max(c, d));
+            const float variation = std::max(std::abs(a - b), std::abs(c - d));
+            return separation > std::max(0.09f * scale, variation);
+        };
+        transition[i] = sustainedChange(&PhraseBlock::overallRms, maxOverall)
+            || sustainedChange(&PhraseBlock::lowBandRms, maxLow);
     }
 
+    std::vector<PhraseBlock> blocks;
+    size_t first = 0;
+    double overall = 0.0, low = 0.0;
+    for (size_t end = 1; end <= bars.size(); ++end) {
+        const auto& bar = bars[end - 1];
+        const double length = bar.endTime - bar.startTime;
+        overall += bar.overallRms * length;
+        low += bar.lowBandRms * length;
+        if (end < bars.size() && !transition[end]) {
+            if (end % kBarsPerBlock != 0)
+                continue;
+            const auto from = end - kBarsPerBlock / 2;
+            const auto to = std::min(bars.size(), end + kBarsPerBlock / 2 + 1);
+            if (std::any_of(transition.begin() + from, transition.begin() + to,
+                            [](bool detected) { return detected; }))
+                continue;
+        }
+        PhraseBlock block;
+        block.startTime = bars[first].startTime;
+        block.endTime = bar.endTime;
+        const double span = block.endTime - block.startTime;
+        block.overallRms = static_cast<float>(overall / span);
+        block.lowBandRms = static_cast<float>(low / span);
+        blocks.push_back(block);
+        first = end;
+        overall = low = 0.0;
+    }
     return blocks;
 }
 
@@ -489,7 +556,14 @@ std::vector<TrackSegment> PhraseAnalyzer::smoothAndMergeSegments(
             smoothedLabels.push_back(b.label);
 
         for (size_t i = 1; i + 1 < blocks.size(); ++i) {
-            if (blocks[i - 1].label == blocks[i + 1].label && blocks[i].label != blocks[i - 1].label)
+            const auto contrast = [](const PhraseBlock& a, const PhraseBlock& b) {
+                return std::max(std::abs(a.overallNorm - b.overallNorm),
+                                std::abs(a.lowBandNorm - b.lowBandNorm));
+            };
+            if (blocks[i - 1].label == blocks[i + 1].label
+                && blocks[i].label != blocks[i - 1].label
+                && contrast(blocks[i], blocks[i - 1]) < 0.10f
+                && contrast(blocks[i], blocks[i + 1]) < 0.10f)
                 smoothedLabels[i] = blocks[i - 1].label;
         }
 
@@ -504,8 +578,6 @@ std::vector<TrackSegment> PhraseAnalyzer::smoothAndMergeSegments(
         QString colorHex;
         float startTime = 0.0f;
         float endTime = 0.0f;
-        int blockCount = 0;
-        float avgOverallRms = 0.0f;
     };
 
     std::vector<MergedSeg> merged;
@@ -515,84 +587,20 @@ std::vector<TrackSegment> PhraseAnalyzer::smoothAndMergeSegments(
         cur.colorHex = blocks.front().colorHex;
         cur.startTime = blocks.front().startTime;
         cur.endTime = blocks.front().endTime;
-        cur.blockCount = 1;
-        cur.avgOverallRms = blocks.front().overallRms;
 
         for (size_t i = 1; i < blocks.size(); ++i) {
             const auto& b = blocks[i];
             if (b.label == cur.label) {
                 cur.endTime = b.endTime;
-                cur.avgOverallRms =
-                    (cur.avgOverallRms * static_cast<float>(cur.blockCount) + b.overallRms)
-                    / static_cast<float>(cur.blockCount + 1);
-                ++cur.blockCount;
             } else {
                 merged.push_back(cur);
                 cur.label = b.label;
                 cur.colorHex = b.colorHex;
                 cur.startTime = b.startTime;
                 cur.endTime = b.endTime;
-                cur.blockCount = 1;
-                cur.avgOverallRms = b.overallRms;
             }
         }
         merged.push_back(cur);
-    }
-
-    // Rule 2: enforce minimum segment length of 32 beats (2 blocks).
-    constexpr int minBlocks = 2;
-    for (size_t i = 0; i < merged.size();) {
-        if (merged[i].blockCount >= minBlocks) {
-            ++i;
-            continue;
-        }
-
-        const bool hasPrev = (i > 0);
-        const bool hasNext = (i + 1 < merged.size());
-        if (!hasPrev && !hasNext) {
-            ++i;
-            continue;
-        }
-
-        size_t target = i;
-        if (hasPrev && hasNext) {
-            const float dPrev = std::abs(merged[i].avgOverallRms - merged[i - 1].avgOverallRms);
-            const float dNext = std::abs(merged[i].avgOverallRms - merged[i + 1].avgOverallRms);
-            target = (dPrev <= dNext) ? (i - 1) : (i + 1);
-        } else if (hasPrev) {
-            target = i - 1;
-        } else {
-            target = i + 1;
-        }
-
-        if (target < i) {
-            auto& dst = merged[target];
-            const auto src = merged[i];
-            const int totalBlocks = dst.blockCount + src.blockCount;
-            dst.startTime = std::min(dst.startTime, src.startTime);
-            dst.endTime = std::max(dst.endTime, src.endTime);
-            dst.avgOverallRms =
-                (dst.avgOverallRms * static_cast<float>(dst.blockCount)
-                 + src.avgOverallRms * static_cast<float>(src.blockCount))
-                / static_cast<float>(totalBlocks);
-            dst.blockCount = totalBlocks;
-            merged.erase(merged.begin() + static_cast<ptrdiff_t>(i));
-            if (i > 0)
-                --i;
-            continue;
-        }
-
-        auto& dst = merged[target];
-        const auto src = merged[i];
-        const int totalBlocks = dst.blockCount + src.blockCount;
-        dst.startTime = std::min(dst.startTime, src.startTime);
-        dst.endTime = std::max(dst.endTime, src.endTime);
-        dst.avgOverallRms =
-            (dst.avgOverallRms * static_cast<float>(dst.blockCount)
-             + src.avgOverallRms * static_cast<float>(src.blockCount))
-            / static_cast<float>(totalBlocks);
-        dst.blockCount = totalBlocks;
-        merged.erase(merged.begin() + static_cast<ptrdiff_t>(i));
     }
 
     std::vector<TrackSegment> segments;

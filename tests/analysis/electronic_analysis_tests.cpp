@@ -1,4 +1,5 @@
 #include "analysis/internal/ElectronicAnalysis.h"
+#include "analysis/internal/FeatureAnalysis.h"
 #include "analysis/internal/BeatAnalysis.h"
 #include <juce_dsp/juce_dsp.h>
 #include <iostream>
@@ -265,6 +266,83 @@ int main()
         ok &= expect(std::abs(grid.bpm - 120) < .03 && !grid.beats.empty(), "reader analysis survives antiphase stereo and resampling");
         ok &= expect(!grid.beats.empty() && std::abs(grid.beats.front().positionSec - .173) < .005,
                      "reader kick placement compensates filter and resampling timing");
+    }
+    // A short pickup, a fill, and a sustained drop at different offsets
+    // from the old four-bar analysis windows. Keep the real grid timestamps.
+    for (const int dropBar : {7, 8, 9, 10}) {
+        constexpr double barDuration = 1.875; // 128 BPM
+        constexpr double firstBeat = 0.125;
+        constexpr int barCount = 24;
+        const double duration = firstBeat + barCount * barDuration;
+        const double drop = firstBeat + dropBar * barDuration;
+        const double breakdown = firstBeat + 17 * barDuration;
+        analysis::AnalysisFeatures features;
+        features.sampleRate = 128;
+        features.hopSize = 1;
+        features.durationSec = duration;
+        std::vector<TrackData::BeatMarker> beats;
+        for (int beat = 0; beat < barCount * 4; ++beat) {
+            TrackData::BeatMarker marker;
+            marker.positionSec = firstBeat + beat * barDuration / 4;
+            marker.isDownbeat = beat % 4 == 0;
+            beats.push_back(marker);
+        }
+        for (int frame = 0; frame < duration * features.sampleRate; ++frame) {
+            const double time = features.frameToSeconds(frame);
+            const bool bassIn = time >= drop && time < breakdown;
+            const bool fill = time >= drop - barDuration / 4 && time < drop;
+            features.lowEnergy.push_back(bassIn ? 0.9f : 0.08f);
+            features.rms.push_back(bassIn || fill ? 0.85f : 0.65f);
+        }
+        const auto parts = PhraseAnalyzer().analyze(features, beats, duration);
+        ok &= expect(parts.size() == 3 && parts[1].label == QStringLiteral("Drop")
+                      && parts[1].startTime == drop && parts[0].endTime == drop
+                      && parts[1].endTime == breakdown && parts[2].startTime == breakdown
+                      && parts.front().startTime == 0 && parts.back().endTime == duration,
+                      "drop and bass exit should land on their downbeats through a pickup fill");
+    }
+    {
+        // A quiet bass line continues while midrange harmonies enter and
+        // leave. The tempo changes after the entry; use the supplied grid.
+        std::vector<TrackData::BeatMarker> beats;
+        double time = 0.125;
+        for (int beat = 0; beat < 80; ++beat) {
+            TrackData::BeatMarker marker;
+            marker.positionSec = time;
+            marker.isDownbeat = beat % 4 == 0;
+            beats.push_back(marker);
+            time += beat < 32 ? 0.5 : 0.46875;
+        }
+        const double entry = beats[28].positionSec;
+        const double exit = beats[60].positionSec;
+        GeneratedReader reader(44100, time, [=](double t, int) {
+            const double phase = 2 * std::numbers::pi * t;
+            double value = 0.10 * std::sin(82 * phase);
+            if (t >= entry && t < exit)
+                value += 0.35 * std::sin(440 * phase) + 0.28 * std::sin(660 * phase);
+            return static_cast<float>(value);
+        });
+        for (const auto& features : {analysis::extractElectronicFeatures(reader).rhythm,
+                                     analysis::AnalysisFeatureExtractor().extract(reader)}) {
+            const auto parts = PhraseAnalyzer().analyze(features, beats, time);
+            ok &= expect(std::any_of(parts.begin(), parts.end(), [=](const TrackSegment& part) {
+                return part.startTime == entry && part.endTime == exit;
+            }), "a sustained midrange entry over steady bass follows both actual downbeats");
+        }
+    }
+    {
+        // Equal-power bass and treble passages in antiphase stereo. Both
+        // passages must register as audible, even when the bass disappears.
+        GeneratedReader reader(44100, 4, [](double time, int channel) {
+            const double hz = time < 2 ? 100 : 4000;
+            return static_cast<float>((channel == 0 ? .5 : -.5) * std::sin(2 * std::numbers::pi * hz * time));
+        });
+        const auto rhythm = analysis::extractElectronicFeatures(reader).rhythm;
+        const auto bass = rhythm.secondsToFrame(1), treble = rhythm.secondsToFrame(3);
+        ok &= expect(treble < rhythm.rms.size() && treble < rhythm.lowEnergy.size()
+                     && rhythm.rms[treble] > 0.7f * rhythm.rms[bass]
+                     && rhythm.lowEnergy[treble] < 0.1f * rhythm.lowEnergy[bass],
+                     "broadband loudness remains audible in a bassless passage");
     }
     for (int root = 0; root < 12; ++root)
     for (bool minor : {false, true}) {

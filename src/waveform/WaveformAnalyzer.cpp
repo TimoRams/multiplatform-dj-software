@@ -149,7 +149,10 @@ WaveformAnalyzer::AnalysisGeneration WaveformAnalyzer::startAnalysis(const QStri
     ProgressCallback progress;
     { std::lock_guard<std::mutex> lock(m_callbackMutex); progress = m_progressCallback; }
     if (progress) progress(0.0, true, newGeneration);
-    startThread(juce::Thread::Priority::background);
+    if (!startThread(juce::Thread::Priority::background)) {
+        qWarning() << "[WaveformAnalyzer] Could not launch analysis worker for" << m_filePath;
+        notifyCompletion(false, newGeneration, m_filePath, {});
+    }
     return newGeneration;
 }
 
@@ -312,7 +315,10 @@ void WaveformAnalyzer::run()
     std::unique_ptr<juce::AudioFormatReader> reader(m_formatManager->createReaderFor(file));
     if (!reader && file.hasFileExtension(".mp0"))
         reader.reset(m_formatManager->createReaderFor(file.createInputStream()));
-    if (!reader) return;
+    if (!reader) {
+        qWarning() << "[WaveformAnalyzer] Could not read audio for" << runFilePath;
+        return;
+    }
 
     const juce::int64 totalSamples = reader->lengthInSamples;
     const double      sampleRate   = reader->sampleRate;
@@ -448,7 +454,8 @@ void WaveformAnalyzer::run()
             m_options,
             m_reanalyzeExisting || seed.bpm <= 0,
             m_reanalyzeExisting || seed.detectedKey.isEmpty(),
-            m_analyzePhrases,
+            m_analyzePhrases && (m_reanalyzeExisting || seed.phrases.empty()
+                || seed.bpm <= 0),
         };
         if (!analysis_internal::runAnalysisOrchestrator(orchestratorInput))
             return;

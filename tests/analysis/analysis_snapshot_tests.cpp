@@ -131,6 +131,15 @@ int main(int argc, char** argv)
                       && manualSeed.detectedKey == "8A" && manualSeed.keyFingerprint == "legacy-key",
                   "automatic publication overwrote an unlocked manual edit or erased a known key");
 
+    TrackData lockedLocalTrack;
+    lockedLocalTrack.setBpmData(128.0, 24'000, 48'000.0, importedBeats, {}, importedGrid);
+    auto sameGridResult = localReplacement;
+    sameGridResult.beats = importedBeats;
+    ok &= require(lockedLocalTrack.applyAnalysisResult(sameGridResult)
+                      && lockedLocalTrack.getSegments().size() == 1
+                      && lockedLocalTrack.getBpm() == 128.0,
+                  "new phrases for the same manual beatgrid should be published");
+
     TrackData dynamicData;
     std::vector<TrackData::BeatMarker> dynamicBeats{
         {0.0, true, false, 0, 1, 3, 1.0f},
