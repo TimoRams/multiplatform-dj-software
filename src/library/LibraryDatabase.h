@@ -55,8 +55,11 @@ public:
                               qint64 dateAdded = 0);
 
     bool tryGetAnalysisData(const QString& trackId, AnalysisSnapshot* out) const;
+    enum class AnalysisWriter { Deck, Library, ManualGrid };
+    bool libraryAnalysisPending(const QString& trackId) const;
     bool requestAnalysisPersistence(const QString& trackId,
-                                    const analysis::AnalysisResult& result);
+                                    const analysis::AnalysisResult& result,
+                                    AnalysisWriter writer = AnalysisWriter::Deck);
 
     // Segment JSON helpers for DB storage and QML bridge.
     static QString trackSegmentsToJson(const std::vector<TrackSegment>& segments);
@@ -245,6 +248,7 @@ public:
 
 signals:
     void trackAdded(const QString& trackId);
+    void libraryAnalysisStored(const QString& trackId);
     void analysisUpdated(const QString& trackId);
     void mirroredDatabaseStatusChanged();
     void recoveryWarningNeededChanged();
@@ -299,6 +303,7 @@ private:
     std::uint64_t m_backupRequestId = 0;
     std::uint64_t m_quickCheckRequestId = 0;
     QHash<std::uint64_t, QString> m_pendingAnalysisWrites;
+    QHash<std::uint64_t, QString> m_pendingLibraryWrites;
     bool m_primaryMirrorDegraded = false;
     bool m_backupMirrorDegraded = false;
     bool m_tableModelRefreshPending = false;

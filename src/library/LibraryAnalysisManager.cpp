@@ -228,13 +228,14 @@ void LibraryAnalysisManager::drainAnalysisMailbox()
         if (completion->generation != m_currentGeneration
             || completion->filePath != m_current.filePath)
             return;
-        if (completion->completed && completion->result && m_trackData)
-            m_trackData->applyAnalysisResult(*completion->result);
-        if (completion->completed && completion->result && m_db)
-            (void)m_db->requestAnalysisPersistence(m_current.trackId, *completion->result);
-        if (completion->completed && completion->result)
-            emit analysisReady(m_current.filePath, completion->result);
-        finishCurrent(completion->completed);
+        const auto& result = completion->result;
+        const QFileInfo file(completion->filePath);
+        const bool queued = completion->completed && result && m_db && file.isFile()
+            && static_cast<std::uint64_t>(file.size()) == result->identity.fileSize
+            && file.lastModified().toMSecsSinceEpoch() == result->identity.fileModifiedMs
+            && m_db->requestAnalysisPersistence(m_current.trackId, *result,
+                                                LibraryDatabase::AnalysisWriter::Library);
+        finishCurrent(queued);
         return;
     }
 

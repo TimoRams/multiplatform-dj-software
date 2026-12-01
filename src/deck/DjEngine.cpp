@@ -264,7 +264,8 @@ DjEngine::DjEngine(AudioDeviceService& audioDeviceService, AudioPageCache& audio
         m_currentSegments = segmentsToVariantList(segments);
         emit segmentsChanged();
 
-        if (m_libraryDb && !m_currentTrackId.isEmpty())
+        if (m_libraryDb && !m_currentTrackId.isEmpty() && !m_analysisReloadRequired
+            && !m_libraryDb->libraryAnalysisPending(m_currentTrackId))
             m_libraryDb->updateTrackSegments(m_currentTrackId, segments);
     });
 
@@ -491,7 +492,11 @@ void DjEngine::setLibraryCoverService(LibraryCoverService* service)
 
 void DjEngine::setLibraryDatabase(LibraryDatabase* db)
 {
+    if (m_libraryDb)
+        disconnect(m_libraryDb, &LibraryDatabase::libraryAnalysisStored, this, &DjEngine::onLibraryAnalysisStored);
     m_libraryDb = db;
+    if (db)
+        connect(db, &LibraryDatabase::libraryAnalysisStored, this, &DjEngine::onLibraryAnalysisStored);
     loadHotCuesForCurrentTrack();
     loadSavedLoopsForCurrentTrack();
     loadMainCueForCurrentTrack();
@@ -499,12 +504,18 @@ void DjEngine::setLibraryDatabase(LibraryDatabase* db)
 }
 
 
-void DjEngine::persistCurrentAnalysisToLibrary()
+void DjEngine::persistCurrentAnalysisToLibrary(bool manualGridEdit)
 {
     if (!m_libraryDb || m_currentTrackId.isEmpty() || !m_trackData)
         return;
 
+    const bool newerAnalysis = m_analysisReloadRequired || m_libraryDb->libraryAnalysisPending(m_currentTrackId);
+    if (newerAnalysis && !manualGridEdit) return;
     auto result = m_trackData->createAnalysisSeed();
+    if (newerAnalysis) {
+        result.detectedKey.clear();
+        result.phrases.clear();
+    }
     const double bpm = result.bpm;
     const QString key = result.detectedKey.trimmed();
     const auto& beatGrid = result.beats;
@@ -522,7 +533,8 @@ void DjEngine::persistCurrentAnalysisToLibrary()
     result.identity.fileSize = static_cast<std::uint64_t>(std::max<qint64>(0, info.size()));
     result.identity.fileModifiedMs = info.lastModified().toMSecsSinceEpoch();
     result.identity.requestGeneration = m_analyzer ? m_analyzer->generation() : 0;
-    (void)m_libraryDb->requestAnalysisPersistence(m_currentTrackId, result);
+    (void)m_libraryDb->requestAnalysisPersistence(m_currentTrackId, result, newerAnalysis
+        ? LibraryDatabase::AnalysisWriter::ManualGrid : LibraryDatabase::AnalysisWriter::Deck);
 }
 
 
@@ -631,30 +643,12 @@ void DjEngine::beginWaveformReanalysis(const QString& filePath)
     m_trackData->reportAnalysisProgress(0.0, true);
 }
 
-void DjEngine::acceptLibraryAnalysis(const QString& filePath, WaveformAnalyzer::ResultPtr result)
+void DjEngine::onLibraryAnalysisStored(const QString& trackId)
 {
-    const QFileInfo file(filePath);
-    if (!m_hasTrack || !result || !result->validated || !result->complete
-        || file != QFileInfo(m_trackFilePath)
-        || static_cast<std::uint64_t>(file.size()) != result->identity.fileSize
-        || file.lastModified().toMSecsSinceEpoch() != result->identity.fileModifiedMs)
-        return;
-    auto merged = m_trackData->createAnalysisSeed();
-    if (!merged.beatGrid.lockedByUser && !merged.beatGrid.userModified && result->bpm > 0 && !result->beats.empty()) {
-        merged.bpm = result->bpm; merged.firstBeatSample = result->firstBeatSample;
-        merged.sampleRate = result->sampleRate; merged.confidence = result->confidence;
-        merged.beatGrid = result->beatGrid; merged.beats = result->beats;
-        merged.phrases = result->phrases; merged.beatFingerprint = result->beatFingerprint;
-        merged.sections.beatGrid = result->sections.beatGrid;
+    if (m_hasTrack && !m_readOnlyExternalTrack && trackId == m_currentTrackId && !m_analysisReloadRequired) {
+        m_analysisReloadRequired = true;
+        emit analysisReloadNoticeChanged();
     }
-    if (!result->detectedKey.isEmpty()) {
-        merged.detectedKey = result->detectedKey;
-        merged.keyFingerprint = result->keyFingerprint; merged.sections.key = result->sections.key;
-    }
-    merged.identity = result->identity;
-    merged.identity.trackGeneration = m_trackLoader.currentGeneration();
-    merged.complete = merged.validated = true;
-    m_trackData->applyAnalysisResult(merged);
 }
 
 void DjEngine::finishWaveformReanalysis(const QString& filePath)
@@ -1102,7 +1096,7 @@ void DjEngine::setDownbeatAtPosition(double anchorSec)
         return;
 
     m_trackData->shiftBeatgridToDownbeat(anchorSec, trackLengthSec);
-    persistCurrentAnalysisToLibrary();
+    persistCurrentAnalysisToLibrary(true);
     emit beatgridLockedChanged();
 }
 
@@ -1138,7 +1132,7 @@ void DjEngine::nudgeBeatgridMs(double milliseconds)
         return;
 
     m_trackData->nudgeBeatgrid(milliseconds / 1000.0, trackLengthSec);
-    persistCurrentAnalysisToLibrary();
+    persistCurrentAnalysisToLibrary(true);
     emit beatgridLockedChanged();
 }
 
@@ -1173,7 +1167,7 @@ void DjEngine::doubleBpm()
         m_trackData->setBpm(m_trackData->getBpm() * 2.0);
         m_trackData->shiftBeatgridToDownbeat(anchor, trackLengthSec);
     }
-    persistCurrentAnalysisToLibrary();
+    persistCurrentAnalysisToLibrary(true);
     emit beatgridLockedChanged();
     emit tempoChanged();
 }
@@ -1196,7 +1190,7 @@ void DjEngine::halveBpm()
         m_trackData->setBpm(m_trackData->getBpm() / 2.0);
         m_trackData->shiftBeatgridToDownbeat(anchor, trackLengthSec);
     }
-    persistCurrentAnalysisToLibrary();
+    persistCurrentAnalysisToLibrary(true);
     emit beatgridLockedChanged();
     emit tempoChanged();
 }
@@ -1339,7 +1333,7 @@ void DjEngine::setManualBpm(double bpm)
     if (trackLengthSec > 0.0)
         m_trackData->shiftBeatgridToDownbeat(anchor, trackLengthSec);
 
-    persistCurrentAnalysisToLibrary();
+    persistCurrentAnalysisToLibrary(true);
     emit beatgridLockedChanged();
     emit tempoChanged();
     if (syncEnabled())

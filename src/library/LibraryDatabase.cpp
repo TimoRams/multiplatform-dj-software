@@ -346,8 +346,9 @@ void LibraryDatabase::requestQuickCheck()
 }
 
 bool LibraryDatabase::requestAnalysisPersistence(const QString& trackId,
-                                                 const analysis::AnalysisResult& result)
+                                                 const analysis::AnalysisResult& result, AnalysisWriter writer)
 {
+    if (writer == AnalysisWriter::Deck && libraryAnalysisPending(trackId)) return false;
     if (trackId.isEmpty() || !result.validated || !result.complete || !result.error.isEmpty()
         || !m_databaseWorker || !m_databaseWorker->isRunning())
         return false;
@@ -362,15 +363,15 @@ bool LibraryDatabase::requestAnalysisPersistence(const QString& trackId,
     // analyzer request generation into that field meant practically every
     // finished analysis was discarded instead of written, so BPM, key and
     // beatgrid never survived a reload and every load re-ran a full analysis.
-    // A superseded write for the same track is already replaced in the queue by
-    // the coalescing key below.
-    command.coalescingKey = QStringLiteral("analysis:%1").arg(trackId);
+    // Library jobs and manual edits retain FIFO order and an individual receipt.
+    if (writer == AnalysisWriter::Deck)
+        command.coalescingKey = QStringLiteral("analysis:%1").arg(trackId);
 
     QString gridType = QStringLiteral("unknown");
     if (result.beatGrid.type == TrackData::BeatGridType::ConstantTempo) gridType = QStringLiteral("constant");
     if (result.beatGrid.type == TrackData::BeatGridType::DynamicTempo) gridType = QStringLiteral("dynamic");
     const bool manual = result.beatGrid.userModified || result.beatGrid.lockedByUser;
-    const bool manualWrite = manual && result.identity.optionsFingerprint.isEmpty();
+    const bool manualWrite = writer == AnalysisWriter::ManualGrid || (manual && result.identity.optionsFingerprint.isEmpty());
     const QString gridWritable = manualWrite ? QStringLiteral("1")
         : (manual || result.bpm <= 0.0 || result.beats.empty()) ? QStringLiteral("0")
         : QStringLiteral("COALESCE(beatgrid_locked_by_user,0)=0 AND COALESCE(beatgrid_user_modified,0)=0");
@@ -384,7 +385,8 @@ bool LibraryDatabase::requestAnalysisPersistence(const QString& trackId,
                        "key_analysis_fingerprint=CASE WHEN length(trim(:key))>0 THEN :keyFingerprint ELSE key_analysis_fingerprint END,"
                        "is_analyzed=1,first_beat_sample=CASE WHEN %1 THEN :first ELSE first_beat_sample END,"
                        "analysis_sample_rate=CASE WHEN %1 THEN :rate ELSE analysis_sample_rate END,analysis_version=:version,"
-                       "analysis_section_versions=CASE WHEN %1 OR (%3 AND :hasPhrases AND COALESCE(analysis_section_versions,'')='') THEN :sections "
+                       "analysis_section_versions=CASE WHEN :gridOnly THEN analysis_section_versions "
+                       "WHEN %1 OR (%3 AND :hasPhrases AND COALESCE(analysis_section_versions,'')='') THEN :sections "
                        "ELSE replace(CASE WHEN length(trim(:key))>0 THEN replace(replace(analysis_section_versions,';k=1;',';k=%2;'),';k=2;',';k=%2;') "
                        "ELSE analysis_section_versions END,';p=1;',CASE WHEN %3 AND :hasPhrases THEN ';p=%4;' ELSE ';p=1;' END) END,"
                        "bpm_confidence=CASE WHEN %1 THEN :bc ELSE bpm_confidence END,"
@@ -400,6 +402,7 @@ bool LibraryDatabase::requestAnalysisPersistence(const QString& trackId,
          {QStringLiteral(":first"), result.firstBeatSample}, {QStringLiteral(":rate"), result.sampleRate},
          {QStringLiteral(":version"), static_cast<int>(result.identity.analysisVersion)},
          {QStringLiteral(":sections"), result.sections.toStorageString()},
+         {QStringLiteral(":gridOnly"), writer == AnalysisWriter::ManualGrid},
          {QStringLiteral(":beatFingerprint"), result.beatFingerprint},
          {QStringLiteral(":keyFingerprint"), result.keyFingerprint},
          {QStringLiteral(":bc"), result.confidence.bpmConfidence},
@@ -441,6 +444,7 @@ bool LibraryDatabase::requestAnalysisPersistence(const QString& trackId,
     const auto requestId = command.requestId;
     if (!m_databaseWorker->enqueue(std::move(command))) return false;
     m_pendingAnalysisWrites.insert(requestId, trackId);
+    if (writer == AnalysisWriter::Library) m_pendingLibraryWrites.insert(requestId, trackId);
     return true;
 }
 
@@ -470,7 +474,9 @@ void LibraryDatabase::collectDatabaseWorkerResults()
             analysisIt != m_pendingAnalysisWrites.end()) {
             const QString trackId = analysisIt.value();
             m_pendingAnalysisWrites.erase(analysisIt);
+            const bool libraryJob = m_pendingLibraryWrites.remove(result.requestId) != 0;
             if (result.success) {
+                if (libraryJob) emit libraryAnalysisStored(trackId);
                 emit analysisUpdated(trackId);
                 scheduleTableModelRefresh();
                 scheduleBackupSync();

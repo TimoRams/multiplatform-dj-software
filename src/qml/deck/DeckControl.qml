@@ -697,10 +697,11 @@ Item {
                                 anchors.leftMargin: 7; anchors.rightMargin: 6
                                 anchors.verticalCenter: parent.verticalCenter
                                 anchors.verticalCenterOffset: 1
-                                text: deck._hasTrack
+                                readonly property string reloadNotice: deck.engine ? (deck.engine.analysisReloadNotice || "") : ""
+                                text: reloadNotice || (deck._hasTrack
                                       ? (deck._trackArtist !== "" ? deck._trackArtist : "Unknown Artist")
-                                      : ""
-                                color: deck._hasTrack ? UiTheme.textSecondary : UiTheme.textMuted
+                                      : "")
+                                color: reloadNotice ? UiTheme.warning : deck._hasTrack ? UiTheme.textSecondary : UiTheme.textMuted
                                 font.pixelSize: 9
                                 elide: Text.ElideRight
                             }

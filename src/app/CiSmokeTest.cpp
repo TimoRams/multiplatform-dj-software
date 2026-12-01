@@ -713,6 +713,25 @@ bool testLiveDeckFeatures(QString& error)
         deck.clearLoop(); clock.advanceForTesting(0.02);
         require(!deck.loopActive(), "leaving an active loop immediately retriggered it");
         deck.pause();
+        {
+            const QString oldKey = deck.trackKey();
+            auto result = deck.getTrackData()->createAnalysisSeed();
+            result.detectedKey = oldKey == "9A" ? "10A" : "9A";
+            result.complete = result.validated = true;
+            const QString id = database.trackIdForFilePath(fixture.filePath());
+            deck.play();
+            if (!require(database.requestAnalysisPersistence(id, result, LibraryDatabase::AnalysisWriter::Library)
+                         && wait([&] { return !deck.analysisReloadNotice().isEmpty(); })
+                         && deck.isPlaying() && deck.trackKey() == oldKey,
+                         "a library update must leave the playing deck on its loaded analysis")) return false;
+            deck.loadTrack(fixture.filePath());
+            require(!deck.analysisReloadNotice().isEmpty(), "load lock must preserve the reload notice");
+            deck.pause();
+            deck.loadTrack(fixture.filePath());
+            if (!require(wait([&] { return deck.analysisReloadNotice().isEmpty(); })
+                         && deck.trackKey() == result.detectedKey,
+                         "reloading must show the stored key and clear the notice")) return false;
+        }
         auto request = QVariantMap{{"readOnlyExternal", true}, {"sourceType", "rekordboxDevice"},
             {"sourceId", "fixture-usb"}, {"trackId", "rekordbox:fixture-usb:1"},
             {"filePath", fixture.filePath()}, {"title", "Imported One"}};

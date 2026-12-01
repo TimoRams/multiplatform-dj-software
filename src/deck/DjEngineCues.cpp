@@ -1280,7 +1280,7 @@ void DjEngine::setBeatgridLocked(bool locked)
         return;
 
     m_trackData->setBeatgridLocked(locked);
-    persistCurrentAnalysisToLibrary();
+    persistCurrentAnalysisToLibrary(true);
     emit beatgridLockedChanged();
 }
 

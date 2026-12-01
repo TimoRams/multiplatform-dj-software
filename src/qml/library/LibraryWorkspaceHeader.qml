@@ -303,10 +303,11 @@ Rectangle {
                             Text {
                                 Layout.fillWidth: true
                                 visible: text.length > 0
-                                text: header.trackCredits
+                                readonly property string reloadNotice: header.deck ? (header.deck.analysisReloadNotice || "") : ""
+                                text: reloadNotice || (header.trackCredits)
                                 textFormat: Text.PlainText
                                 elide: Text.ElideRight
-                                color: UiTheme.textSecondary
+                                color: reloadNotice ? UiTheme.warning : UiTheme.textSecondary
                                 font.pixelSize: 11
                             }
                         }

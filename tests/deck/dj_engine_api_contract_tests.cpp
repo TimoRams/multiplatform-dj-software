@@ -145,31 +145,17 @@ int main(int argc, char** argv)
                       && !reload.contains(QStringLiteral("loadTrack("))
                       && !reload.contains(QStringLiteral("m_transport->")),
                   "reanalysis stops old waveform writers and resets visuals without reloading audio");
-    const auto acceptAnalysisBegin = deckSource.indexOf(QStringLiteral("void DjEngine::acceptLibraryAnalysis"));
-    const auto acceptAnalysis = deckSource.mid(acceptAnalysisBegin, finishReload - acceptAnalysisBegin);
+    const auto noticeBegin = deckSource.indexOf(QStringLiteral("void DjEngine::onLibraryAnalysisStored"));
+    const auto notice = deckSource.mid(noticeBegin, finishReload - noticeBegin);
     ok &= require(librarySource.contains(QStringLiteral("m_trackData->createAnalysisSeed(), m_current.options, true"))
-                      && librarySource.contains(QStringLiteral("if (completion->completed && completion->result)\n            emit analysisReady(m_current.filePath, completion->result)"))
                       && !librarySource.contains(QStringLiteral("WaveformCache::invalidateForFile"))
                       && !librarySource.contains(QStringLiteral("emit waveformInvalidationStarted"))
                       && !librarySource.contains(QStringLiteral("emit waveformInvalidationFinished"))
-                      && bootstrapSource.contains(QStringLiteral("&LibraryAnalysisManager::analysisReady"))
-                      && bootstrapSource.contains(QStringLiteral("&DjEngine::acceptLibraryAnalysis"))
-                      && acceptAnalysisBegin >= 0 && finishReload > acceptAnalysisBegin
-                      && acceptAnalysis.contains(QStringLiteral("!result->validated || !result->complete"))
-                      && acceptAnalysis.contains(QStringLiteral("file != QFileInfo(m_trackFilePath)"))
-                      && acceptAnalysis.contains(QStringLiteral("result->identity.fileSize"))
-                      && acceptAnalysis.contains(QStringLiteral("result->identity.fileModifiedMs"))
-                      && acceptAnalysis.contains(QStringLiteral("m_trackData->createAnalysisSeed()"))
-                      && acceptAnalysis.contains(QStringLiteral("!merged.beatGrid.lockedByUser"))
-                      && acceptAnalysis.contains(QStringLiteral("!merged.beatGrid.userModified"))
-                      && acceptAnalysis.contains(QStringLiteral("merged.identity.trackGeneration = m_trackLoader.currentGeneration()"))
-                      && !acceptAnalysis.contains(QStringLiteral("result->waveform"))
-                      && !acceptAnalysis.contains(QStringLiteral("result->spectralWaveform"))
-                      && !acceptAnalysis.contains(QStringLiteral("result->overviewWaveform"))
-                      && !acceptAnalysis.contains(QStringLiteral("result->peakMip"))
-                      && !acceptAnalysis.contains(QStringLiteral("result->preparedWaveformLines"))
-                      && !acceptAnalysis.contains(QStringLiteral("m_transport->")),
-                  "library reanalysis reuses waveforms and safely merges validated results into loaded decks");
+                      && noticeBegin >= 0 && finishReload > noticeBegin
+                      && notice.contains(QStringLiteral("trackId == m_currentTrackId"))
+                      && !notice.contains(QStringLiteral("m_trackData->"))
+                      && !notice.contains(QStringLiteral("m_transport->")),
+                  "stored library analysis notifies the matching deck without replacing its loaded data");
     ok &= require(transportSource.contains(QStringLiteral("generation == safeThis->m_reanalyzedVisualGeneration"))
                       && transportSource.contains(QStringLiteral("acceptLoadedWaveform")),
                   "waveform rebuilds reject stale loader publications");

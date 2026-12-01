@@ -198,6 +198,10 @@ void DjEngine::resetTrackLoadState()
     m_currentSegments.clear();
     m_memoryCues.clear();
     m_currentTrackId.clear();
+    if (m_analysisReloadRequired) {
+        m_analysisReloadRequired = false;
+        emit analysisReloadNoticeChanged();
+    }
     m_performanceKey.clear();
     m_lastActiveLoopPosition = -1;
     m_externalSourceId.clear();

@@ -501,9 +501,10 @@ Item {
                     PerformanceText {
                         width: parent.width
                         objectName: "deckTrackArtist"
-                        text: root.engine && root.engine.hasTrack
-                              ? (root.engine.trackArtist || "Unknown artist") : "Load a track to begin"
-                        color: root.mutedText
+                        readonly property string reloadNotice: root.engine ? (root.engine.analysisReloadNotice || "") : ""
+                        text: reloadNotice || (root.engine && root.engine.hasTrack
+                              ? (root.engine.trackArtist || "Unknown artist") : "Load a track to begin")
+                        color: reloadNotice ? UiTheme.warning : root.mutedText
                         font.pixelSize: 10
                         elide: Text.ElideRight
                     }

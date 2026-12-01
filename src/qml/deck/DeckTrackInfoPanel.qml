@@ -275,8 +275,9 @@ Item {
                 anchors.right: titleText.right
                 anchors.top: titleText.bottom
                 anchors.topMargin: root.valuePx(3, 2)
-                text: root.hasTrack ? root.singleLine(root.engine.trackArtist) : "Load a track to begin"
-                color: root.secondaryText
+                readonly property string reloadNotice: root.engine ? (root.engine.analysisReloadNotice || "") : ""
+                text: reloadNotice || (root.hasTrack ? root.singleLine(root.engine.trackArtist) : "Load a track to begin")
+                color: reloadNotice ? UiTheme.warning : root.secondaryText
                 font.pixelSize: root.valuePx(14, 10)
                 wrapMode: Text.NoWrap
                 elide: Text.ElideRight

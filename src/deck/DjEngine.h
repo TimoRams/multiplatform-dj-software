@@ -89,6 +89,7 @@ class DjEngine : public QObject
     Q_PROPERTY(QString trackFilePath READ trackFilePath NOTIFY trackMetadataChanged)
     Q_PROPERTY(QString coverArtUrl  READ coverArtUrl  NOTIFY trackMetadataChanged)
     Q_PROPERTY(bool    hasCoverArt  READ hasCoverArt  NOTIFY trackMetadataChanged)
+    Q_PROPERTY(QString analysisReloadNotice READ analysisReloadNotice NOTIFY analysisReloadNoticeChanged)
     Q_PROPERTY(QString trackLoadError READ trackLoadError NOTIFY trackLoadErrorChanged)
     Q_PROPERTY(QVariantList currentSegments READ currentSegments NOTIFY segmentsChanged)
     Q_PROPERTY(QVariantList memoryCues READ memoryCues NOTIFY memoryCuesChanged)
@@ -349,7 +350,7 @@ public:
     [[nodiscard]] TrackData* getTrackData() const;
     void beginWaveformReanalysis(const QString& filePath);
     void finishWaveformReanalysis(const QString& filePath);
-    void acceptLibraryAnalysis(const QString& filePath, std::shared_ptr<const analysis::AnalysisResult> result);
+    void onLibraryAnalysisStored(const QString& trackId);
 
     [[nodiscard]] QString trackTitle()    const { return m_trackTitle; }
     [[nodiscard]] QString trackArtist()   const { return m_trackArtist; }
@@ -439,6 +440,8 @@ public:
     [[nodiscard]] double mainCueSec() const { return m_cueLoopController.mainCue().positionSec; }
     [[nodiscard]] QString lastAudioDeviceError() const;
     [[nodiscard]] QString audioDeviceFallbackMessage() const;
+    [[nodiscard]] QString analysisReloadNotice() const
+    { return m_analysisReloadRequired ? tr("Neue Analyse · Track neu laden") : QString(); }
     [[nodiscard]] QString trackLoadError() const { return m_trackLoadError; }
     void reportTrackLoadError(const QString& message);
 
@@ -606,6 +609,7 @@ signals:
     void stemsStateChanged();
     void stemGainsChanged();
     void trackMetadataChanged();
+    void analysisReloadNoticeChanged();
     void trackLoadErrorChanged();
     void externalCacheProgressChanged();
     void pixelsPerSecondChanged();
@@ -695,7 +699,7 @@ private:
     void returnToSlipPosition();
     bool isSlipDiverted() const;
 
-    void persistCurrentAnalysisToLibrary();
+    void persistCurrentAnalysisToLibrary(bool manualGridEdit = false);
     void clearHotCueState();
     void loadHotCuesForCurrentTrack();
     void persistHotCueSlot(int index);
@@ -775,6 +779,7 @@ private:
     QString m_trackFilePath;
     std::uint64_t m_reanalyzedVisualGeneration = 0;
     QString m_coverArtUrl;
+    bool m_analysisReloadRequired = false;
     QString m_trackLoadError;
     bool    m_hasCoverArt = false;
     bool m_currentLoadHasReusableAnalysis = false;
