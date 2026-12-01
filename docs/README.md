@@ -26,4 +26,5 @@
 | Sampler | [Sampler and sequencer](architecture/sampler-milestone.md) |
 | Live features | [Recording and live tools](architecture/live-features-milestone.md) |
 | Library | [Search syntax and playlists](architecture/library-search-and-playlists.md) |
+| UI design | [BrockDJ Design System 1.1](design/design-system.md) |
 | AIO layout | [Interface design](design/aio-interface.md) |

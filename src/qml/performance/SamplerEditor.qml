@@ -133,7 +133,7 @@ Dialog {
         implicitHeight: UiTheme.px(56)
         RowLayout {
             anchors.fill: parent; anchors.margins: UiTheme.px(16)
-            Text { text: "SAMPLE " + "ABCD"[Math.floor(root.slot / 8)] + (root.slot % 8 + 1); font.bold: true; font.pixelSize: 18; color: UiTheme.textPrimary }
+            Text { text: qsTr("Sample") + " " + "ABCD"[Math.floor(root.slot / 8)] + (root.slot % 8 + 1); font.bold: true; font.pixelSize: 18; color: UiTheme.textPrimary }
             Text { Layout.fillWidth: true; text: nameField.text || "New sample"; elide: Text.ElideRight; color: UiTheme.textSecondary; font.pixelSize: 14 }
             Text { text: root.controller && root.controller.editorBusy ? "WORKING…" : ""; color: UiTheme.textSecondary }
         }

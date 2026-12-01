@@ -17,16 +17,44 @@ QtObject {
     readonly property int space7: px(24)
     readonly property int motionFast: 120
     readonly property int motionPanel: 180
-    readonly property color navigationSurface: "#151c25"
-    readonly property color controlHover: "#344253"
-    readonly property color focus: "#a8cfff"
+    readonly property int controlRadius: px(6)
+    readonly property int popupRadius: px(8)
+    readonly property int dialogRadius: px(10)
+    readonly property int menuInset: px(4)
+    readonly property int menuRowHeight: px(28)
+    readonly property int controlPadding: px(12)
+    readonly property int controlIcon: px(16)
+    readonly property int focusHaloWidth: px(2)
+    readonly property color focusHalo: Qt.rgba(focus.r, focus.g, focus.b, 0.30)
+    readonly property color popupSurface: "#1c1c20"
+    readonly property color dangerFill: "#70292e"
+
+    function fieldHeight(density) {
+        return px(density === "compact" ? 28 : density === "large" ? 40 : 34)
+    }
+
+    readonly property int iconSmall: px(14)
+    readonly property int iconNormal: px(18)
+    readonly property int fontMetadata: px(11)
+    readonly property int fontHeading: px(18)
+    readonly property int desktopCompactWidth: 1100
+    readonly property int desktopCompactHeight: 700
+    readonly property int desktopWideWidth: 1600
+    readonly property color background: "#09090b"
+    readonly property color controlPressed: "#37373e"
+    readonly property color controlDisabled: "#171719"
+    readonly property color controlSelected: "#232732"
+    readonly property color productAccent: "#dfbd86"
+    readonly property color navigationSurface: "#141416"
+    readonly property color controlHover: "#29292e"
+    readonly property color focus: "#b9d1ff"
 
     function layoutProfile(width, height, userScale) {
         var factor = isFinite(userScale) && userScale > 0 ? userScale : 1
         var w = Math.max(0, width) / factor
         var h = Math.max(0, height) / factor
-        if (w < 1100 || h < 700) return "compact"
-        return w >= 1600 ? "wide" : "standard"
+        if (w < desktopCompactWidth || h < desktopCompactHeight) return "compact"
+        return w >= desktopWideWidth ? "wide" : "standard"
     }
 
     function fontSize(reference, viewportHeight, userScale) {
@@ -78,16 +106,17 @@ QtObject {
 
     // Canonical design-token names. Existing aliases below remain during the
     // component migration; new UI code uses these semantic names.
-    readonly property color surface:           "#1b222c"
-    readonly property color surfaceRaised:     "#293440"
-    readonly property color surfaceInset:      "#151b24"
-    readonly property color displayBackground: "#10151d"
-    readonly property color inspectorSurface:   "#151b24"
-    readonly property color inspectorInset:     "#1b222c"
+    readonly property color surface:           "#151517"
+    readonly property color surfaceRaised:     "#202023"
+    readonly property color surfaceInset:      "#101012"
+    readonly property color displayBackground: "#0b0b0e"
+    readonly property color inspectorSurface:   "#101012"
+    readonly property color inspectorInset:     "#151517"
 
-    readonly property color borderSubtle:      "#28313e"
-    readonly property color borderStrong:      "#465366"
+    readonly property color borderSubtle:      "#2b2b30"
+    readonly property color borderStrong:      "#48484f"
     readonly property color warning:           "#e6a019"
+    readonly property color errorText: "#ff9390"
     readonly property color error:             "#e03535"
     readonly property color play:              "#43d17b"
     readonly property color cue:               "#f2b134"
@@ -98,7 +127,7 @@ QtObject {
     // Opaque working surfaces keep contrast independent of moving content.
     readonly property color panel:         surface
     readonly property color panelDeep:     surfaceInset
-    readonly property color panelInset:    "#19212b"
+    readonly property color panelInset:    "#19191c"
     readonly property color panelRaised:   surfaceRaised
 
     // Legacy aliases — keep call sites working with the flat palette
@@ -107,12 +136,12 @@ QtObject {
     readonly property color bg1:           panel
     readonly property color bg2:           panelRaised
     readonly property color bg3:           panelRaised
-    readonly property color bg4:           "#384657"
-    readonly property color bg5:           "#46566b"
+    readonly property color bg4:           "#303037"
+    readonly property color bg5:           "#37373e"
     readonly property color bgDisplay:     displayBackground
 
     // ── Separators (soft grey, never pitch-black) ─────────────────────────
-    readonly property color separator:       "#364253"
+    readonly property color separator:       "#34343b"
     readonly property color separatorSubtle: borderSubtle
     readonly property color divider:         separatorSubtle
     readonly property color dividerStrong:   separator
@@ -124,16 +153,16 @@ QtObject {
     readonly property color bezelShadow:     separatorSubtle
 
     // ── Controls ──────────────────────────────────────────────────────────
-    readonly property color border:        "#3b4758"
-    readonly property color borderHover:   "#61738b"
-    readonly property color borderActive:  "#83a4ce"
+    readonly property color border:        "#38383f"
+    readonly property color borderHover:   "#55555f"
+    readonly property color borderActive:  "#839dca"
 
     // ── Text ──────────────────────────────────────────────────────────────
-    readonly property color textPrimary:   "#eef2f8"
-    readonly property color textSecondary: "#b0bdce"
-    readonly property color textLabel:     "#8e9db1"
-    readonly property color textDim:       "#9aa9bc"
-    readonly property color textMuted:     "#7f8fa4"
+    readonly property color textPrimary:   "#fafaf9"
+    readonly property color textSecondary: "#d4d4d8"
+    readonly property color textLabel:     "#ababb4"
+    readonly property color textDim:       "#bcbcc4"
+    readonly property color textMuted:     "#a1a1aa"
 
     // ── Functional accents ────────────────────────────────────────────────
     readonly property color green:       "#62cf9e"
@@ -155,12 +184,12 @@ QtObject {
     readonly property color deckD:  "#62cfb6"
 
     // ── Knob / fader ──────────────────────────────────────────────────────
-    readonly property color knobTrack:   "#303c4c"
-    readonly property color knobFace:    "#202935"
-    readonly property color knobHandle:  "#d3deec"
-    readonly property color faderTrack:  "#101720"
-    readonly property color faderFill:   "#7289a6"
-    readonly property color faderCap:    "#d3deec"
+    readonly property color knobTrack:   "#333338"
+    readonly property color knobFace:    "#222226"
+    readonly property color knobHandle:  "#e4e4e7"
+    readonly property color faderTrack:  "#0d0d10"
+    readonly property color faderFill:   "#81818d"
+    readonly property color faderCap:    "#e4e4e7"
     readonly property real  knobArcW:    0.08
 
     // ── VU meters (shared across mixer + header for a consistent look) ──────
@@ -203,10 +232,57 @@ QtObject {
         }
     }
 
+    function controlFill(variant, enabled, active, hovered, pressed, accent) {
+        const bare = variant === "ghost" || variant === "tab" || variant === "segment"
+        if (!enabled) return bare ? "transparent" : controlDisabled
+        if (variant === "primary")
+            return pressed ? Qt.darker(textPrimary, 1.25) : hovered ? textSecondary : textPrimary
+        if (variant === "destructive")
+            return pressed ? Qt.darker(dangerFill, 1.18) : hovered ? Qt.lighter(dangerFill, 1.16) : dangerFill
+        if (pressed) return controlPressed
+        if (variant === "segment" && active) return surfaceRaised
+        if (active) return Qt.tint(surface, Qt.rgba(accent.r, accent.g, accent.b, hovered ? 0.24 : 0.17))
+        if (hovered) return controlHover
+        if (bare) return "transparent"
+        return variant === "outline" ? surfaceInset : surfaceRaised
+    }
+
     function buttonBg(active, hovered, pressed) {
         if (pressed)  return bg5
         if (active)   return bg4
         if (hovered)  return bg3
         return panelRaised
     }
+    // BrockDJ's own paths use a 24-unit view box and one stroke weight.
+    readonly property var iconPaths: ({
+        bluetooth: "M12 2V22L18 16L6 6M6 18L18 8L12 2",
+        wifi: "M3 9Q12 1 21 9M6 13Q12 8 18 13M9 17Q12 14 15 17M12 20H12.1",
+        search: "M16 10A6 6 0 1 1 4 10A6 6 0 1 1 16 10M14.4 14.4L21 21",
+        library: "M3 5H7V20H3ZM9 3H13V20H9ZM15 6L18.5 5L22 19L18.4 20Z",
+        computer: "M3 4H21V16H3ZM12 16V20M7 20H17",
+        ethernet: "M4 3H20V13H4ZM12 13V20M4 20H20M4 17V22M20 17V22",
+        usb: "M12 20V3M8 7L12 3L16 7M12 15L6 11V8M12 13L18 9V7M16.5 4H19.5V7H16.5ZM4.5 6.5A1.5 1.5 0 1 0 7.5 6.5A1.5 1.5 0 1 0 4.5 6.5",
+        audio: "M3 9H7L12 5V19L7 15H3ZM16 8Q20 12 16 16M19 5Q25 12 19 19",
+        controller: "M3 5H21V19H3ZM12 5V19M6 9H9M6 15H9M15 9H18M15 15H18",
+        analysis: "M2 12H6L8 5L12 19L16 8L18 12H22",
+        sync: "M4 10A8 8 0 0 1 18 6L20 9M20 4V9H15M20 14A8 8 0 0 1 6 18L4 15M4 20V15H9",
+        legal: "M5 3H19V21H5ZM8 8H16M8 12H16M8 16H13",
+        chevronDown: "M5 9L12 16L19 9",
+        check: "M5 12L10 17L19 7",
+        minus: "M6 12H18",
+        plus: "M6 12H18M12 6V18",
+        lock: "M5 10H19V21H5ZM8 10V7A4 4 0 0 1 16 7V10M12 14V17",
+        unlock: "M5 10H19V21H5ZM8 10V7A4 4 0 0 1 15.5 5M12 14V17",
+        close: "M6 6L18 18M6 18L18 6",
+        play: "M8 4L20 12L8 20Z",
+        pause: "M9 5V19M15 5V19",
+        settings: "M4 6H20M4 12H20M4 18H20M8 4V8M16 10V14M10 16V20",
+        folder: "M3 6H10L12 8H21V19H3Z",
+        history: "M3 11A9 9 0 1 1 6 19M3 5V11H9M12 7V12L16 14",
+        heart: "M12 20L4 12A5 5 0 0 1 12 6A5 5 0 0 1 20 12Z",
+        list: "M5 6H21M5 12H21M5 18H21M2 6H2.1M2 12H2.1M2 18H2.1",
+        music: "M10 18V5L20 3V16M10 18A3 2 0 1 1 4 18A3 2 0 1 1 10 18M20 16A3 2 0 1 1 14 16A3 2 0 1 1 20 16",
+        unknown: "M21 12A9 9 0 1 1 3 12A9 9 0 1 1 21 12M3 12H21M12 3C6 8 6 16 12 21C18 16 18 8 12 3"
+    })
+
 }

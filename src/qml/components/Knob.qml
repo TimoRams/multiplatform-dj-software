@@ -32,14 +32,14 @@ Controls.Dial {
                 var cx   = width  / 2
                 var cy   = height / 2
                 var r    = Math.min(width, height) * 0.44
-                var lw   = Math.max(2, Math.round(width * 0.08))
+                var lw   = Math.max(2, Math.round(Math.min(width, height) * UiTheme.knobArcW))
                 var sDeg = 120
                 var span = 300
                 function c01(v) { return Math.max(0, Math.min(1, v)) }
                 var norm = c01((knob.value - knob.from) / (knob.to - knob.from))
 
                 ctx.lineWidth = lw
-                ctx.lineCap   = "butt"
+                ctx.lineCap   = "round"
 
                 ctx.strokeStyle = UiTheme.knobTrack
                 ctx.beginPath()
@@ -75,8 +75,8 @@ Controls.Dial {
             width:  parent.width  * 0.78
             height: parent.height * 0.78
             radius: width / 2
-            color: UiTheme.knobFace
-            border.color: knob.visualFocus ? knob.accentColor : UiTheme.borderSubtle
+            color: !knob.enabled ? UiTheme.controlDisabled : knob.pressed || knob.hovered ? UiTheme.controlHover : UiTheme.knobFace
+            border.color: knob.visualFocus ? UiTheme.focus : UiTheme.borderSubtle
         }
     }
 

@@ -471,6 +471,7 @@ Item {
         height: content.implicitHeight + 16
         color: UiTheme.surfaceRaised
         border.color: UiTheme.borderSubtle
+        radius: UiTheme.popupRadius
 
         Rectangle {
             anchors.left: parent.left
@@ -534,7 +535,7 @@ Item {
                 }
                 background: Rectangle {
                     color: closeButton.down || closeButton.hovered ? UiTheme.surfaceInset : "transparent"
-                    border.color: closeButton.activeFocus ? card.accent : UiTheme.borderSubtle
+                    border.color: closeButton.visualFocus ? UiTheme.focus : UiTheme.borderSubtle
                 }
                 Controls.ToolTip.visible: closeButton.hovered
                 Controls.ToolTip.text: qsTr("Meldung schließen")

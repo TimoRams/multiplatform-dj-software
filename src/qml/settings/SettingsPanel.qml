@@ -1,7 +1,9 @@
 import QtQuick
 import QtQuick.Layouts
+import QtQuick.Window
 import QtQuick.Controls
 import DJSoftware
+import "../components" as Kit
 
 Item {
     id: settingsWindow
@@ -11,31 +13,55 @@ Item {
     property bool categoriesOpen: false
     onCompactNavigationChanged: if (!compactNavigation) categoriesOpen = false
     readonly property bool compactNavigation: width < 760 || height < 530
+    readonly property bool touchNavigation: compactNavigation
+        || (!!Window.window && Window.window.allInOneMode === true)
     readonly property bool compactContent: width - (compactNavigation ? 0 : 209) < 600
-    readonly property int pageMargin: compactContent ? 12 : 28
+    readonly property int formLabelWidth: compactContent ? 100 : 130
+    readonly property int pageMargin: compactContent ? UiTheme.space5 : UiTheme.space7
     readonly property var activeAudio: settingsManager && settingsManager.activeAudioSetup
                                       ? settingsManager.activeAudioSetup : ({ open: false })
     function channelPair(channel) {
         return channel > 0 ? channel + "–" + (channel + 1) : "Off"
     }
 
-    component ClockSwitch: Switch {
-        id: clockSwitch
-        indicator: Rectangle {
-            implicitWidth: 40
-            implicitHeight: 20
-            x: clockSwitch.leftPadding
-            y: (clockSwitch.height - height) / 2
-            color: clockSwitch.checked ? UiTheme.blueDim : UiTheme.surfaceInset
-            border.color: clockSwitch.visualFocus ? UiTheme.focus : UiTheme.borderSubtle
+    component CategoryEntry: ItemDelegate {
+        id: entry
+        required property var modelData
+        text: modelData.label
+        highlighted: modelData.page === settingsWindow.selectedCategory
+        font.family: UiTheme.uiFontFamily
+        font.pixelSize: 13
+        leftPadding: 12
+        rightPadding: 8
+
+        contentItem: Text {
+            text: entry.text
+            color: entry.highlighted ? UiTheme.textPrimary : UiTheme.textSecondary
+            font: entry.font
+            verticalAlignment: Text.AlignVCenter
+            elide: Text.ElideRight
+        }
+
+        background: Rectangle {
+            radius: UiTheme.controlRadius
+            color: UiTheme.controlFill("ghost", entry.enabled, entry.highlighted,
+                                        entry.hovered, entry.down, UiTheme.productAccent)
+            border.width: entry.visualFocus ? 1 : 0
+            border.color: UiTheme.focus
+
             Rectangle {
-                x: clockSwitch.visualPosition * (parent.width - width - 4) + 2
-                y: 2
-                width: 16; height: 16
-                color: clockSwitch.checked ? UiTheme.blue : UiTheme.textSecondary
+                visible: entry.highlighted
+                anchors.left: parent.left
+                anchors.verticalCenter: parent.verticalCenter
+                width: 2
+                height: parent.height - 12
+                radius: 1
+                color: UiTheme.productAccent
             }
         }
     }
+
+    component ClockSwitch: Kit.UiSwitch {}
 
     component ClockLabel: Text {
         color: UiTheme.textPrimary
@@ -128,12 +154,12 @@ Item {
         id: audioRoleRow
         required property var modelData
         Layout.fillWidth: true
-        spacing: 8
+        spacing: UiTheme.space6
 
         property alias channelCombo: channelCombo
 
         Text {
-            Layout.preferredWidth: 100
+            Layout.preferredWidth: settingsWindow.formLabelWidth
             text: audioRoleRow.modelData.label
             color: UiTheme.textSecondary
         }
@@ -703,13 +729,10 @@ Item {
             model: settingsWindow.categories
             boundsBehavior: Flickable.StopAtBounds
             ScrollBar.vertical: ScrollBar {}
-            delegate: ItemDelegate {
-                required property var modelData
+            delegate: CategoryEntry {
                 objectName: "settingsCategory_" + modelData.page
                 width: compactCategoryList.width
                 height: UiTheme.touchTarget
-                text: modelData.label
-                highlighted: modelData.page === settingsWindow.selectedCategory
                 onClicked: {
                     settingsWindow.selectedCategory = modelData.page
                     settingsWindow.categoriesOpen = false
@@ -746,12 +769,9 @@ Item {
                         currentIndex: settingsWindow.categories.findIndex(
                             category => category.page === settingsWindow.selectedCategory)
                         ScrollBar.vertical: ScrollBar {}
-                        delegate: ItemDelegate {
-                            required property var modelData
+                        delegate: CategoryEntry {
                             width: ListView.view.width
-                            height: UiTheme.touchTarget
-                            text: modelData.label
-                            highlighted: modelData.page === settingsWindow.selectedCategory
+                            height: settingsWindow.touchNavigation ? UiTheme.touchTarget : UiTheme.controlHeightNormal
                             onClicked: settingsWindow.selectedCategory = modelData.page
                         }
                     }
@@ -791,7 +811,7 @@ Item {
 
                     ColumnLayout {
                         width: parent.width
-                        spacing: 20
+                        spacing: UiTheme.space6
 
                         RowLayout {
                             Layout.fillWidth: true
@@ -812,9 +832,8 @@ Item {
                         Rectangle {
                             objectName: "activeAudioCard"
                             Layout.fillWidth: true
-                            implicitHeight: activeSetupDetails.implicitHeight + 24
-                            color: UiTheme.panelInset
-                            border.color: UiTheme.borderSubtle
+                            implicitHeight: activeSetupDetails.implicitHeight + UiTheme.space7
+                            color: UiTheme.surfaceInset
 
                             ColumnLayout {
                                 id: activeSetupDetails
@@ -894,14 +913,14 @@ Item {
                           // Global sound API
                           RowLayout {
                               Layout.fillWidth: true
-                              spacing: 16
+                              spacing: UiTheme.space6
 
                               Text {
                                   text: "Sound API"
                                   color: UiTheme.textLabel
                                   font.family: UiTheme.uiFontFamily
                                   font.pixelSize: 12
-                                  Layout.preferredWidth: 130
+                                  Layout.preferredWidth: settingsWindow.formLabelWidth
                               }
 
                               ComboBox {
@@ -928,9 +947,10 @@ Item {
 
                         RowLayout {
                             Layout.fillWidth: true
+                            spacing: UiTheme.space6
                             Label {
                                 text: "Output device"
-                                Layout.preferredWidth: 100
+                                Layout.preferredWidth: settingsWindow.formLabelWidth
                                 color: UiTheme.textSecondary
                             }
                             ComboBox {
@@ -968,14 +988,14 @@ Item {
                         // Sample Rate row
                         RowLayout {
                             Layout.fillWidth: true
-                            spacing: 16
+                            spacing: UiTheme.space6
 
                             Text {
                                 text: settingsWindow.isJackDeviceSelected ? "Sample Rate (JACK)" : "Sample Rate"
                                 color: UiTheme.textLabel
                                 font.family: UiTheme.uiFontFamily
                                 font.pixelSize: 12
-                                Layout.preferredWidth: 130
+                                Layout.preferredWidth: settingsWindow.formLabelWidth
                             }
 
                             ComboBox {
@@ -1028,14 +1048,14 @@ Item {
                         // Buffer Size row
                         RowLayout {
                             Layout.fillWidth: true
-                            spacing: 16
+                            spacing: UiTheme.space6
 
                             Text {
                                 text: settingsWindow.isJackDeviceSelected ? "Server Frames / Period" : "Buffer Size"
                                 color: UiTheme.textLabel
                                 font.family: UiTheme.uiFontFamily
                                 font.pixelSize: 12
-                                Layout.preferredWidth: 130
+                                Layout.preferredWidth: settingsWindow.formLabelWidth
                             }
 
                             ComboBox {
@@ -2690,7 +2710,7 @@ Item {
                                 }
                             }
 
-                            ProgressBar {
+                            Kit.UiProgress {
                                 objectName: "stemsModelProgress"
                                 Layout.fillWidth: true
                                 visible: stemsSection.ctl && stemsSection.ctl.downloading

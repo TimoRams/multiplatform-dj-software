@@ -3,6 +3,7 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import QtQuick.Window
 import DJSoftware
+import "../components" as Kit
 
 Rectangle {
     id: root
@@ -105,7 +106,7 @@ Rectangle {
             spacing: UiTheme.px(14)
             RowLayout {
                 Layout.fillWidth: true
-                Text { text: "EFFECTS"; color: UiTheme.textPrimary; font.pixelSize: 20; font.bold: true }
+                Text { text: qsTr("Effects"); color: UiTheme.textPrimary; font.pixelSize: UiTheme.fontHeading; font.weight: Font.DemiBold }
                 Item { Layout.fillWidth: true }
                 Repeater {
                     model: 2
@@ -183,11 +184,10 @@ Rectangle {
                     onClicked: root.manager.useAutoBpm(root.selectedUnit)
                 }
             }
-            RowLayout {
-                Layout.fillWidth: true
-                Button { objectName: "touchFxSection"; text: "TOUCH FX"; checked: root.section === 0; onClicked: root.section = 0 }
-                Button { objectName: "fxSettingsSection"; text: "FX SETTINGS"; checked: root.section === 1; onClicked: root.section = 1 }
-                Item { Layout.fillWidth: true }
+            Kit.SegmentedGroup {
+                Layout.alignment: Qt.AlignLeft
+                Button { objectName: "touchFxSection"; text: qsTr("Touch FX"); variant: "segment"; density: "compact"; checked: root.section === 0; onClicked: root.section = 0 }
+                Button { objectName: "fxSettingsSection"; text: qsTr("FX settings"); variant: "segment"; density: "compact"; checked: root.section === 1; onClicked: root.section = 1 }
             }
             ColumnLayout {
                 visible: root.section === 0

@@ -15,7 +15,8 @@ Rectangle {
     // The first row remains fixed while the pull-down quick-access tray opens.
     readonly property int collapsedHeight: UiTheme.toolbarHeight
 
-    readonly property bool compactBar: width / UiTheme.scale < 1100
+    readonly property bool compactBar: width / UiTheme.scale < UiTheme.desktopCompactWidth
+    readonly property bool denseNavigation: width / UiTheme.scale < 1500
     readonly property bool veryCompactBar: width / UiTheme.scale < 1000
     readonly property bool tinyBar: width / UiTheme.scale < 760
     readonly property bool compactHardwareBar: compactBar && !!root.Window.window && root.Window.window.allInOneMode === true
@@ -41,6 +42,14 @@ Rectangle {
         ToolTip.text: root.stemsController
             ? "Stems " + Math.round(root.stemsController.preanalysisProgress * 100) + "% · "
               + root.stemsController.preanalysisTitle : ""
+    }
+
+    Rectangle {
+        anchors.left: parent.left
+        anchors.right: parent.right
+        y: root.collapsedHeight - height
+        height: UiTheme.dividerWidth
+        color: UiTheme.borderSubtle
     }
 
     // ── Sizing helpers ───────────────────────────────────────────────────────
@@ -239,6 +248,7 @@ Rectangle {
             height: Math.max(minimumHeight, Math.min(600, (Screen.desktopAvailableHeight || 648) - 48))
             visible: false
             color: UiTheme.surfaceInset
+            palette: ControlPalette {}
             flags: Qt.Dialog
 
             SettingsPanel {
@@ -649,12 +659,12 @@ Rectangle {
                 StatusIcon {
                     anchors.horizontalCenter: parent.horizontalCenter
                     kind: root.selectedSourceType === "usb" ? "usb" : "computer"
-                    ink: UiTheme.blue
+                    ink: sourceButton.selected ? UiTheme.productAccent : UiTheme.textSecondary
                     width: 17; height: 17
                 }
                 Text {
                     anchors.horizontalCenter: parent.horizontalCenter
-                    text: root.selectedSourceType === "usb" ? "USB" : "LOCAL"
+                    text: root.selectedSourceType === "usb" ? "USB" : qsTr("Local")
                     color: UiTheme.textPrimary
                     font.pixelSize: 9; font.bold: true
                 }
@@ -686,11 +696,11 @@ Rectangle {
                     anchors.verticalCenter: parent.verticalCenter
                     spacing: 1
                     Text {
-                        text: "BROCKDJ"
+                        text: "BrockDJ"
                         color: UiTheme.textPrimary
                         font.pixelSize: root.sp(13)
                         font.bold: true
-                        font.letterSpacing: 1.4
+                        font.letterSpacing: 0.3
                     }
 
                 }
@@ -702,10 +712,12 @@ Rectangle {
 
         Button {
             objectName: "performanceNavigation"
-            Layout.preferredWidth: UiTheme.px(root.veryCompactBar ? 48 : root.compactBar ? 64 : 100)
+            variant: "tab"
+            Layout.preferredWidth: UiTheme.px(root.veryCompactBar ? 48 : root.denseNavigation ? 76 : 100)
             leftPadding: 6; rightPadding: 6
             Layout.fillHeight: true
-            text: root.compactBar ? "Live" : "Performance"
+            text: root.denseNavigation ? qsTr("Live") : qsTr("Performance")
+            Accessible.name: qsTr("Performance")
             labelSize: 11
             checked: root.Window.window && root.Window.window.activeMainTab === "performance"
             onClicked: if (root.Window.window) {
@@ -718,7 +730,8 @@ Rectangle {
         Button {
             id: libraryButton
             objectName: "libraryNavigation"
-            Layout.preferredWidth: UiTheme.px(root.veryCompactBar ? 60 : root.compactBar ? 64 : 88)
+            variant: "tab"
+            Layout.preferredWidth: UiTheme.px(root.veryCompactBar ? 60 : root.denseNavigation ? 64 : 88)
             leftPadding: 6; rightPadding: 6
             Layout.fillHeight: true
             readonly property bool active: root.Window.window
@@ -732,7 +745,8 @@ Rectangle {
 
         Button {
             objectName: "samplerNavigation"
-            Layout.preferredWidth: UiTheme.px(root.veryCompactBar ? 64 : 88)
+            variant: "tab"
+            Layout.preferredWidth: UiTheme.px(root.denseNavigation ? 64 : 88)
             Layout.fillHeight: true
             leftPadding: 6; rightPadding: 6
             text: "Sampler"; labelSize: 11
@@ -742,7 +756,8 @@ Rectangle {
 
         Button {
             objectName: "effectsNavigation"
-            Layout.preferredWidth: UiTheme.px(root.veryCompactBar ? 44 : 60)
+            variant: "tab"
+            Layout.preferredWidth: UiTheme.px(root.denseNavigation ? 44 : 60)
             Layout.fillHeight: true
             leftPadding: 6; rightPadding: 6
             text: "FX"; labelSize: 11
@@ -752,33 +767,56 @@ Rectangle {
 
         Rectangle { Layout.preferredWidth: 1; Layout.preferredHeight: 22; Layout.alignment: Qt.AlignVCenter; color: UiTheme.separatorSubtle }
 
-        Rectangle {
+        Button {
             id: searchButton
             visible: !root.veryCompactBar
-            Layout.preferredWidth: root.compactBar ? 38 : 88
+            Layout.preferredWidth: root.denseNavigation ? 38 : 88
             Layout.fillHeight: true
-            color: searchMouse.containsMouse ? root.barHover : "transparent"
-            Row {
-                anchors.centerIn: parent
-                spacing: 4
-                StatusIcon { kind: "search"; ink: UiTheme.textLabel; width: 18; height: 18; anchors.verticalCenter: parent.verticalCenter }
-                Text { visible: !root.compactBar; text: "Search"; color: UiTheme.textSecondary; font.pixelSize: root.sp(11); font.bold: true; font.letterSpacing: 0.2; anchors.verticalCenter: parent.verticalCenter }
+            variant: "ghost"
+            Accessible.name: qsTr("Search tracks")
+            ToolTip.visible: hovered && root.denseNavigation
+            ToolTip.text: Accessible.name
+            onClicked: root.searchRequested()
+            contentItem: Item {
+                Row {
+                    anchors.centerIn: parent
+                    spacing: UiTheme.space2
+                    StatusIcon {
+                        kind: "search"
+                        ink: UiTheme.textSecondary
+                        width: UiTheme.iconNormal
+                        height: width
+                        anchors.verticalCenter: parent.verticalCenter
+                    }
+                    Text {
+                        visible: !root.denseNavigation
+                        text: qsTr("Search")
+                        color: UiTheme.textSecondary
+                        font.family: UiTheme.uiFontFamily
+                        font.pixelSize: root.sp(11)
+                        font.weight: Font.Medium
+                        anchors.verticalCenter: parent.verticalCenter
+                    }
+                }
             }
-            MouseArea { id: searchMouse; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: root.searchRequested() }
         }
 
         Button {
             objectName: "libraryWorkspaceNavigation"
+            variant: "tab"
             visible: root.Window.window && typeof root.Window.window.selectWorkspace === "function"
             Layout.fillHeight: true
-            text: root.compactBar ? qsTr("Browse") : qsTr("Library Mode")
+            text: root.denseNavigation ? qsTr("Prepare") : qsTr("Library Workspace")
+            ToolTip.visible: hovered
+            ToolTip.text: qsTr("Open the Library Workspace")
             labelSize: 11
             onClicked: root.Window.window.selectWorkspace("library")
         }
 
         Button {
             objectName: "settingsNavigation"
-            Layout.preferredWidth: UiTheme.px(root.veryCompactBar ? 64 : root.compactBar ? 68 : 88)
+            variant: "tab"
+            Layout.preferredWidth: UiTheme.px(root.veryCompactBar ? 64 : root.denseNavigation ? 68 : 88)
             leftPadding: 6; rightPadding: 6
             Layout.fillHeight: true
             text: "Settings"
@@ -795,7 +833,7 @@ Rectangle {
         Item { Layout.fillWidth: true; Layout.preferredWidth: 180 }
         Item {
             id: meterSlot
-            Layout.preferredWidth: root.compactBar ? 112 : 164
+            Layout.preferredWidth: root.denseNavigation ? 112 : 164
             Layout.fillHeight: true
         }
 
@@ -804,7 +842,7 @@ Rectangle {
             id: loudnessReadout
             objectName: "masterLoudnessReadout"
             visible: !root.veryCompactBar && loudness !== null
-            Layout.preferredWidth: root.compactBar ? 46 : 58
+            Layout.preferredWidth: root.denseNavigation ? 46 : 58
             Layout.fillHeight: true
 
             readonly property var loudness: typeof mixerControl !== "undefined" && mixerControl
@@ -1115,6 +1153,7 @@ Rectangle {
         // ── System monitor — LAT + CPU + RAM ─────────────────────────────────
         Rectangle {
             id: monitorBlock
+            objectName: "systemMonitorReadout"
             visible: !root.tinyBar
             Layout.preferredWidth: root.compactBar ? 112 : 128 // fixed to prevent value jitter
             Layout.fillHeight: true
@@ -1248,6 +1287,7 @@ Rectangle {
 
             Text {
                 id: clockText
+                objectName: "systemClockReadout"
                 anchors.centerIn: parent
                 text: typeof setRecorder !== "undefined" && setRecorder && setRecorder.recording ? "REC" : root.currentTime
                 color: typeof setRecorder !== "undefined" && setRecorder && setRecorder.recording ? UiTheme.error : UiTheme.textSecondary
@@ -1340,7 +1380,7 @@ Rectangle {
             color: UiTheme.textMuted
             font.pixelSize: 9
             font.bold: true
-            font.letterSpacing: 1.4
+            font.letterSpacing: 0.3
         }
 
         GridLayout {
@@ -1744,7 +1784,7 @@ Rectangle {
         width: meterSlot.width
         height: 28
         radius: 0
-        color: "#0e131b"
+        color: UiTheme.displayBackground
         border.width: 1
         border.color: clipHold > 0 ? UiTheme.error : UiTheme.borderSubtle
 
@@ -1757,6 +1797,7 @@ Rectangle {
         property real displayR: 0
         property int clipHold: 0
         readonly property int segs: 24
+        readonly property int segmentWidth: Math.max(2, Math.floor((width - 10 - (segs - 1)) / segs))
 
         Timer {
             interval: 33
@@ -1793,7 +1834,7 @@ Rectangle {
                     model: centerMeter.segs
                     Rectangle {
                         required property int index
-                        width: root.compactBar ? 3 : 5
+                        width: centerMeter.segmentWidth
                         height: 4
                         radius: 0
                         readonly property int litCount: centerMeter.litSegments(centerMeter.displayL)
@@ -1808,7 +1849,7 @@ Rectangle {
                     model: centerMeter.segs
                     Rectangle {
                         required property int index
-                        width: root.compactBar ? 3 : 5
+                        width: centerMeter.segmentWidth
                         height: 4
                         radius: 0
                         readonly property int litCount: centerMeter.litSegments(centerMeter.displayR)

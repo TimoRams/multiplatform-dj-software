@@ -11,7 +11,8 @@ ApplicationWindow {
     minimumHeight: 600
     visible: true
     title: "BrockDJ"
-    color: UiTheme.bgDeep
+    color: UiTheme.background
+    palette: ControlPalette {}
     background: Rectangle {
         color: UiTheme.surfaceInset
     }

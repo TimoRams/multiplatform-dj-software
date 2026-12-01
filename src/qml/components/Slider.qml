@@ -17,7 +17,7 @@ Controls.Slider {
         y: control.orientation === Qt.Horizontal ? control.height / 2 - 2 : control.topPadding
         width:  control.orientation === Qt.Horizontal ? control.availableWidth  : 4
         height: control.orientation === Qt.Horizontal ? 4 : control.availableHeight
-        radius: 0
+        radius: 2
         color:  UiTheme.faderTrack
 
         Rectangle {
@@ -69,8 +69,11 @@ Controls.Slider {
         y: control.orientation === Qt.Horizontal
            ? control.height / 2 - height / 2
            : control.topPadding + control.visualPosition * (control.availableHeight - height)
-        radius: 0
-        color:  control.pressed || control.dragActive ? UiTheme.textPrimary : UiTheme.faderCap
+        radius: 3
+        color: !control.enabled ? UiTheme.borderStrong
+              : control.pressed || control.dragActive ? UiTheme.textPrimary : UiTheme.faderCap
+        border.width: 1
+        border.color: control.visualFocus ? UiTheme.focus : UiTheme.borderStrong
 
         Rectangle {
             anchors.centerIn: parent
@@ -136,7 +139,7 @@ Controls.Slider {
                 if (Math.abs(delta) < 4) return
                 _active = true
                 control.dragActive = true
-                if (!_touchDrag) {
+                if (!_touchDrag && typeof cursorControl !== "undefined" && cursorControl) {
                     // Context properties can be cleared before QML teardown.
                     _cursorService = cursorControl
                     _cursorHidden = true

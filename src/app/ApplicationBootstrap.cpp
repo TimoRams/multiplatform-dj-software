@@ -1024,6 +1024,18 @@ int runApplication(int argc, char *argv[])
                             app.exit(2);
                             return;
                         }
+                        const QString capturePath = qEnvironmentVariable("BROCKDJ_APP_CAPTURE_DIR");
+                        const auto capture = [window, &capturePath](const QString& name) {
+                            if (capturePath.isEmpty())
+                                return;
+                            QEventLoop frameDelay;
+                            QTimer::singleShot(140, &frameDelay, &QEventLoop::quit);
+                            frameDelay.exec();
+                            auto* quickWindow = qobject_cast<QQuickWindow*>(window);
+                            const auto path = QDir(capturePath).filePath(name + QStringLiteral(".png"));
+                            if (!quickWindow || !quickWindow->grabWindow().save(path))
+                                qWarning() << "[startup-smoke] Could not save capture" << path;
+                        };
                         const auto selectStartupWorkspace = [window, &runtime](const QString& mode) {
                             runtime.settingsManager->setUiState(QStringLiteral("startupWorkspace"), mode);
                             return QMetaObject::invokeMethod(window, "initializeWorkspace")
@@ -1088,7 +1100,7 @@ int runApplication(int argc, char *argv[])
                                 && entries.at(2).toMap().value("entry").toMap().value("id").toString() == "deep"
                                 && entries.at(2).toMap().value("guides").toList().size() == 2;
                         };
-                        const auto deliverLibraryDrop = [&runtime, window, libraryHeader, browser] {
+                        const auto deliverLibraryDrop = [&runtime, window, libraryHeader, browser, &capture] {
                             auto* target = libraryHeader
                                 ? libraryHeader->findChild<QQuickItem*>(QStringLiteral("libraryTrackDrop")) : nullptr;
                             const auto* overview = libraryHeader
@@ -1322,6 +1334,7 @@ int runApplication(int argc, char *argv[])
                                 std::fprintf(stderr, "[startup-smoke] Library BPM editor did not open\n");
                                 return false;
                             }
+                            capture(QStringLiteral("library-bpm-editor"));
                             field->setProperty("text", QStringLiteral("128"));
                             if (!QMetaObject::invokeMethod(editor, "apply")
                                 || std::abs(runtime.deckA->getTrackData()->getBpm() - 128.0) > 0.01) {
@@ -1355,6 +1368,7 @@ int runApplication(int argc, char *argv[])
                                 std::fprintf(stderr, "[startup-smoke] Mini-waveform did not render a coloured skyline\n");
                                 return false;
                             }
+                            capture(QStringLiteral("library-preparation"));
                             return true;
                         };
                         if (!window->property("workspaceChoicePending").toBool()
@@ -1370,6 +1384,22 @@ int runApplication(int argc, char *argv[])
                             qCritical() << "[startup-smoke] Library workspace, player drop or saved startup modes did not route correctly";
                             app.exit(2);
                             return;
+                        }
+                        if (!capturePath.isEmpty()) {
+                            window->setProperty("showLibrary", false);
+                            for (const auto& size : {QSize(1280, 720), QSize(1280, 800), QSize(1366, 768),
+                                                     QSize(1920, 1080), QSize(2560, 1440), QSize(3840, 2160)}) {
+                                window->resize(size);
+                                capture(QStringLiteral("performance-%1x%2").arg(size.width()).arg(size.height()));
+                            }
+                            window->resize(1280, 800);
+                            window->setProperty("fourDeckMode", true);
+                            capture(QStringLiteral("performance-four-decks"));
+                            window->setProperty("fourDeckMode", false);
+                            QMetaObject::invokeMethod(window, "setAllInOneMode", Q_ARG(QVariant, QVariant(true)));
+                            capture(QStringLiteral("aio-performance"));
+                            window->setProperty("activeMainTab", QStringLiteral("settings"));
+                            capture(QStringLiteral("aio-settings"));
                         }
                         window->setProperty("allowDirectClose", true);
                         if (!window->close()) {

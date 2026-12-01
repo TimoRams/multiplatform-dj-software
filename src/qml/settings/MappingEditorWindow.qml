@@ -5,13 +5,14 @@ import DJSoftware
 
 Window {
     id: mappingEditorWindow
-    title: "Mapping Editor"
+    title: qsTr("Controller mapping")
     width: 660
     height: 680
     minimumWidth: 520
     minimumHeight: 460
     visible: false
     color: UiTheme.surfaceInset
+    palette: ControlPalette {}
     flags: Qt.Dialog
 
     property string searchFilter: searchField.text.trim().toLowerCase()
@@ -256,29 +257,21 @@ Window {
                         anchors.rightMargin: 6
                         spacing: 5
 
-                        Text {
-                            text: "⌕"
-                            color: UiTheme.textLabel
-                            font.pixelSize: 15
+                        UiIcon {
+                            kind: "search"
+                            Layout.preferredWidth: UiTheme.iconSmall
+                            Layout.preferredHeight: UiTheme.iconSmall
                             Layout.alignment: Qt.AlignVCenter
                         }
 
-                        TextInput {
+                        TextInputField {
                             id: searchField
                             Layout.fillWidth: true
-                            color: UiTheme.textPrimary
-                            font.pixelSize: 12
-                            selectByMouse: true
-                            clip: true
-                            Layout.alignment: Qt.AlignVCenter
-
-                            Text {
-                                visible: !parent.text && !parent.activeFocus
-                                text: "Funktion suchen…"
-                                color: UiTheme.textDim
-                                font: parent.font
-                                anchors.verticalCenter: parent.verticalCenter
-                            }
+                            Layout.fillHeight: true
+                            placeholderText: qsTr("Funktion suchen…")
+                            Accessible.name: placeholderText
+                            padding: 0
+                            background: Item {}
                         }
 
                         Rectangle {
@@ -287,7 +280,7 @@ Window {
                             color: clearH.hovered ? UiTheme.surfaceRaised : "transparent"
                             visible: searchField.text.length > 0
                             Layout.alignment: Qt.AlignVCenter
-                            Text { anchors.centerIn: parent; text: "✕"; color: UiTheme.textSecondary; font.pixelSize: 10 }
+                            UiIcon { anchors.centerIn: parent; kind: "close"; width: 12; height: width }
                             HoverHandler { id: clearH; cursorShape: Qt.PointingHandCursor }
                             TapHandler { onTapped: searchField.text = "" }
                         }

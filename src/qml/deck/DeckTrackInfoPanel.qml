@@ -1000,7 +1000,7 @@ Item {
                             return parent.width >= root.valuePx(58, 40) ? label : label.charAt(0)
                         }
                         visible: parent.width >= root.valuePx(10, 8)
-                        color: "#ffffff"
+                        color: UiTheme.playhead
                         font.pixelSize: root.valuePx(10, 7)
                         font.weight: Font.DemiBold
                         elide: Text.ElideRight

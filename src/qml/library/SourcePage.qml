@@ -212,35 +212,8 @@ Rectangle {
         }
     }
 
-    component MediaIcon: Canvas {
-        property string kind: "local"
-        property color ink: UiTheme.textSecondary
-        onKindChanged: requestPaint()
-        onInkChanged: requestPaint()
-        onPaint: {
-            const ctx = getContext("2d")
-            ctx.reset()
-            ctx.scale(width / 24, height / 24)
-            ctx.strokeStyle = ink; ctx.fillStyle = ink
-            ctx.lineWidth = 1.5; ctx.lineCap = "round"; ctx.lineJoin = "round"
-            if (kind === "local") {
-                ctx.strokeRect(3, 4, 18, 12)
-                ctx.beginPath(); ctx.moveTo(12, 16); ctx.lineTo(12, 20)
-                ctx.moveTo(7, 20); ctx.lineTo(17, 20); ctx.stroke()
-            } else if (kind === "library") {
-                ctx.strokeRect(3, 5, 4, 15); ctx.strokeRect(9, 3, 4, 17)
-                ctx.beginPath(); ctx.moveTo(16, 5); ctx.lineTo(21, 19)
-                ctx.lineTo(17, 20); ctx.lineTo(13, 6); ctx.closePath(); ctx.stroke()
-            } else {
-                ctx.beginPath(); ctx.moveTo(12, 19); ctx.lineTo(12, 3)
-                ctx.moveTo(9, 6); ctx.lineTo(12, 3); ctx.lineTo(15, 6)
-                ctx.moveTo(12, 14); ctx.lineTo(6, 10); ctx.lineTo(6, 7)
-                ctx.moveTo(12, 12); ctx.lineTo(18, 8); ctx.lineTo(18, 5); ctx.stroke()
-                ctx.fillRect(16.5, 3, 3, 3)
-                ctx.beginPath(); ctx.arc(6, 6, 1.5, 0, Math.PI * 2); ctx.fill()
-                ctx.beginPath(); ctx.arc(12, 20, 2, 0, Math.PI * 2); ctx.stroke()
-            }
-        }
+    component MediaIcon: UiIcon {
+        kind: "computer"
     }
 
     Item {

@@ -299,12 +299,13 @@ Rectangle {
             implicitHeight: 13
             x: ms.width / 2 - width / 2
             y: ms.topPadding + ms.visualPosition * (ms.availableHeight - height)
-            radius: 0
+            radius: 3
+            border.color: ms.visualFocus ? UiTheme.focus : UiTheme.borderStrong
             color: ms.pressed || ms.dragActive ? UiTheme.textPrimary : UiTheme.faderCap
 
             Rectangle {
                 anchors.left: parent.left; anchors.right: parent.right
-                anchors.top: parent.top; height: 2
+                anchors.top: parent.top; anchors.margins: 2; height: 2
                 color: ms.capAccent
             }
         }
@@ -355,7 +356,7 @@ Rectangle {
             anchors.horizontalCenterOffset: mirrored ? -10 : 10
             text: deckName
             color: accent
-            font.pixelSize: 10
+            font.pixelSize: 11
             font.bold: true
             font.family: UiTheme.uiFontFamily
         }

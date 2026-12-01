@@ -17,6 +17,7 @@ Window {
     visible: appWindow && appWindow.showDevelopmentControls
     title: "BrockDJ — Development Controls"
     color: UiTheme.surfaceInset
+    palette: ControlPalette {}
 
     // FxBar historically derives its height from the containing window.
     readonly property int fxBarHeight: UiTheme.px(90)
@@ -49,25 +50,26 @@ Window {
                         anchors.left: parent.left
                         anchors.leftMargin: 10
                         anchors.verticalCenter: parent.verticalCenter
-                        text: "DEVELOPMENT CONTROLS"
+                        text: qsTr("Development controls")
                         color: UiTheme.textPrimary
                         font.pixelSize: 10
                         font.family: UiTheme.uiFontFamily
                         font.bold: true
-                        font.letterSpacing: 1.0
+                        font.letterSpacing: 0.2
                     }
 
-                    Text {
+                    Button {
+                        objectName: "openComponentGallery"
                         anchors.right: parent.right
-                        anchors.rightMargin: 10
+                        anchors.rightMargin: UiTheme.space4
                         anchors.verticalCenter: parent.verticalCenter
-                        text: "Desktop bridge — toggle in View"
-                        color: UiTheme.textLabel
-                        font.pixelSize: 10
-                        font.family: UiTheme.uiFontFamily
+                        height: parent.height
+                        variant: "ghost"
+                        text: galleryLoader.active ? qsTr("Back to controls") : qsTr("Component gallery")
+                        onClicked: galleryLoader.active = !galleryLoader.active
                     }
 
-                    CheckBox {
+                    UiCheckBox {
                         objectName: "soundColorAdjustToggle"
                         anchors.centerIn: parent
                         height: parent.height
@@ -85,8 +87,18 @@ Window {
                     }
                 }
 
+                Loader {
+                    id: galleryLoader
+                    active: false
+                    visible: active
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    sourceComponent: ComponentGallery {}
+                }
+
                 Flickable {
                     id: controlFlickable
+                    visible: !galleryLoader.active
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     clip: true

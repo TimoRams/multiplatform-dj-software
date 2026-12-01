@@ -14,6 +14,9 @@ Item {
         property string actionText: ""
 
         text: actionText
+        leftPadding: 4
+        rightPadding: 4
+        labelSize: 11
         accentColor: owner.accent
         enabled: owner.engine && owner.engine.hasTrack
         Layout.fillWidth: true
@@ -59,6 +62,9 @@ Item {
         AioActionButton {
             owner: controls
             objectName: "aioPlay"
+            variant: "accent"
+            accentColor: UiTheme.play
+            emphasized: !!controls.engine && controls.engine.isPlaying
             actionText: controls.engine && controls.engine.isPlaying ? "PAUSE" : "PLAY"
             onClicked: controls.engine.togglePlay()
         }

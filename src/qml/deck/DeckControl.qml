@@ -209,7 +209,7 @@ Item {
         HoverHandler { id: fbHov }
         Rectangle {
             anchors.fill: parent
-            color: "#ffffff"
+            color: UiTheme.playhead
             opacity: fbHov.hovered && !fbMouse.pressed ? 0.06 : 0
         }
 
@@ -631,7 +631,7 @@ Item {
                         Rectangle {
                             anchors.fill: parent
                             visible: deck.developmentControls
-                            color: "#000000"
+                            color: UiTheme.displayBackground
                             opacity: deck._hasTrack && coverHov.hovered ? 0.72 : 0.0
                             Behavior on opacity { NumberAnimation { duration: 100 } }
 
@@ -642,14 +642,14 @@ Item {
                                 Text {
                                     anchors.horizontalCenter: parent.horizontalCenter
                                     text: "▲"
-                                    color: "#ffffff"
+                                    color: UiTheme.playhead
                                     font.pixelSize: 11
                                     font.bold: true
                                 }
                                 Text {
                                     anchors.horizontalCenter: parent.horizontalCenter
                                     text: "EJECT"
-                                    color: "#aaaaaa"
+                                    color: UiTheme.textMuted
                                     font.pixelSize: 7
                                     font.bold: true
                                     font.letterSpacing: 0.5
@@ -1334,7 +1334,7 @@ Item {
                         }
 
                         HoverHandler { id: rangeHov }
-                        Rectangle { anchors.fill: parent; color: "#ffffff"; opacity: rangeHov.hovered ? 0.04 : 0 }
+                        Rectangle { anchors.fill: parent; color: UiTheme.playhead; opacity: rangeHov.hovered ? 0.04 : 0 }
 
                         MouseArea {
                             anchors.fill: parent

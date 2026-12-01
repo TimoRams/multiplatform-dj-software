@@ -60,7 +60,7 @@ Item {
             { id: "nudge-10", label: "-10", tip: "-10 ms", type: "action", action: "nudge-10" },
             { id: "nudge+10", label: "+10", tip: "+10 ms", type: "action", action: "nudge+10" },
             { id: "nudge+1b", label: "+1b", tip: "+1 beat", type: "action", action: "nudge+1b" },
-            { id: "lock",     label: "🔓", tip: "Lock grid", type: "toggle", action: "lock" }
+            { id: "lock",     label: "Lock", tip: "Lock grid", type: "toggle", action: "lock" }
         ]
 
         readonly property int flowCols: Math.max(1, Math.ceil(toolItems.length / maxRows))
@@ -113,7 +113,7 @@ Item {
             anchors.top: parent.top
             anchors.bottom: parent.bottom
             width: 1
-            color: "#30ffffff"
+            color: UiTheme.borderSubtle
         }
 
         // Collapsed strip
@@ -135,7 +135,7 @@ Item {
                 Text {
                     anchors.horizontalCenter: parent.horizontalCenter
                     text: "›"
-                    color: stripHover.containsMouse ? "#d7dde2" : "#77818a"
+                    color: stripHover.containsMouse ? UiTheme.textPrimary : UiTheme.textMuted
                     font.pixelSize: Math.max(11, Math.min(15, root.deckHeight * 0.2))
                     font.bold: true
                 }
@@ -221,15 +221,22 @@ Item {
 
                             Text {
                                 anchors.centerIn: parent
-                                visible: modelData.type !== "downbeat"
-                                text: modelData.action === "lock"
-                                      ? (lockBox.checked ? "🔒" : "🔓")
-                                      : modelData.label
+                                visible: modelData.type !== "downbeat" && modelData.action !== "lock"
+                                text: modelData.label
                                 color: UiTheme.textSecondary
                                 font.pixelSize: Math.max(9, Math.round(root.btnSize * 0.36))
                                 font.weight: Font.Medium
                                 font.family: UiTheme.uiFontFamily
                                 renderType: Text.QtRendering
+                            }
+
+                            UiIcon {
+                                anchors.centerIn: parent
+                                visible: modelData.action === "lock"
+                                kind: lockBox.checked ? "lock" : "unlock"
+                                ink: lockBox.checked ? root.accentColor : UiTheme.textSecondary
+                                width: Math.min(UiTheme.iconSmall, parent.width - 4)
+                                height: width
                             }
 
                             Text {

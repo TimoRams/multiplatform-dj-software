@@ -243,9 +243,27 @@ qt_add_resources(${PROJECT_NAME} "BrockDJ_controller_mappings"
 set(BROCKDJ_QML_FILES
     src/qml/main.qml
     src/qml/components/UiTheme.qml
+    src/qml/components/ControlPalette.qml
+    src/qml/components/ControlFrame.qml
+    src/qml/components/PopupFrame.qml
+    src/qml/components/MenuEntry.qml
+    src/qml/components/UiMenu.qml
+    src/qml/components/UiMenuSeparator.qml
+    src/qml/components/SegmentedGroup.qml
+    src/qml/components/UiBadge.qml
+    src/qml/components/UiDialog.qml
+    src/qml/components/UiScrollBar.qml
+    src/qml/components/UiSpinBox.qml
+    src/qml/components/UiProgress.qml
     src/qml/components/UiIcon.qml
+    src/qml/components/StatusDot.qml
+    src/qml/components/UiCheckBox.qml
+    src/qml/components/UiRadioButton.qml
+    src/qml/components/UiSwitch.qml
+    src/qml/components/TextInputField.qml
     src/qml/components/Knob.qml
     src/qml/components/Button.qml
+    src/qml/components/IconButton.qml
     src/qml/components/Slider.qml
     src/qml/components/ComboBox.qml
     src/qml/deck/DeckControl.qml
@@ -271,6 +289,7 @@ set(BROCKDJ_QML_FILES
     src/qml/shell/AppOverlays.qml
     src/qml/shell/TopHeader.qml
     src/qml/development/DevelopmentControlsWindow.qml
+    src/qml/development/ComponentGallery.qml
     PARENT_SCOPE
 )
 qt_add_shaders(${PROJECT_NAME} "sidebar_shaders"

@@ -493,7 +493,7 @@ Item {
                         text: root.engine && root.engine.hasTrack
                               ? (root.engine.trackTitle || "Untitled track") : "No track loaded"
                         color: root.panelText
-                        font.pixelSize: 13; font.weight: Font.DemiBold
+                        font.pixelSize: 14; font.weight: Font.DemiBold
                         wrapMode: Text.Wrap
                         maximumLineCount: trackDisplay.height >= 124 ? 2 : 1
                         elide: Text.ElideRight
@@ -1100,6 +1100,8 @@ Item {
                         Layout.fillWidth: true
                         Layout.preferredWidth: 1
                         Layout.preferredHeight: 23
+                        leftPadding: 2; rightPadding: 2
+                        labelSize: 10
                         onClicked: if (root.fx) root.fx.setBandMask(1, root.bandMask ^ (1 << index))
                     }
                 }
@@ -1108,6 +1110,8 @@ Item {
                     Layout.fillWidth: true
                     Layout.preferredWidth: 1
                     Layout.preferredHeight: 23
+                    leftPadding: 2; rightPadding: 2
+                    labelSize: 10
                     enabled: root.timingRelevant
                     onClicked: if (root.fx) root.fx.tapBpm(1)
                 }
@@ -1116,6 +1120,8 @@ Item {
                     Layout.fillWidth: true
                     Layout.preferredWidth: 1
                     Layout.preferredHeight: 23
+                    leftPadding: 2; rightPadding: 2
+                    labelSize: 10
                     enabled: root.fx && root.fx.manualBpm1
                     onClicked: if (root.fx) root.fx.useAutoBpm(1)
                 }

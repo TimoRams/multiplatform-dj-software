@@ -42,6 +42,11 @@ Rectangle {
     readonly property bool workspaceColumnTable: workspaceMode && trackViewMode === "compact"
         && (activeTab === "library" || activeTab === "playlist" || (activeTab === "usb" && usbTrackViewVisible))
 
+    function numericColumn(key) {
+        return key === "bpm" || key === "durationSec" || key === "bitrateKbps"
+            || key === "rating" || key === "playCount"
+    }
+
     function columnWidth(key) {
         return columnWidths[key] || columnSpecs[key].width
     }
@@ -2815,10 +2820,21 @@ Rectangle {
                         color: columnHeader.dropColumn === modelData || headerMouse.containsMouse
                             ? libraryRoot.bgRowHover : libraryRoot.bgHeader
 
+                        Loader {
+                            anchors.centerIn: parent
+                            active: cell.modelData === "artwork"
+                            width: Design.UiTheme.iconSmall
+                            height: width
+                            sourceComponent: Design.UiIcon { kind: "music"; ink: libraryRoot.textSecond }
+                        }
+
                         Text {
+                            id: headerLabel
+                            visible: cell.modelData !== "artwork"
                             anchors.fill: parent
                             anchors.leftMargin: 6
-                            anchors.rightMargin: 7
+                            anchors.rightMargin: 8
+                            horizontalAlignment: libraryRoot.numericColumn(cell.modelData) ? Text.AlignRight : Text.AlignLeft
                             verticalAlignment: Text.AlignVCenter
                             text: libraryRoot.columnSpecs[cell.modelData].label
                                 + (cell.sorted ? (columnHeader.ascending ? " ▲" : " ▼") : "")
@@ -2833,6 +2849,9 @@ Rectangle {
                             anchors.fill: parent
                             anchors.rightMargin: 6
                             hoverEnabled: true
+                            ToolTip.visible: containsMouse && !pressed && (cell.modelData === "artwork" || headerLabel.truncated)
+                            ToolTip.text: libraryRoot.columnSpecs[cell.modelData].label
+                            ToolTip.delay: 450
                             acceptedButtons: Qt.LeftButton | Qt.RightButton
                             property real pressX: 0
 
@@ -3336,7 +3355,7 @@ Rectangle {
                                                                ? previewBar.previewPlayer.durationSec : 0)
                 color: libraryRoot.textPrimary
                 font.pixelSize: window.sp(libraryRoot.touchMode ? 11 : 10)
-                font.family: "monospace"
+                font.family: Design.UiTheme.numericFontFamily
                 Layout.preferredWidth: libraryRoot.touchMode ? 96 : 84
                 horizontalAlignment: Text.AlignRight
             }
@@ -3404,7 +3423,7 @@ Rectangle {
                 color: aioTile.tileAccent
                 font.pixelSize: window.sp(8)
                 font.bold: true
-                font.family: "monospace"
+                font.family: Design.UiTheme.numericFontFamily
             }
         }
 
@@ -3472,7 +3491,7 @@ Rectangle {
             highlightRangeMode: ListView.ApplyRange
             preferredHighlightBegin: 40
             preferredHighlightEnd: 120
-            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+            ScrollBar.vertical: Design.UiScrollBar { policy: ScrollBar.AsNeeded }
 
             delegate: Rectangle {
                 id: browseRow
@@ -3843,9 +3862,11 @@ Rectangle {
                             }
 
                             Text {
+                                id: cellText
                                 anchors.fill: parent
                                 anchors.leftMargin: 6
-                                anchors.rightMargin: 6
+                                anchors.rightMargin: 8
+                                horizontalAlignment: libraryRoot.numericColumn(trackCell.modelData) ? Text.AlignRight : Text.AlignLeft
                                 visible: trackCell.modelData !== "artwork" && trackCell.modelData !== "waveform"
                                 text: tr.displayColumn(trackCell.modelData) || "—"
                                 textFormat: Text.PlainText
@@ -3854,7 +3875,12 @@ Rectangle {
                                 color: trackCell.modelData === "title" ? libraryRoot.textPrimary
                                     : trackCell.modelData === "key" ? libraryRoot.keyMatchColor(tr.rowKey)
                                     : trackCell.modelData === "rating" ? Design.UiTheme.cue : libraryRoot.textSecond
-                                font.pixelSize: window.sp(11)
+                                font.pixelSize: window.sp(12)
+                                font.weight: trackCell.modelData === "title" ? Font.Medium : Font.Normal
+                                Component.onCompleted: {
+                                    if (libraryRoot.numericColumn(trackCell.modelData))
+                                        Design.UiTheme.applyNumericFontMetrics(cellText)
+                                }
                             }
                         }
                     }
@@ -4221,19 +4247,17 @@ Rectangle {
             }
         }
 
-        Rectangle {
+        Design.StatusDot {
             id: trackStatusDot
             objectName: "libraryTrackStatusDot"
             x: libraryRoot.workspaceColumnTable ? 5 : 3
             anchors.verticalCenter: parent.verticalCenter
-            width: 7; height: width; radius: width / 2
             z: 5
             visible: tr.statusText.length > 0
-            color: tr.rowStatus === "missing" ? Design.UiTheme.error
+            ink: tr.rowStatus === "missing" ? Design.UiTheme.error
                 : tr.rowStatus === "stale" ? Design.UiTheme.warning
                 : tr.rowStatus === "current" ? Design.UiTheme.green : Design.UiTheme.textMuted
-            Accessible.role: Accessible.StaticText
-            Accessible.name: tr.statusText
+            description: tr.statusText
             HoverHandler { id: statusHover; margin: 3 }
             ToolTip.visible: statusHover.hovered
             ToolTip.delay: 300
@@ -4811,7 +4835,7 @@ Rectangle {
                     Layout.fillHeight: true
                     clip: true
                     model: libraryRoot.workspaceUsbTree
-                    ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                    ScrollBar.vertical: Design.UiScrollBar { policy: ScrollBar.AsNeeded }
                     delegate: ItemDelegate {
                         id: usbTreeRow
                         required property var modelData
@@ -4953,7 +4977,7 @@ Rectangle {
                 anchors.rightMargin: 1
                 contentHeight: sidebarColumn.implicitHeight
                 clip: true
-                ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                ScrollBar.vertical: Design.UiScrollBar { policy: ScrollBar.AsNeeded }
 
                 Column {
                     id: sidebarColumn
@@ -5828,7 +5852,7 @@ Rectangle {
                                                            (libraryAnalyzer ? libraryAnalyzer.completed : 0) + 1)
                                       + "/" + (libraryAnalyzer ? libraryAnalyzer.total : 0)
                                 color: libraryRoot.textSecond
-                                font.pixelSize: window.sp(9); font.family: "monospace"
+                                font.pixelSize: window.sp(9); font.family: Design.UiTheme.numericFontFamily
                                 anchors.verticalCenter: parent.verticalCenter
                             }
                         }
@@ -5920,7 +5944,7 @@ Rectangle {
                     }
 
                     // ── Search field ───────────────────────────────────────
-                    Rectangle {
+                    Design.ControlFrame {
                         Layout.fillWidth: libraryRoot.workspaceMode
                         Layout.minimumWidth: libraryRoot.workspaceMode ? 78 : 0
                         Layout.maximumWidth: libraryRoot.workspaceMode ? 320 : Infinity
@@ -5929,31 +5953,19 @@ Rectangle {
                                                    : Math.min(260, Math.max(150, parent.width * 0.28))
                         Layout.preferredHeight: libraryRoot.touchMode ? 40 : 32
                         Layout.alignment: Qt.AlignVCenter
-                        color: libraryRoot.bgBase; radius: 0
+                        color: libraryRoot.bgBase
+                        focused: searchField.activeFocus
                         border.color: searchField.activeFocus ? libraryRoot.accentBlue : libraryRoot.borderSub
                         border.width: 1
-                        Behavior on border.color { ColorAnimation { duration: 150 } }
 
-                        // Search icon
-                        Item {
-                            id: searchIconItem
-                            anchors.left: parent.left; anchors.leftMargin: 8
+                        Design.UiIcon {
+                            anchors.left: parent.left
+                            anchors.leftMargin: 8
                             anchors.verticalCenter: parent.verticalCenter
-                            width: 13; height: 13
-                            opacity: searchField.activeFocus ? 0.75 : 0.30
-
-                            Rectangle {
-                                width: 9; height: 9; radius: 0
-                                color: "transparent"
-                                border.color: libraryRoot.textPrimary; border.width: 1.5
-                                anchors.top: parent.top; anchors.left: parent.left
-                            }
-                            Rectangle {
-                                width: 1.5; height: 5
-                                color: libraryRoot.textPrimary
-                                rotation: -45; transformOrigin: Item.Top
-                                anchors.bottom: parent.bottom; anchors.right: parent.right
-                            }
+                            kind: "search"
+                            width: Design.UiTheme.iconSmall
+                            height: width
+                            ink: searchField.activeFocus ? Design.UiTheme.focus : libraryRoot.textMeta
                         }
 
                         // Placeholder text
@@ -5978,9 +5990,12 @@ Rectangle {
                             visible: searchField.text.length > 0
                             Behavior on color { ColorAnimation { duration: 100 } }
 
-                            Text {
-                                anchors.centerIn: parent; text: "×"
-                                color: libraryRoot.textMeta; font.pixelSize: window.sp(12)
+                            Design.UiIcon {
+                                anchors.centerIn: parent
+                                kind: "close"
+                                width: Design.UiTheme.iconSmall
+                                height: width
+                                ink: libraryRoot.textMeta
                             }
                             MouseArea {
                                 id: clearHover; anchors.fill: parent
@@ -5993,6 +6008,7 @@ Rectangle {
                             id: searchField
                             anchors.fill: parent
                             selectByMouse: true; color: libraryRoot.textPrimary
+                            Accessible.name: qsTr("Tracks suchen")
                             placeholderText: ""; font.pixelSize: window.sp(12)
                             leftPadding: 27
                             rightPadding: searchField.text.length > 0 ? (libraryRoot.touchMode ? 48 : 30) : 8
@@ -6506,7 +6522,7 @@ Rectangle {
                         anchors.bottomMargin: libraryRoot.previewBarReserve
                         clip: true
                         model: libraryModel ? libraryModel : null
-                        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                        ScrollBar.vertical: Design.UiScrollBar { policy: ScrollBar.AsNeeded }
                         onMovementStarted: libraryRoot.closeAllSwipes()
                         onFlickStarted: libraryRoot.closeAllSwipes()
 
@@ -6754,7 +6770,7 @@ Rectangle {
                         anchors.bottomMargin: libraryRoot.previewBarReserve
                         clip: true
                         model: libraryRoot.sortedPlaylistTracks
-                        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                        ScrollBar.vertical: Design.UiScrollBar { policy: ScrollBar.AsNeeded }
                         onMovementStarted: libraryRoot.closeAllSwipes()
                         onFlickStarted: libraryRoot.closeAllSwipes()
 
@@ -6995,7 +7011,7 @@ Rectangle {
                         anchors.bottomMargin: libraryRoot.previewBarReserve
                         clip: true
                         model: libraryRoot.currentListTracks
-                        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                        ScrollBar.vertical: Design.UiScrollBar { policy: ScrollBar.AsNeeded }
                         onMovementStarted: libraryRoot.closeAllSwipes()
                         onFlickStarted: libraryRoot.closeAllSwipes()
 
@@ -7102,7 +7118,7 @@ Rectangle {
                                 anchors.top: folderPaneHdr.bottom; anchors.left: parent.left
                                 anchors.right: parent.right; anchors.bottom: parent.bottom
                                 clip: true; model: libraryManager ? libraryManager.folders : []
-                                ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                                ScrollBar.vertical: Design.UiScrollBar { policy: ScrollBar.AsNeeded }
 
                                 delegate: Rectangle {
                                     required property string modelData; required property int index
@@ -7112,7 +7128,7 @@ Rectangle {
                                     Row {
                                         anchors.verticalCenter: parent.verticalCenter
                                         anchors.left: parent.left; anchors.leftMargin: 10; spacing: 7
-                                        Text { text: "📁"; font.pixelSize: window.sp(11); anchors.verticalCenter: parent.verticalCenter }
+                                        Design.UiIcon { kind: "folder"; width: Design.UiTheme.iconSmall; height: width; anchors.verticalCenter: parent.verticalCenter }
                                         Text { text: modelData; color: libraryRoot.textSecond; font.pixelSize: window.sp(11); elide: Text.ElideRight; width: 155; anchors.verticalCenter: parent.verticalCenter }
                                     }
                                     Rectangle { anchors.bottom: parent.bottom; anchors.left: parent.left; anchors.right: parent.right; height: 1; color: libraryRoot.borderSub }
@@ -7145,7 +7161,7 @@ Rectangle {
                                 id: trackList
                                 Layout.fillWidth: true; Layout.fillHeight: true
                                 clip: true; model: libraryRoot.filteredFileTracks
-                                ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                                ScrollBar.vertical: Design.UiScrollBar { policy: ScrollBar.AsNeeded }
 
                                 delegate: Rectangle {
                                     id: trackDelegate
@@ -7449,7 +7465,7 @@ Rectangle {
                                         Text { id: usbPlaylistCount; anchors.right: parent.right; anchors.rightMargin: 10; anchors.verticalCenter: parent.verticalCenter; text: modelData.folder ? "" : modelData.trackCount; color: libraryRoot.textDim; font.pixelSize: window.sp(9) }
                                         MouseArea { id: usbPlaylistMouse; anchors.fill: parent; enabled: false }
                                     }
-                                    ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                                    ScrollBar.vertical: Design.UiScrollBar { policy: ScrollBar.AsNeeded }
                                 }
 
                                 Item {
@@ -7574,7 +7590,7 @@ Rectangle {
                                     rowSourceTab: "usb"
                                     width: ListView.view.width; viewWidth: ListView.view.width
                                 }
-                                ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                                ScrollBar.vertical: Design.UiScrollBar { policy: ScrollBar.AsNeeded }
                                 Column {
                                     anchors.centerIn: parent; spacing: 8
                                     visible: usbTrackList.count === 0
@@ -7688,7 +7704,7 @@ Rectangle {
                                                     onClicked: libraryRoot.selectUsbPlaylistEntry(index)
                                                 }
                                             }
-                                            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                                            ScrollBar.vertical: Design.UiScrollBar { policy: ScrollBar.AsNeeded }
                                             Text {
                                                 anchors.centerIn: parent
                                                 visible: usbPrimaryList.count === 0
@@ -7773,7 +7789,7 @@ Rectangle {
                                                     color: libraryRoot.textDim; font.pixelSize: window.sp(9)
                                                 }
                                             }
-                                            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                                            ScrollBar.vertical: Design.UiScrollBar { policy: ScrollBar.AsNeeded }
                                         }
                                         ListView {
                                             id: usbPlaylistPreviewTracks
@@ -7810,7 +7826,7 @@ Rectangle {
                                                     width: Math.min(150, implicitWidth)
                                                 }
                                             }
-                                            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                                            ScrollBar.vertical: Design.UiScrollBar { policy: ScrollBar.AsNeeded }
                                         }
                                         Item {
                                             Layout.fillWidth: true; Layout.fillHeight: true
@@ -8095,34 +8111,21 @@ Rectangle {
     // ════════════════════════════════════════════════════════════════════════
 
     // Track right-click menu
-    component LibraryMenu: Menu {
-        padding: 1
-    }
+    component LibraryMenu: Design.UiMenu {}
 
     component WorkspaceActionMenu: LibraryMenu {
         id: actionMenu
         property var actions: []
-        width: Math.min(235, Math.max(160, libraryRoot.width - 16))
+        width: Math.min(256, Math.max(160, libraryRoot.width - 16))
         height: Math.min(implicitHeight, window.height - 16)
-        background: Rectangle { color: Design.UiTheme.panelRaised; border.color: libraryRoot.borderMain }
         Instantiator {
             model: actionMenu.actions
-            delegate: MenuItem {
-                id: compactAction
+            delegate: Design.MenuEntry {
                 required property var modelData
-                implicitHeight: Math.max(30, window.sp(30))
                 text: modelData.label
-                contentItem: Text {
-                    text: compactAction.text
-                    leftPadding: 10
-                    verticalAlignment: Text.AlignVCenter
-                    color: libraryRoot.textPrimary
-                    elide: Text.ElideRight
-                    font.pixelSize: window.sp(12)
-                }
-                background: Rectangle {
-                    color: compactAction.highlighted ? Design.UiTheme.blueDim : "transparent"
-                }
+                glyph: modelData.glyph || ""
+                destructive: modelData.destructive === true
+                shortcutLabel: modelData.shortcutLabel || ""
                 onTriggered: modelData.handler()
             }
             onObjectAdded: (index, object) => actionMenu.insertItem(index, object)
@@ -8217,7 +8220,7 @@ Rectangle {
     LibraryMenu {
         id: trackContextMenu
         readonly property bool externalTrack: libraryRoot.ctxTrackId.indexOf("rekordbox:") === 0
-        background: Rectangle { implicitWidth: 260; color: Design.UiTheme.panelRaised; border.color: libraryRoot.borderMain; border.width: 1 }
+        background: Design.PopupFrame { implicitWidth: 260; color: Design.UiTheme.popupSurface; border.color: Design.UiTheme.borderStrong; border.width: 1 }
 
         MenuItem {
             text: "Load to selected sampler slot"
@@ -8232,41 +8235,41 @@ Rectangle {
             id: previewContextTrack
             text: "Preview track"
             contentItem: Text { text: parent.text; color: libraryRoot.textPrimary; font.pixelSize: window.sp(11); leftPadding: 12 }
-            background: Rectangle { color: parent.highlighted ? Design.UiTheme.blueDim : "transparent" }
+            background: Rectangle { radius: Design.UiTheme.px(4); color: parent.highlighted ? Design.UiTheme.controlHover : "transparent" }
             onTriggered: { libraryRoot.togglePreview(libraryRoot.ctxFilePath) }
         }
-        MenuSeparator {
+        Design.UiMenuSeparator {
             contentItem: Rectangle { height: 1; color: libraryRoot.borderSub }
         }
         MenuItem {
             id: loadContextTrack
             text: libraryRoot.workspaceMode ? qsTr("In den Player laden") : "Load to Deck A"
             contentItem: Text { text: parent.text; color: libraryRoot.textPrimary; font.pixelSize: window.sp(11); leftPadding: 12 }
-            background: Rectangle { color: parent.highlighted ? Design.UiTheme.blueDim : "transparent" }
+            background: Rectangle { radius: Design.UiTheme.px(4); color: parent.highlighted ? Design.UiTheme.controlHover : "transparent" }
             onTriggered: { libraryRoot.loadTrackToDeck("A", libraryRoot.ctxFilePath, libraryRoot.ctxTrackId) }
         }
         MenuItem {
             text: "Load to Deck B"
             visible: !libraryRoot.workspaceMode
             contentItem: Text { text: parent.text; color: libraryRoot.textPrimary; font.pixelSize: window.sp(11); leftPadding: 12 }
-            background: Rectangle { color: parent.highlighted ? Design.UiTheme.blueDim : "transparent" }
+            background: Rectangle { radius: Design.UiTheme.px(4); color: parent.highlighted ? Design.UiTheme.controlHover : "transparent" }
             onTriggered: { libraryRoot.loadTrackToDeck("B", libraryRoot.ctxFilePath, libraryRoot.ctxTrackId) }
         }
         MenuItem {
             text: "Load to Deck C"
             visible: !libraryRoot.workspaceMode
             contentItem: Text { text: parent.text; color: libraryRoot.textPrimary; font.pixelSize: window.sp(11); leftPadding: 12 }
-            background: Rectangle { color: parent.highlighted ? Design.UiTheme.blueDim : "transparent" }
+            background: Rectangle { radius: Design.UiTheme.px(4); color: parent.highlighted ? Design.UiTheme.controlHover : "transparent" }
             onTriggered: { libraryRoot.loadTrackToDeck("C", libraryRoot.ctxFilePath, libraryRoot.ctxTrackId) }
         }
         MenuItem {
             text: "Load to Deck D"
             visible: !libraryRoot.workspaceMode
             contentItem: Text { text: parent.text; color: libraryRoot.textPrimary; font.pixelSize: window.sp(11); leftPadding: 12 }
-            background: Rectangle { color: parent.highlighted ? Design.UiTheme.blueDim : "transparent" }
+            background: Rectangle { radius: Design.UiTheme.px(4); color: parent.highlighted ? Design.UiTheme.controlHover : "transparent" }
             onTriggered: { libraryRoot.loadTrackToDeck("D", libraryRoot.ctxFilePath, libraryRoot.ctxTrackId) }
         }
-        MenuSeparator {
+        Design.UiMenuSeparator {
             contentItem: Rectangle { height: 1; color: libraryRoot.borderSub }
         }
         MenuItem {
@@ -8289,7 +8292,7 @@ Rectangle {
             id: analyzeContextTrack
             visible: !trackContextMenu.externalTrack
             contentItem: Text { text: parent.text; color: libraryRoot.textPrimary; font.pixelSize: window.sp(11); leftPadding: 12 }
-            background: Rectangle { color: parent.highlighted ? Design.UiTheme.blueDim : "transparent" }
+            background: Rectangle { radius: Design.UiTheme.px(4); color: parent.highlighted ? Design.UiTheme.controlHover : "transparent" }
             onTriggered: {
                 if (libraryAnalyzer && libraryRoot.ctxTrackId && libraryRoot.ctxFilePath)
                     libraryAnalyzer.analyzeTrack(libraryRoot.ctxTrackId,
@@ -8304,17 +8307,17 @@ Rectangle {
             enabled: libraryRoot.stemsController && libraryRoot.stemsController.available
                      && libraryRoot.ctxFilePath.length > 0
             contentItem: Text { text: parent.text; color: libraryRoot.textPrimary; font.pixelSize: window.sp(11); leftPadding: 12 }
-            background: Rectangle { color: parent.highlighted ? Design.UiTheme.blueDim : "transparent" }
+            background: Rectangle { radius: Design.UiTheme.px(4); color: parent.highlighted ? Design.UiTheme.controlHover : "transparent" }
             onTriggered: libraryRoot.stemsController.preanalyzeTrack(libraryRoot.ctxFilePath, libraryRoot.ctxTitle)
         }
-        MenuSeparator {
+        Design.UiMenuSeparator {
             contentItem: Rectangle { height: 1; color: libraryRoot.borderSub }
         }
         LibraryMenu {
             id: addToPlaylistMenu
             title: "Zu Playlist hinzufügen"
             visible: !trackContextMenu.externalTrack
-            background: Rectangle { implicitWidth: 220; color: Design.UiTheme.panelRaised; border.color: libraryRoot.borderMain; border.width: 1 }
+            background: Design.PopupFrame { implicitWidth: 220; color: Design.UiTheme.popupSurface; border.color: Design.UiTheme.borderStrong; border.width: 1 }
 
             // Show ALL playlists (top-level and sub-crates) with depth indent.
             Repeater {
@@ -8323,7 +8326,7 @@ Rectangle {
                     required property var modelData
                     text: (modelData.depth > 0 ? "  └ " : "") + modelData.name
                     contentItem: Text { text: parent.text; color: libraryRoot.textPrimary; font.pixelSize: window.sp(11); leftPadding: 12 }
-                    background: Rectangle { color: parent.highlighted ? Design.UiTheme.blueDim : "transparent" }
+                    background: Rectangle { radius: Design.UiTheme.px(4); color: parent.highlighted ? Design.UiTheme.controlHover : "transparent" }
                     onTriggered: {
                         if (libraryDb)
                             libraryDb.addTrackToPlaylist(modelData.id, libraryRoot.ctxTrackId)
@@ -8331,7 +8334,7 @@ Rectangle {
                 }
             }
 
-            MenuSeparator {
+            Design.UiMenuSeparator {
                 contentItem: Rectangle { height: 1; color: libraryRoot.borderSub }
                 visible: libraryRoot.allPlaylists.length > 0
             }
@@ -8340,7 +8343,7 @@ Rectangle {
                 id: newContextPlaylist
                 text: "Neue Playlist…"
                 contentItem: Text { text: parent.text; color: libraryRoot.accentBlue; font.pixelSize: window.sp(11); leftPadding: 12 }
-                background: Rectangle { color: parent.highlighted ? Design.UiTheme.blueDim : "transparent" }
+                background: Rectangle { radius: Design.UiTheme.px(4); color: parent.highlighted ? Design.UiTheme.controlHover : "transparent" }
                 onTriggered: {
                     createPlaylistDialog.parentId = ""
                     createPlaylistDialog.pendingTrackId = libraryRoot.ctxTrackId
@@ -8353,7 +8356,7 @@ Rectangle {
             text: "Aus Playlist entfernen"
             visible: libraryRoot.activeTab === "playlist" && libraryRoot.currentPlaylistId !== ""
             contentItem: Text { text: parent.text; color: libraryRoot.accentRed; font.pixelSize: window.sp(11); leftPadding: 12 }
-            background: Rectangle { color: parent.highlighted ? Design.UiTheme.panelInset : "transparent" }
+            background: Rectangle { radius: Design.UiTheme.px(4); color: parent.highlighted ? Design.UiTheme.controlHover : "transparent" }
             onTriggered: {
                 if (libraryDb && libraryRoot.ctxTrackId)
                     libraryDb.removeTrackFromPlaylist(libraryRoot.currentPlaylistId, libraryRoot.ctxTrackId)
@@ -8366,7 +8369,7 @@ Rectangle {
             visible: !trackContextMenu.externalTrack && libraryRoot.activeTab === "library"
                      && libraryRoot.activeHealthCheck !== ""
             contentItem: Text { text: parent.text; color: libraryRoot.textPrimary; font.pixelSize: window.sp(11); leftPadding: 12 }
-            background: Rectangle { color: parent.highlighted ? Design.UiTheme.blueDim : "transparent" }
+            background: Rectangle { radius: Design.UiTheme.px(4); color: parent.highlighted ? Design.UiTheme.controlHover : "transparent" }
             onTriggered: {
                 if (libraryDb && libraryRoot.ctxTrackId)
                     libraryDb.setHealthIssueIgnored(libraryRoot.ctxTrackId, libraryRoot.activeHealthCheck, true)
@@ -8377,21 +8380,21 @@ Rectangle {
             text: "Notes bearbeiten…"
             visible: !trackContextMenu.externalTrack
             contentItem: Text { text: parent.text; color: libraryRoot.textPrimary; font.pixelSize: window.sp(11); leftPadding: 12 }
-            background: Rectangle { color: parent.highlighted ? Design.UiTheme.blueDim : "transparent" }
+            background: Rectangle { radius: Design.UiTheme.px(4); color: parent.highlighted ? Design.UiTheme.controlHover : "transparent" }
             onTriggered: {
                 libraryRoot.notesPanelTrackId = libraryRoot.ctxTrackId
                 libraryRoot.notesPanelTitle   = libraryRoot.ctxTitle
                 libraryRoot.notesPanelOpen    = true
             }
         }
-        MenuSeparator { contentItem: Rectangle { height: 1; color: libraryRoot.borderSub } }
+        Design.UiMenuSeparator { contentItem: Rectangle { height: 1; color: libraryRoot.borderSub } }
 
         // ── Rating submenu ──────────────────────────────────────────────
         LibraryMenu {
             id: ctxRatingMenu
             title: "Bewertung setzen"
             visible: !trackContextMenu.externalTrack
-            background: Rectangle { implicitWidth: 160; color: Design.UiTheme.panelRaised; border.color: libraryRoot.borderMain; border.width: 1 }
+            background: Design.PopupFrame { implicitWidth: 160; color: Design.UiTheme.popupSurface; border.color: Design.UiTheme.borderStrong; border.width: 1 }
 
             Repeater {
                 model: [
@@ -8406,7 +8409,7 @@ Rectangle {
                     required property var modelData
                     text: modelData.label
                     contentItem: Text { text: parent.text; color: Design.UiTheme.cue; font.pixelSize: window.sp(11); leftPadding: 12 }
-                    background: Rectangle { color: parent.highlighted ? Design.UiTheme.panelInset : "transparent" }
+                    background: Rectangle { radius: Design.UiTheme.px(4); color: parent.highlighted ? Design.UiTheme.controlHover : "transparent" }
                     onTriggered: {
                         if (libraryDb && libraryRoot.ctxTrackId)
                             libraryDb.setTrackRating(libraryRoot.ctxTrackId, modelData.stars)
@@ -8420,7 +8423,7 @@ Rectangle {
             id: ctxColorMenu
             title: "Farbe setzen"
             visible: !trackContextMenu.externalTrack
-            background: Rectangle { implicitWidth: 160; color: Design.UiTheme.panelRaised; border.color: libraryRoot.borderMain; border.width: 1 }
+            background: Design.PopupFrame { implicitWidth: 160; color: Design.UiTheme.popupSurface; border.color: Design.UiTheme.borderStrong; border.width: 1 }
 
             Repeater {
                 model: [
@@ -8437,7 +8440,7 @@ Rectangle {
                     required property var modelData
                     text: modelData.label
                     contentItem: Text { text: parent.text; color: modelData.hex || libraryRoot.textSecond; font.pixelSize: window.sp(11); leftPadding: 12 }
-                    background: Rectangle { color: parent.highlighted ? Design.UiTheme.panelInset : "transparent" }
+                    background: Rectangle { radius: Design.UiTheme.px(4); color: parent.highlighted ? Design.UiTheme.controlHover : "transparent" }
                     onTriggered: {
                         if (libraryDb && libraryRoot.ctxTrackId)
                             libraryDb.setTrackColor(libraryRoot.ctxTrackId, modelData.hex)
@@ -8446,7 +8449,7 @@ Rectangle {
             }
         }
 
-        MenuSeparator { contentItem: Rectangle { height: 1; color: libraryRoot.borderSub } }
+        Design.UiMenuSeparator { contentItem: Rectangle { height: 1; color: libraryRoot.borderSub } }
 
         // ── Favorites / Crate / Queue (tab-sensitive) ───────────────────
         MenuItem {
@@ -8455,7 +8458,7 @@ Rectangle {
             readonly property bool isFav: libraryDb ? libraryDb.isFavorite(libraryRoot.ctxTrackId) : false
             text: isFav ? "★ Aus Favoriten entfernen" : "★ Zu Favoriten"
             contentItem: Text { text: parent.text; color: Design.UiTheme.cue; font.pixelSize: window.sp(11); leftPadding: 12 }
-            background: Rectangle { color: parent.highlighted ? Design.UiTheme.panelInset : "transparent" }
+            background: Rectangle { radius: Design.UiTheme.px(4); color: parent.highlighted ? Design.UiTheme.controlHover : "transparent" }
             onTriggered: {
                 if (!libraryDb || !libraryRoot.ctxTrackId) return
                 if (ctxFavoriteItem.isFav)
@@ -8470,7 +8473,7 @@ Rectangle {
             id: ctxCrateAction
             text: libraryRoot.activeTab === "crate" ? "⊞ Aus Crate entfernen" : "⊞ Zu Prepare Crate"
             contentItem: Text { text: parent.text; color: libraryRoot.textPrimary; font.pixelSize: window.sp(11); leftPadding: 12 }
-            background: Rectangle { color: parent.highlighted ? Design.UiTheme.blueDim : "transparent" }
+            background: Rectangle { radius: Design.UiTheme.px(4); color: parent.highlighted ? Design.UiTheme.controlHover : "transparent" }
             onTriggered: {
                 if (!libraryDb || !libraryRoot.ctxTrackId) return
                 if (libraryRoot.activeTab === "crate")
@@ -8485,7 +8488,7 @@ Rectangle {
             id: ctxQueueAction
             text: libraryRoot.activeTab === "queue" ? "► Aus Queue entfernen" : "► In Queue"
             contentItem: Text { text: parent.text; color: libraryRoot.textPrimary; font.pixelSize: window.sp(11); leftPadding: 12 }
-            background: Rectangle { color: parent.highlighted ? Design.UiTheme.blueDim : "transparent" }
+            background: Rectangle { radius: Design.UiTheme.px(4); color: parent.highlighted ? Design.UiTheme.controlHover : "transparent" }
             onTriggered: {
                 if (!libraryDb || !libraryRoot.ctxTrackId) return
                 if (libraryRoot.activeTab === "queue")
@@ -8495,13 +8498,13 @@ Rectangle {
                 libraryRoot.loadQueue()
             }
         }
-        MenuSeparator { contentItem: Rectangle { height: 1; color: libraryRoot.borderSub } }
+        Design.UiMenuSeparator { contentItem: Rectangle { height: 1; color: libraryRoot.borderSub } }
         MenuItem {
             id: ctxRemoveFromLibrary
             text: "Remove from Library"
             visible: !trackContextMenu.externalTrack
             contentItem: Text { text: parent.text; color: libraryRoot.accentRed; font.pixelSize: window.sp(11); leftPadding: 12 }
-            background: Rectangle { color: parent.highlighted ? Design.UiTheme.panelInset : "transparent" }
+            background: Rectangle { radius: Design.UiTheme.px(4); color: parent.highlighted ? Design.UiTheme.controlHover : "transparent" }
             onTriggered: {
                 removeFromLibraryPopup.trackId    = libraryRoot.ctxTrackId
                 removeFromLibraryPopup.trackTitle = libraryRoot.ctxTitle
@@ -8517,29 +8520,29 @@ Rectangle {
         property string targetName: ""
         property var targetData: null
 
-        background: Rectangle { implicitWidth: 220; color: Design.UiTheme.panelRaised; border.color: libraryRoot.borderMain; border.width: 1 }
+        background: Design.PopupFrame { implicitWidth: 220; color: Design.UiTheme.popupSurface; border.color: Design.UiTheme.borderStrong; border.width: 1 }
 
         MenuItem {
             text: "Bearbeiten…"
             contentItem: Text { text: parent.text; color: libraryRoot.textPrimary; font.pixelSize: window.sp(11); leftPadding: 12 }
-            background: Rectangle { color: parent.highlighted ? Design.UiTheme.blueDim : "transparent" }
+            background: Rectangle { radius: Design.UiTheme.px(4); color: parent.highlighted ? Design.UiTheme.controlHover : "transparent" }
             onTriggered: libraryRoot.openSmartCollEditor(smartCollContextMenu.targetData)
         }
         MenuItem {
             text: "Aktualisieren"
             contentItem: Text { text: parent.text; color: libraryRoot.textPrimary; font.pixelSize: window.sp(11); leftPadding: 12 }
-            background: Rectangle { color: parent.highlighted ? Design.UiTheme.blueDim : "transparent" }
+            background: Rectangle { radius: Design.UiTheme.px(4); color: parent.highlighted ? Design.UiTheme.controlHover : "transparent" }
             onTriggered: {
                 if (libraryRoot.activeTab === "smartcoll"
                         && libraryRoot.currentSmartCollectionId === smartCollContextMenu.targetId)
                     libraryRoot.loadSmartCollectionTracks(smartCollContextMenu.targetId)
             }
         }
-        MenuSeparator { contentItem: Rectangle { height: 1; color: libraryRoot.borderSub } }
+        Design.UiMenuSeparator { contentItem: Rectangle { height: 1; color: libraryRoot.borderSub } }
         MenuItem {
             text: "Löschen"
             contentItem: Text { text: parent.text; color: libraryRoot.accentRed; font.pixelSize: window.sp(11); leftPadding: 12 }
-            background: Rectangle { color: parent.highlighted ? Design.UiTheme.panelInset : "transparent" }
+            background: Rectangle { radius: Design.UiTheme.px(4); color: parent.highlighted ? Design.UiTheme.controlHover : "transparent" }
             onTriggered: {
                 if (libraryDb && smartCollContextMenu.targetId) {
                     libraryDb.deleteSmartCollection(smartCollContextMenu.targetId)
@@ -8562,12 +8565,12 @@ Rectangle {
         property string targetName:     ""
         property string targetParentId: ""
 
-        background: Rectangle { implicitWidth: 200; color: Design.UiTheme.panelRaised; border.color: libraryRoot.borderMain; border.width: 1 }
+        background: Design.PopupFrame { implicitWidth: 200; color: Design.UiTheme.popupSurface; border.color: Design.UiTheme.borderStrong; border.width: 1 }
 
         MenuItem {
             text: "Umbenennen"
             contentItem: Text { text: parent.text; color: libraryRoot.textPrimary; font.pixelSize: window.sp(11); leftPadding: 12 }
-            background: Rectangle { color: parent.highlighted ? Design.UiTheme.blueDim : "transparent" }
+            background: Rectangle { radius: Design.UiTheme.px(4); color: parent.highlighted ? Design.UiTheme.controlHover : "transparent" }
             onTriggered: {
                 renamePlaylistDialog.playlistId = playlistContextMenu.targetId
                 renamePlaylistDialog.currentName = playlistContextMenu.targetName
@@ -8577,7 +8580,7 @@ Rectangle {
         MenuItem {
             text: "Sub-Crate erstellen"
             contentItem: Text { text: parent.text; color: libraryRoot.textPrimary; font.pixelSize: window.sp(11); leftPadding: 12 }
-            background: Rectangle { color: parent.highlighted ? Design.UiTheme.blueDim : "transparent" }
+            background: Rectangle { radius: Design.UiTheme.px(4); color: parent.highlighted ? Design.UiTheme.controlHover : "transparent" }
             onTriggered: {
                 createPlaylistDialog.parentId = playlistContextMenu.targetId
                 createPlaylistDialog.pendingTrackId = ""
@@ -8589,23 +8592,23 @@ Rectangle {
         MenuItem {
             text: "Exportieren…"
             contentItem: Text { text: parent.text; color: libraryRoot.textPrimary; font.pixelSize: window.sp(11); leftPadding: 12 }
-            background: Rectangle { color: parent.highlighted ? Design.UiTheme.blueDim : "transparent" }
+            background: Rectangle { radius: Design.UiTheme.px(4); color: parent.highlighted ? Design.UiTheme.controlHover : "transparent" }
             onTriggered: libraryRoot.openPlaylistExport(playlistContextMenu.targetId, playlistContextMenu.targetName)
         }
         MenuItem {
             text: "Hier importieren…"
             contentItem: Text { text: parent.text; color: libraryRoot.textPrimary; font.pixelSize: window.sp(11); leftPadding: 12 }
-            background: Rectangle { color: parent.highlighted ? Design.UiTheme.blueDim : "transparent" }
+            background: Rectangle { radius: Design.UiTheme.px(4); color: parent.highlighted ? Design.UiTheme.controlHover : "transparent" }
             onTriggered: {
                 importPlaylistFileDialog.parentId = playlistContextMenu.targetId
                 importPlaylistFileDialog.open()
             }
         }
-        MenuSeparator { contentItem: Rectangle { height: 1; color: libraryRoot.borderSub } }
+        Design.UiMenuSeparator { contentItem: Rectangle { height: 1; color: libraryRoot.borderSub } }
         MenuItem {
             text: "Löschen"
             contentItem: Text { text: parent.text; color: libraryRoot.accentRed; font.pixelSize: window.sp(11); leftPadding: 12 }
-            background: Rectangle { color: parent.highlighted ? Design.UiTheme.panelInset : "transparent" }
+            background: Rectangle { radius: Design.UiTheme.px(4); color: parent.highlighted ? Design.UiTheme.controlHover : "transparent" }
             onTriggered: {
                 deleteConfirmPopup.playlistId   = playlistContextMenu.targetId
                 deleteConfirmPopup.playlistName = playlistContextMenu.targetName

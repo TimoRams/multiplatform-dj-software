@@ -68,21 +68,9 @@ Rectangle {
         touchTarget: header.compact && !!hostWindow && hostWindow.allInOneMode
         labelSize: 11
         implicitHeight: touchTarget ? 36 : 28
-        background: Rectangle {
-            color: prepControl.down ? UiTheme.controlHover
-                : prepControl.hovered || prepControl.emphasized ? UiTheme.surfaceRaised
-                : prepControl.quiet ? "transparent" : UiTheme.surfaceInset
-            border.color: prepControl.visualFocus ? UiTheme.focus
-                : prepControl.quiet ? "transparent" : UiTheme.borderSubtle
-            Rectangle {
-                anchors.left: parent.left
-                anchors.right: parent.right
-                anchors.bottom: parent.bottom
-                height: 2
-                visible: prepControl.enabled && prepControl.emphasized
-                color: prepControl.accentColor
-            }
-        }
+        density: "compact"
+        variant: quiet ? "ghost" : "outline"
+        showActiveMarker: emphasized
     }
 
     component ToolButton: PrepButton {
@@ -809,15 +797,11 @@ Rectangle {
         parent: Controls.Overlay.overlay
         anchors.centerIn: parent
         width: Math.min(340, header.width - 24)
-        padding: 14
+        padding: UiTheme.space6
         modal: true
         focus: true
 
-        background: Rectangle {
-            color: UiTheme.surfaceRaised
-            border.color: UiTheme.borderSubtle
-            radius: UiTheme.radiusSmall
-        }
+        background: PopupFrame { radius: UiTheme.dialogRadius }
 
         function apply() {
             if (!bpmField.acceptableInput || !targetDeck || targetDeck !== header.deck
@@ -838,10 +822,10 @@ Rectangle {
         }
 
         contentItem: ColumnLayout {
-            spacing: 8
+            spacing: UiTheme.space5
             Text {
                 text: qsTr("Beatgrid-Tempo")
-                font.pixelSize: 16
+                font.pixelSize: UiTheme.fontHeading
                 font.weight: Font.DemiBold
                 color: UiTheme.textPrimary
             }
@@ -850,16 +834,15 @@ Rectangle {
                 text: qsTr("Setzt ein Raster mit konstantem Tempo.")
                 color: UiTheme.textSecondary
                 wrapMode: Text.WordWrap
-                font.pixelSize: 11
+                font.pixelSize: UiTheme.fontBody
             }
-            Controls.TextField {
+            TextInputField {
                 id: bpmField
                 objectName: "libraryBpmField"
                 Layout.fillWidth: true
                 placeholderText: qsTr("20–300 BPM")
                 Accessible.name: qsTr("BPM")
-                color: UiTheme.textPrimary
-                selectByMouse: true
+                invalid: text.length > 0 && !acceptableInput
                 inputMethodHints: Qt.ImhFormattedNumbersOnly
                 validator: DoubleValidator {
                     bottom: 20
@@ -867,18 +850,14 @@ Rectangle {
                     decimals: 2
                     notation: DoubleValidator.StandardNotation
                 }
-                background: Rectangle {
-                    color: UiTheme.surfaceInset
-                    border.color: bpmField.activeFocus ? UiTheme.focus : UiTheme.borderSubtle
-                }
                 onAccepted: bpmEditor.apply()
             }
             RowLayout {
                 Layout.alignment: Qt.AlignRight
-                PrepButton { text: qsTr("Abbrechen"); onClicked: bpmEditor.close() }
-                PrepButton {
+                Button { variant: "outline"; text: qsTr("Abbrechen"); onClicked: bpmEditor.close() }
+                Button {
+                    variant: "primary"
                     text: qsTr("Übernehmen")
-                    emphasized: true
                     enabled: bpmField.acceptableInput
                     onClicked: bpmEditor.apply()
                 }

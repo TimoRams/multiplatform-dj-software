@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import DJSoftware
+import "../components" as Kit
 
 Rectangle {
     id: root
@@ -53,7 +54,7 @@ Rectangle {
                 id: samplerHeader
                 Layout.fillWidth: true
                 spacing: UiTheme.px(6)
-                Text { text: "SAMPLER"; color: UiTheme.textPrimary; font.bold: true; font.pixelSize: root.pageMode ? 20 : 14 }
+                Text { text: qsTr("Sampler"); color: UiTheme.textPrimary; font.weight: Font.DemiBold; font.pixelSize: root.pageMode ? UiTheme.fontHeading : UiTheme.fontValue }
                 Button {
                     touchTarget: true
                     objectName: "samplerSequencerView"
@@ -88,7 +89,7 @@ Rectangle {
                     color: UiTheme.textSecondary
                     font.pixelSize: 12
                 }
-                Button { touchTarget: true; objectName: "samplerStopAll"; text: "STOP ALL"; accentColor: UiTheme.error; onClicked: if (root.controller) root.controller.stopAll() }
+                Button { touchTarget: true; objectName: "samplerStopAll"; text: qsTr("Stop all"); variant: "destructive"; accentColor: UiTheme.error; onClicked: if (root.controller) root.controller.stopAll() }
                 Button { touchTarget: true; text: root.pageMode ? "BACK TO LIVE" : "CLOSE"; onClicked: root.closeRequested() }
             }
             RowLayout {
@@ -211,8 +212,9 @@ Rectangle {
                     }
                     Item { Layout.fillWidth: true }
                     Text { text: "TEMPO"; color: UiTheme.textSecondary; font.pixelSize: 11 }
-                    SpinBox {
+                    Kit.UiSpinBox {
                         objectName: "samplerSequencerTempo"
+                        Layout.minimumHeight: UiTheme.touchTarget
                         from: 20; to: 400; editable: true
                         value: root.controller ? Math.round(root.controller.internalBpm) : 120
                         enabled: !root.controller || root.controller.clockSource === "INTERNAL"
@@ -419,7 +421,7 @@ Rectangle {
                         objectName: "samplerPad" + index
                         Layout.fillWidth: true
                         Layout.minimumWidth: 0
-                        Layout.preferredHeight: root.pageMode ? Math.max(UiTheme.px(168), Math.min(UiTheme.px(280), (samplerFlick.height - samplerHeader.implicitHeight - samplerControls.implicitHeight - samplerDivider.implicitHeight - content.spacing*3 - samplerPads.rowSpacing - (samplerError.visible ? samplerError.implicitHeight + content.spacing : 0)) / 2)) : UiTheme.px(168)
+                        Layout.preferredHeight: root.pageMode ? Math.max(UiTheme.px(168), Math.min(UiTheme.px(208), (samplerFlick.height - samplerHeader.implicitHeight - samplerControls.implicitHeight - samplerDivider.implicitHeight - content.spacing*3 - samplerPads.rowSpacing - (samplerError.visible ? samplerError.implicitHeight + content.spacing : 0)) / 2)) : UiTheme.px(168)
                         radius: 0
                         color: UiTheme.padBackground(entry.color || UiTheme.orange, !!entry.loaded, active, triggerMouse.containsMouse)
                         Rectangle { width: 2; anchors.left: parent.left; anchors.top: parent.top; anchors.bottom: parent.bottom; color: pad.active || pad.entry.loaded ? (pad.entry.color || UiTheme.orange) : UiTheme.borderSubtle }

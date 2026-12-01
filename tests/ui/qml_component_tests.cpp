@@ -1736,7 +1736,7 @@ bool stemPreanalysisUiTests(const std::string& library)
     const auto progressEnd = header.find("Sizing helpers", progressBegin);
     const auto progressBlockEnd = header.rfind('\n', progressEnd);
     const auto menuBegin = library.find("        MenuItem {\n            text: \"Track analysieren / erneut analysieren\"");
-    const auto menuEnd = library.find("        MenuSeparator {", menuBegin);
+    const auto menuEnd = library.find("        Design.UiMenuSeparator {", menuBegin);
     if (!require(!button.empty() && !badge.empty() && progressBegin != std::string::npos
                      && progressEnd != std::string::npos && menuBegin != std::string::npos
                      && menuEnd != std::string::npos,
@@ -4380,7 +4380,7 @@ bool designSystemRuntimeTests()
     if (!host) return false;
     bool ok = true;
     for (const auto size : {QSize(800, 600), QSize(1024, 600), QSize(1280, 720),
-             QSize(1280, 800), QSize(1920, 720), QSize(1920, 1080),
+             QSize(1280, 800), QSize(1366, 768), QSize(1920, 720), QSize(1920, 1080),
              QSize(2560, 1080), QSize(2560, 1440), QSize(3840, 2160)}) {
         for (double factor : {0.8, 1.0, 1.4}) {
             QVariant value;
@@ -4415,7 +4415,54 @@ bool designSystemRuntimeTests()
     return ok;
 }
 
-bool squareControlsRuntimeTests()
+bool componentGalleryRuntimeTest()
+{
+    QQmlEngine engine;
+    QQmlComponent component(&engine, QUrl::fromLocalFile(QString::fromUtf8(BROCKDJ_SOURCE_DIR)
+        + QStringLiteral("/src/qml/development/ComponentGallery.qml")));
+    std::unique_ptr<QObject> object(component.create());
+    auto* gallery = qobject_cast<QQuickItem*>(object.get());
+    if (!require(gallery != nullptr, "the design gallery opens without engine objects")) {
+        std::cerr << component.errorString().toStdString() << '\n';
+        return false;
+    }
+
+    QQuickWindow window;
+    window.resize(980, 740);
+    gallery->setParentItem(window.contentItem());
+    gallery->setSize(QSizeF(980, 740));
+    window.show();
+    QTest::qWait(60);
+    const auto frame = window.grabWindow();
+    const auto captureDir = qEnvironmentVariable("BROCKDJ_UI_CAPTURE_DIR");
+    bool ok = require(!frame.isNull(), "the gallery renders real controls");
+    if (!captureDir.isEmpty())
+        ok &= require(frame.save(captureDir + "/component-gallery.png"), "the gallery reference capture saves");
+    auto* menuButton = findVisualItem(gallery, "galleryMenuTrigger");
+    auto* menu = gallery->findChild<QObject*>("galleryMenu");
+    ok &= require(menuButton && menu && QMetaObject::invokeMethod(menuButton, "clicked"),
+                  "gallery opens a real native dropdown");
+    QTest::qWait(40);
+    ok &= require(menu && menu->property("visible").toBool(), "gallery dropdown is visible");
+    if (!captureDir.isEmpty())
+        ok &= require(window.grabWindow().save(captureDir + "/component-gallery-menu.png"),
+                      "the dropdown reference capture saves");
+    if (menu) QMetaObject::invokeMethod(menu, "close");
+    auto* dialogButton = findVisualItem(gallery, "galleryDialogTrigger");
+    auto* dialog = gallery->findChild<QObject*>("galleryDialog");
+    ok &= require(dialogButton && dialog && QMetaObject::invokeMethod(dialogButton, "clicked"),
+                  "gallery opens a real native dialog");
+    QTest::qWait(40);
+    ok &= require(dialog && dialog->property("visible").toBool(), "gallery dialog is visible");
+    if (!captureDir.isEmpty())
+        ok &= require(window.grabWindow().save(captureDir + "/component-gallery-dialog.png"),
+                      "the dialog reference capture saves");
+    if (dialog) QMetaObject::invokeMethod(dialog, "close");
+    gallery->setParentItem(nullptr);
+    return ok;
+}
+
+bool controlFrameRuntimeTests()
 {
     QQmlEngine engine;
     QQuickWindow window;
@@ -4427,12 +4474,12 @@ bool squareControlsRuntimeTests()
     for (const QString& name : {QStringLiteral("Button.qml"), QStringLiteral("ComboBox.qml")}) {
         QQmlComponent component(&engine, QUrl::fromLocalFile(directory + name));
         std::unique_ptr<QObject> object(component.create());
-        if (!require(object != nullptr, "production square control instantiates")) {
+        if (!require(object != nullptr, "production control instantiates")) {
             std::cerr << component.errorString().toStdString();
             return false;
         }
         auto* control = qobject_cast<QQuickItem*>(object.get());
-        if (!require(control != nullptr, "square control is visual")) return false;
+        if (!require(control != nullptr, "the control is visual")) return false;
         control->setParentItem(window.contentItem());
         control->setPosition(QPointF(20, 20));
         control->setSize(QSizeF(180, 44));
@@ -4440,24 +4487,41 @@ bool squareControlsRuntimeTests()
         window.show();
         for (bool active : {false, true}) {
             if (name == "Button.qml") object->setProperty("checked", active);
-            // Focus remains a distinct square outline; neither state rounds corners.
+            // Compare the inset corners with the top edge of the production control.
             control->forceActiveFocus(active ? Qt::TabFocusReason : Qt::OtherFocusReason);
             QTest::qWait(40);
             const QImage frame = window.grabWindow();
-            if (!require(!frame.isNull(), "square control renders into a real framebuffer")) return false;
+            if (!require(!frame.isNull(), "control renders into a real framebuffer")) return false;
             const qreal dpr = frame.devicePixelRatio();
             const QColor corner = frame.pixelColor(qRound(20 * dpr), qRound(20 * dpr));
             const QColor edge = frame.pixelColor(qRound(100 * dpr), qRound(20 * dpr));
-            ok &= require(corner == edge && corner != window.color(),
-                          "button and selector frames keep filled square corners in normal and keyboard-focus states");
+            ok &= require(corner != edge && edge != window.color(),
+                          "rounded control corners are inset from the visible top edge");
         }
         if (name == "Button.qml") {
             object->setProperty("checked", false);
             control->setFocus(false);
             QQmlExpression border(QQmlEngine::contextForObject(object.get()), object.get(),
-                QStringLiteral("background.border.color === UiTheme.borderSubtle"));
+                QStringLiteral("background.border.width === 0 && background.radius === UiTheme.controlRadius"));
             ok &= require(border.evaluate().toBool() && !border.hasError(),
-                          "inactive buttons retain a subtle outline instead of the bright strong border");
+                          "secondary buttons use a rounded fill without an idle outline");
+        }
+        if (name == "ComboBox.qml") {
+            object->setProperty("model", QStringList{QStringLiteral("Stereo"), QStringLiteral("Mono")});
+            object->setProperty("currentIndex", 0);
+            auto* popup = object->property("popup").value<QObject*>();
+            ok &= require(popup && QMetaObject::invokeMethod(popup, "open"), "selector popup opens");
+            QTest::qWait(30);
+            QTest::keyClick(&window, Qt::Key_Down);
+            QTest::keyClick(&window, Qt::Key_Return);
+            ok &= require(object->property("currentIndex").toInt() == 1, "selector activates a keyboard-highlighted option");
+            object->setProperty("editable", true);
+            auto* editor = qvariant_cast<QQuickItem*>(object->property("contentItem"));
+            if (editor) editor->forceActiveFocus();
+            QTest::keyClick(&window, Qt::Key_A, Qt::ControlModifier);
+            QTest::keyClick(&window, Qt::Key_X);
+            ok &= require(object->property("editText").toString() == QStringLiteral("x"),
+                          "editable selector keeps native text editing");
         }
     }
     return ok;
@@ -4724,6 +4788,7 @@ bool mainNavigationRuntimeTests()
             function toggleAllInOneLibrary() { activeMainTab = "library" }
             function toggleAllInOneSettings() { activeMainTab = "settings"; return true }
             function toggleLibrarySourceView() { activeMainTab = "source" }
+            function selectWorkspace(mode) { activeMainTab = mode }
             TopHeader { objectName: "testTopHeader"; width: parent.width; height: UiTheme.toolbarHeight }
         }
     )"),"complete production header instantiates");
@@ -4738,6 +4803,12 @@ bool mainNavigationRuntimeTests()
             const auto bounds = button ? button->mapRectToScene(button->boundingRect()) : QRectF();
             ok &= require(button && button->isVisible() && bounds.left() >= -1 && bounds.right() <= width + 1 && bounds.width() >= 40,
                 "all five top navigation tabs remain visible within desktop/AIO viewports at each UI scale");
+        }
+        for (const char* name : {"libraryWorkspaceNavigation", "systemMonitorReadout", "systemClockReadout"}) {
+            auto* control = findVisualItem(window->contentItem(), QString::fromUtf8(name));
+            const auto bounds = control ? control->mapRectToScene(control->boundingRect()) : QRectF();
+            ok &= require(control && (!control->isVisible() || bounds.right() <= width + 1),
+                          "workspace navigation and visible system status fit the header");
         }
         auto* sampler = findVisualItem(window->contentItem(),"samplerNavigation");
         auto* effects = findVisualItem(window->contentItem(),"effectsNavigation");
@@ -5206,9 +5277,15 @@ int main(int argc, char** argv)
     app.setFont(defaultFont);
     qmlRegisterType(QUrl::fromLocalFile(QString::fromUtf8(BROCKDJ_SOURCE_DIR)
         + QStringLiteral("/src/qml/components/UiIcon.qml")), "DJSoftware", 1, 0, "UiIcon");
+    for (const auto& name : {QStringLiteral("TextInputField"), QStringLiteral("StatusDot"), QStringLiteral("ControlPalette")}) {
+        qmlRegisterType(QUrl::fromLocalFile(QString::fromUtf8(BROCKDJ_SOURCE_DIR)
+            + QStringLiteral("/src/qml/components/") + name + QStringLiteral(".qml")),
+            "DJSoftware", 1, 0, name.toLatin1().constData());
+    }
     bool ok = sliderCleanupTests();
     ok &= designSystemRuntimeTests();
-    ok &= squareControlsRuntimeTests();
+    ok &= componentGalleryRuntimeTest();
+    ok &= controlFrameRuntimeTests();
     const auto main = read("src/qml/main.qml");
     ok &= viewportHeightScalingTests(main);
     ok &= sourceViewToggleTests(main);
@@ -5367,7 +5444,7 @@ int main(int argc, char** argv)
                   "DeckControl CUE releases its captured engine on cancel, disable, hide, rebind, and teardown");
     ok &= require(slider.find("acceptedDevices: PointerDevice.TouchScreen") != std::string::npos
                       && slider.find("_touchDrag = sliderTouch.active") != std::string::npos
-                      && slider.find("if (!_touchDrag)") != std::string::npos
+                      && slider.find("if (!_touchDrag && typeof cursorControl") != std::string::npos
                       && slider.find("if (!pressed)") != std::string::npos,
                   "slider excludes hover and avoids hiding the mouse cursor for touch");
     ok &= require(!beatgridPanel.empty() && !beatFxPanel.empty()
@@ -5389,7 +5466,10 @@ int main(int argc, char** argv)
                       && occurrences(fxUnit, "accent: root.accentColor") == 2,
                   "merged QML components remain local, independently scoped, and non-nested");
     ok &= require(!qmlManifest.empty()
-                      && occurrences(qmlManifest, "src/qml/") == 30
+                      && qmlManifest.find("src/qml/development/ComponentGallery.qml") != std::string::npos
+                      && qmlManifest.find("src/qml/components/IconButton.qml") != std::string::npos
+                      && qmlManifest.find("src/qml/components/TextInputField.qml") != std::string::npos
+                      && qmlManifest.find("src/qml/components/StatusDot.qml") != std::string::npos
                       && qmlManifest.find("src/qml/library/LibraryWorkspaceHeader.qml") != std::string::npos
                       && qmlManifest.find("src/qml/library/LibraryWorkspaceChooser.qml") != std::string::npos
                       && qmlManifest.find("src/qml/library/UsbDeviceAction.qml") != std::string::npos

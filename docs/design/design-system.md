@@ -1,0 +1,175 @@
+# BrockDJ Design System 1.1
+
+BrockDJ uses a neutral graphite interface, Inter typography and compact desktop controls. Amber identifies the product in selected navigation treatments.
+Blue remains available for focus and selection. Audio and deck colors carry
+meaning within the performance interface. Separate working areas with a surface
+step or a single rule. Use a stronger border for focus or a boundary that the
+user can drag.
+
+## Semantic tokens
+
+`src/qml/components/UiTheme.qml` is the source of truth. Existing aliases
+such as `panelDeep`, `bgDisplay` and `inspectorSurface` remain supported.
+
+| Role | Token | Reference |
+| --- | --- | --- |
+| Window | `background` | `#09090b` |
+| Audio displays | `displayBackground` | `#0b0b0e` |
+| Inset work areas | `surfaceInset` | `#101012` |
+| Working surface | `surface` | `#151517` |
+| Elevated controls | `surfaceRaised` | `#202023` |
+| Hover and press | `controlHover`, `controlPressed` | `#29292e`, `#37373e` |
+| Separators | `borderSubtle`, `borderStrong` | `#2b2b30`, `#48484f` |
+| Text | `textPrimary`, `textSecondary`, `textMuted` | `#fafaf9`, `#d4d4d8`, `#a1a1aa` |
+| Focus and selection | `focus`, `controlSelected`, `blueDim` | Outline for keyboard focus, fill and marker for selection |
+| Deck identity | `deckA`, `deckB`, `deckC`, `deckD` | Amber, blue, purple, teal |
+| Audio and status | `play`, `cue`, `sync`, `warning`, `error`, `errorText`, `vu*` | Separate playback, cue, sync, warning, clip and loudness signals |
+
+Use text or a recognizable symbol alongside color for critical states.
+The Library status dot exposes an accessible description and displays the same
+status in a tooltip. Use the existing color from a cue, stem, musical key or
+phrase when rendering that data.
+
+## Typography and density
+
+Use Inter for general text. Use 11–12 logical pixels for metadata, 12–14 for
+ordinary controls and table content, 15 for track titles, and 18 for section
+titles. Larger transport values belong close to their units. Allow a compact
+transport layout to keep its established clock geometry. For changing numbers
+use `UiTheme.applyNumericFontMetrics()` where Qt exposes the font features.
+Clock cells and right-aligned table columns also provide stable numeric
+alignment on older Qt versions.
+
+The spacing scale is 2, 4, 6, 8, 12, 16 and 24 logical pixels at 100%.
+Prefer 4–8 within a control group and 12–16 between related groups.
+Generic controls are 28 px compact, 34 px standard and 40 px large. Touch
+controls use a 44 logical pixel minimum where the layout allows. Use 12 px
+horizontal padding on standard buttons, a 16 px icon, and an 8 px gap between
+an icon and label. Generic controls use a 6 px radius, menus 8 px and dialogs
+10 px. The layout grid and waveform surfaces remain square. Dense transport
+and performance pad geometry are governed by the DJ workspace layout.
+
+## Components and states
+
+| Component | Use |
+| --- | --- |
+| `Button` | Secondary by default. Choose `primary`, `outline`, `ghost`, `tab`, `segment`, `accent` or `destructive` for the relevant action. `accentColor` carries a functional color and `emphasized` shows selection. |
+| `IconButton` | Native button behavior with a local vector symbol. Give icon-only buttons a tooltip and accessible name. |
+| `ComboBox`, `TextInputField` | Selectors and editable input. Use `invalid` for validation feedback and retain a specific explanatory label. |
+| `ControlFrame`, `PopupFrame` | Shared one-pixel borders, focus halos and popup surfaces. |
+| `SegmentedGroup` | Inset tray for grouped buttons. Keep the existing selection binding or use a native exclusive ButtonGroup. |
+| `UiMenu`, `MenuEntry`, `UiMenuSeparator` | Inset rows with native menu navigation, submenu activation, optional glyphs, section labels and shortcut text. Use a native Shortcut or Action to bind a shortcut. |
+| `UiDialog` | Title, content and native action roles. Existing custom workflow dialogs can reuse the same PopupFrame without changing validation or close behavior. |
+| `UiSpinBox`, `UiScrollBar`, `UiProgress` | Native editing, scrolling and determinate progress with shared frames and density. |
+| `UiBadge`, `StatusDot` | Compact status with a description, optionally combined with the surrounding view's tooltip. |
+| `Knob`, `Slider` | Shared input behavior with focus, drag and disabled presentation. Preserve the existing cursor restoration protocol. |
+| `UiCheckBox`, `UiRadioButton`, `UiSwitch` | Native choice controls with consistent focus and readable active and disabled states. |
+| Qt Quick Controls Basic | Use for menus, dialogs, scrollbars and other standard control behavior. The application palette provides neutral surfaces and text. |
+| Workspace delegates | Keep table interaction, splitter persistence, hardware-specific transport, meters and performance pads within the owning view. Reuse shared color and state tokens. |
+
+Keep focus separate from selected state. Avoid resetting transport or updating
+the backend when instantiating a decorative view. Use `Qt.binding` for
+runtime values when replacing a binding is necessary.
+
+```qml
+import QtQuick
+import QtQuick.Controls as Controls
+import DJSoftware
+
+IconButton {
+    glyph: "search"
+    variant: "ghost"
+    Accessible.name: qsTr("Search tracks")
+    Controls.ToolTip.visible: hovered
+    Controls.ToolTip.text: Accessible.name
+}
+
+TextInputField {
+    placeholderText: qsTr("Filter tracks")
+    Accessible.name: placeholderText
+}
+```
+
+`UiIcon` draws original BrockDJ vector paths in a 24-unit view box.
+The paths ship with the application code and use rounded joins and caps with a
+consistent weight. Use 14 px for small glyphs, 16 px in standard controls and 18–22 px for navigation where space permits. The icon system has no network or third-party asset dependency.
+
+## Responsive behavior and feature ownership
+
+Evaluate profiles on logical dimensions after applying the user's UI scale.
+Compact applies below 1100 logical pixels in width or below 700 in height.
+Wide starts at 1600 in width with sufficient height. Standard covers the
+remaining range. The header uses shorter labels and a narrower meter below
+1500 scaled logical pixels. Keep shared keyboard focus conventions and existing
+saved layouts. All-in-One retains touch sizing and its compact navigation.
+Refer to [the AIO layout contract](aio-interface.md) for sizing and waveform
+details.
+
+The QML module remains `DJSoftware` and its file manifest lives in
+`src/CMakeLists.txt`. Presentation changes keep these integration points:
+
+| View | Existing workflows and state |
+| --- | --- |
+| Shell | Source selection, Library Workspace, performance/library browser, sampler, FX, settings, search, meters, routing, latency, CPU, connectivity, tray and layout preferences |
+| Decks and waveforms | Two- and four-deck layouts, overview and GPU waveform items, BPM, keys, quantize, sync, loop, cue and phrase tools, external-input handling, zoom and grid editing |
+| Mixer and pads | EQ, filters, faders, crossfader, meters, monitor cue, Deck A–D assignments, all pad modes, stems and sample triggering |
+| Library | Virtualized track rows, editable columns, track actions, search, playlists, smart collections, status, preview and device/USB workflows |
+| Auxiliary views | Audio and analysis settings, controller mappings, sampler and sequencer, effects, notifications and development tools |
+
+Preserve C++ ownership of audio and library data. Static vector icons use retained
+geometry. Existing real-time waveforms, meters and playheads retain their update
+paths. Keep gallery and other infrequent surfaces lazy. Avoid adding per-frame
+bindings or creating delegates for offscreen tracks.
+
+## Component gallery and visual review
+
+Open **View → Development Controls → Component gallery**. The gallery is
+loaded on demand, with size and variant examples, checked and disabled states,
+long labels, editable inputs, menus, dialogs, tables and performance controls. It can render without any
+audio engine objects. Tab through the controls and open the example menu or
+dialog to review focus and pressed states.
+
+Capture references with the software-rendered test fixtures or the actual app
+using its isolated startup smoke profile. Create the target directories before
+running the commands.
+
+```sh
+BROCKDJ_UI_CAPTURE_DIR=/tmp/brockdj-components \
+BROCKDJ_TEST_CAPTURE_DIR=/tmp/brockdj-components \
+ctest --test-dir build-tests -R '^qml_component$' --output-on-failure
+
+BROCKDJ_APP_CAPTURE_DIR=/tmp/brockdj-app \
+build-tests/bin/BrockDJ --ci-startup-smoke-test
+```
+
+The app capture covers the populated Library preparation view, its BPM dialog,
+the performance layout at 1280×720, 1280×800, 1366×768, 1920×1080, 2560×1440
+and 3840×2160, four decks and AIO including Settings. The component fixtures
+cover further states such as long titles, waveform surroundings, sample states
+and active controls. The established MP0 waveform fixture failures are tracked
+separately from these visual checks. GPU waveform performance, physical audio
+devices, MIDI/HID and jog displays require verification on target hardware.
+Software-rendered captures and Linux builds cannot establish macOS or Windows
+appearance and behavior.
+
+
+## Visual reference for 1.1
+
+The geometry targets come from the rendered shadcn Radix examples and the
+New York v4 registry. Reference pages were captured in headless Firefox at
+device pixel ratio 1. The comparison used the closed button, input, select and
+tab previews and the expanded menu, dialog and select previews. The native
+gallery was captured at device pixel ratio 1. The dark QML controls use a
+compact 34 px baseline between the rendered 32 px example and the registry
+36 px default. Menus use 28 px rows, 4 px insets and a subdued trailing
+shortcut column. The native keyboard focus ring uses an outer halo and a
+separate border. These dimensions adapt the reference to BrockDJ’s layout.
+
+- [shadcn component directory](https://ui.shadcn.com/docs/components)
+- [Theming](https://ui.shadcn.com/docs/theming)
+- [New York v4 source](https://github.com/shadcn-ui/ui/tree/main/apps/v4/registry/new-york-v4/ui)
+- [Rendered dropdown](https://ui.shadcn.com/docs/components/radix/dropdown-menu)
+- [Rendered dialog](https://ui.shadcn.com/docs/components/radix/dialog)
+
+All application presentation remains native QML. The public reference pages
+and their screenshot tooling are used only for review.

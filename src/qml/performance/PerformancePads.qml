@@ -807,7 +807,7 @@ Item {
                             ? "Original mix is playing here. This change starts when the section is separated."
                             : isStemsTab ? root.stemDescriptions[index] : ""
 
-                        radius: 0
+                        radius: 3
                         color: UiTheme.padBackground(stemPending ? UiTheme.warning : padAccent,
                                                      populated, stemPending || padActive, padMouse.containsMouse)
                         border.width: 1
@@ -820,6 +820,7 @@ Item {
                             anchors.bottom: parent.bottom
                             anchors.margins: 1
                             width: 2
+                            radius: 1
                             visible: padRect.populated || padRect.padActive
                             color: padRect.padAccent
                         }
@@ -883,7 +884,7 @@ Item {
                                 return "—"
                             }
                             color: populated || padActive ? UiTheme.textPrimary : UiTheme.textSecondary
-                            font.pixelSize: 10
+                            font.pixelSize: parent.height < 30 ? 10 : 11
                             fontSizeMode: isStemsTab ? Text.HorizontalFit : Text.FixedSize
                             minimumPixelSize: 8
                             font.weight: Font.Medium
