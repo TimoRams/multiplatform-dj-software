@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <span>
 
 struct AudioEngineRealtimeStats {
     std::uint64_t allocationsFromAudioThread = 0;
@@ -144,6 +145,15 @@ public:
     template <typename Consumer>
     static int drainLoudnessBlocks(Consumer&& consumer) noexcept
     { return s_loudnessBlocks.drain(std::forward<Consumer>(consumer)); }
+    struct StereoScopePoint {
+        float left = 0.0f;
+        float right = 0.0f;
+    };
+    static constexpr int kStereoScopeCapacity = 256;
+    // Single UI reader. Audio capture is disabled while Development Controls are closed.
+    static void setStereoScopeEnabled(bool enabled) noexcept;
+    static int drainStereoScope(std::span<StereoScopePoint> points) noexcept;
+
     [[nodiscard]] static float masterVuL_s() noexcept;
     [[nodiscard]] static float masterVuR_s() noexcept;
 
@@ -229,5 +239,9 @@ private:
     static std::atomic<float> s_masterPeakSnapshotL;
     static std::atomic<float> s_masterPeakSnapshotR;
     static brockdj::audio::LoudnessBlockQueue s_loudnessBlocks;
+    static void captureStereoScope(const juce::AudioBuffer<float>& master, int samples) noexcept;
+    static std::atomic<bool> s_stereoScopeEnabled;
+    static juce::AbstractFifo s_stereoScopeFifo;
+    static std::array<StereoScopePoint, kStereoScopeCapacity> s_stereoScopePoints;
     static platform::AudioThreadScheduling s_audioThreadScheduling;
 };

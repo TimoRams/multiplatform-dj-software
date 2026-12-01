@@ -19,6 +19,9 @@ std::array<std::atomic<float>, AudioEngine::kMaximumDecks> AudioEngine::s_deckAi
 std::atomic<float> AudioEngine::s_masterPeakSnapshotL { 0.0f };
 std::atomic<float> AudioEngine::s_masterPeakSnapshotR { 0.0f };
 brockdj::audio::LoudnessBlockQueue AudioEngine::s_loudnessBlocks;
+std::atomic<bool> AudioEngine::s_stereoScopeEnabled { false };
+juce::AbstractFifo AudioEngine::s_stereoScopeFifo { kStereoScopeCapacity };
+std::array<AudioEngine::StereoScopePoint, AudioEngine::kStereoScopeCapacity> AudioEngine::s_stereoScopePoints {};
 platform::AudioThreadScheduling AudioEngine::s_audioThreadScheduling;
 
 namespace {
@@ -471,6 +474,7 @@ void AudioEngine::processChunk(
         m_recorder.capture(m_masterBuf, samples);
         m_loudnessMeter.process(m_masterBuf.getReadPointer(0), m_masterBuf.getReadPointer(1), samples,
                                 [](double energy) { s_loudnessBlocks.push(static_cast<float>(energy)); });
+        captureStereoScope(m_masterBuf, samples);
         AudioOutputRouter::writeStereo(m_masterBuf, output, outputStart, samples,
                                        parameters.masterFirstChannel);
         if (aux && privateHeadphones && aux->destination() == AuxAudioDestination::Headphones) {
@@ -548,9 +552,45 @@ void AudioEngine::processChunk(
 
     m_headphoneBus.mix(pfl, m_masterCueTap, parameters,
                        m_headphoneBuf, samples, &m_previewBus);
+    captureStereoScope(m_microphoneMix, samples);
     m_outputRouter.write(m_microphoneMix, m_headphoneBuf, parameters,
                          output, outputStart, samples,
                          parameters.microphoneToBooth ? nullptr : &m_masterBuf);
+}
+
+void AudioEngine::setStereoScopeEnabled(bool enabled) noexcept
+{
+    if (s_stereoScopeEnabled.load(std::memory_order_relaxed) == enabled)
+        return;
+    if (!enabled)
+        s_stereoScopeEnabled.store(false, std::memory_order_relaxed);
+    { const auto discarded = s_stereoScopeFifo.read(kStereoScopeCapacity); }
+    if (enabled)
+        s_stereoScopeEnabled.store(true, std::memory_order_relaxed);
+}
+
+int AudioEngine::drainStereoScope(std::span<StereoScopePoint> points) noexcept
+{
+    const auto read = s_stereoScopeFifo.read(static_cast<int>(std::min<std::size_t>(points.size(), kStereoScopeCapacity)));
+    int count = 0;
+    read.forEach([&](int index) { points[count++] = s_stereoScopePoints[index]; });
+    return count;
+}
+
+void AudioEngine::captureStereoScope(const juce::AudioBuffer<float>& master, int samples) noexcept
+{
+    if (!s_stereoScopeEnabled.load(std::memory_order_relaxed))
+        return;
+
+    constexpr int stride = 19;
+    const auto write = s_stereoScopeFifo.write((samples + stride - 1) / stride);
+    const auto* left = master.getReadPointer(0);
+    const auto* right = master.getReadPointer(1);
+    int sample = 0;
+    write.forEach([&](int index) {
+        s_stereoScopePoints[index] = {left[sample], right[sample]};
+        sample += stride;
+    });
 }
 
 void AudioEngine::setMasterVolume(float value)

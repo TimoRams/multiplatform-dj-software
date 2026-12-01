@@ -1938,7 +1938,7 @@ int main(int argc, char** argv)
                              juce::AudioBuffer<float>&, int samples) noexcept override
             {
                 for (int channel = 0; channel < 2; ++channel)
-                    juce::FloatVectorOperations::fill(master.getWritePointer(channel), 2.0f, samples);
+                    juce::FloatVectorOperations::fill(master.getWritePointer(channel), channel == 0 ? 2.0f : -2.0f, samples);
             }
         } overload;
         AudioEngine meterEngine(cache);
@@ -1955,6 +1955,20 @@ int main(int argc, char** argv)
                       "anti-clip preserves overload on both master meters");
         ok &= require(protectedOutput.getMagnitude(0, 512) <= 1.001f,
                       "anti-clip still limits the physical output");
+        std::array<AudioEngine::StereoScopePoint, AudioEngine::kStereoScopeCapacity> scope;
+        ok &= require(AudioEngine::drainStereoScope(scope) == 0,
+                      "stereo scope starts with capture disabled");
+        AudioEngine::setStereoScopeEnabled(true);
+        meterEngine.getNextAudioBlock({&protectedOutput, 0, 512});
+        const int captured = AudioEngine::drainStereoScope(scope);
+        ok &= require(captured > 0 && scope[0].left > 0.0f && scope[0].right < 0.0f
+                          && scope[0].left == protectedOutput.getSample(0, 0)
+                          && scope[0].right == protectedOutput.getSample(1, 0),
+                      "stereo scope captures signed master output pairs after the limiter");
+        AudioEngine::setStereoScopeEnabled(false);
+        meterEngine.getNextAudioBlock({&protectedOutput, 0, 512});
+        ok &= require(AudioEngine::drainStereoScope(scope) == 0,
+                      "disabling the stereo scope stops sample capture");
         meterEngine.releaseResources();
     }
 

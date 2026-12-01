@@ -6,6 +6,7 @@
 #include "deck/DjEngine.h"
 
 #include <QDebug>
+#include <QPointF>
 #include <algorithm>
 #include <cmath>
 
@@ -51,6 +52,22 @@ MixerControl::MixerControl(QObject* parent)
     m_settingsSaveTimer.setInterval(250);
     connect(&m_settingsSaveTimer, &QTimer::timeout,
             this, &MixerControl::persistCrossfaderSettings);
+}
+
+void MixerControl::setStereoScopeEnabled(bool enabled)
+{
+    AudioEngine::setStereoScopeEnabled(enabled);
+}
+
+QVariantList MixerControl::readStereoScope()
+{
+    std::array<AudioEngine::StereoScopePoint, AudioEngine::kStereoScopeCapacity> points;
+    const int count = AudioEngine::drainStereoScope(points);
+    QVariantList result;
+    result.reserve(count);
+    for (int i = 0; i < count; ++i)
+        result.append(QPointF(points[i].left, points[i].right));
+    return result;
 }
 
 void MixerControl::attachSettingsManager(SettingsManager* settings)

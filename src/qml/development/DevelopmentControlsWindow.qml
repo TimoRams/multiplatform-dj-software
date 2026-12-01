@@ -111,6 +111,111 @@ Window {
                                 }
                             }
                             Label { text: parent.result }
+                            Item { Layout.fillWidth: true }
+
+                            RowLayout {
+                                Layout.rightMargin: 8
+                                spacing: 8
+                                Label {
+                                    text: qsTr("Master L/R")
+                                    font.pixelSize: 11
+                                    color: UiTheme.textSecondary
+                                }
+                                Rectangle {
+                                    Layout.preferredWidth: 82
+                                    Layout.preferredHeight: 82
+                                    Layout.topMargin: 4
+                                    Layout.bottomMargin: 4
+                                    color: UiTheme.surfaceInset
+                                    border.color: UiTheme.borderSubtle
+
+                                    Canvas {
+                                        id: stereoScope
+                                        objectName: "developmentStereoScope"
+                                        anchors.fill: parent
+                                        anchors.margins: 3
+                                        readonly property var bridge: typeof mixerControl !== "undefined" ? mixerControl : null
+                                        readonly property bool captureActive: root.visible && !!bridge
+                                            && typeof bridge.setStereoScopeEnabled === "function"
+                                        property var points: []
+
+                                        onCaptureActiveChanged: {
+                                            if (bridge && typeof bridge.setStereoScopeEnabled === "function")
+                                                bridge.setStereoScopeEnabled(captureActive)
+                                            if (!captureActive) {
+                                                points = []
+                                                requestPaint()
+                                            }
+                                        }
+                                        Component.onCompleted: {
+                                            if (captureActive)
+                                                bridge.setStereoScopeEnabled(true)
+                                        }
+                                        Component.onDestruction: {
+                                            if (captureActive)
+                                                bridge.setStereoScopeEnabled(false)
+                                        }
+
+                                        Timer {
+                                            interval: 33
+                                            repeat: true
+                                            running: stereoScope.captureActive
+                                            onTriggered: {
+                                                stereoScope.points = stereoScope.bridge.readStereoScope()
+                                                stereoScope.requestPaint()
+                                            }
+                                        }
+
+                                        onPaint: {
+                                            const context = getContext("2d")
+                                            context.reset()
+                                            context.clearRect(0, 0, width, height)
+                                            const cx = width / 2
+                                            const cy = height / 2
+                                            const scale = Math.min(cx, cy) - 4
+                                            context.lineWidth = 1
+                                            context.strokeStyle = UiTheme.borderSubtle
+                                            context.beginPath()
+                                            context.moveTo(cx - scale, cy + scale)
+                                            context.lineTo(cx + scale, cy - scale)
+                                            context.stroke()
+                                            context.strokeStyle = UiTheme.borderStrong
+                                            context.beginPath()
+                                            context.moveTo(cx - scale, cy)
+                                            context.lineTo(cx + scale, cy)
+                                            context.moveTo(cx, cy - scale)
+                                            context.lineTo(cx, cy + scale)
+                                            context.stroke()
+
+                                            context.fillStyle = UiTheme.blue
+                                            for (const point of points) {
+                                                if (!Number.isFinite(point.x) || !Number.isFinite(point.y))
+                                                    continue
+                                                const x = cx + Math.max(-1, Math.min(1, point.x)) * scale
+                                                const y = cy - Math.max(-1, Math.min(1, point.y)) * scale
+                                                context.fillRect(x - .75, y - .75, 1.5, 1.5)
+                                            }
+                                        }
+                                    }
+
+                                    Text {
+                                        anchors.right: parent.right
+                                        anchors.rightMargin: 4
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        text: "L"
+                                        color: UiTheme.textSecondary
+                                        font.pixelSize: 9
+                                    }
+                                    Text {
+                                        anchors.top: parent.top
+                                        anchors.topMargin: 2
+                                        anchors.horizontalCenter: parent.horizontalCenter
+                                        text: "R"
+                                        color: UiTheme.textSecondary
+                                        font.pixelSize: 9
+                                    }
+                                }
+                            }
                         }
 
                         RowLayout {

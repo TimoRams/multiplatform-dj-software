@@ -35,6 +35,9 @@ public:
     // class converts them to engine ranges and applies them like any other move.
     void attachParameterStore(ParameterStore* store);
 
+    Q_INVOKABLE void setStereoScopeEnabled(bool enabled);
+    Q_INVOKABLE QVariantList readStereoScope();
+
     Q_INVOKABLE void setTrim(const QString& channelId, double value);
     Q_INVOKABLE void setEqHigh(const QString& channelId, double value);
     Q_INVOKABLE void setEqMid(const QString& channelId, double value);
