@@ -134,6 +134,7 @@ public:
     float  beatDiv1()      const { return m_beatDiv[0]; }
     float  beatDiv2()      const { return m_beatDiv[1]; }
     double displayBpm1()   const;
+    double masterTempoBpm() const;
     double displayBpm2()   const;
     float  primaryParam1() const { return m_primaryParam[0]; }
     float  primaryParam2() const { return m_primaryParam[1]; }

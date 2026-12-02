@@ -88,13 +88,15 @@ bool decodeFlx10KeyShiftPadWireEvent(int msgId, Flx10KeyShiftPadWireEvent& event
 void MidiControllerManager::processDecodedMidiEvent(int msgId, float value, bool isNoteOff,
                                                     double eventTimestampSeconds)
 {
+    traceFlx10BeatFxInput(msgId, value, isNoteOff);
     // Our own lamp writes must never be mistaken for a press. Checked on the
     // local clock because the input paths timestamp events on different ones,
     // and the write was stamped here too.
-    if (!isNoteOff && ((msgId >= 10000 && (msgId - 10000) % 2000 < 1000) || msgId < 1000)) {
+    const bool latchedFx = m_beatFxDisplay.running() && msgId == 18000 + 0x46;
+    if (latchedFx || (!isNoteOff && ((msgId >= 10000 && (msgId - 10000) % 2000 < 1000) || msgId < 1000))) {
         const int rawValue = midi::clampMidi7bit(static_cast<int>(std::lround(value * 127.0f)));
         if (m_outputEchoGuard.isEcho(msgId, rawValue,
-                                     juce::Time::getMillisecondCounterHiRes() * 0.001)) {
+                                     juce::Time::getMillisecondCounterHiRes() * 0.001, latchedFx)) {
             if (m_midiTraceEnabled)
                 qDebug() << "[MIDI IN] dropped own LED echo for" << midiControlLabel(msgId);
             return;

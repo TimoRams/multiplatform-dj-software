@@ -196,6 +196,11 @@ int main()
         guard.noteSent(kFxOn, 0, 6.000);
         ok &= require(!guard.isEcho(kFxOn, 127, 6.001),
                       "a lamp-off write casts no shadow over a press");
+        guard.noteSent(kFxOn, 0, 6.010, true);
+        ok &= require(!guard.isEcho(kFxOn, 127, 6.011, true)
+                          && guard.isEcho(kFxOn, 0, 6.012, true)
+                          && !guard.isEcho(kFxOn, 0, 6.013, true),
+                      "latched Beat FX OFF feedback is consumed once without masking ON");
     }
 
     const std::set<int> mappedIds { 11019, 13019 };

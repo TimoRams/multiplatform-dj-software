@@ -445,6 +445,11 @@ bool testLiveDeckFeatures(QString& error)
             }
 
             midi.connectDecks(&deck, nullptr, nullptr, nullptr);
+            const auto priorTempo = deck.getTempoPercent();
+            deck.setTempoPercent(8);
+            require(std::abs(midi.flx10BeatFxDiagnostics().value("bpm").toDouble() - 129.60) < 0.01,
+                    "the FLX10 display uses the selected deck's adjusted BPM");
+            deck.setTempoPercent(priorTempo);
             midi.selectPerformancePadMode("deckA", static_cast<int>(MidiPadMode::Stems));
             for (const int note : {0x00, 0x10, 0x20, 0x30, 0x70, 0x78}) {
                 deck.resetStemGains();
@@ -1296,13 +1301,42 @@ bool testBeatFxFirstHardwareEngage(QString& error)
                  QStringLiteral("Sound Color was selected at startup")))
         return false;
     midi.selectMapping(flx10::kMappingLabel);
-    const auto sendColorWire = [&midi](int note, int velocity) {
-        const juce::uint8 bytes[] {0x96, static_cast<juce::uint8>(note),
+    const auto sendWire = [&midi](juce::uint8 status, int note, int velocity) {
+        const juce::uint8 bytes[] {status, static_cast<juce::uint8>(note),
                                   static_cast<juce::uint8>(velocity)};
         static_cast<juce::MidiInputCallback&>(midi).handleIncomingMidiMessage(
             nullptr, juce::MidiMessage(bytes, 3));
         QCoreApplication::sendPostedEvents(&midi, QEvent::MetaCall);
     };
+    const auto sendColorWire = [&sendWire](int note, int velocity) { sendWire(0x96, note, velocity); };
+    sendWire(0x94, 0x23, 0x7f);
+    sendWire(0x94, 0x23, 0x00);
+    sendWire(0x94, 0x24, 0x7f);
+    sendWire(0x94, 0x11, 0x7f);
+    const auto displayState = midi.flx10BeatFxDiagnostics();
+    if (!require(fx.effectType1() == QStringLiteral("Reverb") && fx.deck1B()
+                     && displayState.value("channel") == QStringLiteral("CH 2")
+                     && displayState.value("parameter") == QStringLiteral("50%"),
+                 QStringLiteral("FLX10 replay did not select Reverb, CH 2 and its percentage")))
+        return false;
+    sendWire(0x94, 0x46, 0x7f);
+    sendWire(0x94, 0x47, 0x7f);
+    if (!require(fx.enabled1(), QStringLiteral("alternate FX state note unexpectedly changed engagement")))
+        return false;
+    sendWire(0x94, 0x46, 0x00);
+    if (!require(!fx.enabled1(), QStringLiteral("latched FX off message did not disable the unit")))
+        return false;
+    sendWire(0x94, 0x6b, 0x7f);
+    sendWire(0x94, 0x6b, 0x00);
+    QThread::msleep(250);
+    sendWire(0x94, 0x6b, 0x7f);
+    sendWire(0x94, 0x6b, 0x00);
+    if (!require(fx.manualBpm1(), QStringLiteral("shifted BEAT plus did not tap a manual BPM")))
+        return false;
+    sendWire(0x94, 0x66, 0x7f);
+    sendWire(0x94, 0x66, 0x00);
+    if (!require(!fx.manualBpm1(), QStringLiteral("shifted BEAT minus did not restore automatic BPM")))
+        return false;
     const QStringList colorModes {
         QStringLiteral("Space"), QStringLiteral("D.Echo"), QStringLiteral("Crush"),
         QStringLiteral("Pitch"), QStringLiteral("Noise"), QStringLiteral("Filter")

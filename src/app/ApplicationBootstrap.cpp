@@ -750,6 +750,10 @@ int runApplication(int argc, char *argv[])
                 runtime.controllerManager = std::make_unique<ControllerIntegrationManager>(
                     *runtime.controlClock);
                 runtime.controllerManager->setDecks(runtime.deckA.get(), runtime.deckB.get());
+                QObject::connect(runtime.controllerManager.get(), &ControllerIntegrationManager::flx10StatusChanged,
+                                 midi, [midi, controller = runtime.controllerManager.get()] {
+                                     midi->setFlx10HidKeepAlive(controller->flx10KeepAliveActive());
+                                 });
                 ApplicationLifecycle::setQmlContextProperty(
                     engine, QmlContextProperty::ControllerManager, runtime.controllerManager.get());
                 QObject::connect(&settingsManager,

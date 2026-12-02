@@ -53,6 +53,7 @@ public:
     void setDecks(DjEngine* deckA, DjEngine* deckB);
 
     bool isConnected() const { return m_connected; }
+    bool keepAliveActive() const { return m_connected && m_keepAliveEnabled; }
     QString status() const { return m_status; }
 
 signals:

@@ -84,6 +84,7 @@ MidiControllerManager::MidiControllerManager(ParameterStore* store, ControlClock
     clockCallbacks.feedback = [this](const ControlTickContext& context) {
         m_midiFeedback.onControlClockFeedbackTick(context.monotonicSeconds);
         updateKeyShiftModeBlink(context.monotonicSeconds);
+        serviceFlx10BeatFx(context.monotonicSeconds);
     };
     clockCallbacks.housekeeping = [this](const ControlTickContext& context) {
         if (m_hardwareAccess == HardwareAccess::Enabled)
@@ -140,6 +141,7 @@ void MidiControllerManager::shutdown()
     // close can pump the Cocoa run loop and re-enter timer/MIDI handlers.
     m_midiFeedback.prepareForShutdown();
     m_controlClockRegistration.reset();
+    m_beatFxDisplay.stop();
     QCoreApplication::removePostedEvents(this);
     QCoreApplication::removePostedEvents(&m_midiFeedback);
 

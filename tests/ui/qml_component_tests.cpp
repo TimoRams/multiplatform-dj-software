@@ -510,9 +510,6 @@ bool audioRoleTests(const std::string& source)
                       && rowBegin != std::string::npos && rowEnd != std::string::npos,
                  "audio-role lookup is wired to its row repeater, not the category repeater"))
         return false;
-    qmlRegisterType(QUrl::fromLocalFile(QString::fromUtf8(BROCKDJ_SOURCE_DIR)
-        + QStringLiteral("/src/qml/components/ComboBox.qml")),
-        "DJSoftware", 1, 0, "ComboBox");
     QQmlEngine engine;
     QQmlComponent component(&engine);
     const QString properties = QStringLiteral(R"(
@@ -4538,6 +4535,71 @@ bool componentGalleryRuntimeTest()
     return ok;
 }
 
+bool flx10BeatFxDiagnosticsRuntimeTest()
+{
+    QQmlEngine engine;
+    auto midi = createQmlObject(engine, QStringLiteral(R"(
+        import QtQml
+        QtObject {
+            property bool connected: true
+            function flx10BeatFxDiagnostics() {
+                return {connected: connected, output: "DDJ-FLX10", routeSupported: true,
+                        effect: "Reverb", parameter: "50%", channel: "CH 2", bpm: "120.05",
+                        transmittedBpm: "120.05", spacing: 8, log: []}
+            }
+            function flx10BeatFxTest(command, value, channel, transmit, experimental) {
+                return [command, value, channel, transmit, experimental].join("|")
+            }
+            function setFlx10BeatFxTrace(enabled) {}
+        }
+    )"), "FLX10 Diagnostics test MIDI backend instantiates");
+    if (!midi)
+        return false;
+    engine.rootContext()->setContextProperty("midiManager", midi.get());
+    QQmlComponent component(&engine, QUrl::fromLocalFile(QString::fromUtf8(BROCKDJ_SOURCE_DIR)
+        + QStringLiteral("/src/qml/development/Flx10BeatFxDiagnostics.qml")));
+    std::unique_ptr<QObject> object(component.create());
+    auto* panel = qobject_cast<QQuickItem*>(object.get());
+    if (!require(panel != nullptr, "FLX10 Diagnostics opens in native QML")) {
+        std::cerr << component.errorString().toStdString() << '\n';
+        return false;
+    }
+
+    QQuickWindow window;
+    window.resize(1150, 360);
+    window.setColor(QColor("#101012"));
+    panel->setParentItem(window.contentItem());
+    panel->setWidth(1150);
+    window.show();
+    QTest::qWait(60);
+    const auto frame = window.grabWindow();
+    bool ok = require(!frame.isNull(), "FLX10 Diagnostics renders");
+    const auto captureDir = qEnvironmentVariable("BROCKDJ_UI_CAPTURE_DIR");
+    if (!captureDir.isEmpty())
+        ok &= require(frame.save(captureDir + "/flx10-beat-fx.png"),
+                      "the FLX10 Diagnostics capture saves");
+    auto* command = findVisualItem(panel, "flx10BeatFxCommand");
+    auto* value = findVisualItem(panel, "flx10BeatFxValue");
+    auto* experiment = findVisualItem(panel, "flx10EnableExperimental");
+    auto* encode = findVisualItem(panel, "flx10EncodeBeatFx");
+    auto* send = findVisualItem(panel, "flx10SendBeatFx");
+    if (require(command && value && experiment && encode && send, "the encoder controls exist")) {
+        command->setProperty("currentIndex", 2);
+        value->setProperty("text", QStringLiteral("120.05"));
+        ok &= require(!send->isEnabled() && QMetaObject::invokeMethod(encode, "clicked")
+                          && panel->property("result").toString() == QStringLiteral("2|120.05|1|false|false"),
+                      "experimental messages can be encoded offline while sends stay gated");
+        experiment->setProperty("checked", true);
+        ok &= require(send->isEnabled() && QMetaObject::invokeMethod(send, "clicked")
+                          && panel->property("result").toString() == QStringLiteral("2|120.05|1|true|true"),
+                      "the send action forwards the explicit experimental opt-in");
+    } else {
+        ok = false;
+    }
+    panel->setParentItem(nullptr);
+    return ok;
+}
+
 bool controlFrameRuntimeTests()
 {
     QQmlEngine engine;
@@ -5420,7 +5482,8 @@ int main(int argc, char** argv)
     qmlRegisterType(QUrl::fromLocalFile(QString::fromUtf8(BROCKDJ_SOURCE_DIR)
         + QStringLiteral("/src/qml/components/UiIcon.qml")), "DJSoftware", 1, 0, "UiIcon");
     for (const char* name : {"Button", "ControlFrame", "IconButton", "PopupFrame", "SegmentedGroup",
-                             "TextInputField", "StatusDot", "ControlPalette", "NavigationTile", "UiProgress", "UiSwitch"}) {
+                             "TextInputField", "StatusDot", "ControlPalette", "NavigationTile", "UiProgress", "UiSwitch",
+                             "UiCheckBox", "ComboBox"}) {
         const auto path = QString::fromUtf8(BROCKDJ_SOURCE_DIR) + QStringLiteral("/src/qml/components/")
             + QString::fromLatin1(name) + QStringLiteral(".qml");
         qmlRegisterType(QUrl::fromLocalFile(path), "DJSoftware", 1, 0, name);
@@ -5428,6 +5491,7 @@ int main(int argc, char** argv)
     bool ok = sliderCleanupTests();
     ok &= designSystemRuntimeTests();
     ok &= componentGalleryRuntimeTest();
+    ok &= flx10BeatFxDiagnosticsRuntimeTest();
     ok &= controlFrameRuntimeTests();
     const auto main = read("src/qml/main.qml");
     ok &= viewportHeightScalingTests(main);

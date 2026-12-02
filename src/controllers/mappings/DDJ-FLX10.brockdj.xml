@@ -361,12 +361,13 @@
     <Entry paramId="beat_fx_channel_sampler" status="0x94" control="0x16" type="toggle"/>
     <Entry paramId="beat_fx_beat_minus" status="0x94" control="0x4A" type="momentary"/>
     <Entry paramId="beat_fx_beat_plus" status="0x94" control="0x4B" type="momentary"/>
+    <Entry paramId="beat_fx_auto" status="0x94" control="0x66" type="momentary"/>
+    <Entry paramId="beat_fx_tap" status="0x94" control="0x6B" type="momentary"/>
     <!-- LEVEL/DEPTH is the documented 14-bit CC pair (MSB 02, LSB 22). -->
     <Entry paramId="beat_fx_level_depth" status="0xB4" control="0x02" type="encoder-absolute"/>
     <Entry paramId="beat_fx_level_depth" status="0xB4" control="0x22" type="encoder-absolute"/>
-    <!-- Note 0x46, verified against the hardware. The ON/OFF button is
-         momentary (127 press, 0 release); the engaged state is latched in the
-         handler so the effect stays on after the button is let go. -->
+    <!-- The current integration uses the controller's latched 0x46 state.
+         Keep 0x47 unmapped until its alternate behavior is verified. -->
     <Entry paramId="beat_fx_on" status="0x94" control="0x46" type="momentary"/>
 
     <!-- INPUT SELECT (M17) is deliberately not an <Entry>: on status 0x90-0x93

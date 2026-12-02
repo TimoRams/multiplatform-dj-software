@@ -207,7 +207,7 @@ bool AlsaMidiOutput::open(const QString& target, QString* errorMessage)
         return false;
     }
 
-    const int openResult = snd_seq_open(&m_seq, "default", SND_SEQ_OPEN_OUTPUT, 0);
+    const int openResult = snd_seq_open(&m_seq, "default", SND_SEQ_OPEN_OUTPUT, SND_SEQ_NONBLOCK);
     if (openResult < 0) {
         if (errorMessage)
             *errorMessage = QString::fromUtf8(snd_strerror(openResult));

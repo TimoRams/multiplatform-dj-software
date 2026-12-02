@@ -21,6 +21,7 @@
 | Testing | [Regression checklist](testing/regression-checklist.md) |
 | Architecture | [Source structure](architecture/source-structure.md) · [All architecture notes](architecture/) |
 | Stems implementation | [Architecture and processing](architecture/stems.md) |
+| DDJ-FLX10 | [Beat FX display and hardware checklist](architecture/flx10-beat-fx.md) · [Jog display protocol](architecture/flx10-display-protocol.md) |
 | Performance tools | [CDJ-style features](architecture/cdj-performance-features.md) |
 | Song analysis | [Song parts](architecture/song-parts.md) |
 | Sampler | [Sampler and sequencer](architecture/sampler-milestone.md) |

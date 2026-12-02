@@ -43,6 +43,13 @@ void FxManager::registerEngines(DjEngine* deckA, DjEngine* deckB,
             emit displayBpm1Changed();
             emit displayBpm2Changed();
         });
+        connect(engine.data(), &DjEngine::syncMasterChanged, this, [this] {
+            if (m_masterFxUnit == 0)
+                return;
+            pushSyncedDelay(m_masterFxUnit);
+            emit displayBpm1Changed();
+            emit displayBpm2Changed();
+        });
         connect(engine.data(), &DjEngine::currentBpmChanged, this, [this, guardedEngine, &cachedBpm]() {
             if (!guardedEngine) return;
             const double bpm = guardedEngine->getCurrentBpm();
@@ -396,6 +403,10 @@ void FxManager::applySoundColorToEngine(DjEngine* engine, const QString& mode, f
 
 DjEngine* FxManager::masterTempoDeck() const
 {
+    for (auto* engine : {m_engineA.data(), m_engineB.data(), m_engineC.data(), m_engineD.data()})
+        if (engine && engine->hasTrack() && engine->isSyncMaster() && engine->getCurrentBpm() > 0.0)
+            return engine;
+
     for (const bool playingOnly : {true, false}) {
         for (auto* engine : {m_engineA.data(), m_engineB.data(), m_engineC.data(), m_engineD.data()}) {
             if (engine && engine->hasTrack() && (!playingOnly || engine->isPlaying())
@@ -404,6 +415,12 @@ DjEngine* FxManager::masterTempoDeck() const
         }
     }
     return nullptr;
+}
+
+double FxManager::masterTempoBpm() const
+{
+    const auto* engine = masterTempoDeck();
+    return engine ? engine->getCurrentBpm() : 0.0;
 }
 
 void FxManager::updateMasterBeatGrid()
@@ -422,10 +439,8 @@ double FxManager::bpmForUnit(int unitId) const
     if (m_manualBpm[unitId - 1] > 0.0)
         return m_manualBpm[unitId - 1];
 
-    if (m_masterFxUnit == unitId) {
-        const auto* engine = masterTempoDeck();
-        return engine ? engine->getCurrentBpm() : 0.0;
-    }
+    if (m_masterFxUnit == unitId)
+        return masterTempoBpm();
 
     const auto cachedBpm = [this](domain::DeckId deck) {
         return domain::selectDeck(deck, m_cachedBpmA, m_cachedBpmB,

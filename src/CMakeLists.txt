@@ -116,6 +116,9 @@ target_sources(${PROJECT_NAME} PRIVATE
     controllers/flx10/Flx10MacHidTransport.h
     controllers/flx10/Flx10Display.cpp
     controllers/flx10/Flx10MidiBridge.cpp
+    controllers/flx10/Flx10BeatFxDisplay.h
+    controllers/flx10/Flx10BeatFxDisplay.cpp
+    controllers/flx10/Flx10BeatFxIntegration.cpp
     controllers/flx10/Flx10InputOwnershipBridge.cpp
 
     # Decks
@@ -291,6 +294,7 @@ set(BROCKDJ_QML_FILES
     src/qml/shell/AppOverlays.qml
     src/qml/shell/TopHeader.qml
     src/qml/development/DevelopmentControlsWindow.qml
+    src/qml/development/Flx10BeatFxDiagnostics.qml
     src/qml/development/ComponentGallery.qml
     PARENT_SCOPE
 )

@@ -28,6 +28,7 @@ public:
     bool flx10Enabled() const { return m_flx10Enabled; }
     bool flx10Available() const { return flx10::kHidTransportAvailable; }
     bool flx10Connected() const { return m_flx10.isConnected(); }
+    bool flx10KeepAliveActive() const { return m_flx10.keepAliveActive(); }
     QString flx10Status() const { return m_flx10.status(); }
     QString flx10ConnectionState() const;
 

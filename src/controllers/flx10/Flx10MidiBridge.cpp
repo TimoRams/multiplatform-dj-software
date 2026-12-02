@@ -109,6 +109,8 @@ QString beatFxNameForPosition(int position)
 
 int beatFxPositionForName(const QString& name)
 {
+    if (name == QLatin1String("Multi-Tap Delay")) return 3;
+    if (name == QLatin1String("Tremolo")) return 6;
     const auto& names = beatFxNames();
     const auto it = std::ranges::find(names, name);
     return it == names.end() ? -1 : static_cast<int>(std::distance(names.begin(), it)) + 1;
@@ -388,6 +390,7 @@ void MidiControllerManager::testFlx10LedOutput()
         outputOpen = autoOpenFlx10MidiOutputIfNeeded();
 
     if (!outputOpen) {
+        m_beatFxDisplay.stop();
         qWarning() << "[MIDI OUT] FLX10 raw LED test requested but no MIDI output is open";
         return;
     }
@@ -428,6 +431,7 @@ void MidiControllerManager::startFlx10OutputSession()
     }
 
     if (!shouldUseFlx10Feedback()) {
+        m_beatFxDisplay.stop();
         if (m_midiFeedback.isEnabled())
             m_midiFeedback.clearAll();
         m_midiFeedback.setEnabled(false);
@@ -435,6 +439,10 @@ void MidiControllerManager::startFlx10OutputSession()
     }
 
     m_midiFeedback.setEnabled(true);
+    if (flx10::looksLikeControllerName(m_selectedMidiOutputName) && !m_beatFxDisplay.running()) {
+        m_beatFxDisplay.start();
+        m_beatFxDisplayDirty = true;
+    }
     refreshFxLeds();
     if (!m_flx10RawLedTestRun && qEnvironmentVariableIntValue("BROCKDJ_FLX10_LED_TEST") != 0) {
         m_flx10RawLedTestRun = true;
@@ -444,6 +452,8 @@ void MidiControllerManager::startFlx10OutputSession()
 
 void MidiControllerManager::stopFlx10OutputSession()
 {
+    m_beatFxDisplay.stop();
+    m_outputEchoGuard.clear();
     const bool outputOpen =
         (m_midiOutput != nullptr)
 #if defined(Q_OS_LINUX)
@@ -574,14 +584,13 @@ bool MidiControllerManager::sendMidiMessageWithDebug(const juce::MidiMessage& me
     const int data2 = size > 2 ? static_cast<unsigned char>(raw[2]) : 0;
     const int channel = (status & 0x0f) + 1;
 
-    // Remember every lamp write, so the input side can recognise it if it comes
-    // back in on one of the ports this application also listens on. Note-ons
-    // only: a returning note-off is harmless, a returning note-on is a phantom
-    // press.
-    if (size == 3 && (status & 0xf0) == 0x90 && data2 > 0) {
-        m_outputEchoGuard.noteSent(10000 + (status & 0x0f) * 2000 + data1, data2,
-                                   juce::Time::getMillisecondCounterHiRes() * 0.001);
-    }
+    // The latched Beat FX OFF note is actionable as well as a positive note.
+    const auto recordNoteFeedback = [&] {
+        if (size == 3 && (status & 0xf0) == 0x90)
+            m_outputEchoGuard.noteSent(10000 + (status & 0x0f) * 2000 + data1, data2,
+                                       juce::Time::getMillisecondCounterHiRes() * 0.001,
+                                       status == 0x94 && data1 == 0x46 && m_beatFxDisplay.running());
+    };
 
     QString type = messageType;
     if (type.isEmpty()) {
@@ -609,23 +618,12 @@ bool MidiControllerManager::sendMidiMessageWithDebug(const juce::MidiMessage& me
     try {
 #if defined(Q_OS_LINUX)
         if (m_alsaMidiOutput && m_alsaMidiOutput->isOpen()) {
-            if (size != 3) {
-                qWarning().noquote()
-                    << QString("[MIDI OUT] port=\"%1\" index=%2 type=%3 channel=%4 SEND RAW: %5 result=error error=\"ALSA short output only supports 3-byte MIDI messages\"")
-                           .arg(m_selectedMidiOutputName.isEmpty() ? QStringLiteral("<unknown>") : m_selectedMidiOutputName)
-                           .arg(m_selectedMidiOutputIndex)
-                           .arg(type)
-                           .arg(channel)
-                           .arg(rawBytes);
-                return false;
-            }
-
             QString errorMessage;
-            const bool success = m_alsaMidiOutput->sendShort(
-                static_cast<uint8_t>(status),
-                static_cast<uint8_t>(data1),
-                static_cast<uint8_t>(data2),
-                &errorMessage);
+            const bool success = size == 3
+                ? m_alsaMidiOutput->sendShort(static_cast<uint8_t>(status), static_cast<uint8_t>(data1),
+                                              static_cast<uint8_t>(data2), &errorMessage)
+                : m_alsaMidiOutput->sendMessage(QByteArray(reinterpret_cast<const char*>(raw), size),
+                                                &errorMessage);
 
             const QString logLine = QString("[MIDI OUT] port=\"%1\" index=%2 type=%3 channel=%4 SEND RAW: %5 result=%6%7")
                 .arg(m_selectedMidiOutputName.isEmpty() ? QStringLiteral("<unknown>") : m_selectedMidiOutputName)
@@ -636,6 +634,7 @@ bool MidiControllerManager::sendMidiMessageWithDebug(const juce::MidiMessage& me
                 .arg(success ? QStringLiteral("success") : QStringLiteral("error"))
                 .arg(success ? QString() : QStringLiteral(" error=\"%1\"").arg(errorMessage));
             if (success) {
+                recordNoteFeedback();
                 if (logSuccess)
                     qInfo().noquote() << logLine;
             } else {
@@ -646,6 +645,7 @@ bool MidiControllerManager::sendMidiMessageWithDebug(const juce::MidiMessage& me
 #endif
 
         m_midiOutput->sendMessageNow(message);
+        recordNoteFeedback();
         if (logSuccess) {
             qInfo().noquote()
                 << QString("[MIDI OUT] port=\"%1\" index=%2 type=%3 channel=%4 SEND RAW: %5 result=success")
@@ -1233,6 +1233,8 @@ void MidiControllerManager::connectFxManager(FxManager* fxManager)
             const auto selected = std::find(assigned.begin(), assigned.end(), true);
             m_beatFxTarget = static_cast<MidiBeatFxTarget>(
                 std::distance(assigned.begin(), selected));
+        } else if (m_beatFxTarget != MidiBeatFxTarget::Mic && m_beatFxTarget != MidiBeatFxTarget::Sampler) {
+            m_beatFxTarget = MidiBeatFxTarget::Unassigned;
         }
         pushBeatFxTiming();
         refreshFxLeds();
@@ -1257,6 +1259,9 @@ void MidiControllerManager::connectFxManager(FxManager* fxManager)
                      this, &MidiControllerManager::pushBeatFxTiming);
     QObject::connect(m_fxManager, &FxManager::primaryParam1Changed,
                      this, &MidiControllerManager::pushBeatFxTiming);
+    QObject::connect(m_fxManager, &FxManager::syncEnabled1Changed, this, [this] {
+        m_beatFxDisplayDirty = true;
+    });
     syncBeatFxState();
     syncBeatFxDeck();
     pushBeatFxTiming();
@@ -1336,8 +1341,6 @@ void MidiControllerManager::applyBeatFxState(BeatFxEngage engage)
         }
         if (m_beatFxActive)
             m_beatFxLevelDepth = std::clamp(m_fxManager->wetDry1(), 0.0f, 1.0f);
-        if (type != EffectType::Reverb)
-            m_fxManager->setPrimaryParam(1, m_beatFxLevelDepth);
         // The hardware FX unit is beat-locked: BEAT ◄ / ► picks a division and
         // the echo/delay length follows the assigned channel's tempo.
         m_fxManager->setSyncEnabled(1, type != EffectType::Reverb);
@@ -1363,8 +1366,75 @@ void MidiControllerManager::applyBeatFxState(BeatFxEngage engage)
 
 void MidiControllerManager::pushBeatFxTiming()
 {
+    m_beatFxDisplayDirty = true;
     if (m_fxManager)
         m_fxManager->setBeatDivision(1, m_beatFxDivision);
+}
+
+flx10::Flx10BeatFxDisplay::State MidiControllerManager::flx10BeatFxState() const
+{
+    flx10::Flx10BeatFxDisplay::State result;
+    const int position = m_fxManager
+        ? beatFxPositionForName(m_fxManager->effectType1()) : m_beatFxPosition;
+    result.effect = position > 0 ? position - 1 : -1;
+    result.channel = m_beatFxTarget == MidiBeatFxTarget::Unassigned
+        ? -1 : static_cast<int>(m_beatFxTarget);
+    result.active = m_beatFxActive && result.effect >= 0
+        && result.channel >= 0 && result.channel <= static_cast<int>(MidiBeatFxTarget::Master);
+
+    const int deck = beatFxDeckNumber(m_beatFxTarget);
+    if (m_fxManager && m_fxManager->manualBpm1()) {
+        result.bpm = m_fxManager->displayBpm1();
+    } else if (deck > 0) {
+        const auto* engine = engineForDeck(QLatin1Char(static_cast<char>('A' + deck - 1)));
+        result.bpm = engine && engine->hasTrack() ? engine->getCurrentBpm() : 0.0;
+    } else if (m_fxManager && result.channel >= 0) {
+        result.bpm = m_fxManager->masterTempoBpm();
+    }
+    if (!std::isfinite(result.bpm) || result.bpm < 0.01 || result.bpm > 655.35)
+        result.bpm = 0.0;
+
+    if (position <= 0)
+        return result;
+    const EffectType type = beatFxTypeForPosition(position);
+    if (type == EffectType::Reverb && m_fxManager) {
+        result.parameter = QByteArray::number(qRound(m_fxManager->primaryParam1() * 100)) + '%';
+    } else if (type != EffectType::Stretch && (!m_fxManager || m_fxManager->syncEnabled1())) {
+        static constexpr std::array<float, 8> kValues {0.0625f, 0.125f, 0.25f, 0.5f, 0.75f, 1, 2, 4};
+        static constexpr std::array<const char*, 8> kLabels {"1/16", "1/8", "1/4", "1/2", "3/4", "1", "2", "4"};
+        const auto match = std::ranges::find_if(kValues, [this](float beats) {
+            return std::abs(beats - m_beatFxDivision) < 0.001f;
+        });
+        if (match != kValues.end())
+            result.parameter = kLabels[static_cast<std::size_t>(match - kValues.begin())];
+    }
+    return result;
+}
+
+QVariantMap MidiControllerManager::flx10BeatFxDiagnostics() const
+{
+    const auto state = flx10BeatFxState();
+    static const QStringList channels {tr("CH 1"), tr("CH 2"), tr("CH 3"), tr("CH 4"),
+                                       tr("Master"), tr("Microphone"), tr("Sampler")};
+    return {
+        {"connected", m_beatFxDisplay.running()},
+        {"output", m_selectedMidiOutputName},
+        {"inputs", m_availableInputDeviceNames.filter(QStringLiteral("FLX10"), Qt::CaseInsensitive)},
+        {"keepAlive", m_flx10HidKeepAlive ? tr("Jog display session") :
+            m_beatFxDisplay.keepAliveSent() ? tr("MIDI keepalive sent") : tr("Inactive")},
+        {"effect", state.effect >= 0 ? beatFxNameForPosition(state.effect + 1)
+                                     : m_fxManager ? m_fxManager->effectType1() : QString{}},
+        {"channel", channels.value(state.channel, tr("Unassigned"))},
+        {"bpm", state.bpm > 0 ? QString::number(state.bpm, 'f', 2) : QStringLiteral("—")},
+        {"transmittedBpm", m_beatFxDisplay.transmittedBpm()},
+        {"active", state.active},
+        {"routeSupported", state.channel >= 0 && state.channel <= static_cast<int>(MidiBeatFxTarget::Master)},
+        {"beatDivision", m_beatFxDivision},
+        {"parameter", QString::fromLatin1(state.parameter)},
+        {"manualBpm", m_fxManager && m_fxManager->manualBpm1()},
+        {"spacing", m_beatFxDisplay.spacing()},
+        {"log", m_flx10BeatFxLog}
+    };
 }
 
 void MidiControllerManager::stepBeatFxDivision(int direction)
@@ -1394,14 +1464,13 @@ void MidiControllerManager::stepBeatFxDivision(int direction)
 
 void MidiControllerManager::updateBeatFxBlink()
 {
-    sendMappedNoteLed(QStringLiteral("beat_fx_on"), m_beatFxActive);
+    if (!m_beatFxDisplay.running())
+        sendMappedNoteLed(QStringLiteral("beat_fx_on"), m_beatFxActive);
 }
 
 void MidiControllerManager::refreshFxLeds()
 {
     updateBeatFxBlink();
-    // The Beat FX channel/effect selector notes are input-only in the MIDI
-    // chart. Echoing them is not a supported way to update the FX LCD.
 
     const QString soundColorMode = m_fxManager
         ? m_fxManager->soundColorMode()
@@ -2181,6 +2250,7 @@ void MidiControllerManager::connectDecks(DjEngine* deckA, DjEngine* deckB,
 
         QObject::connect(engine, &DjEngine::trackLoaded,
                          this, [this, deck] {
+                             m_beatFxDisplayDirty = true;
                              // A freshly loaded track starts at its own root
                              // key: Key Shift's range page resets to Middle,
                              // even though switching pad modes and back does
@@ -2189,9 +2259,16 @@ void MidiControllerManager::connectDecks(DjEngine* deckA, DjEngine* deckB,
                              refreshAllDeckLeds();
                          });
         QObject::connect(engine, &DjEngine::trackMetadataChanged,
-                         this, [this] { refreshAllDeckLeds(); });
+                         this, [this] {
+                             m_beatFxDisplayDirty = true;
+                             refreshAllDeckLeds();
+                         });
         QObject::connect(engine, &DjEngine::playingChanged,
-                         this, [this, deck, engine] { refreshTransportAndLoopLeds(deck, engine); });
+                         this, [this, deck, engine] {
+                             m_beatFxDisplayDirty = true;
+                             refreshTransportAndLoopLeds(deck, engine);
+                         });
+        QObject::connect(engine, &DjEngine::currentBpmChanged, this, [this] { m_beatFxDisplayDirty = true; });
         QObject::connect(engine, &DjEngine::loopChanged,
                          this, [this, deck, engine] { refreshTransportAndLoopLeds(deck, engine); });
         QObject::connect(engine, &DjEngine::cueEnabledChanged,
@@ -2203,7 +2280,10 @@ void MidiControllerManager::connectDecks(DjEngine* deckA, DjEngine* deckB,
         QObject::connect(engine, &DjEngine::syncChanged,
                          this, [this, deck, engine] { refreshTransportAndLoopLeds(deck, engine); });
         QObject::connect(engine, &DjEngine::syncMasterChanged,
-                         this, [this, deck, engine] { refreshTransportAndLoopLeds(deck, engine); });
+                         this, [this, deck, engine] {
+                             m_beatFxDisplayDirty = true;
+                             refreshTransportAndLoopLeds(deck, engine);
+                         });
         QObject::connect(engine, &DjEngine::keylockChanged,
                          this, [this, deck, engine] { refreshTransportAndLoopLeds(deck, engine); });
         QObject::connect(engine, &DjEngine::keySemitoneOffsetChanged,
@@ -2577,6 +2657,15 @@ void MidiControllerManager::connectDecks(DjEngine* deckA, DjEngine* deckB,
             || id == QStringLiteral("beat_fx_beat_plus")) {
             if (value >= 0.5f)
                 stepBeatFxDivision(id.endsWith(QStringLiteral("plus")) ? 1 : -1);
+            return;
+        }
+        if (id == QStringLiteral("beat_fx_auto") || id == QStringLiteral("beat_fx_tap")) {
+            if (m_fxManager && value >= 0.5f) {
+                if (id == QStringLiteral("beat_fx_auto"))
+                    m_fxManager->useAutoBpm(1);
+                else
+                    m_fxManager->tapBpm(1);
+            }
             return;
         }
         if (id == QStringLiteral("beat_fx_on")) {

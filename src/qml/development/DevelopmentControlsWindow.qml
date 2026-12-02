@@ -58,15 +58,33 @@ Window {
                         font.letterSpacing: 0.2
                     }
 
-                    Button {
-                        objectName: "openComponentGallery"
+                    Row {
                         anchors.right: parent.right
                         anchors.rightMargin: UiTheme.space4
                         anchors.verticalCenter: parent.verticalCenter
-                        height: parent.height
-                        variant: "ghost"
-                        text: galleryLoader.active ? qsTr("Back to controls") : qsTr("Component gallery")
-                        onClicked: galleryLoader.active = !galleryLoader.active
+                        spacing: UiTheme.space2
+                        Button {
+                            objectName: "openFlx10BeatFxDiagnostics"
+                            height: 26
+                            variant: "ghost"
+                            checked: flx10Loader.active
+                            text: qsTr("FLX10 Beat FX")
+                            onClicked: {
+                                galleryLoader.active = false
+                                flx10Loader.active = !flx10Loader.active
+                                controlFlickable.contentY = 0
+                            }
+                        }
+                        Button {
+                            objectName: "openComponentGallery"
+                            height: 26
+                            variant: "ghost"
+                            text: galleryLoader.active ? qsTr("Back to controls") : qsTr("Component gallery")
+                            onClicked: {
+                                flx10Loader.active = false
+                                galleryLoader.active = !galleryLoader.active
+                            }
+                        }
                     }
 
                     UiCheckBox {
@@ -109,6 +127,15 @@ Window {
                         id: controlsColumn
                         width: controlFlickable.width
                         spacing: 1
+
+                        Loader {
+                            id: flx10Loader
+                            active: false
+                            visible: active
+                            Layout.fillWidth: true
+                            Layout.margins: UiTheme.space4
+                            sourceComponent: Flx10BeatFxDiagnostics {}
+                        }
 
                         RowLayout {
                             Layout.fillWidth: true

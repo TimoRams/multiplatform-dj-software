@@ -9,6 +9,7 @@
 
 #include "MidiFeedbackController.h"
 #include "app/ControlClock.h"
+#include "controllers/flx10/Flx10BeatFxDisplay.h"
 #include "controllers/flx10/Flx10InputOwnership.h"
 #include "controllers/flx10/Flx10JogRouter.h"
 #include "controllers/flx10/Flx10RealtimeScratchIngress.h"
@@ -18,6 +19,7 @@
 #include <QPointer>
 #include <QTimer>
 #include <QStringList>
+#include <QUrl>
 #include <QVariantMap>
 #include <juce_audio_devices/juce_audio_devices.h>
 #include <array>
@@ -72,7 +74,8 @@ enum class MidiBeatFxTarget {
     DeckD,
     Master,
     Mic,
-    Sampler
+    Sampler,
+    Unassigned
 };
 
 struct MidiMappingEntry {
@@ -122,6 +125,15 @@ public:
     void connectDecks(DjEngine* deckA, DjEngine* deckB,
                       DjEngine* deckC, DjEngine* deckD);
     void connectFxManager(FxManager* fxManager);
+    void setFlx10HidKeepAlive(bool active);
+    Q_INVOKABLE QVariantMap flx10BeatFxDiagnostics() const;
+    Q_INVOKABLE void setFlx10BeatFxSpacing(int ms);
+    Q_INVOKABLE void setFlx10BeatFxTrace(bool enabled);
+    Q_INVOKABLE void resyncFlx10BeatFx();
+    Q_INVOKABLE QString flx10BeatFxTest(int kind, const QString& value, int channel,
+                                       bool transmit, bool allowExperimental);
+    Q_INVOKABLE QString flx10BeatFxDecode(const QString& hex) const;
+    Q_INVOKABLE bool exportFlx10BeatFxLog(const QUrl& file) const;
 
     // FLX10 channel input ownership. The USB port this computer uses is not
     // reported by the controller, so it is configured (0 unknown, 1 A, 2 B).
@@ -293,6 +305,11 @@ private:
     std::array<bool, 3> m_deckAFxSlotsEnabled = { false, false, false };
     std::array<bool, 3> m_deckBFxSlotsEnabled = { false, false, false };
     bool m_beatFxActive = false;
+    flx10::Flx10BeatFxDisplay m_beatFxDisplay;
+    bool m_beatFxDisplayDirty = true;
+    bool m_flx10HidKeepAlive = false;
+    bool m_flx10BeatFxTrace = false;
+    QStringList m_flx10BeatFxLog;
     float m_beatFxLevelDepth = 0.5f;
     int m_beatFxPosition = 1;
     MidiBeatFxTarget m_beatFxTarget = MidiBeatFxTarget::DeckA;
@@ -480,6 +497,10 @@ private:
     // division into an echo/delay length and pushes it to whatever the unit is
     // routed to (an individual channel or the master bus).
     void pushBeatFxTiming();
+    void serviceFlx10BeatFx(double monotonicSeconds);
+    [[nodiscard]] flx10::Flx10BeatFxDisplay::State flx10BeatFxState() const;
+    void traceFlx10BeatFx(const QString& direction, const QByteArray& packet);
+    void traceFlx10BeatFxInput(int msgId, float value, bool noteOff);
     void stepBeatFxDivision(int direction);
     void updateBeatFxBlink();
     bool sendMidiShort(int statusNo, int controlNo, int value, const QString& messageType = QStringLiteral("raw"));

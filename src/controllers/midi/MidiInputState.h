@@ -109,9 +109,9 @@ public:
     static constexpr double kWindowSeconds = 0.020;
 
     // Called from whatever thread performs the feedback write.
-    void noteSent(int msgId, int value, double nowSeconds)
+    void noteSent(int msgId, int value, double nowSeconds, bool includeZero = false)
     {
-        if (value <= 0)
+        if (value < 0 || (value == 0 && !includeZero))
             return;
         const std::lock_guard lock(m_mutex);
         m_lastByMsgId[msgId] = Entry { value, nowSeconds };
@@ -119,9 +119,9 @@ public:
 
     // Called from the MIDI input threads. True means: this is our own lamp
     // write returning, discard it.
-    [[nodiscard]] bool isEcho(int msgId, int value, double nowSeconds)
+    [[nodiscard]] bool isEcho(int msgId, int value, double nowSeconds, bool includeZero = false)
     {
-        if (value <= 0)
+        if (value < 0 || (value == 0 && !includeZero))
             return false;
         const std::lock_guard lock(m_mutex);
         const auto it = m_lastByMsgId.find(msgId);
