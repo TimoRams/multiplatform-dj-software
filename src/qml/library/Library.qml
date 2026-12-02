@@ -3518,8 +3518,50 @@ Rectangle {
         Accessible.description: detail
     }
 
+    component TrackSwipeAction: Design.Button {
+        id: action
+        required property string glyph
+        property color iconColor: labelColor
+        height: parent.height - 2 * Design.UiTheme.space1
+        anchors.verticalCenter: parent.verticalCenter
+        variant: "outline"
+        hoverEnabled: true
+        focusPolicy: Qt.ClickFocus
+        leftPadding: Design.UiTheme.space1
+        rightPadding: leftPadding
+        ToolTip.visible: hovered
+        ToolTip.delay: 450
+        ToolTip.text: Accessible.name
+
+        contentItem: Item {
+            Column {
+                anchors.centerIn: parent
+                width: parent.width
+                spacing: Design.UiTheme.dividerWidth
+                Design.UiIcon {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    kind: action.glyph
+                    ink: action.enabled ? action.iconColor : libraryRoot.textMuted
+                    width: Design.UiTheme.iconSmall
+                    height: width
+                }
+                Text {
+                    width: parent.width
+                    text: action.text
+                    color: action.labelColor
+                    font.family: Design.UiTheme.uiFontFamily
+                    font.pixelSize: Design.UiTheme.fontLabel
+                    font.weight: Font.Medium
+                    horizontalAlignment: Text.AlignHCenter
+                    elide: Text.ElideRight
+                }
+            }
+        }
+    }
+
     component TrackRow: Item {
         id: tr
+        objectName: "libraryTrackRow"
         property int    rowIndex: 0
         property string rowTrackId: ""
         property string rowTitle: ""
@@ -3558,7 +3600,13 @@ Rectangle {
         property bool swipeLocked: false
         property bool scrollLocked: false
         property real swipeStartX: 0
+        property real swipeRestX: 0
+        property real swipeDetentX: 0
+        property real swipeOverdrag: 0
         property bool pressedWhileOpen: false
+        readonly property real swipeDetent: Design.UiTheme.px(24)
+        readonly property real swipeLoadDistance: Design.UiTheme.px(56)
+        readonly property bool canQuickLoad: !!rowFilePath || rowTrackId.startsWith("rekordbox:")
 
         function displayColumn(key) {
             switch (key) {
@@ -3590,19 +3638,40 @@ Rectangle {
                 swipeLocked = true
             }
             swipeActive = true
-            swipeX = Math.max(-miscActionW, Math.min(deckActionW, swipeStartX + dx))
+            const travel = swipeStartX + dx
+            const direction = travel >= 0 ? 1 : -1
+            const limit = direction > 0 ? deckActionW : miscActionW
+            // Hold the row at the open menu before showing resisted overtravel.
+            if (limit === 0 || Math.abs(travel) < limit)
+                swipeDetentX = 0
+            else if (Math.sign(swipeDetentX) !== direction)
+                swipeDetentX = travel
+            const overdrag = canQuickLoad && limit > 0
+                ? Math.max(0, Math.abs(travel) - Math.max(limit, Math.abs(swipeDetentX)) - swipeDetent) : 0
+            swipeOverdrag = direction * overdrag
+            swipeX = direction * Math.min(Math.abs(travel),
+                limit + Math.min(swipeDetent, overdrag * 0.45))
             return true
         }
 
         function settleSwipe() {
+            const quickDeck = Math.abs(swipeOverdrag) >= swipeLoadDistance
+                ? (swipeOverdrag > 0 ? "B" : "A") : ""
             swipeActive = false
-            if (swipeX >= deckActionW * 0.30)
-                swipeX = deckActionW
-            else if (miscActionW > 0 && swipeX <= -miscActionW * 0.30)
-                swipeX = -miscActionW
-            else
-                closeSwipe()
             swipeLocked = false
+            swipeOverdrag = 0
+            if (quickDeck) {
+                closeSwipe()
+            } else if (deckActionW > 0 && swipeX >= deckActionW * 0.30) {
+                swipeRestX = deckActionW
+                swipeX = swipeRestX
+            } else if (miscActionW > 0 && swipeX <= -miscActionW * 0.30) {
+                swipeRestX = -miscActionW
+                swipeX = swipeRestX
+            } else {
+                closeSwipe()
+            }
+            return quickDeck
         }
 
         Behavior on swipeX {
@@ -3611,13 +3680,18 @@ Rectangle {
         }
 
         readonly property bool touchMode: !libraryRoot.workspaceMode && window.allInOneMode
-        readonly property bool swipeOpen: Math.abs(tr.swipeX) > 40
+        readonly property bool swipeOpen: swipeRestX !== 0
         readonly property int keyMatch: libraryRoot.keyMatchLevel(tr.rowKey)
         readonly property bool previewActive: typeof libraryPreview !== "undefined" && libraryPreview
                                               && libraryPreview.playing
                                               && libraryPreview.currentPath === tr.rowFilePath
-        readonly property int deckActionW: tr.touchMode ? 184 : 0
-        readonly property int miscActionW: tr.touchMode && tr.rowSourceTab !== "usb" ? 148 : 0
+        readonly property bool hasLocalSwipeActions: rowSourceTab !== "usb"
+        readonly property int deckActionW: touchMode
+            ? Math.max(Design.UiTheme.px(192), 4 * Design.UiTheme.touchTarget + 3 * Design.UiTheme.space1) : 0
+        readonly property int miscActionW: touchMode
+            ? Math.max(Design.UiTheme.px(hasLocalSwipeActions ? 174 : 96),
+                       hasLocalSwipeActions ? 3 * Design.UiTheme.touchTarget + 2 * Design.UiTheme.space1
+                                            : Design.UiTheme.touchTarget) : 0
         readonly property real slideX: tr.touchMode ? (-tr.deckActionW + tr.swipeX) : 0
         property string rowCoverUrl: ""
 
@@ -3639,6 +3713,12 @@ Rectangle {
         }
 
         function closeSwipe() {
+            tr.swipeActive = false
+            tr.swipeLocked = false
+            tr.scrollLocked = true
+            tr.swipeRestX = 0
+            tr.swipeDetentX = 0
+            tr.swipeOverdrag = 0
             tr.swipeX = 0
             if (libraryRoot.openSwipeRowIndex === tr.rowIndex)
                 libraryRoot.openSwipeRowIndex = -1
@@ -3668,8 +3748,8 @@ Rectangle {
         Connections {
             target: libraryRoot
             function onOpenSwipeRowIndexChanged() {
-                if (libraryRoot.openSwipeRowIndex !== tr.rowIndex && tr.swipeX !== 0)
-                    tr.swipeX = 0
+                if (libraryRoot.openSwipeRowIndex !== tr.rowIndex && (tr.swipeOpen || tr.swipeActive))
+                    tr.closeSwipe()
             }
         }
         Connections {
@@ -3686,43 +3766,36 @@ Rectangle {
             tr.refreshCoverUrl()
         }
         onRowArtworkUrlChanged: tr.refreshCoverUrl()
-        onRowTrackIdChanged: tr.refreshCoverUrl()
+        onRowTrackIdChanged: {
+            tr.closeSwipe()
+            tr.refreshCoverUrl()
+        }
+        onRowIndexChanged: if (tr.swipeOpen || tr.swipeActive) tr.closeSwipe()
+        onTouchModeChanged: if (!touchMode) tr.closeSwipe()
 
         Row {
             id: slideRow
             height: parent.height
             x: tr.slideX
 
-            // Deck load strip — revealed by swipe right
             Row {
                 width: tr.deckActionW
                 height: parent.height
-                spacing: 0
-                visible: tr.deckActionW > 0
+                spacing: Design.UiTheme.space1
+                visible: width > 0
 
                 Repeater {
-                    model: ["A", "B", "C", "D"]
-                    Rectangle {
+                    model: tr.swipeX > 0 ? ["A", "B", "C", "D"] : []
+                    TrackSwipeAction {
+                        required property int index
                         required property string modelData
-                        width: 46; height: parent.height
-                        color: loadDeckMa.containsMouse ? Design.UiTheme.surfaceRaised : Design.UiTheme.deckTint(modelData)
-                        border.color: libraryRoot.borderMain; border.width: 1
-                        Text {
-                            anchors.centerIn: parent
-                            text: "LOAD " + modelData
-                            color: Design.UiTheme.deckColor(modelData); font.pixelSize: window.sp(11); font.bold: true
-                        }
-                        MouseArea {
-                            id: loadDeckMa; anchors.fill: parent
-                            hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                            onClicked: (mouse) => {
-                                var deck = modelData
-                                var path = tr.rowFilePath
-                                tr.closeSwipe()
-                                mouse.accepted = true
-                                libraryRoot.loadTrackToDeck(deck, path, tr.rowTrackId)
-                            }
-                        }
+                        width: (tr.deckActionW - 3 * Design.UiTheme.space1) / 4
+                        glyph: "load"
+                        text: qsTr("Deck %1").arg(index + 1)
+                        Accessible.name: qsTr("Load on Deck %1").arg(index + 1)
+                        iconColor: Design.UiTheme.deckColor(modelData)
+                        enabled: tr.canQuickLoad
+                        onClicked: libraryRoot.loadTrackToDeck(modelData, tr.rowFilePath, tr.rowTrackId)
                     }
                 }
             }
@@ -4238,15 +4311,16 @@ Rectangle {
             property bool rightDragging: false
 
             onPressed: (mouse) => {
-                tr.swipeGestureDone = false
-                tr.swipeLocked = false
-                tr.scrollLocked = false
-                tr.swipeStartX = tr.swipeX
-                tr.pressedWhileOpen = tr.swipeOpen
                 if (libraryRoot.openSwipeRowIndex !== tr.rowIndex)
                     libraryRoot.closeAllSwipes()
                 if (tr.swipeOpen && !tr.touchMode)
                     tr.closeSwipe()
+                tr.swipeGestureDone = false
+                tr.swipeLocked = false
+                tr.scrollLocked = false
+                tr.swipeStartX = tr.swipeRestX
+                tr.swipeDetentX = tr.swipeRestX
+                tr.pressedWhileOpen = tr.swipeOpen
 
                 libraryRoot.setActiveTrackFromRow(
                     tr.rowIndex,
@@ -4298,12 +4372,14 @@ Rectangle {
             }
             onReleased: (mouse) => {
                 if (tr.swipeActive) {
-                    tr.settleSwipe()
+                    const quickDeck = tr.settleSwipe()
                     tr.swipeGestureDone = true
                     trDragPayload.Drag.active = false
                     trDragPayload.dragging = false
                     rightDragging = false
                     mouse.accepted = true
+                    if (quickDeck)
+                        libraryRoot.loadTrackToDeck(quickDeck, tr.rowFilePath, tr.rowTrackId)
                     return
                 }
                 if (trDragPayload.dragging) {
@@ -4322,8 +4398,6 @@ Rectangle {
                 rightDragging = false
             }
             onCanceled: {
-                tr.swipeActive = false
-                tr.swipeLocked = false
                 tr.closeSwipe()
                 trDragPayload.Drag.active = false
                 trDragPayload.dragging = false
@@ -4390,53 +4464,72 @@ Rectangle {
 
             } // trContent
 
-            Row {
+            Loader {
                 width: tr.miscActionW
                 height: parent.height
-                spacing: 0
-                visible: tr.miscActionW > 0
+                visible: width > 0
+                active: tr.swipeX < 0
 
-                Rectangle {
-                    width: 50; height: parent.height
-                    color: favoriteMa.containsMouse ? Design.UiTheme.panelRaised : Design.UiTheme.orangeDim
-                    Text { anchors.centerIn: parent; text: "★"; color: Design.UiTheme.cue; font.pixelSize: window.sp(16) }
-                    MouseArea {
-                        id: favoriteMa; anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                sourceComponent: Row {
+                    spacing: Design.UiTheme.space1
+
+                    TrackSwipeAction {
+                        width: parent.width
+                        visible: !tr.hasLocalSwipeActions
+                        enabled: tr.canQuickLoad
+                        glyph: "load"
+                        iconColor: Design.UiTheme.deckA
+                        text: qsTr("Deck 1")
+                        Accessible.name: qsTr("Load on Deck 1")
+                        onClicked: libraryRoot.loadTrackToDeck("A", tr.rowFilePath, tr.rowTrackId)
+                    }
+
+                    TrackSwipeAction {
+                        objectName: "trackSwipeFavorite"
+                        width: (tr.miscActionW - 2 * Design.UiTheme.space1) / 3
+                        visible: tr.hasLocalSwipeActions
+                        enabled: !!libraryDb && !!tr.rowTrackId
+                        glyph: "heart"
+                        iconColor: Design.UiTheme.cue
+                        text: qsTr("Favorite")
+                        Accessible.name: qsTr("Toggle favorite")
                         onClicked: {
-                            if (libraryDb && tr.rowTrackId) {
-                                if (libraryDb.isFavorite(tr.rowTrackId))
-                                    libraryDb.removeFromFavorites(tr.rowTrackId)
-                                else
-                                    libraryDb.addToFavorites(tr.rowTrackId)
-                                libraryRoot.loadFavorites()
-                            }
+                            if (libraryDb.isFavorite(tr.rowTrackId))
+                                libraryDb.removeFromFavorites(tr.rowTrackId)
+                            else
+                                libraryDb.addToFavorites(tr.rowTrackId)
+                            libraryRoot.loadFavorites()
                             tr.closeSwipe()
                         }
                     }
-                }
-                Rectangle {
-                    width: 50; height: parent.height
-                    color: crateMa.containsMouse ? Design.UiTheme.panelRaised : Design.UiTheme.greenDim
-                    Text { anchors.centerIn: parent; text: "⊞"; color: libraryRoot.accentGreen; font.pixelSize: window.sp(14) }
-                    MouseArea {
-                        id: crateMa; anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+
+                    TrackSwipeAction {
+                        objectName: "trackSwipeCrate"
+                        width: (tr.miscActionW - 2 * Design.UiTheme.space1) / 3
+                        visible: tr.hasLocalSwipeActions
+                        enabled: !!libraryDb && !!tr.rowTrackId
+                        glyph: "crate"
+                        iconColor: libraryRoot.accentGreen
+                        text: qsTr("Crate")
+                        Accessible.name: qsTr("Add to Prepare Crate")
                         onClicked: {
-                            if (libraryDb && tr.rowTrackId)
-                                libraryDb.addToPrepareCrate(tr.rowTrackId)
+                            libraryDb.addToPrepareCrate(tr.rowTrackId)
                             libraryRoot.loadCrate()
                             tr.closeSwipe()
                         }
                     }
-                }
-                Rectangle {
-                    width: 48; height: parent.height
-                    color: queueMa.containsMouse ? Design.UiTheme.panelRaised : Design.UiTheme.blueDim
-                    Text { anchors.centerIn: parent; text: "►"; color: libraryRoot.accentBlueLt; font.pixelSize: window.sp(14) }
-                    MouseArea {
-                        id: queueMa; anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+
+                    TrackSwipeAction {
+                        objectName: "trackSwipeQueue"
+                        width: (tr.miscActionW - 2 * Design.UiTheme.space1) / 3
+                        visible: tr.hasLocalSwipeActions
+                        enabled: !!libraryDb && !!tr.rowTrackId
+                        glyph: "queue"
+                        iconColor: libraryRoot.accentBlueLt
+                        text: qsTr("Queue")
+                        Accessible.name: qsTr("Add to play queue")
                         onClicked: {
-                            if (libraryDb && tr.rowTrackId)
-                                libraryDb.enqueueTrack(tr.rowTrackId)
+                            libraryDb.enqueueTrack(tr.rowTrackId)
                             libraryRoot.loadQueue()
                             tr.closeSwipe()
                         }
@@ -4444,6 +4537,49 @@ Rectangle {
                 }
             }
         } // slideRow
+
+        Loader {
+            id: quickLoadHint
+            objectName: "trackSwipeQuickLoadHint"
+            readonly property bool towardDeckTwo: tr.swipeOverdrag > 0
+            readonly property bool armed: Math.abs(tr.swipeOverdrag) >= tr.swipeLoadDistance
+            readonly property color accent: towardDeckTwo ? Design.UiTheme.deckB : Design.UiTheme.deckA
+            active: tr.swipeActive && tr.swipeOverdrag !== 0
+            width: active ? Math.min(tr.width, Math.abs(tr.swipeX)) : 0
+            height: tr.height
+            x: towardDeckTwo ? 0 : tr.width - width
+            z: 6
+
+            sourceComponent: Rectangle {
+                color: quickLoadHint.armed ? Design.UiTheme.deckTint(quickLoadHint.towardDeckTwo ? "B" : "A")
+                                          : Design.UiTheme.surfaceRaised
+                border.color: quickLoadHint.armed ? quickLoadHint.accent : Design.UiTheme.borderSubtle
+                Column {
+                    anchors.centerIn: parent
+                    width: parent.width - 2 * Design.UiTheme.space2
+                    spacing: Design.UiTheme.dividerWidth
+                    Text {
+                        width: parent.width
+                        text: quickLoadHint.towardDeckTwo ? qsTr("Deck 2") : qsTr("Deck 1")
+                        color: quickLoadHint.accent
+                        font.family: Design.UiTheme.uiFontFamily
+                        font.pixelSize: Design.UiTheme.fontBody
+                        font.weight: Font.DemiBold
+                        horizontalAlignment: Text.AlignHCenter
+                        elide: Text.ElideRight
+                    }
+                    Text {
+                        width: parent.width
+                        text: quickLoadHint.armed ? qsTr("Release to load") : qsTr("Keep swiping to load")
+                        color: Design.UiTheme.textPrimary
+                        font.family: Design.UiTheme.uiFontFamily
+                        font.pixelSize: Design.UiTheme.fontLabel
+                        horizontalAlignment: Text.AlignHCenter
+                        elide: Text.ElideRight
+                    }
+                }
+            }
+        }
 
     } // TrackRow
 

@@ -930,35 +930,69 @@ bool librarySwipeTests(const std::string& source)
             property bool swipeActive: false
             property real swipeX: 0
             property real swipeStartX: 0
-            property real deckActionW: 184
-            property real miscActionW: 148
-            function closeSwipe() { swipeX = 0 }
+            property real swipeRestX: 0
+            property real swipeDetentX: 0
+            property real swipeOverdrag: 0
+            property real deckActionW: 192
+            property real miscActionW: 174
+            property real swipeDetent: 24
+            property real swipeLoadDistance: 56
+            property bool canQuickLoad: true
+            function beginSwipe() {
+                swipeLocked = false
+                scrollLocked = false
+                swipeStartX = swipeRestX
+                swipeDetentX = swipeRestX
+            }
+            function closeSwipe() {
+                swipeActive = false
+                swipeLocked = false
+                scrollLocked = true
+                swipeRestX = 0
+                swipeDetentX = 0
+                swipeOverdrag = 0
+                swipeX = 0
+            }
     )") + methods + QStringLiteral("\n}"), "library swipe state instantiates");
     if (!row) return false;
     auto evaluate = [&](const QString& expression) {
         QQmlExpression result(QQmlEngine::contextForObject(row.get()), row.get(), expression);
         return result.evaluate();
     };
-    bool ok = require(!evaluate("updateSwipe(3, 2)").toBool()
+    const auto offset = [&] { return row->property("swipeX").toDouble(); };
+    bool ok = require(!evaluate("beginSwipe(); updateSwipe(3, 2)").toBool()
                       && !row->property("swipeActive").toBool(), "tap jitter does not start a swipe");
     ok &= require(!evaluate("updateSwipe(5, 24)").toBool()
-                      && !evaluate("updateSwipe(90, 25)").toBool(),
+                      && !evaluate("updateSwipe(300, 25)").toBool(),
                   "vertical scroll stays vertical even when the finger later moves sideways");
-    evaluate("scrollLocked = false; updateSwipe(90, 4); settleSwipe()");
-    ok &= require(row->property("swipeX").toDouble() == 184,
-                  "right swipe reveals deck actions");
-    evaluate("swipeStartX = swipeX; updateSwipe(-160, 0); settleSwipe()");
-    ok &= require(row->property("swipeX").toDouble() == 0,
-                  "an open row closes relative to its starting position");
-    evaluate("swipeStartX = 0; updateSwipe(-80, 2); settleSwipe()");
-    ok &= require(row->property("swipeX").toDouble() == -148,
-                  "left swipe reveals local track actions");
-    evaluate("miscActionW = 0; swipeStartX = 0; updateSwipe(-100, 0); settleSwipe()");
-    ok &= require(row->property("swipeX").toDouble() == 0,
-                  "USB rows cannot swipe into local mutation actions");
-    evaluate("updateSwipe(1000, 0)");
-    ok &= require(row->property("swipeX").toDouble() == 184,
-                  "swipe travel is bounded by the action strip");
+    ok &= require(evaluate("beginSwipe(); updateSwipe(90, 4); settleSwipe()").toString().isEmpty()
+                      && offset() == 192,
+                  "short right swipe opens the four deck actions");
+    ok &= require(evaluate("beginSwipe(); updateSwipe(-170, 0); settleSwipe()").toString().isEmpty()
+                      && offset() == 0,
+                  "inward movement closes an open row without loading a deck");
+    ok &= require(evaluate("beginSwipe(); updateSwipe(-80, 2); settleSwipe()").toString().isEmpty()
+                      && offset() == -174,
+                  "short left swipe opens the local track actions");
+    evaluate("beginSwipe(); updateSwipe(-24, 0)");
+    ok &= require(offset() == -174, "the open menu holds its visible position at the detent");
+    ok &= require(evaluate("updateSwipe(-90, 0); settleSwipe()").toString() == "A" && offset() == 0,
+                  "further left movement from the open menu loads Deck 1 on release");
+    ok &= require(evaluate("beginSwipe(); updateSwipe(320, 0); settleSwipe()").toString().isEmpty()
+                      && offset() == 192,
+                  "one large movement from closed still reaches the menu before any quick load");
+    ok &= require(evaluate("closeSwipe(); beginSwipe(); updateSwipe(192, 0); updateSwipe(310, 0); settleSwipe()").toString()
+                      == "B" && offset() == 0,
+                  "a continuous right swipe through the detent loads Deck 2 on release");
+    ok &= require(evaluate("beginSwipe(); updateSwipe(192, 0); updateSwipe(320, 0); updateSwipe(213, 0); settleSwipe()")
+                      .toString().isEmpty() && offset() == 192,
+                  "moving back to the menu disarms quick load");
+    ok &= require(evaluate("closeSwipe(); miscActionW = 96; beginSwipe(); updateSwipe(-96, 0); updateSwipe(-190, 0); settleSwipe()")
+                      .toString() == "A",
+                  "USB rows can quick-load Deck 1 through their dedicated deck menu");
+    ok &= require(evaluate("canQuickLoad = false; beginSwipe(); updateSwipe(192, 0); updateSwipe(1000, 0); settleSwipe()")
+                      .toString().isEmpty() && offset() == 192,
+                  "unloadable rows cannot commit a quick load and visual travel stays bounded");
     return ok;
 }
 
@@ -5465,10 +5499,10 @@ int main(int argc, char** argv)
     ok &= stemPreanalysisUiTests(library);
     ok &= libraryControllerPaneTests(library);
     ok &= librarySwipeTests(library);
-    ok &= require(library.find("tr.touchMode && tr.rowSourceTab !== \"usb\" ? 148 : 0")
-                      != std::string::npos
-                      && library.find("miscActionW > 0 && swipeX") != std::string::npos,
-                  "USB rows retain deck swipes but do not expose local mutation actions");
+    ok &= require(library.find("hasLocalSwipeActions: rowSourceTab !== \"usb\"") != std::string::npos
+                      && occurrences(library, "visible: tr.hasLocalSwipeActions") == 3
+                      && library.find("visible: !tr.hasLocalSwipeActions") != std::string::npos,
+                  "USB rows show the deck shortcut and keep local mutation buttons hidden");
     const auto sourcePage = read("src/qml/library/SourcePage.qml");
     ok &= sourceCursorPersistenceTests(sourcePage);
     const auto waveformScreen = read("src/qml/performance/PerformanceWaveformScreen.qml");

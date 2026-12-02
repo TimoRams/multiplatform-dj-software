@@ -1450,6 +1450,82 @@ int runApplication(int argc, char *argv[])
                         window->resize(previousSize);
                         browser->setProperty("aioNavCursorIndex", 2);
                         browser->setProperty("aioFocusZone", QStringLiteral("tracks"));
+                        auto* quickWindow = qobject_cast<QQuickWindow*>(window);
+                        const QString swipeTrackPath = runtime.deckA->trackFilePath();
+                        const auto findSwipeRow = [&](auto&& self, QQuickItem* item) -> QQuickItem* {
+                            if (!item || !item->isVisible())
+                                return nullptr;
+                            if (item->objectName() == QStringLiteral("libraryTrackRow")
+                                && item->property("rowFilePath") == swipeTrackPath)
+                                return item;
+                            for (auto* child : item->childItems()) {
+                                if (auto* row = self(self, child))
+                                    return row;
+                            }
+                            return nullptr;
+                        };
+                        const auto verifySwipe = [&](int direction, DjEngine& target, const QString& screenshot) {
+                            window->setProperty("activeMainTab", QStringLiteral("library"));
+                            railDelay.restart();
+                            QQuickItem* row = nullptr;
+                            while (railDelay.elapsed() < 750) {
+                                QCoreApplication::processEvents();
+                                row = findSwipeRow(findSwipeRow, quickWindow->contentItem());
+                                if (row && row->width() >= 640)
+                                    break;
+                                QThread::msleep(2);
+                            }
+                            if (!row || row->width() < 640)
+                                return false;
+                            target.ejectTrack();
+                            const qreal menuWidth = row->property(direction > 0 ? "deckActionW" : "miscActionW").toDouble();
+                            const qreal detent = row->property("swipeDetent").toDouble();
+                            const qreal loadDistance = row->property("swipeLoadDistance").toDouble();
+                            const QPointF start = row->mapToScene(row->boundingRect().center());
+                            const auto send = [window, start, direction](QEvent::Type type, qreal distance,
+                                                                         Qt::MouseButton button, Qt::MouseButtons buttons) {
+                                const QPointF position = start + QPointF(distance * direction, 0);
+                                QMouseEvent event(type, position, window->mapToGlobal(position), button, buttons, Qt::NoModifier);
+                                QCoreApplication::sendEvent(window, &event);
+                            };
+                            send(QEvent::MouseButtonPress, 0, Qt::LeftButton, Qt::LeftButton);
+                            send(QEvent::MouseMove, menuWidth * 0.6, Qt::NoButton, Qt::LeftButton);
+                            send(QEvent::MouseButtonRelease, menuWidth * 0.6, Qt::LeftButton, Qt::NoButton);
+                            if (row->property("swipeRestX").toDouble() != direction * menuWidth || target.hasTrack())
+                                return false;
+                            capture(screenshot, nullptr, 220);
+
+                            send(QEvent::MouseButtonPress, 0, Qt::LeftButton, Qt::LeftButton);
+                            send(QEvent::MouseMove, detent / 2, Qt::NoButton, Qt::LeftButton);
+                            const bool held = row->property("swipeX").toDouble() == direction * menuWidth;
+                            const qreal commit = detent + loadDistance + 8;
+                            send(QEvent::MouseMove, commit, Qt::NoButton, Qt::LeftButton);
+                            auto* hint = row->findChild<QObject*>(QStringLiteral("trackSwipeQuickLoadHint"));
+                            const bool armed = hint && hint->property("armed").toBool() && !target.hasTrack();
+                            capture(screenshot + QStringLiteral("-armed"));
+                            send(QEvent::MouseButtonRelease, commit, Qt::LeftButton, Qt::NoButton);
+                            railDelay.restart();
+                            while (!target.hasTrack() && railDelay.elapsed() < 1500) {
+                                QCoreApplication::processEvents();
+                                QThread::msleep(2);
+                            }
+                            const bool loaded = target.hasTrack() && target.trackFilePath() == swipeTrackPath;
+                            if (!held || !armed || !loaded) {
+                                std::fprintf(stderr, "[startup-smoke] Swipe %d: detent=%d armed=%d loaded=%d, tab=%s, load error=%s\n",
+                                             direction, held, armed, loaded,
+                                             qPrintable(window->property("activeMainTab").toString()),
+                                             qPrintable(target.trackLoadError()));
+                            }
+                            return held && armed && loaded;
+                        };
+                        if (!quickWindow || swipeTrackPath.isEmpty()
+                            || !verifySwipe(1, *runtime.deckB, QStringLiteral("library-swipe-right"))
+                            || !verifySwipe(-1, *runtime.deckA, QStringLiteral("library-swipe-left"))) {
+                            std::fprintf(stderr, "[startup-smoke] Library swipe detents or direct deck loads failed\n");
+                            app.exit(2);
+                            return;
+                        }
+                        runtime.deckB->ejectTrack();
                         QMetaObject::invokeMethod(window, "setAllInOneMode", Q_ARG(QVariant, QVariant(false)));
                         window->setProperty("showLibrary", true);
                         window->setProperty("activeMainTab", QStringLiteral("library"));
