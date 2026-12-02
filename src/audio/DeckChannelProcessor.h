@@ -3,6 +3,7 @@
 #include "audio/AudioParameters.h"
 #include "audio/MeterPeakAccumulator.h"
 #include "fx/FxProcessor.h"
+#include "fx/SelectiveColorFx.h"
 
 #include <array>
 #include <atomic>
@@ -90,6 +91,10 @@ public:
     void setFxSCParam(float param);
     void setFxExternalDelayTime(float seconds);
     void setFxPrimaryParam(float v);
+    void setSoundColorStemMask(unsigned mask) noexcept;
+    void prepareStemColorSource(double sampleRate);
+    brockdj::stems::StemFxSend* stemColorSource() noexcept { return &m_stemColorSource; }
+    brockdj::stems::StemFxSend* stemColorReadAhead() noexcept { return &m_stemColorReadAhead; }
 
     void setFxSlotEffectType(int slot, EffectType type);
     void setFxSlotAmount(int slot, float amount);
@@ -191,6 +196,8 @@ private:
     std::atomic<std::uint64_t> m_coeffBuildRt{0},m_prepareRt{0},m_growthRt{0},m_lockRt{0},m_constructRt{0},m_snapshotSwitches{0},m_staleSnapshots{0},m_invalidSets{0};
 
     FxProcessor m_colorFx;
+    SelectiveColorFx m_stemColorSource, m_stemColorReadAhead;
+    std::atomic<unsigned> m_soundColorStemMask { SelectiveColorFx::allParts };
     std::array<FxProcessor, kFxChainSlots> m_fxChain;
     FxProcessor m_padFx;
 

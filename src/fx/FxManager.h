@@ -65,6 +65,7 @@ class FxManager : public QObject
     Q_PROPERTY(QString soundColorMode READ soundColorMode WRITE setSoundColorMode NOTIFY soundColorModeChanged)
     Q_PROPERTY(float soundColorParam READ soundColorParam WRITE setSoundColorParam NOTIFY soundColorParamChanged)
     Q_PROPERTY(bool soundColorAdjustEnabled READ soundColorAdjustEnabled WRITE setSoundColorAdjustEnabled NOTIFY soundColorAdjustEnabledChanged)
+    Q_PROPERTY(int soundColorStemMask READ soundColorStemMask NOTIFY soundColorStemMaskChanged)
 
 public:
     explicit FxManager(QObject* parent = nullptr);
@@ -77,6 +78,8 @@ public:
     QString soundColorMode() const { return m_soundColorMode; }
     float soundColorParam() const { return m_soundColorParam; }
     bool soundColorAdjustEnabled() const { return m_soundColorAdjustEnabled; }
+    int soundColorStemMask() const { return m_soundColorStemMask; }
+    Q_INVOKABLE void setSoundColorStemMask(int mask);
     float effectiveSoundColorParam() const;
     void setSoundColorAdjustEnabled(bool enabled);
     Q_INVOKABLE void setSoundColorMode(const QString& mode);
@@ -202,6 +205,7 @@ signals:
     void soundColorModeChanged();
     void soundColorParamChanged();
     void soundColorAdjustEnabledChanged();
+    void soundColorStemMaskChanged();
 
 private:
     QPointer<DjEngine> m_engineA;
@@ -213,6 +217,7 @@ private:
     QString m_soundColorMode { "None" };
     float   m_soundColorParam { 0.5f };
     bool    m_soundColorAdjustEnabled { true };
+    int     m_soundColorStemMask = 0x0f;
     float   m_soundColorValueA { 0.0f };   // bipolar -1..+1 per deck
     float   m_soundColorValueB { 0.0f };
     float   m_soundColorValueC { 0.0f };

@@ -208,6 +208,15 @@ ColumnLayout {
         color: UiTheme.textSecondary
     }
 
+    DiagnosticLabel {
+        Layout.fillWidth: true
+        visible: root.status.colorRouting !== undefined
+        text: visible ? qsTr("Color FX mask %1 · VOCAL / DRUMS / INST LED %2 · A–D %3")
+            .arg(Number(root.status.colorMask).toString(16).toUpperCase())
+            .arg(root.status.colorLeds.join(" / ")).arg(root.status.colorRouting.join(" / ")) : ""
+        wrapMode: Text.Wrap
+    }
+
     RowLayout {
         visible: !!root.hid
         UiCheckBox {

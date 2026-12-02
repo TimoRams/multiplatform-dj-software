@@ -65,6 +65,17 @@ void FxManager::registerEngines(DjEngine* deckA, DjEngine* deckB,
     registerEngine(m_engineB, m_cachedBpmB);
     registerEngine(m_engineC, m_cachedBpmC);
     registerEngine(m_engineD, m_cachedBpmD);
+    const auto refreshOnLoad = [this](DjEngine* engine, const float& knob) {
+        if (engine)
+            connect(engine, &DjEngine::trackLoaded, this, [this, engine, &knob] {
+                if (m_soundColorStemMask != 0x0f)
+                    applySoundColorToEngine(engine, m_soundColorMode, knob);
+            });
+    };
+    refreshOnLoad(m_engineA, m_soundColorValueA);
+    refreshOnLoad(m_engineB, m_soundColorValueB);
+    refreshOnLoad(m_engineC, m_soundColorValueC);
+    refreshOnLoad(m_engineD, m_soundColorValueD);
     emit displayBpm1Changed();
     emit displayBpm2Changed();
     pushSyncedDelay(1);
@@ -262,6 +273,19 @@ void FxManager::setDeckAssignment(int unitId, int deck, bool active)
 
 // ── SoundColor ────────────────────────────────────────────────────────────────
 
+void FxManager::setSoundColorStemMask(int mask)
+{
+    mask &= 0x0f;
+    if (m_soundColorStemMask == mask)
+        return;
+    m_soundColorStemMask = mask;
+    applySoundColorToEngine(m_engineA, m_soundColorMode, m_soundColorValueA);
+    applySoundColorToEngine(m_engineB, m_soundColorMode, m_soundColorValueB);
+    applySoundColorToEngine(m_engineC, m_soundColorMode, m_soundColorValueC);
+    applySoundColorToEngine(m_engineD, m_soundColorMode, m_soundColorValueD);
+    emit soundColorStemMaskChanged();
+}
+
 void FxManager::setSoundColorMode(const QString& mode)
 {
     if (m_soundColorMode == mode) return;
@@ -369,11 +393,14 @@ void FxManager::applySoundColorToEngine(DjEngine* engine, const QString& mode, f
     if (!engine) return;
 
     engine->setFxSCParam(effectiveSoundColorParam());
+    const bool selective = m_soundColorStemMask != 0x0f;
+    engine->setSoundColorStemMask(m_soundColorStemMask,
+        selective && m_soundColorStemMask != 0 && mode != "None" && std::abs(value) >= 0.01f);
 
     // "Filter" mode should use the deck's native DJ filter path only.
     // Running SC filter DSP on top of the mixer filter causes double-filtering
     // and unstable/unnatural behavior.
-    if (mode == "Filter") {
+    if (mode == "Filter" && !selective) {
         engine->setFxEffectType(EffectType::None);
         engine->setFxWetDry(0.0f);
         engine->setFxSCKnob(0.0f);

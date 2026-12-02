@@ -90,7 +90,10 @@ void CachedPlaybackAudioSource::getNextAudioBlock(const juce::AudioSourceChannel
     std::int64_t pinnedIndex = -1;
     AudioPageReadGuard page;
     brockdj::stems::StemReadScope stems(m_stems.load(std::memory_order_acquire), m_stemSmoother, m_handle.id());
+    auto* const color = m_stemColorSend && m_stemColorSend->begin(info.numSamples) ? m_stemColorSend : nullptr;
     for (int i = 0; i < info.numSamples; ++i) {
+        const auto* weights = color ? &color->advance() : nullptr;
+        float selectedL = 0.0f, selectedR = 0.0f;
         if (loop && loopOut > loopIn) {
             if (!reverse && position >= loopOut) position = loopIn;
             if (reverse && position < loopIn) position = loopOut - 1;
@@ -113,10 +116,10 @@ void CachedPlaybackAudioSource::getNextAudioBlock(const juce::AudioSourceChannel
                 m_lastL = page->channelData(0)[offset];
                 const unsigned right = page->channelCount > 1 ? 1u : 0u;
                 m_lastR = page->channelData(right)[offset];
-                if (stems.active()) {
+                if (stems.active() || color) {
                     stems.advance(position);
-                    m_lastL = stems.apply(position, 0, m_lastL);
-                    m_lastR = stems.apply(position, 1, m_lastR);
+                    m_lastL = stems.apply(position, 0, m_lastL, weights, color ? &selectedL : nullptr);
+                    m_lastR = stems.apply(position, 1, m_lastR, weights, color ? &selectedR : nullptr);
                 }
                 m_hits.fetch_add(1, std::memory_order_relaxed);
             }
@@ -127,11 +130,18 @@ void CachedPlaybackAudioSource::getNextAudioBlock(const juce::AudioSourceChannel
                 m_dropped.fetch_add(1, std::memory_order_relaxed);
         }
         const float gain = nextGain(ready);
+        if (color) {
+            color->selected.setSample(0, i, selectedL * gain);
+            color->selected.setSample(1, i, selectedR * gain);
+            color->hasSelection |= selectedL != 0.0f || selectedR != 0.0f;
+        }
         if (outL) outL[i] = m_lastL * gain;
         if (outR) outR[i] = m_lastR * gain;
         position += reverse ? -1 : 1; // timeline advances even while starved
         if (!loop) position = std::clamp<juce::int64>(position, 0, getTotalLength());
     }
+    if (color)
+        color->add(*info.buffer, info.startSample, info.numSamples);
     if (missed) m_starvation.fetch_add(1, std::memory_order_relaxed);
     m_position.store(position, std::memory_order_release);
 }

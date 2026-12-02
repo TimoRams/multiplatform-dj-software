@@ -387,6 +387,111 @@ bool testLiveStemCompletion(const QString& path, const QString& otherPath)
     return ok;
 }
 
+bool testSelectiveColorFx(const QString& path)
+{
+    using namespace brockdj::stems;
+    constexpr int frames = 256;
+    constexpr double rate = 48000.0;
+    AudioPageCache cache(16 * 1024 * 1024);
+    const auto handle = cache.openTrack({path});
+    (void)cache.requestRange(handle, 0, handle.pageCount() - 1, AudioCachePriority::PlaybackReadAhead);
+    if (!require(cache.waitForPageRange(handle, 0, handle.pageCount() - 1, std::chrono::seconds(5)),
+                 "selective Color FX fixture resident"))
+        return false;
+
+    DeckAudioPipeline graph(cache);
+    graph.prepareToPlay(frames, rate);
+    graph.installPreparedTrack({handle, handle.sampleRate(), 1});
+    graph.setTransportRunning(true);
+    graph.seekToSeconds(0.25);
+    auto& mixer = graph.mixer();
+    mixer.setSoundColorStemMask(1);
+    mixer.setFxEffectType(EffectType::SoundColorFilter);
+    mixer.setFxSCKnob(1.0f);
+    mixer.setFxAmount(1.0f);
+    juce::AudioBuffer<float> output(2, frames);
+    const auto energy = [&](const auto& render) {
+        std::array<double, 2> levels {};
+        for (int block = 0; block < 24; ++block) {
+            render();
+            if (block >= 16)
+                for (int channel = 0; channel < 2; ++channel)
+                    levels[channel] += output.getRMSLevel(channel, 0, frames);
+        }
+        return levels;
+    };
+    const auto render = [&] { graph.getNextAudioBlock({&output, 0, frames}); };
+    const auto waiting = energy(render);
+    bool ok = require(waiting[0] > 0.1 && std::abs(waiting[0] - waiting[1]) < 0.001,
+                      "a selective route remains dry while the stems are unavailable");
+
+    // The test WAV contains the same tone on both sides. Only the left is
+    // vocal by construction. The right sums three untouched stem signals.
+    auto data = std::make_shared<StemTrackData>(handle.id(), rate, handle.lengthInSamples());
+    for (std::int64_t index = 0; index < handle.pageCount(); ++index) {
+        const auto page = cache.tryGetPage(handle, index);
+        if (!require(static_cast<bool>(page), "FX capture page ready"))
+            return false;
+        const float* original = page->channelData(0);
+        for (std::int64_t i = 0; i < page->validSampleCount; ++i) {
+            const auto sample = page->firstSample + i;
+            const float melody = 0.02f * std::sin(juce::MathConstants<double>::twoPi * 440.0 * sample / rate);
+            const float bass = 0.02f * std::sin(juce::MathConstants<double>::twoPi * 65.0 * sample / rate);
+            data->write(StoredStem::Vocals, 0, sample, original[i]);
+            data->write(StoredStem::Melody, 1, sample, original[i] * 0.2f + melody);
+            data->write(StoredStem::Bass, 1, sample, original[i] * 0.3f + bass);
+            data->write(StoredStem::Drums, 1, sample, original[i] * 0.5f - melody - bass);
+        }
+    }
+    data->markAllFinal();
+    graph.stemMixState()->publish(data);
+    const auto direct = energy(render);
+    ok &= require(direct[1] > 0.1 && direct[0] < direct[1] * 0.2,
+                  "the deck filter acts on vocals and leaves the other stems audible");
+
+    auto& router = graph.renderModeRouter();
+    router.setReadAheadPosition(0.5, 1.0, frames, 24 * frames);
+    int offset = 0;
+    const auto positioned = energy([&] {
+        ok &= require(router.readAheadForPlayback(offset, output, frames), "positioned FX input is available");
+        offset += frames;
+    });
+    ok &= require(positioned[1] > 0.1 && positioned[0] < positioned[1] * 0.4,
+                  "the positioned Keylock input receives the same selective routing");
+    mixer.setSoundColorStemMask(0x0e);
+    const auto changedMask = energy(render);
+    ok &= require(changedMask[0] > 0.1 && changedMask[1] < changedMask[0] * 0.2,
+                  "switching the selection restores the vocals and filters the other parts");
+
+    mixer.setSoundColorStemMask(1);
+    graph.setPlaybackRate(1.05);
+    graph.setKeylockEnabled(true);
+    graph.seekToSeconds(0.25);
+    for (int block = 0; block < 60; ++block) {
+        render();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    const auto keylock = energy(render);
+    ok &= require(graph.timeStretch().getLatencySamples() > 0
+                      && keylock[1] > 0.1 && keylock[0] < keylock[1] * 0.4,
+                  "active Keylock preserves the selective effect");
+    graph.setKeylockEnabled(false);
+    graph.setPlaybackRate(1.0);
+    graph.seekToSeconds(0.25);
+    mixer.setFxSCKnob(0.0f);
+    const auto neutral = energy(render);
+    ok &= require(neutral[0] > 0.1 && std::abs(neutral[0] - neutral[1]) < 0.001,
+                  "the centre COLOR position is dry");
+    mixer.setFxSCKnob(1.0f);
+    mixer.setSoundColorStemMask(0x0f);
+    const auto full = energy(render);
+    ok &= require(full[0] < neutral[0] * 0.2 && std::abs(full[0] - full[1]) < 0.001,
+                  "all parts selected retain the full-track Color effect");
+    graph.clearTrack();
+    graph.releaseResources();
+    return ok;
+}
+
 bool testSpinHandoffs(const QString& path)
 {
     bool ok = true;
@@ -1009,18 +1114,21 @@ int main(int argc, char** argv)
     const auto transientPath = directory.filePath("transient.wav");
     const auto sweepPath = directory.filePath("sweep.wav");
     const auto spinPath = directory.filePath("spin.wav");
+    const auto colorPath = directory.filePath("color-fx.wav");
     ok &= require(writeSampleRampWave(mono44, 44'100.0, 1),
                   "sample-coded ramp fixture");
     ok &= require(writeWave(stereo96, 96'000.0, 2, 330.0), "stereo fixture");
     ok &= require(writeTransientWave(transientPath), "transient fixture");
     ok &= require(writeWave(sweepPath, 48'000.0, 2, 220.0), "sweep fixture");
     ok &= require(writeWave(spinPath, 48'000.0, 2, 220.0, 576'000), "spin fixture");
+    ok &= require(writeWave(colorPath, 48'000.0, 1, 220.0), "selective Color FX fixture");
     if (std::getenv("BROCKDJ_LOOP_RECOVERY_ONLY") != nullptr)
         return ok && testLoopCommandsAndCacheRecovery(spinPath) ? 0 : 1;
     ok &= testLoopCommandsAndCacheRecovery(spinPath);
     if (std::getenv("BROCKDJ_STEMS_ONLY") != nullptr)
-        return ok && testLiveStemCompletion(spinPath, sweepPath) ? 0 : 1;
+        return ok && testLiveStemCompletion(spinPath, sweepPath) && testSelectiveColorFx(colorPath) ? 0 : 1;
     ok &= testLiveStemCompletion(spinPath, sweepPath);
+    ok &= testSelectiveColorFx(colorPath);
     if (std::getenv("BROCKDJ_SCRATCH_LOOP_ONLY") != nullptr)
         return ok && testLoopRealtimeScratch(spinPath) ? 0 : 1;
     if (std::getenv("BROCKDJ_UI_SCRATCH_ONLY") != nullptr)

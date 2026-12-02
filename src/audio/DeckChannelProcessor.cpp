@@ -222,10 +222,42 @@ float MixerFilterBank::process(int channel, float input) noexcept
 
 DeckChannelProcessor::DeckChannelProcessor(juce::AudioSource* inSource) : source(inSource) {}
 
-void DeckChannelProcessor::setFxEffectType(EffectType type) { m_colorFx.setEffectType(type); }
+void DeckChannelProcessor::setFxEffectType(EffectType type)
+{
+    m_colorFx.setEffectType(type);
+    const auto color = FxProcessor::isColorFxType(type) ? type : EffectType::None;
+    m_stemColorSource.setType(color);
+    m_stemColorReadAhead.setType(color);
+}
 void DeckChannelProcessor::setFxAmount(float amount) { m_colorFx.setAmount(amount); }
-void DeckChannelProcessor::setFxSCKnob(float knob) { m_colorFx.setSCKnobValue(knob); }
-void DeckChannelProcessor::setFxSCParam(float param) { m_colorFx.setSCParamValue(param); }
+void DeckChannelProcessor::setFxSCKnob(float knob)
+{
+    m_colorFx.setSCKnobValue(knob);
+    m_stemColorSource.setKnob(knob);
+    m_stemColorReadAhead.setKnob(knob);
+}
+
+void DeckChannelProcessor::setFxSCParam(float param)
+{
+    m_colorFx.setSCParamValue(param);
+    m_stemColorSource.setParameter(param);
+    m_stemColorReadAhead.setParameter(param);
+}
+
+void DeckChannelProcessor::setSoundColorStemMask(unsigned mask) noexcept
+{
+    m_stemColorSource.setMask(mask);
+    m_stemColorReadAhead.setMask(mask);
+    m_soundColorStemMask.store(mask & SelectiveColorFx::allParts, std::memory_order_relaxed);
+}
+
+void DeckChannelProcessor::prepareStemColorSource(double sampleRate)
+{
+    if (sampleRate > 0)
+        m_stemColorSource.prepare(sampleRate, 8192);
+    if (m_sampleRate > 0)
+        m_stemColorReadAhead.prepare(m_sampleRate, 8192);
+}
 void DeckChannelProcessor::setFxExternalDelayTime(float seconds) { m_colorFx.setExternalDelayTime(seconds); }
 void DeckChannelProcessor::setFxPrimaryParam(float v) { m_colorFx.setPrimaryParam(v); }
 
@@ -285,6 +317,7 @@ void DeckChannelProcessor::prepareToPlay(int samplesPerBlockExpected, double sam
         m_tailScratch.setSize(2, std::max(64, samplesPerBlockExpected), false, true, true);
 
         m_colorFx.prepare(sampleRate, samplesPerBlockExpected, 2);
+        m_stemColorReadAhead.prepare(sampleRate, samplesPerBlockExpected);
         for (auto& fx : m_fxChain)
             fx.prepare(sampleRate, samplesPerBlockExpected, 2);
         m_padFx.prepare(sampleRate, samplesPerBlockExpected, 2);
@@ -407,7 +440,8 @@ void DeckChannelProcessor::getNextAudioBlock(const juce::AudioSourceChannelInfo&
         }
 
         // ── Color FX (pre-EQ: timbre-shaping effects that act on raw source color) ─
-        if (FxProcessor::isColorFxType(m_colorFx.getEffectType()))
+        if (m_soundColorStemMask.load(std::memory_order_relaxed) == SelectiveColorFx::allParts
+            && FxProcessor::isColorFxType(m_colorFx.getEffectType()))
             m_colorFx.process(*bufferToFill.buffer,
                               bufferToFill.startSample,
                               bufferToFill.numSamples);

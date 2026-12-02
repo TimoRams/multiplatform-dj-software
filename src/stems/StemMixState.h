@@ -247,9 +247,12 @@ public:
                 m_smoother.effectAmounts[i][stem] = (m_effectMask & (1u << i)) && (m_effectMembers[i] & (1u << stem)) ? 1.0f : 0.0f;
     }
 
-    [[nodiscard]] float apply(std::int64_t sample, int channel, float mix) noexcept
+    [[nodiscard]] float apply(std::int64_t sample, int channel, float mix,
+        const std::array<float, kStemCount>* selectedWeights = nullptr, float* selected = nullptr) noexcept
     {
-        if (!m_active)
+        if (selected)
+            *selected = 0.0f;
+        if (!m_active && (!selected || !m_data))
             return mix;
         const bool ready = m_data && m_data->isReady(sample);
         const int ch = channel > 0 ? 1 : 0;
@@ -297,12 +300,18 @@ public:
                                           / static_cast<float>(m_edgeFadeSamples));
             }
         }
-        const float separated = wet + remixSample(mix,
-                                             m_data->stored(StoredStem::Vocals, ch, sample),
-                                             m_data->stored(StoredStem::Melody, ch, sample),
-                                             m_data->stored(StoredStem::Bass, ch, sample),
-                                             m_data->stored(StoredStem::Drums, ch, sample),
-                                             dryGains);
+        const std::array<float, kStemCount> parts {
+            m_data->stored(StoredStem::Vocals, ch, sample), m_data->stored(StoredStem::Melody, ch, sample),
+            m_data->stored(StoredStem::Bass, ch, sample), m_data->stored(StoredStem::Drums, ch, sample)
+        };
+        if (selected && selectedWeights) {
+            for (std::size_t part = 0; part < parts.size(); ++part)
+                *selected += parts[part] * dryGains[part] * (*selectedWeights)[part];
+            *selected *= weight;
+        }
+        if (!m_active)
+            return mix;
+        const float separated = wet + remixSample(mix, parts[0], parts[1], parts[2], parts[3], dryGains);
         return std::lerp(fallback, separated, weight);
     }
 

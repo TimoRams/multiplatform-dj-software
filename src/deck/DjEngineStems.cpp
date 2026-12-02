@@ -4,6 +4,7 @@
 #include "audio/DeckAudioPipeline.h"
 #include "deck/DeckTransport.h"
 #include "stems/StemMixState.h"
+#include "audio/DeckChannelProcessor.h"
 #include "stems/StemSeparationService.h"
 #include "stems/StemsController.h"
 #include "stems/StemWaveformOverlay.h"
@@ -116,6 +117,14 @@ void DjEngine::toggleStemGroup(unsigned mask)
         if (mask & (1u << stem))
             state->setGain(static_cast<Stem>(stem), anyAudible ? 0.0f : 1.0f);
     emit stemGainsChanged();
+}
+
+void DjEngine::setSoundColorStemMask(unsigned mask, bool requestStems)
+{
+    m_audioPipeline->mixer().setSoundColorStemMask(mask);
+    if (requestStems && m_hasTrack
+        && (!m_stemStatus || m_stemStatus->state.load() != StemJobState::Failed))
+        (void)ensureStemsRequested();
 }
 
 void DjEngine::soloStem(int stem)

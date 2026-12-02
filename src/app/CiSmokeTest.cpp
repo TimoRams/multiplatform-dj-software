@@ -450,6 +450,22 @@ bool testLiveDeckFeatures(QString& error)
             require(std::abs(midi.flx10BeatFxDiagnostics().value("bpm").toDouble() - 129.60) < 0.01,
                     "the FLX10 display uses the selected deck's adjusted BPM");
             deck.setTempoPercent(priorTempo);
+            FxManager colorRouting;
+            midi.connectFxManager(&colorRouting);
+            const auto partButton = [&](int note) {
+                sendMidi(juce::MidiMessage::noteOn(7, note, static_cast<juce::uint8>(127)));
+                sendMidi(juce::MidiMessage::noteOff(7, note));
+            };
+            const auto beforePart = deck.stemGains();
+            partButton(0x1d);
+            require(colorRouting.soundColorStemMask() == 0x09 && deck.stemGains() == beforePart,
+                    "FX PART INST controls only the Melody/Bass send");
+            partButton(0x20);
+            require(colorRouting.soundColorStemMask() == 0x09,
+                    "unverified shifted FX PART binding leaves the send unchanged");
+            partButton(0x1d);
+            require(colorRouting.soundColorStemMask() == 0x0f, "FX PART INST restores the full color route");
+
             deck.storeCuePad(7);
             require(midi.flx10JogCues(1).cues[7].present && !midi.flx10JogCues(2).cues[7].present,
                     "a new native cue is isolated to its own deck");

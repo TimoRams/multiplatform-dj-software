@@ -72,6 +72,12 @@ constexpr std::array<ActivePart, 3> kActiveParts {{
     {"active_part_inst", 0x0f, stemBit(brockdj::stems::Stem::Melody) | stemBit(brockdj::stems::Stem::Bass)}
 }};
 
+constexpr std::array<ActivePart, 3> kFxParts {{
+    {"fx_part_vocal", 0x1b, stemBit(brockdj::stems::Stem::Vocals)},
+    {"fx_part_drums", 0x1c, stemBit(brockdj::stems::Stem::Drums)},
+    {"fx_part_inst", 0x1d, stemBit(brockdj::stems::Stem::Melody) | stemBit(brockdj::stems::Stem::Bass)}
+}};
+
 constexpr int beatFxDeckNumber(MidiBeatFxTarget target) noexcept
 {
     switch (target) {
@@ -1380,6 +1386,8 @@ void MidiControllerManager::connectFxManager(FxManager* fxManager)
     QObject::connect(m_fxManager, &FxManager::deck1DChanged, this, syncBeatFxDeck);
     QObject::connect(m_fxManager, &FxManager::soundColorModeChanged,
                      this, &MidiControllerManager::refreshFxLeds);
+    QObject::connect(m_fxManager, &FxManager::soundColorStemMaskChanged,
+                     this, &MidiControllerManager::refreshFxLeds);
     // Keep the hardware's beat division in step with the on-screen unit, and
     // re-derive the echo length whenever the assigned deck's tempo moves.
     QObject::connect(m_fxManager, &FxManager::beatDiv1Changed, this, [this]
@@ -1550,6 +1558,18 @@ QVariantMap MidiControllerManager::flx10BeatFxDiagnostics() const
     const auto state = flx10BeatFxState();
     static const QStringList channels {tr("CH 1"), tr("CH 2"), tr("CH 3"), tr("CH 4"),
                                        tr("Master"), tr("Microphone"), tr("Sampler")};
+    const int colorMask = m_fxManager ? m_fxManager->soundColorStemMask() : 0x0f;
+    QVariantList colorRouting, colorLeds;
+    for (const char deck : {'A', 'B', 'C', 'D'}) {
+        const auto* engine = engineForDeck(QLatin1Char(deck));
+        colorRouting.append(colorMask == 0x0f ? tr("Full mix") : colorMask == 0 ? tr("Dry")
+            : engine && engine->hasTrack() && engine->stemsPlayheadReady() && !engine->isScratchVisualActive()
+                ? tr("Stem FX available") : tr("Dry / waiting"));
+    }
+    for (const auto& part : kFxParts) {
+        const auto led = m_lastMidiShortValues.find(0x9600 | part.note);
+        colorLeds.append(led != m_lastMidiShortValues.end() ? led->second : -1);
+    }
     return {
         {"connected", m_beatFxDisplay.running()},
         {"output", m_selectedMidiOutputName},
@@ -1567,6 +1587,9 @@ QVariantMap MidiControllerManager::flx10BeatFxDiagnostics() const
         {"parameter", QString::fromLatin1(state.parameter)},
         {"manualBpm", m_fxManager && m_fxManager->manualBpm1()},
         {"spacing", m_beatFxDisplay.spacing()},
+        {"colorMask", colorMask},
+        {"colorRouting", colorRouting},
+        {"colorLeds", colorLeds},
         {"log", m_flx10BeatFxLog}
     };
 }
@@ -1613,6 +1636,10 @@ void MidiControllerManager::refreshFxLeds()
         sendMappedNoteLed(QString::fromLatin1(paramId),
                           soundColorMode == QLatin1String(mode));
     }
+    if (m_beatFxDisplay.running() && m_fxManager)
+        for (const auto& part : kFxParts)
+            sendMappedNoteLed(QString::fromLatin1(part.control),
+                              (m_fxManager->soundColorStemMask() & part.mask) == part.mask);
 }
 
 void MidiControllerManager::stopPadFxToggle(DjEngine* engine, int padIndex)
@@ -2504,6 +2531,16 @@ void MidiControllerManager::connectDecks(DjEngine* deckA, DjEngine* deckB,
         if (id == QStringLiteral("library_view_toggle")) {
             if (value >= 0.5f)
                 emit libraryViewToggleRequested();
+            return;
+        }
+
+        if (id.startsWith(QLatin1String("fx_part_"))) {
+            if (m_fxManager && value >= 0.5f)
+                for (const auto& part : kFxParts)
+                    if (id == QLatin1String(part.control)) {
+                        m_fxManager->setSoundColorStemMask(m_fxManager->soundColorStemMask() ^ part.mask);
+                        break;
+                    }
             return;
         }
 

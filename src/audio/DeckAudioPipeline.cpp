@@ -20,6 +20,7 @@ struct DeckAudioPipeline::Impl {
         timeStretch = std::make_unique<TimeStretchProcessor>(renderModeRouter.get());
         mixer = std::make_unique<DeckChannelProcessor>(timeStretch.get());
         renderModeRouter->setStemMixState(stems.get());
+        renderModeRouter->setStemColorSend(mixer->stemColorReadAhead());
     }
     AudioPageCache& cache;
     std::shared_ptr<brockdj::stems::StemMixState> stems = std::make_shared<brockdj::stems::StemMixState>();
@@ -620,6 +621,8 @@ void DeckAudioPipeline::installPreparedTrack(PreparedTrack track)
     m_impl->playback = std::make_unique<CachedPlaybackAudioSource>(m_impl->cache, m_impl->handle);
     m_impl->playback->setReverse(m_impl->appliedPlaybackSettings.reverse);
     m_impl->playback->setStemMixState(m_impl->stems.get());
+    m_impl->mixer->prepareStemColorSource(track.sourceSampleRate);
+    m_impl->playback->setStemColorSend(m_impl->mixer->stemColorSource());
     m_impl->trackGeneration = track.trackGeneration;
     m_impl->presentationSeconds = 0.0;
     m_impl->presentationWasScratch = false;

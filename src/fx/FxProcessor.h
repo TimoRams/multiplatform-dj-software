@@ -38,6 +38,7 @@ public:
 
     // Called once from prepareToPlay() on the audio thread.
     void prepare(double sampleRate, int maxBlockSize, int numChannels);
+    void prepareSoundColor(double sampleRate, int maxBlockSize, int numChannels);
 
     // Called every audio block (audio thread only).
     // Processes buffer in-place with a smoothed wet/dry crossfade.
@@ -81,6 +82,11 @@ public:
     EffectType getRequestedEffectType() const noexcept;
     float      getAmount()     const { return m_amountAtomic.load(); }
     float      getSCKnob()     const { return m_scKnobAtomic.load(); }
+    bool soundColorAtRest() const noexcept
+    {
+        return m_scKnobAtomic.load(std::memory_order_relaxed) == 0.0f
+            && m_scAbsKSmooth.getCurrentValue() == 0.0f;
+    }
     float      getSCParam()    const { return m_scParamAtomic.load(); }
 
     struct CpuProfile {

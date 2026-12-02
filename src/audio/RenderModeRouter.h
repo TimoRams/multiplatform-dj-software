@@ -3,6 +3,7 @@
 #include <limits>
 #include "audio/AudioParameters.h"
 #include "audio/TimeStretchReadAheadSource.h"
+#include "stems/StemFxSend.h"
 #include "audio/TempoTimeline.h"
 #include "audio/internal/ScratchResampler.h"
 #include "deck/scratch/ScratchController.h"
@@ -55,6 +56,8 @@ public:
     void getNextAudioBlock(const juce::AudioSourceChannelInfo& bufferToFill) override;
     bool readAhead(int offset, juce::AudioBuffer<float>& destination,
                    int count) noexcept override;
+    bool readAheadForPlayback(int offset, juce::AudioBuffer<float>& destination,
+                             int count) noexcept override;
     void setReadAheadPosition(double seconds, double rate, int frames = 128,
                               int horizon = 0) noexcept;
     double readAheadTempo(int offset) noexcept override;
@@ -146,6 +149,7 @@ public:
 
     void setTrackCacheSource(AudioPageCache* cache, AudioCacheHandle handle);
     void setStemMixState(brockdj::stems::StemMixState* state) noexcept;
+    void setStemColorSend(brockdj::stems::StemFxSend* send) noexcept { m_stemColorSend = send; }
     void setRealtimeScratchInput(
         std::shared_ptr<engine::scratch::RealtimeScratchInput> input) noexcept;
     void setPlaybackSource(CachedPlaybackAudioSource* source) noexcept {
@@ -204,6 +208,9 @@ private:
     ScratchResampler m_scratchResampler;
     ScratchResampler m_scratchExitResampler;
     brockdj::stems::StemMixState* m_readAheadStems = nullptr;
+    brockdj::stems::StemFxSend* m_stemColorSend = nullptr;
+    bool renderReadAhead(int offset, juce::AudioBuffer<float>& destination, int count,
+                         brockdj::stems::StemFxSend* color) noexcept;
     brockdj::stems::StemGainSmoother m_readAheadStemSmoother;
     juce::AudioBuffer<float> m_scratchExitAudio;
     int m_scratchExitRemaining = 0;

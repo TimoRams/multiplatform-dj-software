@@ -470,9 +470,23 @@ double RenderModeRouter::normalPlaybackTempo() noexcept
 bool RenderModeRouter::readAhead(int offset, juce::AudioBuffer<float>& destination,
                                 int count) noexcept
 {
+    return renderReadAhead(offset, destination, count, nullptr);
+}
+
+bool RenderModeRouter::readAheadForPlayback(int offset, juce::AudioBuffer<float>& destination,
+                                           int count) noexcept
+{
+    return renderReadAhead(offset, destination, count, m_stemColorSend);
+}
+
+bool RenderModeRouter::renderReadAhead(int offset, juce::AudioBuffer<float>& destination,
+                                     int count, brockdj::stems::StemFxSend* color) noexcept
+{
     if (!m_readAheadCache || !m_readAheadHandle.isValid() || count < 0
         || count > destination.getNumSamples() || destination.getNumChannels() < 2)
         return false;
+    if (color && !color->begin(count))
+        color = nullptr;
     const bool loopEnabled = m_loopActive.load(std::memory_order_acquire);
     const auto loopStart = static_cast<std::int64_t>(m_loopInSample.load(std::memory_order_relaxed));
     const auto loopEnd = static_cast<std::int64_t>(m_loopOutSample.load(std::memory_order_relaxed));
@@ -489,7 +503,8 @@ bool RenderModeRouter::readAhead(int offset, juce::AudioBuffer<float>& destinati
         }
         return sample;
     };
-    const auto readSample = [&](std::int64_t sample, int channel) {
+    const brockdj::stems::StemFxSend::Weights* weights = nullptr;
+    const auto readSample = [&](std::int64_t sample, int channel, float* selected) {
         sample = wrapSample(sample);
         if (sample < 0 || sample >= m_readAheadHandle.lengthInSamples())
             return 0.0f;
@@ -510,25 +525,36 @@ bool RenderModeRouter::readAhead(int offset, juce::AudioBuffer<float>& destinati
         }
         const auto sourceChannel = std::min(channel, static_cast<int>(page->channelCount) - 1);
         const float mix = page->channelData(static_cast<unsigned>(sourceChannel))[sample - page->firstSample];
-        return stems.active() ? stems.apply(sample, channel, mix) : mix;
+        return stems.active() || selected ? stems.apply(sample, channel, mix, weights, selected) : mix;
     };
     for (int sample = 0; sample < count; ++sample) {
         const double position = m_tempoTimeline.position(offset + sample)
             * m_readAheadHandle.sampleRate() / m_outputSampleRate;
         const auto base = static_cast<std::int64_t>(std::floor(position));
         const float fraction = static_cast<float>(position - base);
-        if (stems.active())
+        if (color)
+            weights = &color->advance();
+        if (stems.active() || color)
             stems.advance(wrapSample(base));
         for (int channel = 0; channel < 2; ++channel) {
-            const float value = cubicHermite(readSample(base - 1, channel),
-                                             readSample(base, channel),
-                                             readSample(base + 1, channel),
-                                             readSample(base + 2, channel), fraction);
+            float selected[4] {};
+            const float x0 = readSample(base - 1, channel, color ? &selected[0] : nullptr);
+            const float x1 = readSample(base, channel, color ? &selected[1] : nullptr);
+            const float x2 = readSample(base + 1, channel, color ? &selected[2] : nullptr);
+            const float x3 = readSample(base + 2, channel, color ? &selected[3] : nullptr);
+            const float value = cubicHermite(x0, x1, x2, x3, fraction);
             destination.setSample(channel, sample, value);
+            if (color) {
+                const float send = cubicHermite(selected[0], selected[1], selected[2], selected[3], fraction);
+                color->selected.setSample(channel, sample, send);
+                color->hasSelection |= send != 0.0f;
+            }
         }
         if (!available)
             return false;
     }
+    if (color)
+        color->add(destination, 0, count);
     return true;
 }
 

@@ -847,7 +847,7 @@ void TimeStretchProcessor::processSignalsmithPipeline(
         source->getNextAudioBlock(info);
         for (int channel = 0; channel < channels; ++channel)
             p.output.copyFrom(channel, 0, *info.buffer, channel, info.startSample, info.numSamples);
-        if (!m_readAheadSource->readAhead(p.latency - info.numSamples,
+        if (!m_readAheadSource->readAheadForPlayback(p.latency - info.numSamples,
                                           p.input, info.numSamples)) {
             beginTransitionFade();
             m_keylockRenderActive = false;

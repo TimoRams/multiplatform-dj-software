@@ -165,13 +165,23 @@ float FxProcessor::BandSplit::select(float input, int mask, float lowCoefficient
         + ((mask & 4) ? input - upper : 0.0f);
 }
 
-void FxProcessor::prepare(double sampleRate, int maxBlockSize, int numChannels)
+void FxProcessor::prepareSoundColor(double sampleRate, int maxBlockSize, int numChannels)
 {
     m_sampleRate   = sampleRate;
     m_maxBlockSize = maxBlockSize;
     m_numChannels  = numChannels;
     m_wetScratch.setSize(m_numChannels, m_maxBlockSize, false, true, true);
+    prepareReverb();
+    preparePitchShifter();
+    prepareSCDelays();
+    m_scCrushState.bc.assign(static_cast<size_t>(numChannels), BitcrusherState{});
+    m_scDubDelaySmooth.reset(static_cast<float>(sampleRate), 0.030f);
+    m_scDubDelaySmooth.setCurrentAndTargetValue(static_cast<float>(sampleRate * 0.3));
+}
 
+void FxProcessor::prepare(double sampleRate, int maxBlockSize, int numChannels)
+{
+    prepareSoundColor(sampleRate, maxBlockSize, numChannels);
     m_selectedInput.setSize(numChannels, maxBlockSize);
     m_selectedReturn.setSize(numChannels, maxBlockSize);
     m_inputBands.assign(static_cast<size_t>(numChannels), {});
@@ -185,16 +195,12 @@ void FxProcessor::prepare(double sampleRate, int maxBlockSize, int numChannels)
     m_wetSmooth.setCurrentAndTargetValue(0.0f);
     m_drySmooth.setCurrentAndTargetValue(1.0f);
 
-    prepareReverb();
-
     m_bcState.assign(static_cast<size_t>(numChannels), BitcrusherState{});
 
-    preparePitchShifter();
     prepareDelay();
     prepareSpiral();
     prepareFlanger();
     prepareEnigma();
-    prepareSCDelays();
     m_phaserState.lfo.prepare(m_sampleRate);
     m_transState.lfo.prepare(m_sampleRate);
 
@@ -204,13 +210,8 @@ void FxProcessor::prepare(double sampleRate, int maxBlockSize, int numChannels)
     const float midDelay = static_cast<float>(sampleRate * 0.3);
     m_echoDelaySmooth  .reset(static_cast<float>(sampleRate), 0.030f);
     m_mtDelayTimeSmooth.reset(static_cast<float>(sampleRate), 0.030f);
-    m_scDubDelaySmooth .reset(static_cast<float>(sampleRate), 0.030f);
     m_echoDelaySmooth  .setCurrentAndTargetValue(midDelay);
     m_mtDelayTimeSmooth.setCurrentAndTargetValue(midDelay);
-    m_scDubDelaySmooth .setCurrentAndTargetValue(midDelay);
-
-    // SC crush per-channel state
-    m_scCrushState.bc.assign(static_cast<size_t>(numChannels), BitcrusherState{});
 
     // Prepare the large loop buffers here so audio processing never allocates them.
     m_rollState   = RollState{};
