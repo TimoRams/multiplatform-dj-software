@@ -1039,8 +1039,8 @@ Item {
 
                                 background: Rectangle {
                                     color: UiTheme.surfaceInset
-                                    border.color: parent.activeFocus ? UiTheme.borderActive : UiTheme.borderSubtle
-                                    radius: 0
+                                    border.color: parent.activeFocus ? UiTheme.focus : UiTheme.borderSubtle
+                                    radius: UiTheme.controlRadius
                                 }
                             }
                         }
@@ -1095,8 +1095,8 @@ Item {
 
                                 background: Rectangle {
                                     color: UiTheme.surfaceInset
-                                    border.color: parent.activeFocus ? UiTheme.borderActive : UiTheme.borderSubtle
-                                    radius: 0
+                                    border.color: parent.activeFocus ? UiTheme.focus : UiTheme.borderSubtle
+                                    radius: UiTheme.controlRadius
                                 }
                             }
                         }
@@ -1403,8 +1403,8 @@ Item {
 
                             background: Rectangle {
                                 color: UiTheme.surfaceInset
-                                border.color: parent.activeFocus ? UiTheme.borderActive : UiTheme.borderSubtle
-                                radius: 0
+                                border.color: parent.activeFocus ? UiTheme.focus : UiTheme.borderSubtle
+                                radius: UiTheme.controlRadius
                             }
 
                             onActivated: {
@@ -1549,8 +1549,8 @@ Item {
                             
                             background: Rectangle {
                                 color: UiTheme.surfaceInset
-                                border.color: parent.activeFocus ? UiTheme.borderActive : UiTheme.borderSubtle
-                                radius: 0
+                                border.color: parent.activeFocus ? UiTheme.focus : UiTheme.borderSubtle
+                                radius: UiTheme.controlRadius
                             }
                             
                             onActivated: {
@@ -1560,24 +1560,14 @@ Item {
                             }
                         }
 
-                        Button {
-                            text: "↻"
+                        IconButton {
+                            glyph: "refresh"
+                            variant: "ghost"
+                            Accessible.name: qsTr("Refresh MIDI devices and mappings")
+                            ToolTip.visible: hovered
+                            ToolTip.text: Accessible.name
                             Layout.preferredWidth: 32
                             Layout.preferredHeight: 32
-                            background: Rectangle {
-                                color: UiTheme.buttonBg(false, parent.hovered, parent.down)
-                                border.color: parent.activeFocus ? UiTheme.borderActive
-                                            : parent.hovered ? UiTheme.borderHover : "transparent"
-                                radius: 0
-                            }
-                            contentItem: Text {
-                                text: parent.text
-                                color: UiTheme.textPrimary
-                                font.family: UiTheme.uiFontFamily
-                                font.pixelSize: 16
-                                horizontalAlignment: Text.AlignHCenter
-                                verticalAlignment: Text.AlignVCenter
-                            }
                             onClicked: {
                                 midiSettingsColumn.refreshAll()
                             }
@@ -1634,8 +1624,8 @@ Item {
 
                             background: Rectangle {
                                 color: UiTheme.surfaceInset
-                                border.color: parent.activeFocus ? UiTheme.borderActive : UiTheme.borderSubtle
-                                radius: 0
+                                border.color: parent.activeFocus ? UiTheme.focus : UiTheme.borderSubtle
+                                radius: UiTheme.controlRadius
                             }
 
                             onActivated: {
@@ -1648,24 +1638,14 @@ Item {
                             }
                         }
 
-                        Button {
-                            text: "↻"
+                        IconButton {
+                            glyph: "refresh"
+                            variant: "ghost"
+                            Accessible.name: qsTr("Refresh MIDI devices and mappings")
+                            ToolTip.visible: hovered
+                            ToolTip.text: Accessible.name
                             Layout.preferredWidth: 32
                             Layout.preferredHeight: 32
-                            background: Rectangle {
-                                color: UiTheme.buttonBg(false, parent.hovered, parent.down)
-                                border.color: parent.activeFocus ? UiTheme.borderActive
-                                            : parent.hovered ? UiTheme.borderHover : "transparent"
-                                radius: 0
-                            }
-                            contentItem: Text {
-                                text: parent.text
-                                color: UiTheme.textPrimary
-                                font.family: UiTheme.uiFontFamily
-                                font.pixelSize: 16
-                                horizontalAlignment: Text.AlignHCenter
-                                verticalAlignment: Text.AlignVCenter
-                            }
                             onClicked: {
                                 midiSettingsColumn.refreshAll()
                             }
@@ -1738,21 +1718,7 @@ Item {
                             text: "Mappings-Ordner öffnen"
                             Layout.preferredHeight: 32
 
-                            background: Rectangle {
-                                color: UiTheme.buttonBg(false, parent.hovered, parent.down)
-                                border.color: parent.activeFocus ? UiTheme.borderActive
-                                            : parent.hovered ? UiTheme.borderHover : "transparent"
-                                radius: 0
-                            }
-
-                            contentItem: Text {
-                                text: parent.text
-                                color: UiTheme.textPrimary
-                                font.family: UiTheme.uiFontFamily
-                                font.pixelSize: 12
-                                horizontalAlignment: Text.AlignHCenter
-                                verticalAlignment: Text.AlignVCenter
-                            }
+                            variant: "outline"
 
                             onClicked: {
                                 if (midiManager)
@@ -1814,22 +1780,7 @@ Item {
                             text: "Mappings bearbeiten"
                             Layout.preferredHeight: 34
 
-                            background: Rectangle {
-                                color: UiTheme.buttonBg(false, parent.hovered, parent.down)
-                                border.color: parent.activeFocus ? UiTheme.borderActive
-                                            : parent.hovered ? UiTheme.borderHover : UiTheme.borderSubtle
-                                radius: 0
-                            }
-
-                            contentItem: Text {
-                                text: parent.text
-                                color: UiTheme.blue
-                                font.family: UiTheme.uiFontFamily
-                                font.pixelSize: 12
-                                font.bold: true
-                                horizontalAlignment: Text.AlignHCenter
-                                verticalAlignment: Text.AlignVCenter
-                            }
+                            variant: "secondary"
 
                             onClicked: settingsWindow.showMappingEditor()
                         }
@@ -2479,22 +2430,7 @@ Item {
                             text: "Open Project Source"
                             Layout.preferredHeight: 32
 
-                            background: Rectangle {
-                                color: UiTheme.buttonBg(false, parent.hovered, parent.down)
-                                border.color: parent.activeFocus ? UiTheme.borderActive
-                                            : parent.hovered ? UiTheme.borderHover : "transparent"
-                                radius: 0
-                            }
-
-                            contentItem: Text {
-                                text: parent.text
-                                color: UiTheme.textPrimary
-                                font.family: UiTheme.uiFontFamily
-                                font.pixelSize: 12
-                                horizontalAlignment: Text.AlignHCenter
-                                verticalAlignment: Text.AlignVCenter
-                            }
-
+                            variant: "outline"
                             onClicked: Qt.openUrlExternally("https://github.com/TimoRams/multiplatform-dj-software")
                         }
 
@@ -2502,22 +2438,7 @@ Item {
                             text: "Open AGPL License"
                             Layout.preferredHeight: 32
 
-                            background: Rectangle {
-                                color: UiTheme.buttonBg(false, parent.hovered, parent.down)
-                                border.color: parent.activeFocus ? UiTheme.borderActive
-                                            : parent.hovered ? UiTheme.borderHover : "transparent"
-                                radius: 0
-                            }
-
-                            contentItem: Text {
-                                text: parent.text
-                                color: UiTheme.textPrimary
-                                font.family: UiTheme.uiFontFamily
-                                font.pixelSize: 12
-                                horizontalAlignment: Text.AlignHCenter
-                                verticalAlignment: Text.AlignVCenter
-                            }
-
+                            variant: "outline"
                             onClicked: Qt.openUrlExternally("https://www.gnu.org/licenses/agpl-3.0.html")
                         }
                     }

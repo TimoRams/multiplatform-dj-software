@@ -53,8 +53,8 @@ Rectangle {
     }
 
     // ── Sizing helpers ───────────────────────────────────────────────────────
-    readonly property int btnH:    Math.max(1, root.collapsedHeight)
-    readonly property int padH:    Math.max(7, Math.round(btnH * 0.25))   // inner horizontal pad
+    readonly property int btnH:    UiTheme.toolbarContentHeight
+    readonly property int padH:    UiTheme.space4
     readonly property int sepW:    1                                        // divider width
 
     // VU meter sizing
@@ -94,67 +94,63 @@ Rectangle {
         return window ? Boolean(window[propertyName]) : fallback
     }
 
-    function toggleViewProperty(propertyName) {
+    function setViewToggleValue(propertyName, checked) {
         var window = root.Window.window
         if (window)
-            window[propertyName] = !window[propertyName]
+            window[propertyName] = checked
     }
 
-    component ViewToggleCard: Rectangle {
+    component HeaderButton: Button {
+        Layout.fillHeight: true
+        hoverEnabled: true
+        variant: "segment"
+        labelSize: 11
+        leftInset: UiTheme.space1
+        rightInset: UiTheme.space1
+        topInset: Math.max(UiTheme.space2, Math.floor((height - UiTheme.toolbarControlHeight) / 2))
+        bottomInset: topInset
+    }
+
+    component HeaderSeparator: Rectangle {
+        Layout.preferredWidth: UiTheme.dividerWidth
+        Layout.preferredHeight: UiTheme.toolbarSeparatorHeight
+        Layout.alignment: Qt.AlignVCenter
+        Layout.leftMargin: UiTheme.space1
+        Layout.rightMargin: UiTheme.space1
+        color: UiTheme.separatorSubtle
+    }
+
+    component TrayButton: Button {
+        Layout.fillWidth: true
+        Layout.fillHeight: true
+        hoverEnabled: true
+        Layout.preferredWidth: 1
+        Layout.preferredHeight: UiTheme.touchTarget
+        labelSize: 12
+        leftPadding: UiTheme.space2
+        rightPadding: UiTheme.space2
+        variant: "outline"
+    }
+
+    component ViewToggleCard: UiSwitch {
         id: toggleCard
         required property var modelData
-        required property string label
-        required property string propertyName
-        required property real cardWidth
-        property bool defaultOn: true
-        property bool hidden: false
-        readonly property bool on: root.viewToggleValue(propertyName, defaultOn)
-        signal toggleRequested()
-
-        width: cardWidth
-        height: hidden ? 0 : 34
-        visible: !hidden
-        color: toggleMouse.containsMouse ? UiTheme.surfaceRaised : UiTheme.panel
-
-        Text {
-            anchors.verticalCenter: parent.verticalCenter
-            anchors.left: parent.left
-            anchors.leftMargin: 12
-            anchors.right: togglePill.left
-            anchors.rightMargin: 8
-            text: toggleCard.label
-            color: toggleCard.on ? UiTheme.textPrimary : UiTheme.textMuted
-            font.pixelSize: root.sp(11)
-            elide: Text.ElideRight
-        }
-
-        Rectangle {
-            id: togglePill
-            width: 24
-            height: 12
-            radius: 0
-            anchors.verticalCenter: parent.verticalCenter
-            anchors.right: parent.right
-            anchors.rightMargin: 12
-            color: toggleCard.on ? UiTheme.blue : UiTheme.surfaceInset
-
-            Rectangle {
-                width: 8
-                height: 8
-                radius: 0
-                color: UiTheme.textPrimary
-                y: 2
-                x: toggleCard.on ? parent.width - 10 : 2
-                Behavior on x { NumberAnimation { duration: 80 } }
-            }
-        }
-
-        MouseArea {
-            id: toggleMouse
-            anchors.fill: parent
-            hoverEnabled: true
-            cursorShape: Qt.PointingHandCursor
-            onClicked: toggleCard.toggleRequested()
+        objectName: "headerViewToggle_" + modelData.propertyName
+        width: viewMenuPopup.availableWidth
+        height: visible ? UiTheme.controlHeightNormal : 0
+        visible: modelData.hidden !== true
+        text: modelData.label
+        checked: root.viewToggleValue(modelData.propertyName, modelData.defaultOn)
+        indicatorTrailing: true
+        leftPadding: UiTheme.space4
+        rightPadding: UiTheme.space4
+        onToggled: root.setViewToggleValue(modelData.propertyName, checked)
+        background: ControlFrame {
+            radius: UiTheme.compactRadius
+            color: UiTheme.controlFill("ghost", toggleCard.enabled, false, toggleCard.hovered,
+                                       toggleCard.down, UiTheme.productAccent)
+            focused: toggleCard.visualFocus
+            border.width: focused ? 1 : 0
         }
     }
 
@@ -271,29 +267,32 @@ Rectangle {
     // ── Latency popup ────────────────────────────────────────────────────────
     Popup {
         id: latencyPopup
+        objectName: "headerLatencyPopup"
         parent: monitorBlock
         modal: false; focus: true
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
-        padding: 1
-        background: Rectangle { color: UiTheme.surface; border.color: UiTheme.borderSubtle; border.width: 1 }
+        padding: UiTheme.space3
+        margins: UiTheme.space2
+        background: PopupFrame {}
 
         contentItem: Column {
-            spacing: 0
+            spacing: UiTheme.space1
 
             Rectangle {
                 width: latencyPopup.availableWidth; height: 28
+                radius: UiTheme.compactRadius
                 color: UiTheme.panelInset
                 Text {
                     anchors.verticalCenter: parent.verticalCenter
-                    anchors.left: parent.left; anchors.leftMargin: 12
-                    text: "LATENCY BREAKDOWN"
-                    color: UiTheme.textLabel; font.pixelSize: root.sp(9); font.bold: true; font.letterSpacing: 0.6
+                    anchors.left: parent.left; anchors.leftMargin: UiTheme.space4
+                    text: qsTr("Latency breakdown")
+                    color: UiTheme.textLabel; font.pixelSize: root.sp(11); font.bold: true; font.letterSpacing: 0.6
                 }
                 Text {
                     anchors.verticalCenter: parent.verticalCenter
-                    anchors.right: parent.right; anchors.rightMargin: 12
+                    anchors.right: parent.right; anchors.rightMargin: UiTheme.space4
                     text: root.totalLatencyMs.toFixed(1) + " ms"
-                    color: UiTheme.blue; font.pixelSize: root.sp(9); font.family: UiTheme.numericFontFamily; font.bold: true
+                    color: UiTheme.blue; font.pixelSize: root.sp(11); font.family: UiTheme.numericFontFamily; font.bold: true
                 }
             }
 
@@ -303,25 +302,26 @@ Rectangle {
                     required property var modelData
                     required property int index
                     width: latencyPopup.availableWidth; height: 26
+                    radius: UiTheme.compactRadius
                     color: index % 2 === 0 ? UiTheme.surfaceInset : UiTheme.panelInset
                     Row {
-                        anchors.fill: parent; anchors.leftMargin: 12; anchors.rightMargin: 12; spacing: 8
+                        anchors.fill: parent; anchors.leftMargin: UiTheme.space4; anchors.rightMargin: UiTheme.space4; spacing: 8
                         Text {
                             width: 170; anchors.verticalCenter: parent.verticalCenter
                             text: modelData.name
                             color: modelData.countInTotal === false ? UiTheme.textMuted : UiTheme.textSecondary
-                            font.pixelSize: root.sp(8); elide: Text.ElideRight
+                            font.pixelSize: root.sp(10); elide: Text.ElideRight
                         }
                         Text {
                             width: 54; anchors.verticalCenter: parent.verticalCenter
                             text: Number(modelData.ms).toFixed(1) + " ms"
-                            color: UiTheme.textPrimary; font.pixelSize: root.sp(8); font.family: UiTheme.numericFontFamily
+                            color: UiTheme.textPrimary; font.pixelSize: root.sp(10); font.family: UiTheme.numericFontFamily
                             horizontalAlignment: Text.AlignRight
                         }
                         Text {
                             width: 66; anchors.verticalCenter: parent.verticalCenter
                             text: Number(modelData.samples).toString() + " smp"
-                            color: UiTheme.textDim; font.pixelSize: root.sp(8); font.family: UiTheme.numericFontFamily
+                            color: UiTheme.textDim; font.pixelSize: root.sp(10); font.family: UiTheme.numericFontFamily
                             horizontalAlignment: Text.AlignRight
                         }
                     }
@@ -330,40 +330,42 @@ Rectangle {
 
             Rectangle {
                 width: latencyPopup.availableWidth; height: 28
+                radius: UiTheme.compactRadius
                 color: UiTheme.panelInset
                 Text {
                     anchors.verticalCenter: parent.verticalCenter
-                    anchors.left: parent.left; anchors.leftMargin: 12
-                    text: "CALLBACK PROFILE"
-                    color: UiTheme.textLabel; font.pixelSize: root.sp(9); font.bold: true; font.letterSpacing: 0.6
+                    anchors.left: parent.left; anchors.leftMargin: UiTheme.space4
+                    text: qsTr("Callback profile")
+                    color: UiTheme.textLabel; font.pixelSize: root.sp(11); font.bold: true; font.letterSpacing: 0.6
                 }
             }
 
             Rectangle {
                 width: latencyPopup.availableWidth; height: 28
+                radius: UiTheme.compactRadius
                 color: UiTheme.surfaceInset
                 Row {
-                    anchors.fill: parent; anchors.leftMargin: 12; anchors.rightMargin: 12; spacing: 8
+                    anchors.fill: parent; anchors.leftMargin: UiTheme.space4; anchors.rightMargin: UiTheme.space4; spacing: 8
                     Text {
                         width: 82; anchors.verticalCenter: parent.verticalCenter
                         text: "AVG"
-                        color: UiTheme.textDim; font.pixelSize: root.sp(8); font.bold: true
+                        color: UiTheme.textDim; font.pixelSize: root.sp(10); font.bold: true
                     }
                     Text {
                         width: 62; anchors.verticalCenter: parent.verticalCenter
                         text: ((Number(root.audioPerfStats.callbackAverageUsec) || 0.0) / 1000.0).toFixed(3) + " ms"
-                        color: UiTheme.textPrimary; font.pixelSize: root.sp(8); font.family: UiTheme.numericFontFamily
+                        color: UiTheme.textPrimary; font.pixelSize: root.sp(10); font.family: UiTheme.numericFontFamily
                         horizontalAlignment: Text.AlignRight
                     }
                     Text {
                         width: 54; anchors.verticalCenter: parent.verticalCenter
                         text: "WORST"
-                        color: UiTheme.textDim; font.pixelSize: root.sp(8); font.bold: true
+                        color: UiTheme.textDim; font.pixelSize: root.sp(10); font.bold: true
                     }
                     Text {
                         width: 62; anchors.verticalCenter: parent.verticalCenter
                         text: ((Number(root.audioPerfStats.callbackWorstUsec) || 0.0) / 1000.0).toFixed(3) + " ms"
-                        color: UiTheme.textPrimary; font.pixelSize: root.sp(8); font.family: UiTheme.numericFontFamily
+                        color: UiTheme.textPrimary; font.pixelSize: root.sp(10); font.family: UiTheme.numericFontFamily
                         horizontalAlignment: Text.AlignRight
                     }
                 }
@@ -371,30 +373,31 @@ Rectangle {
 
             Rectangle {
                 width: latencyPopup.availableWidth; height: 28
+                radius: UiTheme.compactRadius
                 color: UiTheme.panelInset
                 Row {
-                    anchors.fill: parent; anchors.leftMargin: 12; anchors.rightMargin: 12; spacing: 8
+                    anchors.fill: parent; anchors.leftMargin: UiTheme.space4; anchors.rightMargin: UiTheme.space4; spacing: 8
                     Text {
                         width: 82; anchors.verticalCenter: parent.verticalCenter
                         text: "BUDGET"
-                        color: UiTheme.textDim; font.pixelSize: root.sp(8); font.bold: true
+                        color: UiTheme.textDim; font.pixelSize: root.sp(10); font.bold: true
                     }
                     Text {
                         width: 62; anchors.verticalCenter: parent.verticalCenter
                         text: ((Number(root.audioPerfStats.callbackBudgetUsec) || 0.0) / 1000.0).toFixed(3) + " ms"
-                        color: UiTheme.textPrimary; font.pixelSize: root.sp(8); font.family: UiTheme.numericFontFamily
+                        color: UiTheme.textPrimary; font.pixelSize: root.sp(10); font.family: UiTheme.numericFontFamily
                         horizontalAlignment: Text.AlignRight
                     }
                     Text {
                         width: 54; anchors.verticalCenter: parent.verticalCenter
                         text: "DSP XRUNS"
-                        color: UiTheme.textDim; font.pixelSize: root.sp(8); font.bold: true
+                        color: UiTheme.textDim; font.pixelSize: root.sp(10); font.bold: true
                     }
                     Text {
                         width: 62; anchors.verticalCenter: parent.verticalCenter
                         text: Number(root.audioPerfStats.callbackOverruns) ? Number(root.audioPerfStats.callbackOverruns).toString() : "0"
                         color: Number(root.audioPerfStats.callbackOverruns) > 0 ? UiTheme.error : UiTheme.textPrimary
-                        font.pixelSize: root.sp(8); font.family: UiTheme.numericFontFamily
+                        font.pixelSize: root.sp(10); font.family: UiTheme.numericFontFamily
                         horizontalAlignment: Text.AlignRight
                     }
                 }
@@ -402,19 +405,20 @@ Rectangle {
 
             Rectangle {
                 width: latencyPopup.availableWidth; height: 24
+                radius: UiTheme.compactRadius
                 color: UiTheme.surfaceInset
                 Row {
-                    anchors.fill: parent; anchors.leftMargin: 12; anchors.rightMargin: 12; spacing: 8
+                    anchors.fill: parent; anchors.leftMargin: UiTheme.space4; anchors.rightMargin: UiTheme.space4; spacing: 8
                     Text {
                         width: 136; anchors.verticalCenter: parent.verticalCenter
                         text: "DEVICE XRUNS"
-                        color: UiTheme.textDim; font.pixelSize: root.sp(8); font.bold: true
+                        color: UiTheme.textDim; font.pixelSize: root.sp(10); font.bold: true
                     }
                     Text {
                         width: 62; anchors.verticalCenter: parent.verticalCenter
                         text: Number(root.audioPerfStats.hardwareXruns) ? Number(root.audioPerfStats.hardwareXruns).toString() : "0"
                         color: Number(root.audioPerfStats.hardwareXruns) > 0 ? UiTheme.error : UiTheme.textPrimary
-                        font.pixelSize: root.sp(8); font.family: UiTheme.numericFontFamily
+                        font.pixelSize: root.sp(10); font.family: UiTheme.numericFontFamily
                         horizontalAlignment: Text.AlignRight
                     }
                 }
@@ -422,13 +426,14 @@ Rectangle {
 
             Rectangle {
                 width: latencyPopup.availableWidth; height: 24
+                radius: UiTheme.compactRadius
                 color: UiTheme.panelInset
                 Row {
-                    anchors.fill: parent; anchors.leftMargin: 12; anchors.rightMargin: 12; spacing: 8
+                    anchors.fill: parent; anchors.leftMargin: UiTheme.space4; anchors.rightMargin: UiTheme.space4; spacing: 8
                     Text {
                         width: 136; anchors.verticalCenter: parent.verticalCenter
                         text: "RT SCHEDULER"
-                        color: UiTheme.textDim; font.pixelSize: root.sp(8); font.bold: true
+                        color: UiTheme.textDim; font.pixelSize: root.sp(10); font.bold: true
                     }
                     Text {
                         width: 150; anchors.verticalCenter: parent.verticalCenter
@@ -438,7 +443,7 @@ Rectangle {
                             return state === "sched-fifo-active" || state === "already-realtime"
                                 ? UiTheme.green : UiTheme.warning
                         }
-                        font.pixelSize: root.sp(8); font.family: UiTheme.numericFontFamily
+                        font.pixelSize: root.sp(10); font.family: UiTheme.numericFontFamily
                         horizontalAlignment: Text.AlignRight
                     }
                 }
@@ -446,13 +451,14 @@ Rectangle {
 
             Rectangle {
                 width: latencyPopup.availableWidth; height: 24
+                radius: UiTheme.compactRadius
                 color: UiTheme.surfaceInset
                 Row {
-                    anchors.fill: parent; anchors.leftMargin: 12; anchors.rightMargin: 12; spacing: 8
+                    anchors.fill: parent; anchors.leftMargin: UiTheme.space4; anchors.rightMargin: UiTheme.space4; spacing: 8
                     Text {
                         width: 136; anchors.verticalCenter: parent.verticalCenter
                         text: "UI RENDER"
-                        color: UiTheme.textDim; font.pixelSize: root.sp(8); font.bold: true
+                        color: UiTheme.textDim; font.pixelSize: root.sp(10); font.bold: true
                     }
                     Text {
                         width: 150; anchors.verticalCenter: parent.verticalCenter
@@ -475,7 +481,7 @@ Rectangle {
                                 return UiTheme.textDim
                             return UiTheme.green
                         }
-                        font.pixelSize: root.sp(8); font.family: UiTheme.numericFontFamily
+                        font.pixelSize: root.sp(10); font.family: UiTheme.numericFontFamily
                         horizontalAlignment: Text.AlignRight
                     }
                 }
@@ -486,29 +492,30 @@ Rectangle {
                 Rectangle {
                     required property var modelData
                     width: latencyPopup.availableWidth; height: 24
-                    color: UiTheme.surfaceInset
+                    radius: UiTheme.compactRadius
+                color: UiTheme.surfaceInset
                     Row {
-                        anchors.fill: parent; anchors.leftMargin: 12; anchors.rightMargin: 12; spacing: 8
+                        anchors.fill: parent; anchors.leftMargin: UiTheme.space4; anchors.rightMargin: UiTheme.space4; spacing: 8
                         Text {
                             width: 136; anchors.verticalCenter: parent.verticalCenter
                             text: modelData.name
-                            color: UiTheme.textDim; font.pixelSize: root.sp(8); elide: Text.ElideRight
+                            color: UiTheme.textDim; font.pixelSize: root.sp(10); elide: Text.ElideRight
                         }
                         Text {
                             width: 62; anchors.verticalCenter: parent.verticalCenter
                             text: ((Number(modelData.averageUsec) || 0.0) / 1000.0).toFixed(3) + " ms"
-                            color: UiTheme.textPrimary; font.pixelSize: root.sp(8); font.family: UiTheme.numericFontFamily
+                            color: UiTheme.textPrimary; font.pixelSize: root.sp(10); font.family: UiTheme.numericFontFamily
                             horizontalAlignment: Text.AlignRight
                         }
                         Text {
                             width: 46; anchors.verticalCenter: parent.verticalCenter
                             text: "max"
-                            color: UiTheme.textMuted; font.pixelSize: root.sp(8); font.bold: true
+                            color: UiTheme.textMuted; font.pixelSize: root.sp(10); font.bold: true
                         }
                         Text {
                             width: 62; anchors.verticalCenter: parent.verticalCenter
                             text: ((Number(modelData.worstUsec) || 0.0) / 1000.0).toFixed(3) + " ms"
-                            color: UiTheme.textPrimary; font.pixelSize: root.sp(8); font.family: UiTheme.numericFontFamily
+                            color: UiTheme.textPrimary; font.pixelSize: root.sp(10); font.family: UiTheme.numericFontFamily
                             horizontalAlignment: Text.AlignRight
                         }
                     }
@@ -520,111 +527,85 @@ Rectangle {
     // ── View menu popup ──────────────────────────────────────────────────────
     Popup {
         id: viewMenuPopup
+        objectName: "headerViewPopup"
         parent: viewMenuBtn
         modal: false; focus: true
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
-        padding: 1
-        width: 210
-        background: Rectangle { color: UiTheme.surface; border.color: UiTheme.borderSubtle; border.width: 1 }
+        padding: UiTheme.space3
+        margins: UiTheme.space2
+        width: Math.max(218, UiTheme.px(218))
+        background: PopupFrame {}
 
         contentItem: Column {
-            spacing: 0
+            spacing: UiTheme.space1
 
-            Rectangle {
-                width: viewMenuPopup.availableWidth; height: 28
-                color: UiTheme.panelInset
-                Text {
-                    anchors.verticalCenter: parent.verticalCenter
-                    anchors.left: parent.left; anchors.leftMargin: 12
-                    text: "VIEW TOGGLES"
-                    color: UiTheme.textLabel; font.pixelSize: root.sp(9); font.bold: true; font.letterSpacing: 0.6
-                }
+            Text {
+                width: viewMenuPopup.availableWidth
+                height: UiTheme.controlHeightNormal
+                leftPadding: UiTheme.space4
+                verticalAlignment: Text.AlignVCenter
+                text: qsTr("View")
+                color: UiTheme.textSecondary
+                font.pixelSize: UiTheme.fontBody
+                font.weight: Font.DemiBold
             }
 
             Repeater {
                 model: root.viewToggleDefinitions.slice(0, 2)
-                delegate: ViewToggleCard {
-                    label: modelData.label
-                    propertyName: modelData.propertyName
-                    cardWidth: viewMenuPopup.availableWidth
-                    defaultOn: modelData.defaultOn
-                    hidden: modelData.hidden === true
-                    onToggleRequested: root.toggleViewProperty(propertyName)
-                }
+                delegate: ViewToggleCard {}
             }
 
-            Rectangle {
-                id: vt_deckMode
+            Item {
+                id: deckLayoutRow
                 width: viewMenuPopup.availableWidth
-                height: 30
-                color: vt_deckModeMouse.containsMouse ? UiTheme.surfaceRaised : UiTheme.panel
-                readonly property bool fourDeck: root.Window.window ? root.Window.window.fourDeckMode : false
+                height: deckLayoutSegments.implicitHeight + UiTheme.space1
+                readonly property bool fourDeck: root.Window.window && root.Window.window.fourDeckMode
 
                 Text {
                     anchors.verticalCenter: parent.verticalCenter
                     anchors.left: parent.left
-                    anchors.leftMargin: 12
-                    text: "Deck Layout"
-                    color: UiTheme.textSecondary
-                    font.pixelSize: root.sp(9)
+                    anchors.leftMargin: UiTheme.space4
+                    text: qsTr("Deck layout")
+                    color: UiTheme.textPrimary
+                    font.pixelSize: UiTheme.fontBody
                 }
 
-                Row {
+                SegmentedGroup {
+                    id: deckLayoutSegments
                     anchors.verticalCenter: parent.verticalCenter
                     anchors.right: parent.right
-                    anchors.rightMargin: 12
-                    spacing: 2
+                    anchors.rightMargin: UiTheme.space4
 
-                    Rectangle {
-                        width: 26
-                        height: 16
-                        radius: 0
-                        color: !vt_deckMode.fourDeck ? UiTheme.surfaceRaised : UiTheme.surfaceInset
-                        Text {
-                            anchors.centerIn: parent
-                            text: "2"
-                            color: !vt_deckMode.fourDeck ? UiTheme.textPrimary : UiTheme.textMuted
-                            font.pixelSize: root.sp(8)
-                            font.bold: true
-                            font.family: UiTheme.numericFontFamily
-                        }
-                    }
-
-                    Rectangle {
-                        width: 26
-                        height: 16
-                        radius: 0
-                        color: vt_deckMode.fourDeck ? UiTheme.surfaceRaised : UiTheme.surfaceInset
-                        Text {
-                            anchors.centerIn: parent
-                            text: "4"
-                            color: vt_deckMode.fourDeck ? UiTheme.textPrimary : UiTheme.textMuted
-                            font.pixelSize: root.sp(8)
-                            font.bold: true
-                            font.family: UiTheme.numericFontFamily
+                    Repeater {
+                        model: [2, 4]
+                        delegate: Button {
+                            required property int modelData
+                            objectName: "headerDeckLayout" + modelData
+                            variant: "segment"
+                            density: "compact"
+                            Layout.preferredWidth: UiTheme.px(30)
+                            Layout.preferredHeight: UiTheme.controlHeightSmall
+                            leftPadding: 0
+                            rightPadding: 0
+                            text: modelData.toString()
+                            Accessible.name: qsTr("%1 decks").arg(modelData)
+                            labelSize: 11
+                            checked: deckLayoutRow.fourDeck === (modelData === 4)
+                            onClicked: if (root.Window.window) root.Window.window.fourDeckMode = modelData === 4
                         }
                     }
                 }
+            }
 
-                MouseArea {
-                    id: vt_deckModeMouse
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: if (root.Window.window) root.Window.window.fourDeckMode = !root.Window.window.fourDeckMode
-                }
+            Rectangle {
+                width: viewMenuPopup.availableWidth
+                height: UiTheme.dividerWidth
+                color: UiTheme.separatorSubtle
             }
 
             Repeater {
                 model: root.viewToggleDefinitions.slice(2)
-                delegate: ViewToggleCard {
-                    label: modelData.label
-                    propertyName: modelData.propertyName
-                    cardWidth: viewMenuPopup.availableWidth
-                    defaultOn: modelData.defaultOn
-                    hidden: modelData.hidden === true
-                    onToggleRequested: root.toggleViewProperty(propertyName)
-                }
+                delegate: ViewToggleCard {}
             }
         }
     }
@@ -632,54 +613,31 @@ Rectangle {
     // ════════════════════════════════════════════════════════════════════════
     // MAIN ROW
     // ════════════════════════════════════════════════════════════════════════
-    RowLayout {
-        anchors.top: parent.top
-        anchors.left: parent.left
-        anchors.right: parent.right
-        height: root.collapsedHeight
+    NavigationTile {
+        id: sourceButton
+        objectName: "sourceSelectorButton"
+        width: UiTheme.sourceTileSide
+        height: width
         z: 10
-        spacing: 0
+        checked: root.Window.window && root.Window.window.sourcePageActive === true
+        text: root.selectedSourceType === "usb" ? "USB" : qsTr("Local")
+        iconKind: root.selectedSourceType === "usb" ? "usb" : "computer"
+        Accessible.name: qsTr("Source · %1").arg(root.selectedSourceName)
+        ToolTip.visible: hovered
+        ToolTip.delay: 600
+        ToolTip.text: Accessible.name
+        onClicked: if (root.Window.window) root.Window.window.toggleLibrarySourceView()
+    }
 
-        Rectangle {
-            id: sourceButton
-            objectName: "sourceSelectorButton"
-            readonly property bool selected: root.Window.window && root.Window.window.sourcePageActive === true
-            Layout.preferredWidth: root.btnH
-            Layout.preferredHeight: root.btnH
-            Layout.fillHeight: true
-            color: sourceMouse.containsMouse || selected ? UiTheme.inspectorInset : UiTheme.navigationSurface
-            Rectangle {
-                anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
-                height: 2
-                color: sourceButton.selected ? UiTheme.blue : UiTheme.borderSubtle
-            }
-            Column {
-                anchors.centerIn: parent
-                spacing: 1
-                StatusIcon {
-                    anchors.horizontalCenter: parent.horizontalCenter
-                    kind: root.selectedSourceType === "usb" ? "usb" : "computer"
-                    ink: sourceButton.selected ? UiTheme.productAccent : UiTheme.textSecondary
-                    width: 17; height: 17
-                }
-                Text {
-                    anchors.horizontalCenter: parent.horizontalCenter
-                    text: root.selectedSourceType === "usb" ? "USB" : qsTr("Local")
-                    color: UiTheme.textPrimary
-                    font.pixelSize: 9; font.bold: true
-                }
-            }
-            ToolTip.visible: sourceMouse.containsMouse
-            ToolTip.delay: 600
-            ToolTip.text: "Source · " + root.selectedSourceName
-            MouseArea {
-                id: sourceMouse
-                anchors.fill: parent
-                hoverEnabled: true
-                cursorShape: Qt.PointingHandCursor
-                onClicked: if (root.Window.window) root.Window.window.toggleLibrarySourceView()
-            }
-        }
+    RowLayout {
+        anchors.verticalCenter: parent.verticalCenter
+        anchors.left: sourceButton.right
+        anchors.right: parent.right
+        height: UiTheme.toolbarContentHeight
+        z: 10
+        anchors.leftMargin: UiTheme.space1
+        anchors.rightMargin: UiTheme.space1
+        spacing: root.tinyBar ? Math.max(1, UiTheme.space1 - 1) : UiTheme.space1
 
         // ── Branding ─────────────────────────────────────────────────────────
         Item {
@@ -707,15 +665,12 @@ Rectangle {
             }
         }
 
-        // ── Separator ────────────────────────────────────────────────────────
-        Rectangle { Layout.preferredWidth: 1; Layout.preferredHeight: 22; Layout.alignment: Qt.AlignVCenter; color: UiTheme.separatorSubtle }
+        HeaderSeparator { visible: !root.tinyBar }
 
-        Button {
+        HeaderButton {
             objectName: "performanceNavigation"
-            variant: "tab"
             Layout.preferredWidth: UiTheme.px(root.veryCompactBar ? 48 : root.denseNavigation ? 76 : 100)
             leftPadding: 6; rightPadding: 6
-            Layout.fillHeight: true
             text: root.denseNavigation ? qsTr("Live") : qsTr("Performance")
             Accessible.name: qsTr("Performance")
             labelSize: 11
@@ -727,11 +682,10 @@ Rectangle {
         }
 
         // ── Primary navigation ───────────────────────────────────────────────
-        Button {
+        HeaderButton {
             id: libraryButton
             objectName: "libraryNavigation"
-            variant: "tab"
-            Layout.preferredWidth: UiTheme.px(root.veryCompactBar ? 60 : root.denseNavigation ? 64 : 88)
+            Layout.preferredWidth: UiTheme.px(root.tinyBar ? 54 : root.veryCompactBar ? 60 : root.denseNavigation ? 64 : 88)
             leftPadding: 6; rightPadding: 6
             Layout.fillHeight: true
             readonly property bool active: root.Window.window
@@ -743,9 +697,8 @@ Rectangle {
             onClicked: if (root.Window.window) root.Window.window.toggleAllInOneLibrary()
         }
 
-        Button {
+        HeaderButton {
             objectName: "samplerNavigation"
-            variant: "tab"
             Layout.preferredWidth: UiTheme.px(root.denseNavigation ? 64 : 88)
             Layout.fillHeight: true
             leftPadding: 6; rightPadding: 6
@@ -754,9 +707,8 @@ Rectangle {
             onClicked: if (root.Window.window) root.Window.window.openMainPage("sampler")
         }
 
-        Button {
+        HeaderButton {
             objectName: "effectsNavigation"
-            variant: "tab"
             Layout.preferredWidth: UiTheme.px(root.denseNavigation ? 44 : 60)
             Layout.fillHeight: true
             leftPadding: 6; rightPadding: 6
@@ -765,9 +717,9 @@ Rectangle {
             onClicked: if (root.Window.window) root.Window.window.openMainPage("fx")
         }
 
-        Rectangle { Layout.preferredWidth: 1; Layout.preferredHeight: 22; Layout.alignment: Qt.AlignVCenter; color: UiTheme.separatorSubtle }
+        HeaderSeparator { visible: !root.veryCompactBar }
 
-        Button {
+        HeaderButton {
             id: searchButton
             visible: !root.veryCompactBar
             Layout.preferredWidth: root.denseNavigation ? 38 : 88
@@ -780,11 +732,11 @@ Rectangle {
             contentItem: Item {
                 Row {
                     anchors.centerIn: parent
-                    spacing: UiTheme.space2
+                    spacing: UiTheme.space3
                     StatusIcon {
                         kind: "search"
                         ink: UiTheme.textSecondary
-                        width: UiTheme.iconNormal
+                        width: UiTheme.controlIcon
                         height: width
                         anchors.verticalCenter: parent.verticalCenter
                     }
@@ -801,11 +753,9 @@ Rectangle {
             }
         }
 
-        Button {
+        HeaderButton {
             objectName: "libraryWorkspaceNavigation"
-            variant: "tab"
             visible: root.Window.window && typeof root.Window.window.selectWorkspace === "function"
-            Layout.fillHeight: true
             text: root.denseNavigation ? qsTr("Prepare") : qsTr("Library Workspace")
             ToolTip.visible: hovered
             ToolTip.text: qsTr("Open the Library Workspace")
@@ -813,10 +763,9 @@ Rectangle {
             onClicked: root.Window.window.selectWorkspace("library")
         }
 
-        Button {
+        HeaderButton {
             objectName: "settingsNavigation"
-            variant: "tab"
-            Layout.preferredWidth: UiTheme.px(root.veryCompactBar ? 64 : root.denseNavigation ? 68 : 88)
+            Layout.preferredWidth: UiTheme.px(root.tinyBar ? 58 : root.veryCompactBar ? 64 : root.denseNavigation ? 68 : 88)
             leftPadding: 6; rightPadding: 6
             Layout.fillHeight: true
             text: "Settings"
@@ -905,8 +854,7 @@ Rectangle {
         }
         Item { Layout.fillWidth: true }
 
-        // ── Separator ────────────────────────────────────────────────────────
-        Rectangle { Layout.preferredWidth: 1; Layout.preferredHeight: 22; Layout.alignment: Qt.AlignVCenter; color: UiTheme.separatorSubtle }
+        HeaderSeparator {}
 
         // ── Master volume ─────────────────────────────────────────────────────
         Rectangle {
@@ -1003,9 +951,6 @@ Rectangle {
             }
         }
 
-        // ── Separator ────────────────────────────────────────────────────────
-        Rectangle { Layout.preferredWidth: 1; Layout.preferredHeight: 22; Layout.alignment: Qt.AlignVCenter; color: UiTheme.separatorSubtle }
-
         // ── Headphone cue ────────────────────────────────────────────────────
         Rectangle {
             id: headphoneCueBlock
@@ -1030,30 +975,21 @@ Rectangle {
                 anchors.centerIn: parent
                 spacing: 4
 
-                Rectangle {
-                    width: 32
-                    height: Math.max(16, root.btnH * 0.48)
-                    radius: 0
-                    color: headphoneCueBlock.masterCueOn ? UiTheme.surfaceRaised
-                         : masterCueHover.hovered ? UiTheme.panelRaised : UiTheme.panelInset
-                    border.color: headphoneCueBlock.masterCueOn ? UiTheme.borderActive
-                                : masterCueHover.hovered ? UiTheme.borderHover : UiTheme.borderSubtle
-
-                    Text {
-                        anchors.centerIn: parent
-                        text: "CUE"
-                        color: headphoneCueBlock.masterCueOn ? UiTheme.blue : UiTheme.textMuted
-                        font.pixelSize: root.sp(7)
-                        font.bold: true
-                        font.letterSpacing: 0.5
-                    }
-
-                    HoverHandler { id: masterCueHover; cursorShape: Qt.PointingHandCursor }
-                    MouseArea {
-                        anchors.fill: parent
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: if (deckA) deckA.setMasterCueEnabled(!deckA.masterCueEnabled)
-                    }
+                Button {
+                    width: 34
+                    height: UiTheme.controlHeightSmall
+                    text: "CUE"
+                    labelSize: 9
+                    variant: "outline"
+                    leftPadding: 0
+                    rightPadding: 0
+                    checked: headphoneCueBlock.masterCueOn
+                    accentColor: UiTheme.blue
+                    showActiveMarker: false
+                    Accessible.name: qsTr("Master headphone cue")
+                    ToolTip.visible: hovered
+                    ToolTip.text: Accessible.name
+                    onClicked: if (deckA) deckA.setMasterCueEnabled(!deckA.masterCueEnabled)
                 }
 
                 Dial {
@@ -1147,9 +1083,6 @@ Rectangle {
             }
         }
 
-        // ── Separator ────────────────────────────────────────────────────────
-        Rectangle { Layout.preferredWidth: 1; Layout.preferredHeight: 22; Layout.alignment: Qt.AlignVCenter; color: UiTheme.separatorSubtle }
-
         // ── System monitor — LAT + CPU + RAM ─────────────────────────────────
         Rectangle {
             id: monitorBlock
@@ -1157,8 +1090,16 @@ Rectangle {
             visible: !root.tinyBar
             Layout.preferredWidth: root.compactBar ? 112 : 128 // fixed to prevent value jitter
             Layout.fillHeight: true
-            color: latMouse.containsMouse ? root.barHover : "transparent"
-            Behavior on color { ColorAnimation { duration: 100 } }
+            color: "transparent"
+
+            Rectangle {
+                anchors.centerIn: parent
+                width: parent.width - UiTheme.space2
+                height: UiTheme.toolbarControlHeight
+                radius: UiTheme.controlRadius
+                color: latMouse.pressed ? UiTheme.controlPressed
+                     : latMouse.containsMouse || latencyPopup.visible ? root.barHover : "transparent"
+            }
 
             readonly property color latClr: root.totalLatencyMs >= 35.0 ? UiTheme.error
                                            : root.totalLatencyMs >= 20.0 ? UiTheme.warning
@@ -1201,26 +1142,34 @@ Rectangle {
                 onClicked: {
                     root.refreshLatencyInfo()
                     if (latencyPopup.visible) { latencyPopup.close(); return }
-                    var p = monitorBlock.mapToItem(latencyPopup.parent, 0, monitorBlock.height + 2)
-                    latencyPopup.width = 340
-                    latencyPopup.x = p.x; latencyPopup.y = p.y
+                    latencyPopup.width = Math.max(340, UiTheme.px(340))
+                    latencyPopup.x = monitorBlock.width - latencyPopup.width
+                    latencyPopup.y = monitorBlock.height + UiTheme.space2
                     latencyPopup.open()
                 }
             }
         }
 
-        // ── Separator ────────────────────────────────────────────────────────
-        Rectangle { Layout.preferredWidth: 1; Layout.preferredHeight: 22; Layout.alignment: Qt.AlignVCenter; color: UiTheme.separatorSubtle }
+        HeaderSeparator {}
 
         // ── Ableton Link ─────────────────────────────────────────────────────
         Rectangle {
             id: linkBlock
-            Layout.preferredWidth: 52
+            Layout.preferredWidth: root.tinyBar ? 48 : 52
             Layout.fillHeight: true
             color: "transparent"
 
             readonly property bool on: linkManager && linkManager.enabled
             readonly property int beatIndex: linkManager ? (((Math.floor(linkManager.beat) % 4) + 4) % 4) : 0
+
+            Rectangle {
+                anchors.centerIn: parent
+                width: parent.width - UiTheme.space2
+                height: UiTheme.toolbarControlHeight
+                radius: UiTheme.controlRadius
+                color: UiTheme.controlFill("segment", true, linkBlock.on, linkMouse.containsMouse,
+                                           linkMouse.pressed, UiTheme.productAccent)
+            }
 
             Column {
                 anchors.centerIn: parent
@@ -1271,17 +1220,15 @@ Rectangle {
             MouseArea {
                 id: linkMouse
                 anchors.fill: parent
+                hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor
                 onClicked: if (linkManager) linkManager.enabled = !linkManager.enabled
             }
         }
 
-        // ── Separator ────────────────────────────────────────────────────────
-        Rectangle { Layout.preferredWidth: 1; Layout.preferredHeight: 22; Layout.alignment: Qt.AlignVCenter; color: UiTheme.separatorSubtle }
-
         // ── Clock ─────────────────────────────────────────────────────────────
         Rectangle {
-            Layout.preferredWidth: 64
+            Layout.preferredWidth: root.tinyBar ? 48 : 64
             Layout.fillHeight: true
             color: "transparent"
 
@@ -1346,303 +1293,218 @@ Rectangle {
     // users generously sized shortcuts without permanently taking deck space.
     Rectangle {
         id: quickAccessTray
+        objectName: "headerQuickAccessTray"
         anchors.left: parent.left
         anchors.right: parent.right
-        // Start hidden behind the fixed header, then slide down from it.
-        // This gives the interaction the same visual direction as a mobile
-        // notification shade without changing the workspace geometry.
+        // The tray overlays the workspace as it moves out from under the header.
         y: root.collapsedHeight - height
            + height * (root.Window.window ? root.Window.window.topBarPullProgress : 0.0)
         height: UiTheme.toolbarPullExtra
-        color: "#171c24"
+        color: UiTheme.surface
         border.color: UiTheme.borderSubtle
-        border.width: 1
+        border.width: UiTheme.dividerWidth
         onVisibleChanged: if (!visible) viewMenuPopup.close()
         opacity: Math.min(1.0, (root.Window.window ? root.Window.window.topBarPullProgress : 0.0) * 3.0)
         visible: opacity > 0.01
         z: 5
         clip: true
 
-        Rectangle {
-            anchors.top: parent.top
-            anchors.left: parent.left
-            anchors.right: parent.right
-            height: 1
-            color: UiTheme.separatorSubtle
-        }
-
-        Text {
-            anchors.left: parent.left
-            anchors.leftMargin: Math.max(24, (parent.width - 880) / 2)
-            anchors.top: parent.top
-            anchors.topMargin: 10
-            text: "WORKSPACE"
-            color: UiTheme.textMuted
-            font.pixelSize: 9
-            font.bold: true
-            font.letterSpacing: 0.3
-        }
-
-        GridLayout {
+        ColumnLayout {
             anchors.horizontalCenter: parent.horizontalCenter
+            anchors.top: parent.top
             anchors.bottom: parent.bottom
-            anchors.bottomMargin: UiTheme.px(18)
-            width: Math.min(parent.width - UiTheme.space6 * 2, 880)
-            height: Math.max(0, parent.height - UiTheme.px(48))
-            columns: 5
-            rowSpacing: UiTheme.px(8)
-            columnSpacing: UiTheme.px(8)
-
-            Rectangle {
-                id: quickRecording
-                objectName: "quickRecording"
-                Layout.fillWidth: true; Layout.fillHeight: true; Layout.preferredWidth: 1
-                Layout.preferredHeight: 44
-                radius: 0
-                readonly property var recorder: typeof setRecorder !== "undefined" ? setRecorder : null
-                readonly property bool active: recorder ? recorder.recording : false
-                readonly property bool stopping: recorder ? recorder.stopping : false
-                function duration(seconds) {
-                    const value = Math.max(0, Math.floor(seconds || 0))
-                    function two(n) { return (n < 10 ? "0" : "") + n }
-                    return two(Math.floor(value / 3600)) + ":" + two(Math.floor(value / 60) % 60) + ":" + two(value % 60)
-                }
-                color: recordingMouse.pressed ? UiTheme.surfaceRaised : UiTheme.panel
-                border.color: active ? UiTheme.error : UiTheme.borderSubtle
-                Column {
-                    anchors.centerIn: parent; spacing: 3
-                    Text {
-                        anchors.horizontalCenter: parent.horizontalCenter
-                        text: quickRecording.stopping ? "SAVING …" : quickRecording.active ? "STOP RECORDING" : "START RECORDING"
-                        color: quickRecording.active ? UiTheme.error : UiTheme.textPrimary
-                        font.pixelSize: root.sp(10); font.bold: true
-                    }
-                    Text {
-                        objectName: "quickRecordingDuration"
-                        anchors.horizontalCenter: parent.horizontalCenter
-                        text: quickRecording.recorder && quickRecording.recorder.error ? "RECORDING ERROR"
-                            : quickRecording.duration(quickRecording.recorder ? quickRecording.recorder.elapsedSeconds : 0)
-                        color: quickRecording.recorder && quickRecording.recorder.error ? UiTheme.error : UiTheme.textSecondary
-                        font.family: UiTheme.numericFontFamily; font.pixelSize: root.sp(11)
-                    }
-                }
-                MouseArea {
-                    id: recordingMouse; anchors.fill: parent
-                    enabled: quickRecording.recorder !== null && !quickRecording.stopping
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: quickRecording.recorder.toggleRecording()
-                }
-                ToolTip.visible: recordingMouse.containsMouse && !!quickRecording.recorder && !!quickRecording.recorder.error
-                ToolTip.text: quickRecording.recorder ? quickRecording.recorder.error : ""
-            }
-
-            Rectangle {
-                objectName: "quickSampler"
-                Layout.fillWidth: true; Layout.fillHeight: true; Layout.preferredWidth: 1
-                Layout.preferredHeight: 44
-                radius: 0; color: UiTheme.panel; border.color: UiTheme.borderSubtle
-                Text { anchors.centerIn: parent; text: "Sampler"; color: UiTheme.textPrimary; font.pixelSize: root.sp(11); font.bold: true }
-                MouseArea {
-                    anchors.fill: parent
-                    onClicked: if (root.Window.window) {
-                        root.Window.window.openMainPage("sampler")
-                    }
-                }
-            }
-
-        // ── View toggles ──────────────────────────────────────────────────────
-        Rectangle {
-            id: viewMenuBtn
-            Layout.preferredWidth: 1
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-                Layout.preferredHeight: 44
-            radius: 0
-            border.width: 1
-            border.color: UiTheme.borderSubtle
-            color: viewBtnMouse.pressed ? UiTheme.surfaceRaised : (viewBtnMouse.containsMouse ? UiTheme.panelRaised : UiTheme.panel)
+            anchors.topMargin: UiTheme.space4
+            anchors.bottomMargin: UiTheme.space6
+            width: Math.min(parent.width - UiTheme.space6 * 2, UiTheme.px(880))
+            spacing: UiTheme.space2
 
             Text {
-                anchors.centerIn: parent
-                text: "View ▾"
-                color: UiTheme.textPrimary
-                font.pixelSize: root.sp(11)
-                font.bold: true
+                text: qsTr("Quick access")
+                color: UiTheme.textSecondary
+                font.pixelSize: UiTheme.fontBody
+                font.weight: Font.DemiBold
             }
 
-            MouseArea {
-                id: viewBtnMouse
-                anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                onClicked: {
-                    if (viewMenuPopup.visible) {
-                        viewMenuPopup.close()
-                    } else {
-                        var p = viewMenuBtn.mapToItem(viewMenuPopup.parent, 0, viewMenuBtn.height + 2)
-                        viewMenuPopup.x = p.x - viewMenuPopup.width + viewMenuBtn.width
-                        viewMenuPopup.y = p.y
-                        viewMenuPopup.open()
+            GridLayout {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                columns: 5
+                rowSpacing: UiTheme.space4
+                columnSpacing: UiTheme.space4
+
+                TrayButton {
+                    id: quickRecording
+                    objectName: "quickRecording"
+                    readonly property var recorder: typeof setRecorder !== "undefined" ? setRecorder : null
+                    readonly property bool active: recorder ? recorder.recording : false
+                    readonly property bool stopping: recorder ? recorder.stopping : false
+                    checked: active
+                    accentColor: UiTheme.error
+                    enabled: recorder !== null && !stopping
+                    text: stopping ? qsTr("Saving…") : active ? qsTr("Stop recording") : qsTr("Start recording")
+
+                    function duration(seconds) {
+                        const value = Math.max(0, Math.floor(seconds || 0))
+                        function two(n) { return (n < 10 ? "0" : "") + n }
+                        return two(Math.floor(value / 3600)) + ":" + two(Math.floor(value / 60) % 60) + ":" + two(value % 60)
+                    }
+
+                    contentItem: Item {
+                        Column {
+                            anchors.centerIn: parent
+                            width: parent.width
+                            spacing: UiTheme.space1
+
+                            Text {
+                                width: parent.width
+                                horizontalAlignment: Text.AlignHCenter
+                                elide: Text.ElideRight
+                                text: quickRecording.text
+                                color: quickRecording.active ? UiTheme.error : quickRecording.labelColor
+                                font.pixelSize: UiTheme.fontBody
+                                font.weight: Font.DemiBold
+                            }
+                            Text {
+                                objectName: "quickRecordingDuration"
+                                width: parent.width
+                                horizontalAlignment: Text.AlignHCenter
+                                elide: Text.ElideRight
+                                text: quickRecording.recorder && quickRecording.recorder.error ? qsTr("Recording error")
+                                    : quickRecording.duration(quickRecording.recorder ? quickRecording.recorder.elapsedSeconds : 0)
+                                color: quickRecording.recorder && quickRecording.recorder.error ? UiTheme.error : UiTheme.textSecondary
+                                font.family: UiTheme.numericFontFamily
+                                font.pixelSize: UiTheme.fontMetadata
+                            }
+                        }
+                    }
+
+                    onClicked: recorder.toggleRecording()
+                    ToolTip.visible: hovered && !!recorder && !!recorder.error
+                    ToolTip.text: recorder ? recorder.error : ""
+                }
+
+                TrayButton {
+                    objectName: "quickSampler"
+                    text: qsTr("Sampler")
+                    onClicked: if (root.Window.window) root.Window.window.openMainPage("sampler")
+                }
+
+                TrayButton {
+                    id: viewMenuBtn
+                    objectName: "headerViewButton"
+                    text: qsTr("View")
+                    checked: viewMenuPopup.visible
+
+                    contentItem: Item {
+                        Row {
+                            anchors.centerIn: parent
+                            spacing: UiTheme.space3
+                            Text {
+                                text: viewMenuBtn.text
+                                color: viewMenuBtn.labelColor
+                                font.family: UiTheme.uiFontFamily
+                                font.pixelSize: UiTheme.fontBody
+                                font.weight: Font.Medium
+                                anchors.verticalCenter: parent.verticalCenter
+                            }
+                            StatusIcon {
+                                kind: "chevronDown"
+                                ink: viewMenuBtn.labelColor
+                                width: UiTheme.iconSmall
+                                height: width
+                                anchors.verticalCenter: parent.verticalCenter
+                            }
+                        }
+                    }
+
+                    onClicked: {
+                        if (viewMenuPopup.visible) {
+                            viewMenuPopup.close()
+                        } else {
+                            viewMenuPopup.x = viewMenuBtn.width - viewMenuPopup.width
+                            viewMenuPopup.y = viewMenuBtn.height + UiTheme.space2
+                            viewMenuPopup.open()
+                        }
                     }
                 }
-            }
-        }
 
-        // ── Anti-Clip ────────────────────────────────────────────────────────
-        Rectangle {
-            id: antiClipBlock
-            Layout.preferredWidth: 1
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-                Layout.preferredHeight: 44
-            property bool on: false
-            property real gr: deckA ? deckA.gainReduction : 1.0
-            radius: 0
-            border.width: 1
-            border.color: on ? UiTheme.green : UiTheme.borderSubtle
-            color: UiTheme.panel
+                TrayButton {
+                    id: antiClipBlock
+                    text: qsTr("Anti-Clip")
+                    accentColor: UiTheme.green
+                    property bool on: false
+                    readonly property real gainReduction: deckA ? deckA.gainReduction : 1.0
+                    checked: on
 
+                    contentItem: Item {
+                        Column {
+                            anchors.centerIn: parent
+                            spacing: UiTheme.space1
 
-            Column {
-                anchors.centerIn: parent
-                spacing: 2
+                            Text {
+                                anchors.horizontalCenter: parent.horizontalCenter
+                                text: antiClipBlock.text
+                                color: antiClipBlock.labelColor
+                                font.pixelSize: UiTheme.fontBody
+                                font.weight: Font.Medium
+                            }
 
-                Text {
-                    anchors.horizontalCenter: parent.horizontalCenter
-                    text: "Anti-Clip"
-                    color: !antiClipBlock.on ? UiTheme.textDim
-                         : antiClipBlock.gr < 0.99 ? UiTheme.textPrimary : UiTheme.green
-                    font.pixelSize: root.sp(11); font.bold: true; font.letterSpacing: 0.2
+                            Rectangle {
+                                anchors.horizontalCenter: parent.horizontalCenter
+                                width: 16; height: 2
+                                color: !antiClipBlock.on ? UiTheme.separatorSubtle
+                                     : antiClipBlock.gainReduction < 0.5  ? UiTheme.error
+                                     : antiClipBlock.gainReduction < 0.7  ? UiTheme.orange
+                                     : antiClipBlock.gainReduction < 0.99 ? UiTheme.warning
+                                     : UiTheme.play
+                            }
+                        }
+                    }
+
+                    onClicked: {
+                        antiClipBlock.on = !antiClipBlock.on
+                        if (deckA) deckA.setAntiClip(antiClipBlock.on)
+                    }
                 }
 
-                Rectangle {
-                    anchors.horizontalCenter: parent.horizontalCenter
-                    width: 16; height: 2
-                    color: !antiClipBlock.on ? UiTheme.separatorSubtle
-                         : antiClipBlock.gr < 0.5  ? UiTheme.error
-                         : antiClipBlock.gr < 0.7  ? UiTheme.orange
-                         : antiClipBlock.gr < 0.99 ? UiTheme.warning
-                         : UiTheme.play
-                }
-            }
-
-            MouseArea {
-                anchors.fill: parent; cursorShape: Qt.PointingHandCursor
-                onClicked: {
-                    antiClipBlock.on = !antiClipBlock.on
-                    if (deckA) deckA.setAntiClip(antiClipBlock.on)
-                }
-            }
-        }
-
-            Rectangle {
-                Layout.fillWidth: true
-                Layout.preferredWidth: 1
-                Layout.fillHeight: true
-                Layout.preferredHeight: 44
-                radius: 0
-                border.width: 1
-                border.color: UiTheme.borderSubtle
-                color: UiTheme.buttonBg(false, false, quickModeMouse.pressed)
-                Text {
-                    anchors.centerIn: parent
-                    text: root.Window.window && root.Window.window.allInOneMode ? "AIO MODE" : "DESKTOP MODE"
-                    color: UiTheme.blue; font.pixelSize: root.sp(11); font.bold: true
-                }
-                MouseArea {
-                    id: quickModeMouse; anchors.fill: parent
+                TrayButton {
+                    objectName: "quickMode"
+                    text: root.Window.window && root.Window.window.allInOneMode ? qsTr("AIO mode") : qsTr("Desktop mode")
+                    Accessible.description: qsTr("Switch between All-in-One and desktop")
                     onClicked: if (root.Window.window) {
-                                   root.Window.window.setAllInOneMode(!root.Window.window.allInOneMode)
-                                   root.Window.window.closeTopBarPullDown()
-                               }
+                        root.Window.window.setAllInOneMode(!root.Window.window.allInOneMode)
+                        root.Window.window.closeTopBarPullDown()
+                    }
                 }
-            }
 
-            Rectangle {
-                Layout.fillWidth: true
-                Layout.preferredWidth: 1
-                Layout.fillHeight: true
-                Layout.preferredHeight: 44
-                radius: 0
-                border.width: 1
-                border.color: UiTheme.borderSubtle
-                color: UiTheme.buttonBg(false, false, quickLibraryMouse.pressed)
-                Text {
-                    anchors.centerIn: parent
-                    text: "Library"
-                    color: UiTheme.textPrimary; font.pixelSize: root.sp(11); font.bold: true
-                }
-                MouseArea {
-                    id: quickLibraryMouse; anchors.fill: parent
+                TrayButton {
+                    objectName: "quickLibrary"
+                    text: qsTr("Library")
                     onClicked: if (root.Window.window) {
-                                   root.Window.window.toggleAllInOneLibrary()
-                                   root.Window.window.closeTopBarPullDown()
-                               }
+                        root.Window.window.toggleAllInOneLibrary()
+                        root.Window.window.closeTopBarPullDown()
+                    }
                 }
-            }
 
-            Rectangle {
-                Layout.fillWidth: true
-                Layout.preferredWidth: 1
-                Layout.fillHeight: true
-                Layout.preferredHeight: 44
-                radius: 0
-                border.width: 1
-                border.color: UiTheme.borderSubtle
-                color: UiTheme.buttonBg(false, false, quickSourceMouse.pressed)
-                Text {
-                    anchors.centerIn: parent
-                    text: "Source"
-                    color: UiTheme.textPrimary; font.pixelSize: root.sp(11); font.bold: true
+                TrayButton {
+                    text: qsTr("Source")
+                    onClicked: if (root.Window.window && root.Window.window.toggleLibrarySourceView)
+                        root.Window.window.toggleLibrarySourceView()
                 }
-                MouseArea {
-                    id: quickSourceMouse; anchors.fill: parent
-                    onClicked: if (root.Window.window && root.Window.window.toggleLibrarySourceView) {
-                                   root.Window.window.toggleLibrarySourceView()
-                               }
-                }
-            }
 
-            Rectangle {
-                Layout.fillWidth: true
-                Layout.preferredWidth: 1
-                Layout.fillHeight: true
-                Layout.preferredHeight: 44
-                radius: 0
-                border.width: 1
-                border.color: UiTheme.borderSubtle
-                color: UiTheme.buttonBg(false, false, quickPerformanceMouse.pressed)
-                Text {
-                    anchors.centerIn: parent
-                    text: "Performance"
-                    color: UiTheme.textPrimary; font.pixelSize: root.sp(11); font.bold: true
-                }
-                MouseArea {
-                    id: quickPerformanceMouse; anchors.fill: parent
+                TrayButton {
+                    objectName: "quickPerformance"
+                    text: qsTr("Performance")
                     onClicked: if (root.Window.window) {
-                                   root.Window.window.activeMainTab = "performance"
-                                   root.Window.window.closeTopBarPullDown()
-                               }
+                        root.Window.window.activeMainTab = "performance"
+                        root.Window.window.closeTopBarPullDown()
+                    }
                 }
-            }
 
-            Rectangle {
-                id: quickSettingsBlock
-                Layout.fillWidth: true
-                Layout.preferredWidth: 1
-                Layout.fillHeight: true
-                Layout.preferredHeight: 44
-                radius: 0
-                border.width: 1
-                border.color: UiTheme.borderSubtle
-                readonly property bool active: root.Window.window ? root.Window.window.settingsPanelActive : false
-                color: UiTheme.buttonBg(quickSettingsBlock.active, false, quickSettingsMouse.pressed)
-                Text {
-                    anchors.centerIn: parent
-                    text: "Settings"
-                    color: quickSettingsBlock.active ? UiTheme.blue : UiTheme.textPrimary
-                    font.pixelSize: root.sp(11); font.bold: true
-                }
-                MouseArea {
-                    id: quickSettingsMouse; anchors.fill: parent
+                TrayButton {
+                    objectName: "quickSettings"
+                    text: qsTr("Settings")
+                    checked: root.Window.window && root.Window.window.settingsPanelActive
                     onClicked: {
                         if (!root.Window.window)
                             return
@@ -1655,27 +1517,35 @@ Rectangle {
                         root.Window.window.closeTopBarPullDown()
                     }
                 }
-            }
 
-            Rectangle {
-                Layout.fillWidth: true
-                Layout.preferredWidth: 1
-                Layout.fillHeight: true
-                Layout.preferredHeight: 44
-                radius: 0
-                border.width: 1
-                border.color: UiTheme.borderSubtle
-                color: UiTheme.buttonBg(false, false, quickFullscreenMouse.pressed)
-                Row {
-                    anchors.centerIn: parent
-                    spacing: 5
-                    Text { text: "⛶"; color: UiTheme.textSecondary; font.pixelSize: root.sp(15); anchors.verticalCenter: parent.verticalCenter }
-                    Text { text: "Fullscreen"; color: UiTheme.textPrimary; font.pixelSize: root.sp(11); font.bold: true; anchors.verticalCenter: parent.verticalCenter }
-                }
-                MouseArea {
-                    id: quickFullscreenMouse
-                    anchors.fill: parent
-                    cursorShape: Qt.PointingHandCursor
+                TrayButton {
+                    id: fullscreenButton
+                    objectName: "quickFullscreen"
+                    text: qsTr("Fullscreen")
+                    checked: root.Window.window && root.Window.window.visibility === Window.FullScreen
+
+                    contentItem: Item {
+                        Row {
+                            anchors.centerIn: parent
+                            spacing: UiTheme.space3
+                            StatusIcon {
+                                kind: "fullscreen"
+                                ink: fullscreenButton.labelColor
+                                width: UiTheme.controlIcon
+                                height: width
+                                anchors.verticalCenter: parent.verticalCenter
+                            }
+                            Text {
+                                text: fullscreenButton.text
+                                color: fullscreenButton.labelColor
+                                font.family: UiTheme.uiFontFamily
+                                font.pixelSize: UiTheme.fontBody
+                                font.weight: Font.Medium
+                                anchors.verticalCenter: parent.verticalCenter
+                            }
+                        }
+                    }
+
                     onClicked: {
                         if (!root.Window.window)
                             return
@@ -1695,8 +1565,8 @@ Rectangle {
         required property var controller
         property real travel: 144
         property real restingY: 38
-        property color idleColor: "#738094"
-        property color activeColor: "#dce5f0"
+        property color idleColor: UiTheme.textMuted
+        property color activeColor: UiTheme.textPrimary
         anchors.horizontalCenter: parent.horizontalCenter
         y: restingY + travel * (controller ? controller.topBarPullProgress : 0)
         width: 120
@@ -1707,7 +1577,7 @@ Rectangle {
             anchors.centerIn: parent
             width: gripMouse.pressed || gripMouse.containsMouse ? 54 : 42
             height: 4
-            radius: 0
+            radius: height / 2
             color: gripMouse.pressed || gripMouse.containsMouse ? grip.activeColor : grip.idleColor
             Behavior on width { NumberAnimation { duration: 120 } }
             Behavior on color { ColorAnimation { duration: 120 } }

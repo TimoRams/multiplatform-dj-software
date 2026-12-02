@@ -807,7 +807,7 @@ Item {
                             ? "Original mix is playing here. This change starts when the section is separated."
                             : isStemsTab ? root.stemDescriptions[index] : ""
 
-                        radius: 3
+                        radius: UiTheme.compactRadius
                         color: UiTheme.padBackground(stemPending ? UiTheme.warning : padAccent,
                                                      populated, stemPending || padActive, padMouse.containsMouse)
                         border.width: 1
@@ -1038,11 +1038,8 @@ Item {
         width: 132; height: 164
         modal: false; focus: true
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
-        padding: 6
-
-        background: Rectangle {
-            color: UiTheme.panelRaised; border.color: UiTheme.separator; border.width: 1; radius: 0
-        }
+        padding: UiTheme.space3
+        background: PopupFrame {}
 
         ColumnLayout {
             anchors.fill: parent
@@ -1061,7 +1058,7 @@ Item {
                         required property var modelData
                         Layout.fillWidth: true
                         Layout.fillHeight: true
-                        radius: 0
+                        radius: UiTheme.compactRadius
                         color: modelData
 
                         MouseArea {

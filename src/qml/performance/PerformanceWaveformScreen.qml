@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import QtQuick.Shapes
 import DJSoftware
 
 Item {
@@ -81,29 +82,57 @@ Item {
         property color accent: UiTheme.blue
         property bool engaged: false
         signal edited(real amount)
-        onAmountChanged: if (dialArc) dialArc.requestPaint()
-        onEngagedChanged: if (dialArc) dialArc.requestPaint()
-        onAccentChanged: if (dialArc) dialArc.requestPaint()
-        Canvas {
-            id: dialArc
+        readonly property real arcRadius: Math.max(1, Math.min(width, height) / 2 - UiTheme.space3)
+        readonly property real startAngle: 135
+        readonly property real sweepAngle: 270
+        readonly property real valueSweep: sweepAngle * Math.max(0, Math.min(1, amount))
+        readonly property color ink: engaged ? accent : UiTheme.textSecondary
+
+        Shape {
             anchors.fill: parent
             antialiasing: true
-            onPaint: {
-                const ctx = getContext("2d")
-                ctx.reset()
-                const cx = width / 2, cy = height / 2
-                const radius = Math.max(1, Math.min(width, height) / 2 - 5)
-                const start = Math.PI * 0.75, span = Math.PI * 1.5
-                const end = start + span * Math.max(0, Math.min(1, dial.amount))
-                ctx.lineWidth = 3; ctx.lineCap = "round"
-                ctx.strokeStyle = UiTheme.borderStrong
-                ctx.beginPath(); ctx.arc(cx, cy, radius, start, start + span); ctx.stroke()
-                ctx.strokeStyle = dial.engaged ? dial.accent : UiTheme.textSecondary
-                ctx.beginPath(); ctx.arc(cx, cy, radius, start, end); ctx.stroke()
-                ctx.fillStyle = ctx.strokeStyle
-                ctx.beginPath(); ctx.arc(cx + Math.cos(end) * radius, cy + Math.sin(end) * radius, 4, 0, Math.PI * 2); ctx.fill()
+
+            ShapePath {
+                fillColor: "transparent"
+                strokeColor: UiTheme.borderStrong
+                strokeWidth: UiTheme.px(3)
+                capStyle: ShapePath.RoundCap
+                PathAngleArc {
+                    centerX: dial.width / 2
+                    centerY: dial.height / 2
+                    radiusX: dial.arcRadius
+                    radiusY: dial.arcRadius
+                    startAngle: dial.startAngle
+                    sweepAngle: dial.sweepAngle
+                }
+            }
+            ShapePath {
+                fillColor: "transparent"
+                strokeColor: dial.ink
+                strokeWidth: UiTheme.px(3)
+                capStyle: ShapePath.RoundCap
+                PathAngleArc {
+                    centerX: dial.width / 2
+                    centerY: dial.height / 2
+                    radiusX: dial.arcRadius
+                    radiusY: dial.arcRadius
+                    startAngle: dial.startAngle
+                    sweepAngle: dial.valueSweep
+                }
             }
         }
+
+        Rectangle {
+            readonly property real angle: (dial.startAngle + dial.valueSweep) * Math.PI / 180
+            width: UiTheme.space4
+            height: width
+            x: (dial.width - width) / 2 + Math.cos(angle) * dial.arcRadius
+            y: (dial.height - height) / 2 + Math.sin(angle) * dial.arcRadius
+            radius: width / 2
+            color: dial.ink
+            antialiasing: true
+        }
+
         Column {
             anchors.centerIn: parent
             spacing: 3
@@ -117,8 +146,8 @@ Item {
             PerformanceText {
                 anchors.horizontalCenter: parent.horizontalCenter
                 visible: dial.width >= 96
-                text: "LEVEL / DEPTH"; color: UiTheme.textLabel
-                font.pixelSize: 9; font.letterSpacing: 0.5
+                text: qsTr("Level / depth"); color: UiTheme.textSecondary
+                font.pixelSize: UiTheme.fontLabel
             }
         }
         MouseArea {
@@ -683,25 +712,36 @@ Item {
         }
     }
 
+    component FxButton: Button {
+        Layout.fillWidth: true
+        Layout.preferredWidth: 1
+        Layout.preferredHeight: UiTheme.fieldHeight("compact")
+        Layout.minimumHeight: UiTheme.fieldHeight("compact")
+        density: "compact"
+        variant: "outline"
+        hoverEnabled: true
+        leftPadding: UiTheme.space1
+        rightPadding: UiTheme.space1
+        labelSize: 11
+    }
+
     component PerformanceBeatFxPanel: Rectangle {
         id: root
         property var fx: null
         signal closeRequested()
         implicitHeight: fxContent.implicitHeight + 2 * verticalPadding + 2
 
-        readonly property int horizontalPadding: 5
-        readonly property int verticalPadding: 4
+        readonly property int horizontalPadding: UiTheme.space4
+        readonly property int verticalPadding: UiTheme.space2
         readonly property real contentScale: Math.min(1, Math.max(1, fxScroll.height - 2 * verticalPadding)
                                                         / Math.max(1, fxContent.implicitHeight))
-        readonly property int headerHeight: 26
+        readonly property int headerHeight: UiTheme.controlHeightNormal
         readonly property color panelText: UiTheme.textPrimary
         readonly property color mutedText: UiTheme.textSecondary
         readonly property color lineColor: UiTheme.borderSubtle
-        readonly property color rowColor: UiTheme.inspectorInset
         readonly property color activeColor: UiTheme.blue
-        readonly property color accentColor: UiTheme.blue
 
-        readonly property bool expandedMixControl: height >= 400
+        readonly property bool expandedMixControl: height >= UiTheme.px(400)
         readonly property bool percentParameter: fx && fx.effectType1 === "Reverb"
         readonly property bool timingRelevant: fx && ["Echo", "Low Cut Echo", "MT Delay", "Multi-Tap Delay",
             "Spiral", "Flanger", "Phaser", "Trans", "Tremolo", "Enigma Jet", "Roll", "Slip Roll",
@@ -805,183 +845,168 @@ Item {
             scale: root.contentScale
             width: Math.max(0, fxScroll.width - 2 * root.horizontalPadding) / scale
             height: Math.max(1, fxScroll.height - 2 * root.verticalPadding) / scale
-            spacing: 2
+            spacing: UiTheme.space2
 
-            // ── Section header ──────────────────────────────────────────────────
-            Rectangle {
-                Layout.fillWidth: true; Layout.preferredHeight: root.headerHeight
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.preferredHeight: root.headerHeight
                 Layout.minimumHeight: root.headerHeight
-                color: "transparent"
+
                 PerformanceText {
-                    anchors.left: parent.left; anchors.verticalCenter: parent.verticalCenter; text: "BEAT FX"; color: root.panelText
-                    font.pixelSize: 11; font.weight: Font.DemiBold; font.letterSpacing: 1.0
+                    Layout.fillWidth: true
+                    text: qsTr("Beat FX")
+                    color: root.panelText
+                    font.pixelSize: UiTheme.fontBody
+                    font.weight: Font.DemiBold
                 }
-                PerformanceText {
-                    anchors.right: parent.right; anchors.rightMargin: 9
-                    anchors.verticalCenter: parent.verticalCenter
-                    text: "×"; color: root.mutedText; font.pixelSize: 16
-                }
-                MouseArea {
-                    anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
-                    width: 24; height: 24
-                    cursorShape: Qt.PointingHandCursor
+
+                IconButton {
+                    objectName: "fxPanelClose"
+                    glyph: "close"
+                    variant: "ghost"
+                    density: "compact"
+                    Layout.preferredWidth: root.headerHeight
+                    Layout.preferredHeight: root.headerHeight
+                    Accessible.name: qsTr("Close Beat FX")
+                    ToolTip.visible: hovered
+                    ToolTip.text: Accessible.name
                     onClicked: root.closeRequested()
                 }
             }
 
-            // ── Selected effect ─────────────────────────────────────────────────
-            Rectangle {
-                Layout.fillWidth: true; Layout.preferredHeight: 42
-                Layout.minimumHeight: 42
-                color: root.rowColor
-                radius: 0
-                PerformanceText {
-                    anchors.left: parent.left; anchors.leftMargin: 12
-                    anchors.top: parent.top; anchors.topMargin: 3
-                    text: "EFFECT"
-                    color: UiTheme.textLabel; font.pixelSize: 9; font.letterSpacing: 1
+            FxButton {
+                id: effectSelector
+                objectName: "fxCycleEffect"
+                Layout.preferredHeight: UiTheme.px(42)
+                Layout.minimumHeight: UiTheme.px(42)
+                leftPadding: UiTheme.space4
+                rightPadding: UiTheme.space4
+                text: root.fx && root.fx.effectType1 !== "---" ? root.fx.effectType1 : qsTr("Select effect")
+                Accessible.name: qsTr("Effect · %1").arg(text)
+                enabled: !!root.fx
+                ToolTip.visible: hovered
+                ToolTip.text: qsTr("Select next effect")
+                onClicked: root.selectNextEffect()
+
+                contentItem: Item {
+                    Column {
+                        anchors.left: parent.left
+                        anchors.right: effectChevron.left
+                        anchors.rightMargin: UiTheme.space2
+                        anchors.verticalCenter: parent.verticalCenter
+
+                        PerformanceText {
+                            text: qsTr("Effect")
+                            color: UiTheme.textSecondary
+                            font.pixelSize: UiTheme.fontLabel
+                        }
+                        PerformanceText {
+                            width: parent.width
+                            text: effectSelector.text
+                            elide: Text.ElideRight
+                            color: root.panelText
+                            font.pixelSize: UiTheme.fontValue
+                            font.weight: Font.DemiBold
+                        }
+                    }
+
+                    UiIcon {
+                        id: effectChevron
+                        kind: "chevronRight"
+                        ink: effectSelector.labelColor
+                        anchors.right: parent.right
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: UiTheme.iconSmall
+                        height: width
+                    }
                 }
-                PerformanceText {
-                    anchors.left: parent.left; anchors.leftMargin: 12
-                    anchors.right: parent.right; anchors.rightMargin: 26
-                    anchors.bottom: parent.bottom; anchors.bottomMargin: 4
-                    text: root.fx && root.fx.effectType1 !== "---" ? root.fx.effectType1 : "Select effect"
-                    color: root.panelText
-                    font.pixelSize: 17; font.weight: Font.DemiBold
-                    elide: Text.ElideRight
-                }
-                PerformanceText {
-                    anchors.right: parent.right; anchors.rightMargin: 12
-                    anchors.verticalCenter: parent.verticalCenter
-                    text: "›"; color: root.mutedText; font.pixelSize: 22
-                }
-                MouseArea { anchors.fill: parent; onClicked: root.selectNextEffect() }
             }
 
-            // ── Tempo the effect is locked to ───────────────────────────────────
-            Rectangle {
-                Layout.fillWidth: true; Layout.preferredHeight: 32
-                Layout.minimumHeight: 32
+            FxButton {
+                id: tempoSync
                 objectName: "fxTempoSyncRow"
+                Layout.preferredHeight: UiTheme.controlHeightNormal
+                leftPadding: UiTheme.space4
+                rightPadding: UiTheme.space4
+                text: qsTr("Tempo sync")
                 opacity: root.timingRelevant ? 1.0 : 0.5
-                color: root.rowColor
+                checked: !!root.fx && root.fx.syncEnabled1
+                enabled: !!root.fx
+                ToolTip.visible: hovered
+                ToolTip.text: text
+                onClicked: root.fx.setSyncEnabled(1, !root.fx.syncEnabled1)
 
-                PerformanceText {
-                    anchors.left: parent.left; anchors.leftMargin: 9
-                    anchors.verticalCenter: parent.verticalCenter
-                    text: "TEMPO"; color: UiTheme.textLabel
-                    font.pixelSize: 9; font.letterSpacing: 0.5
-                }
-                PerformanceText {
-                    id: fxBpmDecimals
-                    anchors.right: bpmBadge.left; anchors.rightMargin: 6
-                    anchors.baseline: fxBpmWhole.baseline
-                    text: root.fx && root.fx.displayBpm1 > 0
-                          ? "." + (Math.round(root.fx.displayBpm1 * 10) % 10) : ".-"
-                    color: root.panelText; font.pixelSize: 13
-                }
-                PerformanceText {
-                    id: fxBpmWhole
-                    anchors.right: fxBpmDecimals.left
-                    anchors.verticalCenter: parent.verticalCenter
-                    text: root.fx && root.fx.displayBpm1 > 0
-                          ? Math.floor(root.fx.displayBpm1).toString() : "---"
-                    color: root.panelText; font.pixelSize: 20; font.weight: Font.Medium
-                }
-
-                // AUTO/MAN over the BPM caption, the way a player labels the tempo
-                // source right next to the number it is following.
-                Column {
-                    id: bpmBadge
-                    anchors.right: parent.right; anchors.rightMargin: 8
-                    anchors.verticalCenter: parent.verticalCenter
-                    spacing: 1
-                    Rectangle {
-                        width: 34; height: 14
-                        color: root.fx && root.fx.syncEnabled1 ? Qt.rgba(root.activeColor.r, root.activeColor.g, root.activeColor.b, 0.16) : UiTheme.surface
-                        border.color: root.fx && root.fx.syncEnabled1 ? root.activeColor : root.lineColor
-                        border.width: 1
-                        PerformanceText {
-                            anchors.centerIn: parent
-                            text: root.fx && root.fx.manualBpm1 ? "TAP" : "AUTO"
-                            color: root.fx && root.fx.syncEnabled1 ? root.activeColor : root.mutedText
-                            font.pixelSize: 9; font.weight: Font.DemiBold
-                        }
+                contentItem: RowLayout {
+                    spacing: UiTheme.space2
+                    PerformanceText {
+                        Layout.fillWidth: true
+                        text: qsTr("Tempo")
+                        color: UiTheme.textSecondary
+                        font.pixelSize: UiTheme.fontMetadata
                     }
                     PerformanceText {
-                        width: 34; horizontalAlignment: Text.AlignHCenter
-                        text: "BPM"; color: UiTheme.textLabel
-                        font.pixelSize: 10; font.weight: Font.DemiBold; font.letterSpacing: 0.4
+                        text: root.fx && root.fx.displayBpm1 > 0 ? root.fx.displayBpm1.toFixed(1) : "—"
+                        color: root.panelText
+                        font.family: UiTheme.numericFontFamily
+                        font.pixelSize: UiTheme.fontValue
+                        font.weight: Font.Medium
                     }
-                }
-                MouseArea {
-                    anchors.fill: parent
-                    onClicked: if (root.fx) root.fx.setSyncEnabled(1, !root.fx.syncEnabled1)
+                    PerformanceText {
+                        text: root.fx && root.fx.manualBpm1 ? qsTr("Tap BPM") : qsTr("Auto BPM")
+                        color: tempoSync.checked ? root.activeColor : UiTheme.textSecondary
+                        font.pixelSize: UiTheme.fontLabel
+                    }
                 }
             }
 
-            // ── Beat division: previous / current / next, all directly selectable ─
             RowLayout {
-                Layout.fillWidth: true; Layout.preferredHeight: 26
-                Layout.minimumHeight: 26
-                Layout.maximumHeight: 26
-                spacing: 4
-                Layout.leftMargin: 0
-                Layout.rightMargin: 0
-                Layout.topMargin: 0
-                Layout.bottomMargin: 0
+                Layout.fillWidth: true
+                spacing: UiTheme.space2
+
                 Repeater {
                     model: 3
-                    Rectangle {
+                    FxButton {
                         required property int index
                         readonly property int divIndex: root.currentDivIndex + index - 1
-                        readonly property bool current: index === 1
                         readonly property bool available: divIndex >= 0 && divIndex < root.divisions.length
-                        Layout.fillWidth: true; Layout.fillHeight: true
-                        color: current ? Qt.rgba(root.activeColor.r, root.activeColor.g, root.activeColor.b, 0.16) : root.rowColor
-                        border.color: current ? root.activeColor : root.lineColor
-                        border.width: 1
-                        PerformanceText {
-                            anchors.centerIn: parent
-                            text: available ? root.divisions[divIndex].label : ""
-                            color: current ? root.activeColor : root.mutedText
-                            font.pixelSize: current ? 14 : 12
-                            font.weight: current ? Font.DemiBold : Font.Normal
-                        }
-                        MouseArea {
-                            anchors.fill: parent
-                            enabled: available && !current
-                            onClicked: root.setDivisionIndex(divIndex)
-                        }
+                        text: available ? root.divisions[divIndex].label : ""
+                        checked: index === 1
+                        enabled: !!root.fx && available
+                        focusPolicy: checked ? Qt.NoFocus : Qt.StrongFocus
+                        Accessible.role: checked ? Accessible.StaticText : Accessible.Button
+                        opacity: available ? 1 : 0
+                        onClicked: if (!checked) root.setDivisionIndex(divIndex)
                     }
                 }
             }
 
-            // ── Resulting effect time ───────────────────────────────────────────
-            Rectangle {
-                Layout.fillWidth: true; Layout.preferredHeight: 26
-                Layout.minimumHeight: 26
-                color: root.rowColor
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.preferredHeight: UiTheme.px(26)
+                Layout.minimumHeight: UiTheme.px(26)
+                Layout.leftMargin: UiTheme.space4
+                Layout.rightMargin: UiTheme.space4
+                spacing: UiTheme.space2
+
                 PerformanceText {
-                    anchors.left: parent.left; anchors.leftMargin: 9
-                    anchors.verticalCenter: parent.verticalCenter
-                    text: root.percentParameter ? "ROOM SIZE" : "TIME"; color: UiTheme.textLabel
-                    font.pixelSize: 10; font.weight: Font.DemiBold; font.letterSpacing: 0.6
+                    Layout.fillWidth: true
+                    text: root.percentParameter ? qsTr("Room size") : qsTr("Time")
+                    color: UiTheme.textSecondary
+                    font.pixelSize: UiTheme.fontMetadata
                 }
                 PerformanceText {
-                    id: timeUnit
-                    anchors.right: parent.right; anchors.rightMargin: 9
-                    anchors.baseline: timeValue.baseline
-                    text: root.percentParameter ? "%" : "ms"; color: root.mutedText; font.pixelSize: 10
-                }
-                PerformanceText {
-                    id: timeValue
                     objectName: "fxParameterValue"
-                    anchors.right: timeUnit.left; anchors.rightMargin: 3
-                    anchors.verticalCenter: parent.verticalCenter
                     text: root.percentParameter ? Math.round(root.currentDiv * 100).toString()
-                          : (root.effectMs > 0 ? Math.round(root.effectMs).toString() : "---")
-                    color: root.panelText; font.pixelSize: 17
+                          : (root.effectMs > 0 ? Math.round(root.effectMs).toString() : "—")
+                    color: root.panelText
+                    font.family: UiTheme.numericFontFamily
+                    font.pixelSize: UiTheme.fontValue
+                    font.weight: Font.Medium
+                }
+                PerformanceText {
+                    text: root.percentParameter ? "%" : "ms"
+                    color: UiTheme.textSecondary
+                    font.pixelSize: UiTheme.fontLabel
                 }
             }
 
@@ -994,7 +1019,7 @@ Item {
                 PerformanceLevelDial {
                     objectName: "fxLevelDial"
                     anchors.centerIn: parent
-                    width: Math.max(0, Math.min(parent.width - 20, parent.height - 12, 168))
+                    width: Math.max(0, Math.min(parent.width - 20, parent.height - UiTheme.space4, 168))
                     height: width
                     visible: root.expandedMixControl && width >= 56
                     amount: root.fx ? root.fx.wetDry1 : 0
@@ -1009,13 +1034,13 @@ Item {
                 Layout.preferredHeight: 16
                 Layout.minimumHeight: 16
                 visible: !root.expandedMixControl
-                text: "LEVEL / DEPTH"
+                text: qsTr("Level / depth")
                 verticalAlignment: Text.AlignVCenter
                 color: UiTheme.textLabel
-                font.pixelSize: 9; font.weight: Font.DemiBold; font.letterSpacing: 0.8
+                font.pixelSize: UiTheme.fontMetadata; font.weight: Font.Medium
             }
 
-            Rectangle {
+            ControlFrame {
                 id: mixBar
                 objectName: "fxMixBar"
                 visible: !root.expandedMixControl
@@ -1023,65 +1048,57 @@ Item {
                 Layout.minimumHeight: 30
                 Layout.leftMargin: 0
                 Layout.rightMargin: 0
-                color: UiTheme.surfaceInset
-                border.color: root.lineColor
+                color: mixInput.containsMouse ? UiTheme.controlHover : UiTheme.surfaceInset
+                Accessible.role: Accessible.Slider
+                Accessible.name: qsTr("Effect level")
+                Accessible.description: levelText.text
                 border.width: 1
 
                 Rectangle {
+                    objectName: "fxMixFill"
                     anchors.left: parent.left; anchors.top: parent.top; anchors.bottom: parent.bottom
                     anchors.margins: 1
                     width: Math.max(0, (parent.width - 2) * (root.fx ? root.fx.wetDry1 : 0))
-                    color: root.effectOn ? Qt.rgba(root.activeColor.r, root.activeColor.g, root.activeColor.b, 0.32) : UiTheme.surfaceRaised
+                    radius: Math.min(width / 2, Math.max(0, mixBar.radius - 1))
+                    color: root.effectOn ? UiTheme.blueDim : UiTheme.surfaceRaised
                 }
                 PerformanceText {
+                    id: levelText
                     anchors.centerIn: parent
                     text: root.fx ? Math.round(root.fx.wetDry1 * 100) + " %" : "0 %"
                     color: root.panelText; font.pixelSize: 15; font.weight: Font.Medium
                 }
                 MouseArea {
+                    id: mixInput
                     anchors.fill: parent
+                    enabled: !!root.fx
+                    hoverEnabled: true
+                    cursorShape: Qt.SizeHorCursor
                     preventStealing: true
                     onPressed: (mouse) => root.setMix(mouse.x / width)
-                    onPositionChanged: (mouse) => root.setMix(mouse.x / width)
+                    onPositionChanged: (mouse) => { if (pressed) root.setMix(mouse.x / width) }
                 }
             }
 
-            // ── Routing and engage ──────────────────────────────────────────────
             RowLayout {
-                Layout.fillWidth: true; Layout.preferredHeight: 26
-                Layout.minimumHeight: 26
-                Layout.maximumHeight: 26
-                spacing: 4
-                Layout.leftMargin: 0
-                Layout.rightMargin: 0
-                Layout.topMargin: 0
-                Layout.bottomMargin: 0
+                Layout.fillWidth: true
+                spacing: UiTheme.space2
+
                 Repeater {
                     model: ["A", "B", "C", "D", "M"]
-                    Rectangle {
+                    FxButton {
                         required property int index
                         required property string modelData
-                        readonly property bool routed: !!root.fx && (index === 4 ? root.fx.masterFxUnit === 1 : root.fx["deck1" + modelData])
-                        readonly property color accent: index === 4 ? root.activeColor : UiTheme.deckColor(modelData)
-                        Layout.fillWidth: true
-                        Layout.fillHeight: true
-                        color: routed ? Qt.rgba(accent.r, accent.g, accent.b, 0.16) : root.rowColor
-                        border.color: routed ? accent : root.lineColor
-                        border.width: 1
-                        PerformanceText {
-                            anchors.centerIn: parent
-                            text: parent.modelData
-                            color: parent.routed ? parent.accent : root.mutedText
-                            font.pixelSize: 11
-                            font.weight: Font.DemiBold
-                        }
-                        MouseArea {
-                            anchors.fill: parent
-                            onClicked: {
-                                if (!root.fx) return
-                                if (parent.index === 4) root.fx.setMasterAssignment(1, !parent.routed)
-                                else root.fx.setDeckAssignment(1, parent.index + 1, !parent.routed)
-                            }
+                        checked: !!root.fx && (index === 4 ? root.fx.masterFxUnit === 1 : root.fx["deck1" + modelData])
+                        accentColor: index === 4 ? root.activeColor : UiTheme.deckColor(modelData)
+                        text: modelData
+                        Accessible.name: index === 4 ? qsTr("Route to master") : qsTr("Route to deck %1").arg(modelData)
+                        enabled: !!root.fx
+                        ToolTip.visible: hovered
+                        ToolTip.text: Accessible.name
+                        onClicked: {
+                            if (index === 4) root.fx.setMasterAssignment(1, !checked)
+                            else root.fx.setDeckAssignment(1, index + 1, !checked)
                         }
                     }
                 }
@@ -1089,41 +1106,28 @@ Item {
 
             RowLayout {
                 Layout.fillWidth: true
-                spacing: 2
+                spacing: UiTheme.space2
+
                 Repeater {
-                    model: ["LOW", "MID", "HI"]
-                    Button {
+                    model: [qsTr("Low"), qsTr("Mid"), qsTr("High")]
+                    FxButton {
                         required property int index
                         required property string modelData
                         text: modelData
                         checked: (root.bandMask & (1 << index)) !== 0
-                        Layout.fillWidth: true
-                        Layout.preferredWidth: 1
-                        Layout.preferredHeight: 23
-                        leftPadding: 2; rightPadding: 2
-                        labelSize: 10
-                        onClicked: if (root.fx) root.fx.setBandMask(1, root.bandMask ^ (1 << index))
+                        enabled: !!root.fx
+                        onClicked: root.fx.setBandMask(1, root.bandMask ^ (1 << index))
                     }
                 }
-                Button {
-                    text: "TAP"
-                    Layout.fillWidth: true
-                    Layout.preferredWidth: 1
-                    Layout.preferredHeight: 23
-                    leftPadding: 2; rightPadding: 2
-                    labelSize: 10
+                FxButton {
+                    text: qsTr("Tap")
                     enabled: root.timingRelevant
-                    onClicked: if (root.fx) root.fx.tapBpm(1)
+                    onClicked: root.fx.tapBpm(1)
                 }
-                Button {
-                    text: "AUTO"
-                    Layout.fillWidth: true
-                    Layout.preferredWidth: 1
-                    Layout.preferredHeight: 23
-                    leftPadding: 2; rightPadding: 2
-                    labelSize: 10
-                    enabled: root.fx && root.fx.manualBpm1
-                    onClicked: if (root.fx) root.fx.useAutoBpm(1)
+                FxButton {
+                    text: qsTr("Auto")
+                    enabled: !!root.fx && root.fx.manualBpm1
+                    onClicked: root.fx.useAutoBpm(1)
                 }
             }
 
@@ -1134,7 +1138,8 @@ Item {
                 Layout.rightMargin: 0
                 Layout.bottomMargin: 2
                 rowHeight: 28
-                label: "FX QUANTIZE  " + (active ? "ON" : "OFF")
+                label: active ? qsTr("Quantize · On") : qsTr("Quantize · Off")
+                variant: "outline"
                 accent: root.activeColor
                 active: root.fx ? root.fx.quantizeEnabled1 : false
                 enabled: root.fx !== null
@@ -1147,23 +1152,16 @@ Item {
                 Accessible.onPressAction: clicked()
             }
 
-            Rectangle {
+            FxButton {
                 objectName: "fxEngageRow"
-                Layout.fillWidth: true; Layout.preferredHeight: 30
-                Layout.minimumHeight: 30
-                Layout.leftMargin: 0
-                Layout.rightMargin: 0
-                Layout.bottomMargin: 2
-                color: root.effectOn ? Qt.rgba(root.accentColor.r, root.accentColor.g, root.accentColor.b, 0.16) : root.rowColor
-                border.color: root.effectOn ? root.accentColor : root.lineColor
-                border.width: 1
-                PerformanceText {
-                    anchors.centerIn: parent
-                    text: root.effectOn ? "EFFECT ON" : "ENABLE EFFECT"
-                    color: root.effectOn ? root.accentColor : root.mutedText
-                    font.pixelSize: 13; font.weight: Font.DemiBold; font.letterSpacing: 0.8
-                }
-                MouseArea { anchors.fill: parent; onClicked: root.toggleEffect() }
+                Layout.preferredHeight: UiTheme.controlHeightNormal
+                Layout.minimumHeight: UiTheme.controlHeightNormal
+                variant: checked ? "accent" : "outline"
+                labelSize: 12
+                text: checked ? qsTr("Effect on") : qsTr("Enable effect")
+                checked: root.effectOn
+                enabled: !!root.fx
+                onClicked: root.toggleEffect()
             }
         }
     }
@@ -1221,85 +1219,88 @@ Item {
         }
     }
 
-    // Waveform context controls stay independent from both side panels.
     Row {
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.bottom: parent.bottom
-        anchors.bottomMargin: 8
-        spacing: 3
+        anchors.bottomMargin: UiTheme.space4
+        spacing: UiTheme.space2
         z: 20
-        Button {
+
+        IconButton {
             objectName: "waveformZoomOut"
             width: UiTheme.touchTarget; height: UiTheme.touchTarget
-            text: "−"
-            labelSize: 18
-            Accessible.name: "Zoom out"
+            glyph: "minus"
+            variant: "outline"
+            Accessible.name: qsTr("Zoom out")
+            ToolTip.visible: hovered
+            ToolTip.text: Accessible.name
             onClicked: if (waveformZoomController) waveformZoomController.zoomOut()
         }
-        Rectangle {
-            width: UiTheme.px(56); height: UiTheme.touchTarget; radius: 0; color: UiTheme.surface; border.color: UiTheme.borderSubtle; border.width: 1
 
-            // Where the current zoom sits in the whole range, so the level is
-            // readable at a glance without parsing the number.
-            Rectangle {
+        ControlFrame {
+            id: zoomReadout
+            objectName: "waveformZoomReadout"
+            width: UiTheme.px(56); height: UiTheme.touchTarget
+            color: UiTheme.surfaceInset
+            readonly property string zoomValue: waveformZoomController ? waveformZoomController.zoomLabel : "–"
+            Accessible.role: Accessible.StaticText
+            Accessible.name: qsTr("Waveform zoom %1").arg(zoomValue)
+
+            Column {
+                anchors.centerIn: parent
+                anchors.verticalCenterOffset: -UiTheme.space1
+
+                PerformanceText {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    text: qsTr("Zoom")
+                    color: UiTheme.textSecondary
+                    font.pixelSize: UiTheme.fontLabel
+                }
+                PerformanceText {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    text: zoomReadout.zoomValue
+                    color: UiTheme.textPrimary
+                    font.family: UiTheme.numericFontFamily
+                    font.pixelSize: UiTheme.fontMetadata
+                    font.weight: Font.DemiBold
+                }
+            }
+
+            UiProgress {
                 anchors.left: parent.left
                 anchors.right: parent.right
                 anchors.bottom: parent.bottom
-                anchors.margins: 1
-                height: 2
-                color: UiTheme.surfaceInset
-                Rectangle {
-                    anchors.left: parent.left
-                    anchors.top: parent.top
-                    anchors.bottom: parent.bottom
-                    width: parent.width * (waveformZoomController
-                                           ? waveformZoomController.zoomFraction : 0)
-                    color: UiTheme.blue
-                }
-            }
-
-            // A positioner ignores anchors on its children, so the two lines are
-            // centred by filling the column width instead.
-            Column {
-                anchors.centerIn: parent
-                anchors.verticalCenterOffset: -1
-                width: parent.width
-                spacing: 0
-                PerformanceText {
-                    width: parent.width
-                    horizontalAlignment: Text.AlignHCenter
-                    text: "ZOOM"; color: UiTheme.textLabel
-                    font.pixelSize: 9; font.weight: Font.DemiBold
-                }
-                PerformanceText {
-                    width: parent.width
-                    horizontalAlignment: Text.AlignHCenter
-                    text: waveformZoomController ? waveformZoomController.zoomLabel : "–"
-                    color: UiTheme.textPrimary
-                    font.pixelSize: 11; font.weight: Font.DemiBold
-                }
+                anchors.leftMargin: UiTheme.space4
+                anchors.rightMargin: UiTheme.space4
+                anchors.bottomMargin: UiTheme.space3
+                height: UiTheme.space1
+                value: waveformZoomController ? waveformZoomController.zoomFraction : 0
             }
         }
-        Button {
+
+        IconButton {
             objectName: "waveformZoomIn"
             width: UiTheme.touchTarget; height: UiTheme.touchTarget
-            text: "+"
-            labelSize: 18
-            Accessible.name: "Zoom in"
+            glyph: "plus"
+            variant: "outline"
+            Accessible.name: qsTr("Zoom in")
+            ToolTip.visible: hovered
+            ToolTip.text: Accessible.name
             onClicked: if (waveformZoomController) waveformZoomController.zoomIn()
         }
-        Rectangle {
-            width: UiTheme.px(56); height: UiTheme.touchTarget; radius: 0
-            readonly property color deckAccent: UiTheme.deckColor(root.selectedDeck)
-            color: root.leftPanel === "grid" ? Qt.rgba(deckAccent.r, deckAccent.g, deckAccent.b, 0.16) : UiTheme.surface
-            border.color: root.leftPanel === "grid" ? UiTheme.deckColor(root.selectedDeck) : UiTheme.borderSubtle
-            border.width: 1
-            PerformanceText {
-                anchors.centerIn: parent; text: "GRID"
-                color: root.leftPanel === "grid" ? UiTheme.deckColor(root.selectedDeck) : UiTheme.textPrimary
-                font.pixelSize: 10; font.weight: Font.DemiBold
-            }
-            MouseArea { anchors.fill: parent; onClicked: root.openGrid() }
+
+        Button {
+            objectName: "waveformGridButton"
+            width: Math.max(UiTheme.px(56), implicitWidth)
+            height: UiTheme.touchTarget
+            text: qsTr("Grid")
+            Accessible.name: qsTr("Edit beatgrid")
+            variant: "outline"
+            checked: root.leftPanel === "grid"
+            accentColor: UiTheme.deckColor(root.selectedDeck)
+            ToolTip.visible: hovered
+            ToolTip.text: Accessible.name
+            onClicked: root.openGrid()
         }
     }
 
@@ -1359,18 +1360,22 @@ Item {
         }
     }
 
-    Rectangle {
-        id: leftHandle
-        width: root.handleWidth; height: UiTheme.touchTarget
+    IconButton {
+        objectName: "deckPanelHandle"
+        width: root.handleWidth
+        height: UiTheme.touchTarget
         anchors.left: leftHost.right
+        anchors.leftMargin: UiTheme.space2
         anchors.top: parent.top
-        anchors.topMargin: 4
-        color: UiTheme.panelRaised; border.color: UiTheme.borderSubtle; border.width: 1; radius: 0; z: 32
-        PerformanceText { anchors.centerIn: parent; text: root.leftPanel === "closed" ? "›" : "‹"; color: UiTheme.textSecondary; font.pixelSize: 15 }
-        Accessible.role: Accessible.Button
-        Accessible.name: root.leftPanel === "closed" ? "Show deck information" : "Hide deck information"
-        Accessible.onPressAction: root.toggleDeckPanel()
-        MouseArea { anchors.fill: parent; onClicked: root.toggleDeckPanel() }
+        anchors.topMargin: UiTheme.space2
+        variant: "outline"
+        z: 32
+        glyph: root.leftPanel === "closed" ? "chevronRight" : "chevronLeft"
+        checked: root.leftPanel !== "closed"
+        Accessible.name: root.leftPanel === "deck" ? qsTr("Hide deck information") : qsTr("Show deck information")
+        ToolTip.visible: hovered
+        ToolTip.text: Accessible.name
+        onClicked: root.toggleDeckPanel()
     }
 
     Item {
@@ -1398,17 +1403,21 @@ Item {
         }
     }
 
-    Rectangle {
-        id: rightHandle
-        width: root.handleWidth; height: UiTheme.touchTarget
+    IconButton {
+        objectName: "effectPanelHandle"
+        width: root.handleWidth
+        height: UiTheme.touchTarget
         anchors.right: rightHost.left
+        anchors.rightMargin: UiTheme.space2
         anchors.top: parent.top
-        anchors.topMargin: 4
-        color: UiTheme.panelRaised; border.color: UiTheme.borderSubtle; border.width: 1; radius: 0; z: 32
-        PerformanceText { anchors.centerIn: parent; text: root.rightPanelOpen ? "›" : "‹"; color: UiTheme.textSecondary; font.pixelSize: 15 }
-        Accessible.role: Accessible.Button
-        Accessible.name: root.rightPanelOpen ? "Hide effects" : "Show effects"
-        Accessible.onPressAction: root.rightPanelOpen = !root.rightPanelOpen
-        MouseArea { anchors.fill: parent; onClicked: root.rightPanelOpen = !root.rightPanelOpen }
+        anchors.topMargin: UiTheme.space2
+        variant: "outline"
+        z: 32
+        glyph: root.rightPanelOpen ? "chevronRight" : "chevronLeft"
+        checked: root.rightPanelOpen
+        Accessible.name: root.rightPanelOpen ? qsTr("Hide effects") : qsTr("Show effects")
+        ToolTip.visible: hovered
+        ToolTip.text: Accessible.name
+        onClicked: root.rightPanelOpen = !root.rightPanelOpen
     }
 }

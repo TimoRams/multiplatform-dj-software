@@ -18,6 +18,7 @@ QtObject {
     readonly property int motionFast: 120
     readonly property int motionPanel: 180
     readonly property int controlRadius: px(6)
+    readonly property int compactRadius: px(4)
     readonly property int popupRadius: px(8)
     readonly property int dialogRadius: px(10)
     readonly property int menuInset: px(4)
@@ -92,7 +93,11 @@ QtObject {
 
     readonly property int controlHeightSmall: px(22)
     readonly property int controlHeightNormal: px(30)
-    readonly property int toolbarHeight: Math.max(44, px(48))
+    readonly property int toolbarContentHeight: Math.max(44, px(48))
+    readonly property int sourceTileSide: Math.max(toolbarContentHeight, px(56))
+    readonly property int toolbarHeight: sourceTileSide
+    readonly property int toolbarControlHeight: px(34)
+    readonly property int toolbarSeparatorHeight: px(22)
     readonly property int toolbarPullExtra: px(144)
     readonly property int deckHeaderHeight: px(42)
     readonly property int transportStripHeight: px(62)
@@ -240,7 +245,7 @@ QtObject {
         if (variant === "destructive")
             return pressed ? Qt.darker(dangerFill, 1.18) : hovered ? Qt.lighter(dangerFill, 1.16) : dangerFill
         if (pressed) return controlPressed
-        if (variant === "segment" && active) return surfaceRaised
+        if (variant === "segment" && active) return hovered ? controlHover : surfaceRaised
         if (active) return Qt.tint(surface, Qt.rgba(accent.r, accent.g, accent.b, hovered ? 0.24 : 0.17))
         if (hovered) return controlHover
         if (bare) return "transparent"
@@ -259,6 +264,9 @@ QtObject {
         wifi: "M3 9Q12 1 21 9M6 13Q12 8 18 13M9 17Q12 14 15 17M12 20H12.1",
         search: "M16 10A6 6 0 1 1 4 10A6 6 0 1 1 16 10M14.4 14.4L21 21",
         library: "M3 5H7V20H3ZM9 3H13V20H9ZM15 6L18.5 5L22 19L18.4 20Z",
+        artist: "M16 7A4 4 0 1 1 8 7A4 4 0 1 1 16 7M4 21V19A6 6 0 0 1 10 13H14A6 6 0 0 1 20 19V21",
+        album: "M21 12A9 9 0 1 1 3 12A9 9 0 1 1 21 12M14 12A2 2 0 1 1 10 12A2 2 0 1 1 14 12",
+        musicalKey: "M10 3L7 21M17 3L14 21M5 9H20M4 15H19",
         computer: "M3 4H21V16H3ZM12 16V20M7 20H17",
         ethernet: "M4 3H20V13H4ZM12 13V20M4 20H20M4 17V22M20 17V22",
         usb: "M12 20V3M8 7L12 3L16 7M12 15L6 11V8M12 13L18 9V7M16.5 4H19.5V7H16.5ZM4.5 6.5A1.5 1.5 0 1 0 7.5 6.5A1.5 1.5 0 1 0 4.5 6.5",
@@ -266,8 +274,12 @@ QtObject {
         controller: "M3 5H21V19H3ZM12 5V19M6 9H9M6 15H9M15 9H18M15 15H18",
         analysis: "M2 12H6L8 5L12 19L16 8L18 12H22",
         sync: "M4 10A8 8 0 0 1 18 6L20 9M20 4V9H15M20 14A8 8 0 0 1 6 18L4 15M4 20V15H9",
+        refresh: "M20 10A8 8 0 1 0 20 15M20 4V10H14",
         legal: "M5 3H19V21H5ZM8 8H16M8 12H16M8 16H13",
         chevronDown: "M5 9L12 16L19 9",
+        chevronLeft: "M15 5L8 12L15 19",
+        chevronRight: "M9 5L16 12L9 19",
+        fullscreen: "M9 4H4V9M15 4H20V9M20 15V20H15M4 15V20H9",
         check: "M5 12L10 17L19 7",
         minus: "M6 12H18",
         plus: "M6 12H18M12 6V18",

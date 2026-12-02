@@ -147,7 +147,7 @@ Item {
                 height: welcomeContent.implicitHeight + 56
                 color: UiTheme.surface
                 border.color: UiTheme.borderSubtle
-                radius: 0
+                radius: UiTheme.dialogRadius
 
                 ColumnLayout {
                     id: welcomeContent
@@ -536,6 +536,7 @@ Item {
                 background: Rectangle {
                     color: closeButton.down || closeButton.hovered ? UiTheme.surfaceInset : "transparent"
                     border.color: closeButton.visualFocus ? UiTheme.focus : UiTheme.borderSubtle
+                    radius: UiTheme.controlRadius
                 }
                 Controls.ToolTip.visible: closeButton.hovered
                 Controls.ToolTip.text: qsTr("Meldung schließen")
@@ -608,54 +609,20 @@ Item {
                 spacing: 10
                 visible: !window.exitShutdownInProgress
 
-                Rectangle {
+                Button {
                     width: 118
-                    height: 38
-                    radius: 0
-                    color: UiTheme.buttonBg(false, yesArea.containsMouse, yesArea.pressed)
-                    border.width: 1
-                    border.color: yesArea.containsMouse ? UiTheme.borderHover : UiTheme.borderSubtle
-
-                    Text {
-                        anchors.centerIn: parent
-                        text: "Quit"
-                        color: UiTheme.textPrimary
-                        font.pixelSize: window.sp(13)
-                        font.bold: true
-                    }
-
-                    MouseArea {
-                        id: yesArea
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: window.confirmAppClose()
-                    }
+                    height: UiTheme.fieldHeight("large")
+                    text: qsTr("Quit")
+                    variant: "destructive"
+                    onClicked: window.confirmAppClose()
                 }
 
-                Rectangle {
+                Button {
                     width: 118
-                    height: 38
-                    radius: 0
-                    color: UiTheme.buttonBg(false, noArea.containsMouse, noArea.pressed)
-                    border.width: 1
-                    border.color: noArea.containsMouse ? UiTheme.borderHover : UiTheme.borderSubtle
-
-                    Text {
-                        anchors.centerIn: parent
-                        text: "Cancel"
-                        color: UiTheme.textPrimary
-                        font.pixelSize: window.sp(13)
-                        font.bold: true
-                    }
-
-                    MouseArea {
-                        id: noArea
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: window.cancelAppClosePrompt()
-                    }
+                    height: UiTheme.fieldHeight("large")
+                    text: qsTr("Cancel")
+                    variant: "outline"
+                    onClicked: window.cancelAppClosePrompt()
                 }
             }
 

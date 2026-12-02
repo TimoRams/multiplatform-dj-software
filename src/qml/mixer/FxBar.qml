@@ -47,11 +47,12 @@ Rectangle {
 
         implicitWidth:  26
         implicitHeight: 22
-        radius: 0
-        color:  active ? UiTheme.panelRaised : UiTheme.panelDeep
+        radius: UiTheme.compactRadius
+        color: UiTheme.controlFill("outline", true, active, abHov.hovered, assignMouse.pressed, accent)
 
         Rectangle {
             anchors.bottom: parent.bottom; anchors.left: parent.left; anchors.right: parent.right
+            anchors.margins: UiTheme.space1
             height: 1
             visible: ab.active
             color: ab.accent
@@ -67,9 +68,9 @@ Rectangle {
         }
 
         HoverHandler { id: abHov }
-        Rectangle { anchors.fill: parent; color: UiTheme.textPrimary; opacity: abHov.hovered ? 0.03 : 0 }
 
         MouseArea {
+            id: assignMouse
             anchors.fill: parent
             cursorShape:  Qt.PointingHandCursor
             onClicked:    ab.toggled(!ab.active)
@@ -256,20 +257,18 @@ Rectangle {
                         }
                     }
 
-                    background: Rectangle {
-                        color:  effectCombo.pressed ? UiTheme.panelRaised : UiTheme.panelDeep
-                        radius: 0
-                        Rectangle {
-                            anchors.bottom: parent.bottom; anchors.left: parent.left; anchors.right: parent.right
-                            height: 1
-                            color:  effectCombo.visualFocus ? root.accentColor : UiTheme.borderSubtle
-                        }
+                    background: ControlFrame {
+                        radius: UiTheme.compactRadius
+                        focused: effectCombo.visualFocus
+                        border.width: 1
+                        color: effectCombo.pressed ? UiTheme.controlPressed
+                             : effectCombo.hovered ? UiTheme.controlHover : UiTheme.surfaceInset
                     }
 
                     delegate: ItemDelegate {
                         readonly property var entry: root.effectsList[index]
-                        width:       effectCombo.width
-                        height:      22
+                        width:       effectCombo.popup.availableWidth
+                        height:      UiTheme.controlHeightSmall
                         enabled:     !entry.wip
                         highlighted: effectCombo.highlightedIndex === index
 
@@ -299,23 +298,13 @@ Rectangle {
                         }
 
                         background: Rectangle {
-                            color:  (highlighted && !entry.wip) ? UiTheme.panelRaised : UiTheme.panelDeep
-                            radius: 0
-                            Rectangle {
-                                anchors.top: parent.top; anchors.left: parent.left; anchors.right: parent.right
-                                height: 1
-                                visible: highlighted && !entry.wip
-                                color: root.accentColor
-                            }
+                            radius: UiTheme.compactRadius
+                            color: highlighted ? UiTheme.controlHover : "transparent"
                         }
                     }
 
-                    popup.padding: 1
-                    popup.background: Rectangle {
-                        color: UiTheme.panelDeep; radius: 0
-                        border.width: 1
-                        border.color: UiTheme.borderSubtle
-                    }
+                    popup.padding: UiTheme.menuInset
+                    popup.background: PopupFrame {}
 
                     onCurrentIndexChanged: {
                         if (currentIndex < 0) return

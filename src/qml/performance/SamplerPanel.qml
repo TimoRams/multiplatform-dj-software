@@ -378,7 +378,7 @@ Rectangle {
                                     border.width: parent.playhead ? 3 : parent.checked ? 2 : 1
                                     border.color: parent.playhead ? UiTheme.textPrimary
                                         : parent.checked ? UiTheme.orange : UiTheme.borderSubtle
-                                    radius: 0
+                                    radius: UiTheme.compactRadius
                                 }
                                 onClicked: {
                                     root.velocityTrack = sequenceTrack.index
@@ -422,9 +422,17 @@ Rectangle {
                         Layout.fillWidth: true
                         Layout.minimumWidth: 0
                         Layout.preferredHeight: root.pageMode ? Math.max(UiTheme.px(168), Math.min(UiTheme.px(208), (samplerFlick.height - samplerHeader.implicitHeight - samplerControls.implicitHeight - samplerDivider.implicitHeight - content.spacing*3 - samplerPads.rowSpacing - (samplerError.visible ? samplerError.implicitHeight + content.spacing : 0)) / 2)) : UiTheme.px(168)
-                        radius: 0
+                        radius: UiTheme.controlRadius
                         color: UiTheme.padBackground(entry.color || UiTheme.orange, !!entry.loaded, active, triggerMouse.containsMouse)
-                        Rectangle { width: 2; anchors.left: parent.left; anchors.top: parent.top; anchors.bottom: parent.bottom; color: pad.active || pad.entry.loaded ? (pad.entry.color || UiTheme.orange) : UiTheme.borderSubtle }
+                        Rectangle {
+                            width: 2
+                            anchors.left: parent.left
+                            anchors.top: parent.top
+                            anchors.bottom: parent.bottom
+                            anchors.topMargin: UiTheme.space3
+                            anchors.bottomMargin: UiTheme.space3
+                            color: pad.active || pad.entry.loaded ? (pad.entry.color || UiTheme.orange) : UiTheme.borderSubtle
+                        }
                         MouseArea {
                             id: triggerMouse
                             anchors.fill: parent

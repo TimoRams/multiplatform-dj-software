@@ -660,7 +660,6 @@ ApplicationWindow {
         anchors.fill: parent
         spacing: 0
         visible: false
-
         TopHeader {
             id: topHeader
             visible: !window.libraryWorkspaceActive
@@ -679,24 +678,39 @@ ApplicationWindow {
             z: 10
         }
 
-        LibraryWorkspaceHeader {
-            id: libraryWorkspaceHeader
-            visible: window.libraryWorkspaceActive
-            Layout.fillWidth: true
-            browser: performanceWorkspace.librarySection
-            deck: window.workspaceDeck
-            waveformZoom: window.waveformZoom
-            onPerformanceRequested: window.selectWorkspace("performance")
-            onSettingsRequested: topHeader.showStandaloneSettings()
-        }
-
-        PerformanceWorkspace {
-            id: performanceWorkspace
+        RowLayout {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            appWindow: window
-        }
+            spacing: 0
 
+            LibrarySourceRail {
+                visible: window.libraryWorkspaceActive
+                browser: performanceWorkspace.librarySection
+            }
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                spacing: 0
+                LibraryWorkspaceHeader {
+                    id: libraryWorkspaceHeader
+                    visible: window.libraryWorkspaceActive
+                    Layout.fillWidth: true
+                    browser: performanceWorkspace.librarySection
+                    deck: window.workspaceDeck
+                    waveformZoom: window.waveformZoom
+                    onPerformanceRequested: window.selectWorkspace("performance")
+                    onSettingsRequested: topHeader.showStandaloneSettings()
+                }
+
+                PerformanceWorkspace {
+                    id: performanceWorkspace
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    appWindow: window
+                }
+            }
+        }
     }
 
     LibraryWorkspaceChooser {

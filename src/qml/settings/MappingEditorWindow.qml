@@ -108,7 +108,7 @@ Window {
             width: 34; height: 22
             color: inverted ? UiTheme.orangeDim : (invH.hovered ? UiTheme.surfaceRaised : UiTheme.panelInset)
             border.color: inverted ? UiTheme.warning : (invH.hovered ? UiTheme.borderHover : UiTheme.borderSubtle)
-            radius: 0
+            radius: UiTheme.compactRadius
             opacity: currentMapping !== "" ? 1.0 : 0.28
             Text {
                 anchors.centerIn: parent
@@ -135,7 +135,7 @@ Window {
             visible: currentMapping !== ""
             color: xH.hovered ? UiTheme.surfaceRaised : UiTheme.panelInset
             border.color: xH.hovered ? UiTheme.error : UiTheme.borderSubtle
-            radius: 0
+            radius: UiTheme.compactRadius
             Text { anchors.centerIn: parent; text: "✕"; color: UiTheme.error; font.pixelSize: 10 }
             HoverHandler { id: xH; cursorShape: Qt.PointingHandCursor }
             TapHandler { onTapped: { if (midiManager) midiManager.clearLearnedMapping(paramId) } }
@@ -151,7 +151,7 @@ Window {
             height: 22
             color: isLearning ? UiTheme.orangeDim : (lH.hovered ? UiTheme.surfaceRaised : UiTheme.panelInset)
             border.color: isLearning ? UiTheme.warning : (lH.hovered ? UiTheme.borderHover : UiTheme.borderSubtle)
-            radius: 0
+            radius: UiTheme.compactRadius
             Text {
                 anchors.centerIn: parent
                 text: isLearning ? "⬤  Warte auf MIDI…" : "Learn"

@@ -117,6 +117,7 @@ Rectangle {
     }
 
     property bool workspaceInspectorVisible: true
+    readonly property bool workspaceInspectorAvailable: workspaceMode && width + Design.UiTheme.sourceTileSide >= 1120
     property int workspaceTreeWidth: 216
     property int workspaceInspectorWidth: 214
     readonly property int workspaceTreeLimit: Math.max(154, Math.min(360, Math.floor(width * 0.34)))
@@ -204,7 +205,7 @@ Rectangle {
         loadTrackToDeck("A", path, trackId)
     }
 
-    function selectWorkspaceSource(usb) {
+    function selectLibrarySource(usb) {
         if ((activeTab === "usb") === usb)
             return
         if (usb) {
@@ -514,11 +515,7 @@ Rectangle {
     }
     readonly property bool touchMode: !libraryRoot.workspaceMode && window.allInOneMode
     property string aioBrowseScreen: "home" // home | artist | album | key | playlist | history | matching | folder
-    readonly property int aioNavPad: 8
-    readonly property int aioNavGap: 6
-    readonly property int aioNavTileW: 104
-    readonly property int aioNavTileH: 48
-    readonly property int aioNavPanelW: touchMode ? aioNavTileW + aioNavPad * 2 : 0
+    readonly property int aioNavPanelW: touchMode ? Design.UiTheme.sourceTileSide : 0
     property string aioBrowseSelection: ""
     property string aioBrowseFocusKey: ""
     property int aioBrowseFocusIndex: -1
@@ -3362,75 +3359,34 @@ Rectangle {
         }
     }
 
-    // ── AIO touch tile (CDJ/XDJ-style icon + label) ───────────────────────────
-    component AioNavTile: Rectangle {
+    component AioNavTile: Design.NavigationTile {
         id: aioTile
-        required property string tileIcon
-        required property string tileLabel
-        property int navIndex: -1
+        required property int navIndex
         property int tileBadge: -1
-        property bool tileActive: false
-        property bool tileCursor: false
-        property bool compact: true
         property color tileAccent: libraryRoot.accentBlueLt
-        signal tapped()
 
-        width: parent ? parent.width : libraryRoot.aioNavTileW
-        height: libraryRoot.aioNavTileH
-        clip: true
-        radius: 0
-        color: tileCursor ? libraryRoot.sidebarSel : "transparent"
-        border.color: tileCursor ? Design.UiTheme.browserSelectionAccent : "transparent"
-        border.width: 1
-
-        Column {
-            anchors.centerIn: parent
-            width: parent.width - 4
-            spacing: compact ? 0 : 4
-
-            Text {
-                anchors.horizontalCenter: parent.horizontalCenter
-                text: aioTile.tileIcon
-                color: tileActive ? libraryRoot.accentBlue : libraryRoot.textSecond
-                font.pixelSize: window.sp(compact ? 14 : 20)
-            }
-            Text {
-                width: parent.width
-                text: aioTile.tileLabel
-                color: tileActive ? libraryRoot.textPrimary : libraryRoot.textSecond
-                font.pixelSize: window.sp(compact ? 9 : 10)
-                font.bold: tileActive
-                horizontalAlignment: Text.AlignHCenter
-                elide: Text.ElideRight
-                maximumLineCount: compact ? 1 : 2
-                wrapMode: Text.NoWrap
-            }
-        }
+        width: libraryRoot.aioNavPanelW
+        height: width
+        onActiveFocusChanged: if (activeFocus) categoryScroll.revealTile(navIndex)
 
         Rectangle {
             visible: aioTile.tileBadge > 0
             anchors.top: parent.top
             anchors.right: parent.right
-            anchors.margins: 2
-            width: Math.max(16, badgeLbl.implicitWidth + 4)
-            height: 12
-            radius: 0
-            color: libraryRoot.bgSidebarHv
+            anchors.margins: Design.UiTheme.space1
+            width: badgeLbl.implicitWidth + Design.UiTheme.space2
+            height: Design.UiTheme.px(12)
+            radius: Design.UiTheme.space1
+            color: Design.UiTheme.surfaceRaised
             Text {
                 id: badgeLbl
                 anchors.centerIn: parent
                 text: aioTile.tileBadge > 99 ? "99+" : String(aioTile.tileBadge)
                 color: aioTile.tileAccent
-                font.pixelSize: window.sp(8)
-                font.bold: true
+                font.pixelSize: Design.UiTheme.px(8)
+                font.weight: Font.DemiBold
                 font.family: Design.UiTheme.numericFontFamily
             }
-        }
-
-        MouseArea {
-            id: tileMa
-            anchors.fill: parent
-            onClicked: aioTile.tapped()
         }
     }
 
@@ -4676,100 +4632,10 @@ Rectangle {
         }
     }
 
-    component WorkspaceSourceTile: Design.Button {
-        id: tile
-        required property string iconKind
-        readonly property int side: 64
-        Layout.preferredWidth: side
-        Layout.preferredHeight: side
-        Layout.minimumWidth: side
-        Layout.minimumHeight: side
-        Layout.maximumWidth: side
-        Layout.maximumHeight: side
-        padding: 0
-
-        background: Rectangle {
-            radius: Design.UiTheme.radiusSmall
-            color: tile.down || tile.hovered ? Design.UiTheme.controlHover
-                 : tile.emphasized ? libraryRoot.bgRowActive : "transparent"
-            border.color: tile.visualFocus ? Design.UiTheme.focus
-                        : tile.hovered || tile.emphasized ? libraryRoot.borderSub : "transparent"
-            Rectangle {
-                anchors.left: parent.left
-                anchors.top: parent.top
-                anchors.bottom: parent.bottom
-                anchors.topMargin: 8
-                anchors.bottomMargin: 8
-                width: 2
-                visible: tile.emphasized
-                color: libraryRoot.accentBlue
-            }
-        }
-
-        contentItem: Item {
-            Column {
-                anchors.centerIn: parent
-                spacing: 5
-                Design.UiIcon {
-                    anchors.horizontalCenter: parent.horizontalCenter
-                    width: 22
-                    height: width
-                    kind: tile.iconKind
-                    ink: tile.emphasized ? Design.UiTheme.blue : libraryRoot.textSecond
-                }
-                Text {
-                    anchors.horizontalCenter: parent.horizontalCenter
-                    text: tile.text
-                    color: tile.emphasized ? libraryRoot.textPrimary : libraryRoot.textSecond
-                    font.family: Design.UiTheme.uiFontFamily
-                    font.pixelSize: 11
-                    font.weight: Font.DemiBold
-                }
-            }
-        }
-    }
-
     // ── Layout ─────────────────────────────────────────────────────────────
     RowLayout {
         anchors.fill: parent
         spacing: 0
-
-        Rectangle {
-            objectName: "workspaceSourceRail"
-            visible: libraryRoot.workspaceMode
-            Layout.preferredWidth: 80
-            Layout.fillHeight: true
-            color: libraryRoot.bgSidebar
-
-            Rectangle {
-                anchors.right: parent.right
-                width: 1
-                height: parent.height
-                color: libraryRoot.borderMain
-            }
-
-            ColumnLayout {
-                anchors.horizontalCenter: parent.horizontalCenter
-                anchors.top: parent.top
-                anchors.topMargin: 8
-                spacing: 8
-
-                WorkspaceSourceTile {
-                    objectName: "workspaceLocalSource"
-                    text: qsTr("Lokal")
-                    iconKind: "library"
-                    emphasized: libraryRoot.activeTab !== "usb"
-                    onClicked: libraryRoot.selectWorkspaceSource(false)
-                }
-                WorkspaceSourceTile {
-                    objectName: "workspaceUsbSource"
-                    text: qsTr("USB")
-                    iconKind: "usb"
-                    emphasized: libraryRoot.activeTab === "usb"
-                    onClicked: libraryRoot.selectWorkspaceSource(true)
-                }
-            }
-        }
 
         Rectangle {
             visible: libraryRoot.workspaceMode && libraryRoot.activeTab === "usb" && libraryRoot.workspaceTreeVisible
@@ -5458,13 +5324,13 @@ Rectangle {
         // AIO NAV PANEL (permanent left tile column)
         // ════════════════════════════════════════════════════════════════════
         Rectangle {
-            id: aioNavPanel
+            objectName: "aioLibraryCategoryRail"
             Layout.preferredWidth: libraryRoot.aioNavPanelW
             Layout.minimumWidth: libraryRoot.touchMode ? libraryRoot.aioNavPanelW : 0
             Layout.maximumWidth: libraryRoot.touchMode ? libraryRoot.aioNavPanelW : 0
             Layout.fillHeight: true
             visible: libraryRoot.touchMode
-            color: libraryRoot.bgSidebar
+            color: Design.UiTheme.navigationSurface
             clip: true
 
             Rectangle {
@@ -5488,123 +5354,151 @@ Rectangle {
                 z: 3
             }
 
-            // ── Main category menu (always visible) ────────────────────────
-            Column {
+            Flickable {
+                id: categoryScroll
+                objectName: "aioLibraryCategoryScroll"
                 anchors.fill: parent
-                anchors.margins: libraryRoot.aioNavPad
-                spacing: libraryRoot.aioNavGap
-                visible: libraryRoot.activeTab !== "usb"
+                clip: true
+                flickableDirection: Flickable.VerticalFlick
+                boundsBehavior: Flickable.StopAtBounds
+                contentWidth: width
+                contentHeight: libraryRoot.activeTab === "usb" ? usbCategories.height : localCategories.height
 
-                readonly property real cellW: width
-
-                AioNavTile {
-                    width: parent.cellW
-                    navIndex: 0
-                    tileIcon: "♪"; tileLabel: "ARTIST"
-                    tileBadge: libraryRoot.aioArtistList.length > 0
-                               ? libraryRoot.aioArtistList.length : -1
-                    tileActive: libraryRoot.aioBrowseScreen === "artist"
-                    tileCursor: libraryRoot.aioCursorNavActive && libraryRoot.aioNavCursorIndex === 0
-                    onTapped: { libraryRoot.aioNavCursorIndex = 0; libraryRoot.aioEnterBrowse("artist") }
-                }
-                AioNavTile {
-                    width: parent.cellW
-                    navIndex: 1
-                    tileIcon: "◻"; tileLabel: "ALBUM"
-                    tileBadge: libraryRoot.aioAlbumList.length > 0
-                               ? libraryRoot.aioAlbumList.length : -1
-                    tileActive: libraryRoot.aioBrowseScreen === "album"
-                    tileCursor: libraryRoot.aioCursorNavActive && libraryRoot.aioNavCursorIndex === 1
-                    onTapped: { libraryRoot.aioNavCursorIndex = 1; libraryRoot.aioEnterBrowse("album") }
-                }
-                AioNavTile {
-                    width: parent.cellW
-                    navIndex: 2
-                    tileIcon: "≡"; tileLabel: "ALL TRACKS"
-                    tileBadge: libraryModel ? libraryModel.count : -1
-                    tileActive: libraryRoot.aioBrowseScreen === "home"
-                              && libraryRoot.activeTab === "library"
-                    tileCursor: libraryRoot.aioCursorNavActive && libraryRoot.aioNavCursorIndex === 2
-                    onTapped: { libraryRoot.aioNavCursorIndex = 2; libraryRoot.aioOpenAllTracks() }
-                }
-                AioNavTile {
-                    width: parent.cellW
-                    navIndex: 3
-                    tileIcon: "♯"; tileLabel: "KEY"
-                    tileBadge: libraryRoot.aioKeyList.length > 0
-                               ? libraryRoot.aioKeyList.length : -1
-                    tileActive: libraryRoot.aioBrowseScreen === "key"
-                    tileCursor: libraryRoot.aioCursorNavActive && libraryRoot.aioNavCursorIndex === 3
-                    onTapped: { libraryRoot.aioNavCursorIndex = 3; libraryRoot.aioEnterBrowse("key") }
-                }
-                AioNavTile {
-                    width: parent.cellW
-                    navIndex: 4
-                    tileIcon: "☰"; tileLabel: "PLAYLIST"
-                    tileBadge: libraryRoot.allPlaylists.length
-                    tileActive: libraryRoot.aioBrowseScreen === "playlist"
-                    tileCursor: libraryRoot.aioCursorNavActive && libraryRoot.aioNavCursorIndex === 4
-                    onTapped: { libraryRoot.aioNavCursorIndex = 4; libraryRoot.aioEnterBrowse("playlist") }
-                }
-                AioNavTile {
-                    width: parent.cellW
-                    navIndex: 5
-                    tileIcon: "⏱"; tileLabel: "HISTORY"
-                    tileActive: libraryRoot.aioBrowseScreen === "history"
-                    tileCursor: libraryRoot.aioCursorNavActive && libraryRoot.aioNavCursorIndex === 5
-                    onTapped: { libraryRoot.aioNavCursorIndex = 5; libraryRoot.aioEnterBrowse("history") }
-                }
-                AioNavTile {
-                    width: parent.cellW
-                    navIndex: 6
-                    tileIcon: "◈"; tileLabel: "MATCHING"
-                    tileAccent: libraryRoot.accentGreen
-                    tileActive: libraryRoot.aioBrowseScreen === "matching"
-                    tileCursor: libraryRoot.aioCursorNavActive && libraryRoot.aioNavCursorIndex === 6
-                    onTapped: { libraryRoot.aioNavCursorIndex = 6; libraryRoot.aioEnterBrowse("matching") }
-                }
-                AioNavTile {
-                    width: parent.cellW
-                    navIndex: 7
-                    tileIcon: "▤"; tileLabel: "FOLDER"
-                    tileActive: libraryRoot.aioBrowseScreen === "folder"
-                    tileCursor: libraryRoot.aioCursorNavActive && libraryRoot.aioNavCursorIndex === 7
-                    onTapped: { libraryRoot.aioNavCursorIndex = 7; libraryRoot.aioEnterBrowse("folder") }
-                }
-            }
-
-            Column {
-                anchors.fill: parent
-                anchors.margins: libraryRoot.aioNavPad
-                spacing: libraryRoot.aioNavGap
-                visible: libraryRoot.activeTab === "usb"
-
-                readonly property real cellW: width
-
-                AioNavTile {
-                    width: parent.cellW
-                    navIndex: 0
-                    tileIcon: "≡"
-                    tileLabel: "ALL TRACKS"
-                    tileBadge: deviceLibraryManager
-                               ? deviceLibraryManager.currentTracks.length : -1
-                    tileActive: libraryRoot.usbBrowseMode === "tracks"
-                    tileCursor: libraryRoot.usbFocusArea === "source"
-                                && libraryRoot.usbSourceCursorIndex === 0
-                    onTapped: libraryRoot.selectUsbSource(0)
+                function revealTile(index) {
+                    const side = libraryRoot.aioNavPanelW
+                    if (!visible || side <= 0 || height <= 0)
+                        return
+                    const start = index * side
+                    const end = start + side
+                    if (start < contentY)
+                        contentY = start
+                    else if (end > contentY + height)
+                        contentY = Math.min(end - height, Math.max(0, contentHeight - height))
                 }
 
-                AioNavTile {
-                    width: parent.cellW
-                    navIndex: 1
-                    tileIcon: "☰"
-                    tileLabel: "PLAYLIST"
-                    tileBadge: libraryRoot.usbAllPlaylists.length
-                    tileActive: libraryRoot.usbBrowseMode === "playlists"
-                                || libraryRoot.usbBrowseMode === "playlistTracks"
-                    tileCursor: libraryRoot.usbFocusArea === "source"
-                                && libraryRoot.usbSourceCursorIndex === 1
-                    onTapped: libraryRoot.selectUsbSource(1)
+                onContentHeightChanged: contentY = Math.min(contentY, Math.max(0, contentHeight - height))
+
+                Connections {
+                    target: libraryRoot
+                    function onAioNavCursorIndexChanged() {
+                        if (libraryRoot.activeTab !== "usb")
+                            categoryScroll.revealTile(libraryRoot.aioNavCursorIndex)
+                    }
+                    function onUsbSourceCursorIndexChanged() {
+                        if (libraryRoot.activeTab === "usb")
+                            categoryScroll.revealTile(libraryRoot.usbSourceCursorIndex)
+                    }
+                }
+
+                Column {
+                    id: localCategories
+                    width: categoryScroll.width
+                    visible: libraryRoot.activeTab !== "usb"
+
+                    AioNavTile {
+                        objectName: "aioLibraryArtistTile"
+                        navIndex: 0
+                        iconKind: "artist"; text: qsTr("Artist")
+                        tileBadge: libraryRoot.aioArtistList.length > 0
+                                   ? libraryRoot.aioArtistList.length : -1
+                        checked: libraryRoot.aioBrowseScreen === "artist"
+                        cursorHighlighted: libraryRoot.aioCursorNavActive && libraryRoot.aioNavCursorIndex === 0
+                        onClicked: { libraryRoot.aioNavCursorIndex = 0; libraryRoot.aioEnterBrowse("artist") }
+                    }
+                    AioNavTile {
+                        objectName: "aioLibraryAlbumTile"
+                        navIndex: 1
+                        iconKind: "album"; text: qsTr("Album")
+                        tileBadge: libraryRoot.aioAlbumList.length > 0
+                                   ? libraryRoot.aioAlbumList.length : -1
+                        checked: libraryRoot.aioBrowseScreen === "album"
+                        cursorHighlighted: libraryRoot.aioCursorNavActive && libraryRoot.aioNavCursorIndex === 1
+                        onClicked: { libraryRoot.aioNavCursorIndex = 1; libraryRoot.aioEnterBrowse("album") }
+                    }
+                    AioNavTile {
+                        objectName: "aioLibraryTracksTile"
+                        navIndex: 2
+                        iconKind: "list"; text: qsTr("All Tracks")
+                        tileBadge: libraryModel ? libraryModel.count : -1
+                        checked: libraryRoot.aioBrowseScreen === "home"
+                                  && libraryRoot.activeTab === "library"
+                        cursorHighlighted: libraryRoot.aioCursorNavActive && libraryRoot.aioNavCursorIndex === 2
+                        onClicked: { libraryRoot.aioNavCursorIndex = 2; libraryRoot.aioOpenAllTracks() }
+                    }
+                    AioNavTile {
+                        objectName: "aioLibraryKeyTile"
+                        navIndex: 3
+                        iconKind: "musicalKey"; text: qsTr("Key")
+                        tileBadge: libraryRoot.aioKeyList.length > 0
+                                   ? libraryRoot.aioKeyList.length : -1
+                        checked: libraryRoot.aioBrowseScreen === "key"
+                        cursorHighlighted: libraryRoot.aioCursorNavActive && libraryRoot.aioNavCursorIndex === 3
+                        onClicked: { libraryRoot.aioNavCursorIndex = 3; libraryRoot.aioEnterBrowse("key") }
+                    }
+                    AioNavTile {
+                        objectName: "aioLibraryPlaylistTile"
+                        navIndex: 4
+                        iconKind: "library"; text: qsTr("Playlist")
+                        tileBadge: libraryRoot.allPlaylists.length
+                        checked: libraryRoot.aioBrowseScreen === "playlist"
+                        cursorHighlighted: libraryRoot.aioCursorNavActive && libraryRoot.aioNavCursorIndex === 4
+                        onClicked: { libraryRoot.aioNavCursorIndex = 4; libraryRoot.aioEnterBrowse("playlist") }
+                    }
+                    AioNavTile {
+                        objectName: "aioLibraryHistoryTile"
+                        navIndex: 5
+                        iconKind: "history"; text: qsTr("History")
+                        checked: libraryRoot.aioBrowseScreen === "history"
+                        cursorHighlighted: libraryRoot.aioCursorNavActive && libraryRoot.aioNavCursorIndex === 5
+                        onClicked: { libraryRoot.aioNavCursorIndex = 5; libraryRoot.aioEnterBrowse("history") }
+                    }
+                    AioNavTile {
+                        objectName: "aioLibraryMatchingTile"
+                        navIndex: 6
+                        iconKind: "sync"; text: qsTr("Matching")
+                        tileAccent: libraryRoot.accentGreen
+                        checked: libraryRoot.aioBrowseScreen === "matching"
+                        cursorHighlighted: libraryRoot.aioCursorNavActive && libraryRoot.aioNavCursorIndex === 6
+                        onClicked: { libraryRoot.aioNavCursorIndex = 6; libraryRoot.aioEnterBrowse("matching") }
+                    }
+                    AioNavTile {
+                        objectName: "aioLibraryFolderTile"
+                        navIndex: 7
+                        iconKind: "folder"; text: qsTr("Folder")
+                        checked: libraryRoot.aioBrowseScreen === "folder"
+                        cursorHighlighted: libraryRoot.aioCursorNavActive && libraryRoot.aioNavCursorIndex === 7
+                        onClicked: { libraryRoot.aioNavCursorIndex = 7; libraryRoot.aioEnterBrowse("folder") }
+                    }
+                }
+
+                Column {
+                    id: usbCategories
+                    width: categoryScroll.width
+                    visible: libraryRoot.activeTab === "usb"
+
+                    AioNavTile {
+                        navIndex: 0
+                        iconKind: "list"
+                        text: qsTr("All Tracks")
+                        tileBadge: deviceLibraryManager
+                                   ? deviceLibraryManager.currentTracks.length : -1
+                        checked: libraryRoot.usbBrowseMode === "tracks"
+                        cursorHighlighted: libraryRoot.usbFocusArea === "source"
+                                    && libraryRoot.usbSourceCursorIndex === 0
+                        onClicked: libraryRoot.selectUsbSource(0)
+                    }
+
+                    AioNavTile {
+                        navIndex: 1
+                        iconKind: "library"
+                        text: qsTr("Playlist")
+                        tileBadge: libraryRoot.usbAllPlaylists.length
+                        checked: libraryRoot.usbBrowseMode === "playlists"
+                                    || libraryRoot.usbBrowseMode === "playlistTracks"
+                        cursorHighlighted: libraryRoot.usbFocusArea === "source"
+                                    && libraryRoot.usbSourceCursorIndex === 1
+                        onClicked: libraryRoot.selectUsbSource(1)
+                    }
                 }
             }
         }
@@ -6050,7 +5944,7 @@ Rectangle {
                         Layout.preferredWidth: libraryRoot.touchMode ? 44 : 30
                         Layout.preferredHeight: libraryRoot.touchMode ? 40 : 32
                         Layout.alignment: Qt.AlignVCenter
-                        radius: 0
+                        radius: Design.UiTheme.controlRadius
                         color: libraryRoot.filterPanelOpen ? libraryRoot.bgRowActive
                              : filterBtnMa.containsMouse ? libraryRoot.bgSidebarHv : libraryRoot.bgBase
                         border.color: libraryRoot.filtersActive ? libraryRoot.accentBlue : libraryRoot.borderSub
@@ -7902,7 +7796,7 @@ Rectangle {
         Rectangle {
             id: workspaceInspector
             objectName: "workspaceTrackInspector"
-            visible: libraryRoot.workspaceMode && libraryRoot.workspaceInspectorVisible && libraryRoot.width >= 1120
+            visible: libraryRoot.workspaceInspectorAvailable && libraryRoot.workspaceInspectorVisible
             Layout.fillHeight: true
             Layout.preferredWidth: Math.min(libraryRoot.workspaceInspectorWidth, libraryRoot.workspaceInspectorLimit)
             Layout.minimumWidth: Layout.preferredWidth
@@ -8679,7 +8573,7 @@ Rectangle {
         y: (parent.height - height) / 2
         padding: 16
         onOpened: repairSubmit.forceActiveFocus()
-        background: Rectangle { color: Design.UiTheme.panelRaised; border.color: libraryRoot.borderMain }
+        background: Design.PopupFrame { radius: Design.UiTheme.dialogRadius }
         contentItem: ColumnLayout {
             spacing: 8
             Label {
@@ -8883,7 +8777,7 @@ Rectangle {
         x: (parent.width  - width)  / 2
         y: (parent.height - height) / 2
         padding: 16
-        background: Rectangle { color: Design.UiTheme.panelRaised; border.color: libraryRoot.borderMain; border.width: 1 }
+        background: Design.PopupFrame {}
 
         contentItem: Column {
             spacing: 10
@@ -9014,7 +8908,7 @@ Rectangle {
         x: (parent.width  - width)  / 2
         y: (parent.height - height) / 2
 
-        background: Rectangle { color: Design.UiTheme.panelRaised; border.color: libraryRoot.borderMain; border.width: 1 }
+        background: Design.PopupFrame {}
 
         Column {
             anchors.fill: parent; anchors.margins: 14; spacing: 8
@@ -9022,7 +8916,7 @@ Rectangle {
             Text { text: "Playlist umbenennen"; color: libraryRoot.textPrimary; font.pixelSize: window.sp(12); font.bold: true }
 
             Rectangle {
-                width: parent.width; height: 26; radius: 0
+                width: parent.width; height: 26; radius: Design.UiTheme.controlRadius
                 color: Design.UiTheme.panelInset; border.color: renameField.activeFocus ? libraryRoot.accentBlue : libraryRoot.borderSub; border.width: 1
 
                 TextField {
@@ -9043,7 +8937,7 @@ Rectangle {
                 anchors.right: parent.right; spacing: 6
 
                 Rectangle {
-                    width: 64; height: 24; radius: 0
+                    width: 64; height: 24; radius: Design.UiTheme.compactRadius
                     color: cancelRename.containsMouse ? Design.UiTheme.panelRaised : Design.UiTheme.panelInset
                     border.color: libraryRoot.borderSub; border.width: 1
                     Text { anchors.centerIn: parent; text: "Cancel"; color: libraryRoot.textSecond; font.pixelSize: window.sp(10) }
@@ -9053,7 +8947,7 @@ Rectangle {
                     }
                 }
                 Rectangle {
-                    width: 64; height: 24; radius: 0
+                    width: 64; height: 24; radius: Design.UiTheme.compactRadius
                     color: okRename.containsMouse ? Design.UiTheme.panelRaised : Design.UiTheme.blueDim
                     Text { anchors.centerIn: parent; text: "Speichern"; color: libraryRoot.accentBlueLt; font.pixelSize: window.sp(10) }
                     MouseArea {
@@ -9087,7 +8981,7 @@ Rectangle {
         x: (parent.width  - width)  / 2
         y: (parent.height - height) / 2
 
-        background: Rectangle { color: Design.UiTheme.panelRaised; border.color: libraryRoot.borderMain; border.width: 1 }
+        background: Design.PopupFrame {}
 
         Column {
             anchors.fill: parent; anchors.margins: 14; spacing: 10
@@ -9103,7 +8997,7 @@ Rectangle {
                 anchors.right: parent.right; spacing: 6
 
                 Rectangle {
-                    width: 64; height: 24; radius: 0
+                    width: 64; height: 24; radius: Design.UiTheme.compactRadius
                     color: cancelRmLib.containsMouse ? Design.UiTheme.panelRaised : Design.UiTheme.panelInset
                     border.color: libraryRoot.borderSub; border.width: 1
                     Text { anchors.centerIn: parent; text: "Cancel"; color: libraryRoot.textSecond; font.pixelSize: window.sp(10) }
@@ -9113,7 +9007,7 @@ Rectangle {
                     }
                 }
                 Rectangle {
-                    width: 64; height: 24; radius: 0
+                    width: 64; height: 24; radius: Design.UiTheme.compactRadius
                     color: okRmLib.containsMouse ? Design.UiTheme.panelRaised : Design.UiTheme.panelInset
                     Text { anchors.centerIn: parent; text: "Entfernen"; color: libraryRoot.accentRed; font.pixelSize: window.sp(10) }
                     MouseArea {
@@ -9143,7 +9037,7 @@ Rectangle {
         x: (parent.width  - width)  / 2
         y: (parent.height - height) / 2
 
-        background: Rectangle { color: Design.UiTheme.panelRaised; border.color: libraryRoot.borderMain; border.width: 1 }
+        background: Design.PopupFrame {}
 
         property var ruleModels: []
 
@@ -9208,7 +9102,7 @@ Rectangle {
 
             // Name field
             Rectangle {
-                width: parent.width; height: 26; radius: 0
+                width: parent.width; height: 26; radius: Design.UiTheme.controlRadius
                 color: Design.UiTheme.panelInset
                 border.color: scNameField.activeFocus ? libraryRoot.accentBlue : libraryRoot.borderSub; border.width: 1
 
@@ -9267,7 +9161,7 @@ Rectangle {
                                 popup: Popup {
                                     y: fieldBox.height + 2; width: fieldBox.width
                                     padding: 1
-                                    background: Rectangle { color: Design.UiTheme.panelRaised; border.color: libraryRoot.borderMain; border.width: 1 }
+                                    background: Design.PopupFrame {}
                                     contentItem: ListView { implicitHeight: contentHeight; model: fieldBox.delegateModel; clip: true }
                                 }
                             }
@@ -9291,7 +9185,7 @@ Rectangle {
                                 popup: Popup {
                                     y: opBox.height + 2; width: opBox.width
                                     padding: 1
-                                    background: Rectangle { color: Design.UiTheme.panelRaised; border.color: libraryRoot.borderMain; border.width: 1 }
+                                    background: Design.PopupFrame {}
                                     contentItem: ListView { implicitHeight: contentHeight; model: opBox.delegateModel; clip: true }
                                 }
                             }
@@ -9347,7 +9241,7 @@ Rectangle {
                 anchors.right: parent.right; spacing: 6; bottomPadding: 0
 
                 Rectangle {
-                    width: 64; height: 24; radius: 0
+                    width: 64; height: 24; radius: Design.UiTheme.compactRadius
                     color: cancelScMa.containsMouse ? Design.UiTheme.panelRaised : Design.UiTheme.panelInset
                     border.color: libraryRoot.borderSub; border.width: 1
                     Text { anchors.centerIn: parent; text: "Cancel"; color: libraryRoot.textSecond; font.pixelSize: window.sp(10) }
@@ -9355,7 +9249,7 @@ Rectangle {
                         onClicked: createSmartCollDialog.close() }
                 }
                 Rectangle {
-                    width: 64; height: 24; radius: 0
+                    width: 64; height: 24; radius: Design.UiTheme.compactRadius
                     color: saveScMa.containsMouse ? Design.UiTheme.panelRaised : Design.UiTheme.blueDim
                     Text { anchors.centerIn: parent; text: "Speichern"; color: libraryRoot.accentBlueLt; font.pixelSize: window.sp(10) }
                     MouseArea { id: saveScMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
@@ -9373,7 +9267,7 @@ Rectangle {
         width: 270; height: 104
         x: (parent.width  - width)  / 2
         y: (parent.height - height) / 2
-        background: Rectangle { color: Design.UiTheme.panelRaised; border.color: libraryRoot.borderMain; border.width: 1 }
+        background: Design.PopupFrame {}
 
         Column {
             anchors.fill: parent; anchors.margins: 14; spacing: 8
@@ -9382,7 +9276,7 @@ Rectangle {
                 color: libraryRoot.textPrimary; font.pixelSize: window.sp(12); font.bold: true }
 
             Rectangle {
-                width: parent.width; height: 26; radius: 0
+                width: parent.width; height: 26; radius: Design.UiTheme.controlRadius
                 color: Design.UiTheme.panelInset
                 border.color: saveCrateNameField.activeFocus ? libraryRoot.accentBlue : libraryRoot.borderSub; border.width: 1
 
@@ -9402,7 +9296,7 @@ Rectangle {
                 anchors.right: parent.right; spacing: 6
 
                 Rectangle {
-                    width: 64; height: 24; radius: 0
+                    width: 64; height: 24; radius: Design.UiTheme.compactRadius
                     color: cancelSaveCrateMa.containsMouse ? Design.UiTheme.panelRaised : Design.UiTheme.panelInset
                     border.color: libraryRoot.borderSub; border.width: 1
                     Text { anchors.centerIn: parent; text: "Cancel"; color: libraryRoot.textSecond; font.pixelSize: window.sp(10) }
@@ -9410,7 +9304,7 @@ Rectangle {
                         onClicked: saveCrateDialog.close() }
                 }
                 Rectangle {
-                    width: 64; height: 24; radius: 0
+                    width: 64; height: 24; radius: Design.UiTheme.compactRadius
                     color: okSaveCrateMa.containsMouse ? Design.UiTheme.panelRaised : Design.UiTheme.blueDim
                     Text { anchors.centerIn: parent; text: "Speichern"; color: libraryRoot.accentBlueLt; font.pixelSize: window.sp(10) }
                     MouseArea { id: okSaveCrateMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
@@ -9440,7 +9334,7 @@ Rectangle {
         x: (parent.width  - width)  / 2
         y: (parent.height - height) / 2
 
-        background: Rectangle { color: Design.UiTheme.panelRaised; border.color: libraryRoot.borderMain; border.width: 1 }
+        background: Design.PopupFrame {}
 
         Column {
             anchors.fill: parent; anchors.margins: 14; spacing: 10
@@ -9456,7 +9350,7 @@ Rectangle {
                 anchors.right: parent.right; spacing: 6
 
                 Rectangle {
-                    width: 64; height: 24; radius: 0
+                    width: 64; height: 24; radius: Design.UiTheme.compactRadius
                     color: cancelDel.containsMouse ? Design.UiTheme.panelRaised : Design.UiTheme.panelInset
                     border.color: libraryRoot.borderSub; border.width: 1
                     Text { anchors.centerIn: parent; text: "Cancel"; color: libraryRoot.textSecond; font.pixelSize: window.sp(10) }
@@ -9466,7 +9360,7 @@ Rectangle {
                     }
                 }
                 Rectangle {
-                    width: 64; height: 24; radius: 0
+                    width: 64; height: 24; radius: Design.UiTheme.compactRadius
                     color: okDel.containsMouse ? Design.UiTheme.panelRaised : Design.UiTheme.panelInset
                     Text { anchors.centerIn: parent; text: "Löschen"; color: libraryRoot.accentRed; font.pixelSize: window.sp(10) }
                     MouseArea {

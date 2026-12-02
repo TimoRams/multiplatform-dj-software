@@ -35,8 +35,8 @@ Dialog {
     modal: true
     closePolicy: Popup.CloseOnEscape
     padding: UiTheme.px(16)
-    background: Rectangle { color: UiTheme.panel; radius: 0; border.color: UiTheme.borderSubtle }
-    component EditorField: TextField {
+    background: PopupFrame { radius: UiTheme.dialogRadius }
+    component EditorField: TextInputField {
         implicitHeight: UiTheme.touchTarget
         color: UiTheme.textPrimary
         placeholderTextColor: UiTheme.textMuted
@@ -44,13 +44,8 @@ Dialog {
         selectedTextColor: UiTheme.textPrimary
         font.family: UiTheme.uiFontFamily
         font.pixelSize: 14
-        padding: 12
+        padding: UiTheme.controlPadding
         selectByMouse: true
-        background: Rectangle {
-            radius: 0
-            color: UiTheme.displayBackground
-            border.color: parent.activeFocus ? UiTheme.focus : UiTheme.borderSubtle
-        }
     }
     function parseNumber(text) { return Number(String(text).trim().replace(",", ".")) }
     function draft() { return {name: nameField.text, color: colorField.text, gain: gainSlider.value, loop: loopMode.currentIndex === 1, sync: syncCheck.checked, bpm: parseNumber(bpmField.text), start: rangeStart, end: rangeEnd} }

@@ -122,6 +122,7 @@ Item {
         anchors.fill: parent
         spacing: 0
         Rectangle {
+            visible: !window.libraryPanelActive || window.libraryWorkspaceActive
             Layout.fillWidth: true
             Layout.minimumHeight: 1
             Layout.preferredHeight: 1

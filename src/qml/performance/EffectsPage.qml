@@ -108,19 +108,24 @@ Rectangle {
                 Layout.fillWidth: true
                 Text { text: qsTr("Effects"); color: UiTheme.textPrimary; font.pixelSize: UiTheme.fontHeading; font.weight: Font.DemiBold }
                 Item { Layout.fillWidth: true }
-                Repeater {
-                    model: 2
-                    Button {
-                        required property int index
-                        objectName: "fxPageUnit" + (index + 1)
-                        text: "FX " + (index + 1)
-                        checked: root.selectedUnit === index + 1
-                        onClicked: root.selectedUnit = index + 1
+                Kit.SegmentedGroup {
+                    Repeater {
+                        model: 2
+                        Button {
+                            required property int index
+                            objectName: "fxPageUnit" + (index + 1)
+                            text: "FX " + (index + 1)
+                            variant: "segment"
+                            density: "compact"
+                            checked: root.selectedUnit === index + 1
+                            onClicked: root.selectedUnit = index + 1
+                        }
                     }
                 }
                 Button {
                     objectName: "fxPageEnabled"
-                    text: root.effectEnabled ? "FX ON" : "FX OFF"
+                    text: root.effectEnabled ? qsTr("FX on") : qsTr("FX off")
+                    variant: checked ? "accent" : "outline"
                     checked: root.effectEnabled
                     enabled: !!root.manager && root.effect !== "---" && root.routed && !root.touching
                     onClicked: root.manager.setUnitEnabled(root.selectedUnit, !root.effectEnabled)
@@ -128,7 +133,7 @@ Rectangle {
             }
             RowLayout {
                 Layout.fillWidth: true
-                spacing: 8
+                spacing: UiTheme.space4
                 ComboBox {
                     id: effectSelector
                     objectName: "fxPageEffect"
@@ -138,7 +143,7 @@ Rectangle {
                     displayText: root.effect
                     onActivated: if (root.manager) { root.endTouch(); root.manager.setEffectType(root.selectedUnit, currentText) }
                 }
-                Text { text: "TO"; color: UiTheme.textSecondary; font.pixelSize: 11 }
+                Text { text: qsTr("Route to"); color: UiTheme.textSecondary; font.pixelSize: UiTheme.fontMetadata }
                 Repeater {
                     model: 4
                     Button {
@@ -146,13 +151,16 @@ Rectangle {
                         objectName: "fxPageDeck" + index
                         text: "ABCD"[index]
                         Layout.preferredWidth: UiTheme.touchTarget
+                        variant: "outline"
+                        accentColor: UiTheme.deckColor(text)
                         checked: root.assigned(index)
                         enabled: !!root.manager && !root.touching
                         onClicked: root.manager.setDeckAssignment(root.selectedUnit, index + 1, !root.assigned(index))
                     }
                 }
                 Button {
-                    text: "MASTER"
+                    text: qsTr("Master")
+                    variant: "outline"
                     checked: !!root.manager && root.manager.masterFxUnit === root.selectedUnit
                     enabled: !!root.manager && !root.touching
                     onClicked: root.manager.setMasterAssignment(root.selectedUnit, !checked)
@@ -161,12 +169,14 @@ Rectangle {
             }
             RowLayout {
                 Layout.fillWidth: true
+                spacing: UiTheme.space2
                 Repeater {
-                    model: ["LOW", "MID", "HIGH"]
+                    model: [qsTr("Low"), qsTr("Mid"), qsTr("High")]
                     Button {
                         required property int index
                         required property string modelData
                         text: modelData
+                        variant: "outline"
                         checked: (root.bandMask & (1 << index)) !== 0
                         enabled: !!root.manager && !root.touching
                         onClicked: root.manager.setBandMask(root.selectedUnit, root.bandMask ^ (1 << index))
@@ -174,12 +184,15 @@ Rectangle {
                 }
                 Item { Layout.fillWidth: true }
                 Button {
-                    text: root.manualBpm ? "TAP ✓" : "TAP"
+                    text: root.manualBpm ? qsTr("Tap ✓") : qsTr("Tap")
+                    variant: "outline"
+                    checked: root.manualBpm
                     enabled: !!root.manager && root.timed && !root.touching
                     onClicked: root.manager.tapBpm(root.selectedUnit)
                 }
                 Button {
-                    text: "AUTO"
+                    text: qsTr("Auto")
+                    variant: "outline"
                     enabled: root.manualBpm && !root.touching
                     onClicked: root.manager.useAutoBpm(root.selectedUnit)
                 }
@@ -246,8 +259,8 @@ Rectangle {
                     Text { text: Math.round(root.mix * 100) + "%"; color: UiTheme.textPrimary; Layout.preferredWidth: 44 }
                 }
                 RowLayout {
-                    Button { text: "BPM SYNC"; checked: root.synced; onClicked: if (root.manager) root.manager.setSyncEnabled(root.selectedUnit, !root.synced) }
-                    Button { text: "QUANTIZE"; checked: root.quantized; onClicked: if (root.manager) root.manager.setQuantizeEnabled(root.selectedUnit, !root.quantized) }
+                    Button { text: qsTr("BPM sync"); variant: "outline"; checked: root.synced; onClicked: if (root.manager) root.manager.setSyncEnabled(root.selectedUnit, !root.synced) }
+                    Button { text: qsTr("Quantize"); variant: "outline"; checked: root.quantized; onClicked: if (root.manager) root.manager.setQuantizeEnabled(root.selectedUnit, !root.quantized) }
                     ComboBox { model: root.divisionLabels; currentIndex: root.nearestDivision(root.division); onActivated: if (root.manager) root.manager.setBeatDivision(root.selectedUnit, root.divisions[currentIndex]) }
                 }
                 RowLayout {
@@ -266,7 +279,7 @@ Rectangle {
                         currentIndex: root.manager ? modes.indexOf(root.manager.soundColorMode) : 0
                         onActivated: if (root.manager) root.manager.setSoundColorMode(currentText)
                     }
-                    Button { text: "CHARACTER ADJUST"; checked: root.manager ? root.manager.soundColorAdjustEnabled : false; onClicked: if (root.manager) root.manager.soundColorAdjustEnabled = !root.manager.soundColorAdjustEnabled }
+                    Button { text: qsTr("Character adjust"); variant: "outline"; checked: root.manager ? root.manager.soundColorAdjustEnabled : false; onClicked: if (root.manager) root.manager.soundColorAdjustEnabled = !root.manager.soundColorAdjustEnabled }
                 }
                 Slider { Layout.fillWidth: true; from: 0; to: 1; enabled: !!root.manager && root.manager.soundColorAdjustEnabled; value: root.manager ? root.manager.soundColorParam : 0.5; onMoved: if (root.manager) root.manager.soundColorParam = value }
             }

@@ -1288,22 +1288,17 @@ Item {
         }
 
         // ── Tempo range popup ──────────────────────────────────────────────
-        Rectangle {
+        PopupFrame {
             id: tempoRangePopup
             visible: false; z: 999
             x: tempoPanel.x; y: tempoPanel.y + tempoHeader.height + 2
             width: tempoPanel.width; height: rangeCol.implicitHeight + 10
-            color: UiTheme.panel
-            border.color: UiTheme.separator
-            border.width: 1
-            radius: 0
-
             MouseArea { anchors.fill: parent; onClicked: mouse => mouse.accepted = true }
 
             Column {
                 id: rangeCol
-                anchors { top: parent.top; left: parent.left; right: parent.right; margins: 5 }
-                spacing: 2
+                anchors { top: parent.top; left: parent.left; right: parent.right; margins: UiTheme.menuInset }
+                spacing: UiTheme.space1
 
                 Repeater {
                     model: [
@@ -1319,9 +1314,10 @@ Item {
                         required property var modelData
                         readonly property bool isActive: tempoPanel.tempoRange === modelData.value
                         width: rangeCol.width
-                        height: 18
-                        radius: 0
-                        color: isActive ? UiTheme.panelRaised : UiTheme.panel
+                        height: UiTheme.controlHeightSmall
+                        radius: UiTheme.compactRadius
+                        color: UiTheme.controlFill("segment", true, isActive, rangeHov.hovered,
+                                                   rangeMouse.pressed, deck.btnLineActive)
 
                         Text {
                             anchors.centerIn: parent
@@ -1334,9 +1330,8 @@ Item {
                         }
 
                         HoverHandler { id: rangeHov }
-                        Rectangle { anchors.fill: parent; color: UiTheme.playhead; opacity: rangeHov.hovered ? 0.04 : 0 }
-
                         MouseArea {
+                            id: rangeMouse
                             anchors.fill: parent
                             cursorShape: Qt.PointingHandCursor
                             onClicked: {
@@ -1355,21 +1350,20 @@ Item {
         }
 
         // ── Manual BPM popup ──────────────────────────────────────────────
-        Rectangle {
+        PopupFrame {
             id: manualBpmPopup
             visible: false; z: 1000
             x: Math.max(6, Math.min(parent.width - width - 6,
                                     metaBadges.x + bpmBadge.x + bpmBadge.width - width))
             y: metaBadges.y + bpmBadge.height + 6
-            width: 160; height: 92; radius: 0
-            color: UiTheme.panelRaised; border.color: UiTheme.borderStrong; border.width: 1
+            width: 160; height: 92
 
             MouseArea { anchors.fill: parent; onClicked: mouse => mouse.accepted = true }
 
             Column {
                 anchors.fill: parent; anchors.margins: 6; spacing: 6
                 Text { text: "MANUAL BPM"; color: UiTheme.textLabel; font.pixelSize: 9; font.weight: Font.Medium; font.family: UiTheme.uiFontFamily }
-                Controls.TextField {
+                TextInputField {
                     id: manualBpmField
                     enabled: !deck.engine || !deck.engine.readOnlyExternalTrack || deck.engine.externalGridShiftAllowed
                     width: parent.width; height: 28
@@ -1379,17 +1373,6 @@ Item {
                     selectionColor: deck.btnLineActive
                     selectedTextColor: deck.btnBg
                     font.pixelSize: 11; font.weight: Font.Medium; font.family: UiTheme.numericFontFamily
-                    background: Rectangle {
-                        color: UiTheme.panelInset
-                        radius: 0
-                        Rectangle {
-                            anchors.bottom: parent.bottom
-                            anchors.left: parent.left
-                            anchors.right: parent.right
-                            height: 1
-                            color: manualBpmField.activeFocus ? deck.btnLineActive : UiTheme.borderSubtle
-                        }
-                    }
                     onAccepted: applyManualBpm()
                     function applyManualBpm() {
                         var v = Number(text.replace(",", "."))

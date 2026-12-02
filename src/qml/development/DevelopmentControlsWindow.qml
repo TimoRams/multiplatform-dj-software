@@ -487,7 +487,7 @@ Window {
                     required property var modelData
                     required property int index
                     Layout.preferredWidth: 28; Layout.preferredHeight: 20
-                    radius: 0
+                    radius: UiTheme.compactRadius
                     readonly property bool isActive: cfBar.cfCurveMode === modelData.mode
                     color: isActive ? UiTheme.panelRaised : UiTheme.panelDeep
 
@@ -503,7 +503,7 @@ Window {
                         font.pixelSize: 9; font.bold: true; font.family: UiTheme.uiFontFamily
                     }
                     HoverHandler { id: modeHov }
-                    Rectangle { anchors.fill: parent; radius: 0; color: UiTheme.textPrimary
+                    Rectangle { anchors.fill: parent; radius: parent.radius; color: UiTheme.textPrimary
                         opacity: modeHov.hovered && !parent.isActive ? 0.04 : 0.0 }
                     MouseArea {
                         anchors.fill: parent; cursorShape: Qt.PointingHandCursor
@@ -529,7 +529,7 @@ Window {
                     required property var modelData
                     required property int index
                     Layout.preferredWidth: 28; Layout.preferredHeight: 20
-                    radius: 0
+                    radius: UiTheme.compactRadius
                     readonly property bool isActive: !cfBar.cfCurveIsLinear
                                                      && Math.abs(cfBar.cfSharpness - modelData.s) < 0.02
                     opacity: cfBar.cfCurveIsLinear ? 0.45 : 1.0
@@ -547,7 +547,7 @@ Window {
                         font.pixelSize: 9; font.bold: true; font.family: UiTheme.uiFontFamily
                     }
                     HoverHandler { id: ph }
-                    Rectangle { anchors.fill: parent; radius: 0; color: UiTheme.textPrimary
+                    Rectangle { anchors.fill: parent; radius: parent.radius; color: UiTheme.textPrimary
                         opacity: ph.hovered && !parent.isActive ? 0.04 : 0.0 }
                     MouseArea {
                         anchors.fill: parent; cursorShape: Qt.PointingHandCursor

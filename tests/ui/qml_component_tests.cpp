@@ -3,6 +3,8 @@
 #include <QDir>
 #include <QMouseEvent>
 #include <QColor>
+#include <QDateTime>
+#include <QLocale>
 #include <QQmlComponent>
 #include <QQmlContext>
 #include <QQmlEngine>
@@ -1284,6 +1286,7 @@ bool latencyPopupToggleTests(const std::string& header)
     auto host = createQmlObject(engine, QStringLiteral(R"(
         import QtQuick
         import QtQuick.Controls
+        import DJSoftware
         Item {
             width: 400; height: 300
             id: root
@@ -1317,11 +1320,13 @@ bool hamburgerToggleTests(const std::string& header)
 {
     const auto popupBegin = header.find("    Popup {\n        id: viewMenuPopup");
     const auto popupContent = header.find("        contentItem: Column {", popupBegin);
-    const auto buttonId = header.find("            id: viewMenuBtn");
-    const auto buttonBegin = header.rfind("        Rectangle {", buttonId);
-    const auto buttonEnd = header.find("\n        }", buttonId);
+    const auto buttonBegin = header.find("                TrayButton {\n                    id: viewMenuBtn");
+    const auto buttonEnd = header.find("\n                }", buttonBegin);
+    const auto trayButtonBegin = header.find("    component TrayButton:");
+    const auto trayButtonEnd = header.find("\n    }", trayButtonBegin);
     if (!require(popupBegin != std::string::npos && popupContent != std::string::npos
-                     && buttonBegin != std::string::npos && buttonEnd != std::string::npos,
+                     && buttonBegin != std::string::npos && buttonEnd != std::string::npos
+                     && trayButtonBegin != std::string::npos && trayButtonEnd != std::string::npos,
                  "production hamburger popup and button exist"))
         return false;
     QQmlEngine engine;
@@ -1329,13 +1334,16 @@ bool hamburgerToggleTests(const std::string& header)
         import QtQuick
         import QtQuick.Layouts
         import QtQuick.Controls
+        import DJSoftware
         Item {
             id: root
             width: 400; height: 300
-            property int btnH: 40
-    )") + QString::fromStdString(header.substr(popupBegin, popupContent - popupBegin))
+            component StatusIcon: UiIcon {}
+    )") + QString::fromStdString(header.substr(trayButtonBegin, trayButtonEnd + 6 - trayButtonBegin))
+        + QStringLiteral("\n")
+        + QString::fromStdString(header.substr(popupBegin, popupContent - popupBegin))
         + QStringLiteral("height: 100\n    }\n")
-        + QString::fromStdString(header.substr(buttonBegin, buttonEnd + 10 - buttonBegin))
+        + QString::fromStdString(header.substr(buttonBegin, buttonEnd + 18 - buttonBegin))
         + QStringLiteral("\n}");
     auto host = createQmlObject(engine, source, "production hamburger controls instantiate");
     if (!host)
@@ -2975,8 +2983,8 @@ bool qmlMergeRuntimeTests()
         QtObject {
             property real zoomFraction: 0.5
             property string zoomLabel: "1.0x"
-            function zoomIn() {}
-            function zoomOut() {}
+            function zoomIn() { zoomFraction = 0.75; zoomLabel = "1.5x" }
+            function zoomOut() { zoomFraction = 0.5; zoomLabel = "1.0x" }
         }
     )"), "QML merge zoom context instantiates");
     auto deviceLibrary = createQmlObject(engine, QStringLiteral(R"(
@@ -3180,13 +3188,24 @@ bool qmlMergeRuntimeTests()
     ok &= require(std::abs(deckA->property("beatJumpBeats").toDouble() - 2.0) < 1e-6,
                   "the embedded quick panel changes its deck's Beat Jump range");
 
-    QMetaObject::invokeMethod(performance.get(), "openGrid");
+    auto* zoomReadout = performance->findChild<QObject*>("waveformZoomReadout");
+    auto* zoomIn = performance->findChild<QObject*>("waveformZoomIn");
+    auto* zoomOut = performance->findChild<QObject*>("waveformZoomOut");
+    ok &= clickItem(performanceWindow, zoomIn, "waveform zoom-in remains reachable");
+    ok &= require(zoomReadout && zoomReadout->property("zoomValue") == "1.5x",
+                  "the styled waveform readout shows the zoom controller's current value");
+    ok &= clickItem(performanceWindow, zoomOut, "waveform zoom-out remains reachable");
+    ok &= require(zoomReadout && zoomReadout->property("zoomValue") == "1.0x",
+                  "zoom-out updates the same readout");
+    auto* gridButton = performance->findChild<QObject*>("waveformGridButton");
+    ok &= clickItem(performanceWindow, gridButton, "the waveform Grid button opens the editor");
     QCoreApplication::processEvents();
     QObject* gridPanel = performance->findChild<QObject*>(
         QStringLiteral("beatgridPanelInstance"));
     QObject* gridNudge = performance->findChild<QObject*>(
         QStringLiteral("gridNudgeMinusBeat"));
-    ok &= require(gridPanel && gridPanel->property("visible").toBool(),
+    ok &= require(gridPanel && gridPanel->property("visible").toBool()
+                      && gridButton && gridButton->property("checked").toBool(),
                   "the beatgrid inline panel is shown by its real host");
     ok &= clickItem(performanceWindow, gridNudge,
                     "the real beatgrid nudge control is visible");
@@ -3201,7 +3220,8 @@ bool qmlMergeRuntimeTests()
     ok &= require(gridPanel && QMetaObject::invokeMethod(gridPanel, "closeRequested")
                       && performance->property("leftPanel").toString() == QStringLiteral("closed"),
                   "the beatgrid close signal reaches the screen owner");
-    performance->setProperty("rightPanelOpen", true);
+    auto* effectPanelHandle = performance->findChild<QObject*>("effectPanelHandle");
+    ok &= clickItem(performanceWindow, effectPanelHandle, "waveform handle opens the right-side FX panel");
     QCoreApplication::processEvents();
     QObject* beatFxPanel = performance->findChild<QObject*>(
         QStringLiteral("beatFxPanelInstance"));
@@ -3210,6 +3230,12 @@ bool qmlMergeRuntimeTests()
                   }),
                   "the right-side Beat FX panel remains host-controlled");
     if (beatFxPanel) {
+        QTest::qWait(220);
+        auto* selector = beatFxPanel->findChild<QObject*>("fxCycleEffect");
+        fxManager->setProperty("effectType1", QStringLiteral("Echo"));
+        ok &= clickItem(performanceWindow, selector, "effect selector cycles the current effect");
+        ok &= require(fxManager->property("effectType1") == QStringLiteral("Reverb"),
+                      "cycling still controls the first effect unit");
         fxManager->setProperty("effectType1", QStringLiteral("Reverb"));
         auto* tempoSync = beatFxPanel->findChild<QQuickItem*>("fxTempoSyncRow");
         auto* effectQuantize = beatFxPanel->findChild<QQuickItem*>("fxQuantizeRow");
@@ -3263,15 +3289,7 @@ bool qmlMergeRuntimeTests()
                       "sidebar content is inset so it cannot paint over its single outer frame");
     }
     auto* mixBar = beatFxPanel ? beatFxPanel->findChild<QQuickItem*>(QStringLiteral("fxMixBar")) : nullptr;
-    QQuickItem* mixFill = nullptr;
-    if (mixBar) {
-        for (auto* child : mixBar->childItems()) {
-            if (QByteArray(child->metaObject()->className()).startsWith("QQuickRectangle")) {
-                mixFill = child;
-                break;
-            }
-        }
-    }
+    auto* mixFill = mixBar ? mixBar->findChild<QQuickItem*>("fxMixFill") : nullptr;
     for (const double mix : {0.0, 0.5, 1.0}) {
         fxManager->setProperty("wetDry1", mix);
         QCoreApplication::processEvents();
@@ -4768,11 +4786,13 @@ bool mainNavigationRuntimeTests()
         import QtQuick.Controls
         import DJSoftware
         ApplicationWindow {
-            width: 1280; height: 150; visible: true
+            width: 1280; height: 720; visible: true
             color: UiTheme.panel
             property string activeMainTab: "performance"
             property bool allInOneMode: true
             property bool showLibrary: true
+            property bool showWaveforms: true
+            property bool fourDeckMode: false
             property real topBarPullProgress: 0
             property bool topBarPullDragging: false
             readonly property bool sourcePageActive: activeMainTab === "source"
@@ -4795,20 +4815,54 @@ bool mainNavigationRuntimeTests()
     if (!host) return false;
     auto* window = qobject_cast<QQuickWindow*>(host.get());
     bool ok = true;
-    for (const bool aio : {true,false}) for (const int width : {800,1280,1920}) for (const double factor : {1.0,1.4}) {
-        host->setProperty("allInOneMode",aio); scale->setProperty("scale",factor); window->resize(width,150);
-        QCoreApplication::processEvents();
+    for (const bool aio : {true,false}) for (const QSize size : {QSize(800, 720), QSize(1280, 720),
+                                                               QSize(1280, 800), QSize(1920, 1080)})
+        for (const double factor : {1.0, 1.25, 1.4}) {
+        host->setProperty("allInOneMode", aio);
+        scale->setProperty("scale", factor);
+        window->resize(size);
+        QTest::qWait(30);
+        const int width = size.width();
+        auto* source = findVisualItem(window->contentItem(), "sourceSelectorButton");
+        const auto sourceBounds = source ? source->mapRectToScene(source->boundingRect()) : QRectF{};
+        ok &= require(source && source->isVisible() && sourceBounds.topLeft() == QPointF(0, 0)
+                          && sourceBounds.width() == sourceBounds.height()
+                          && sourceBounds.width() == qRound(56 * factor),
+                      "the source button fills the new header height as a flush square");
+        QRectF previousFrame;
         for (const char* name : {"performanceNavigation","libraryNavigation","samplerNavigation","effectsNavigation","settingsNavigation"}) {
             auto* button = findVisualItem(window->contentItem(),QString::fromUtf8(name));
             const auto bounds = button ? button->mapRectToScene(button->boundingRect()) : QRectF();
             ok &= require(button && button->isVisible() && bounds.left() >= -1 && bounds.right() <= width + 1 && bounds.width() >= 40,
                 "all five top navigation tabs remain visible within desktop/AIO viewports at each UI scale");
+            auto* background = button ? button->property("background").value<QQuickItem*>() : nullptr;
+            if (!require(background, "navigation tabs have a shared visual frame"))
+                return false;
+            const auto frame = background->mapRectToScene(background->boundingRect());
+            if (!require(std::abs(frame.center().y() - sourceBounds.center().y()) <= 1
+                         && bounds.height() == qRound(48 * factor)
+                         && frame.height() < bounds.height() && frame.height() >= 30 * factor,
+                         "each navigation surface is centered inside its full-height hit target")) {
+                std::cerr << name << " surface height " << frame.height() << ", hit height "
+                          << bounds.height() << ", center difference "
+                          << frame.center().y() - bounds.center().y() << ", scale " << factor << '\n';
+                ok = false;
+            }
+            ok &= require(previousFrame.isEmpty() || frame.left() - previousFrame.right() >= 4 * factor,
+                "independent navigation surfaces leave space for the keyboard focus halo");
+            previousFrame = frame;
         }
         for (const char* name : {"libraryWorkspaceNavigation", "systemMonitorReadout", "systemClockReadout"}) {
             auto* control = findVisualItem(window->contentItem(), QString::fromUtf8(name));
             const auto bounds = control ? control->mapRectToScene(control->boundingRect()) : QRectF();
-            ok &= require(control && (!control->isVisible() || bounds.right() <= width + 1),
-                          "workspace navigation and visible system status fit the header");
+            if (!require(control && (!control->isVisible() || bounds.right() <= width + 1),
+                         "workspace navigation and visible system status fit the header")) {
+                std::cerr << name << " bounds [" << bounds.left() << ", " << bounds.right()
+                          << "] at " << size.width() << 'x' << size.height() << ", scale "
+                          << factor << ", AIO " << aio << ", visible "
+                          << (control && control->isVisible()) << '\n';
+                ok = false;
+            }
         }
         auto* sampler = findVisualItem(window->contentItem(),"samplerNavigation");
         auto* effects = findVisualItem(window->contentItem(),"effectsNavigation");
@@ -4825,6 +4879,30 @@ bool mainNavigationRuntimeTests()
             window->grabWindow().save(QDir(qEnvironmentVariable("BROCKDJ_TEST_CAPTURE_DIR")).filePath("header-navigation.png"));
         }
     }
+    window->resize(1280, 720);
+    scale->setProperty("scale", 1.25);
+    host->setProperty("topBarPullProgress", 1.0);
+    QTest::qWait(30);
+    auto* viewButton = findVisualItem(window->contentItem(), "headerViewButton");
+    ok &= clickItem(*window, viewButton, "quick access opens the View popup at fractional scale");
+    auto* viewPopup = window->findChild<QObject*>("headerViewPopup");
+    ok &= require(viewPopup && QTest::qWaitFor([&] { return viewPopup->property("opened").toBool(); }),
+                  "the View popup is open before testing its controls");
+    QTest::qWait(50);
+    auto* waveforms = findVisualItem(window->contentItem(), "headerViewToggle_showWaveforms");
+    ok &= require(waveforms && waveforms->property("checked").toBool(),
+                  "the View switch reflects the original waveform visibility");
+    if (waveforms)
+        QTest::mouseMove(window, waveforms->mapToScene(waveforms->boundingRect().center()).toPoint());
+    ok &= clickItem(*window, waveforms, "View switch remains clickable in the popup");
+    if (!require(!host->property("showWaveforms").toBool(), "View switch updates the original waveform visibility")) {
+        std::cerr << "View switch checked=" << (waveforms && waveforms->property("checked").toBool())
+                  << ", popup open=" << (viewPopup && viewPopup->property("opened").toBool()) << '\n';
+        ok = false;
+    }
+    auto* fourDecks = findVisualItem(window->contentItem(), "headerDeckLayout4");
+    ok &= clickItem(*window, fourDecks, "the four-deck selector remains clickable in the popup");
+    ok &= require(host->property("fourDeckMode").toBool(), "deck layout selector updates the original deck mode");
     return ok;
 }
 
@@ -4954,11 +5032,16 @@ bool samplerAndRecordingRuntimeTests(const std::string& header)
     )"), "recorder UI fixture instantiates");
     if (!recorder) return false;
     engine.rootContext()->setContextProperty("setRecorder", recorder.get());
-    const auto begin = header.find("            Rectangle {\n                id: quickRecording");
-    const auto end = header.find("            Rectangle {\n                objectName: \"quickSampler\"", begin);
-    if (!require(begin != std::string::npos && end != std::string::npos, "recording quick access exists")) return false;
-    auto host = createQmlObject(engine, QStringLiteral("import QtQuick; import QtQuick.Controls; import QtQuick.Layouts; import DJSoftware; Item { id: root; width: 250; height: 80; function sp(n) { return n }\n")
-        + QString::fromStdString(header.substr(begin, end-begin)) + "\n}", "real recording quick-access field instantiates");
+    const auto begin = header.find("                TrayButton {\n                    id: quickRecording");
+    const auto end = header.find("                TrayButton {\n                    objectName: \"quickSampler\"", begin);
+    const auto trayButtonBegin = header.find("    component TrayButton:");
+    const auto trayButtonEnd = header.find("\n    }", trayButtonBegin);
+    if (!require(begin != std::string::npos && end != std::string::npos
+                     && trayButtonBegin != std::string::npos && trayButtonEnd != std::string::npos,
+                 "recording quick access exists")) return false;
+    auto host = createQmlObject(engine, QStringLiteral("import QtQuick; import QtQuick.Controls; import QtQuick.Layouts; import DJSoftware; Item { width: 250; height: 80\n")
+        + QString::fromStdString(header.substr(trayButtonBegin, trayButtonEnd + 6 - trayButtonBegin))
+        + "\n" + QString::fromStdString(header.substr(begin, end-begin)) + "\n}", "real recording quick-access field instantiates");
     if (!host) return false;
     QQuickWindow window; window.resize(800, 600);
     auto* item = qobject_cast<QQuickItem*>(host.get()); item->setParentItem(window.contentItem());
@@ -5089,7 +5172,8 @@ bool samplerAndRecordingRuntimeTests(const std::string& header)
         const QPoint point = pad->mapToScene(QPointF(pad->width()/3, pad->height()/2)).toPoint();
         QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier, point);
         ok &= require(controller->property("triggers").toInt() == previous + 1, "sampler pad triggers with no deck engine");
-        ok &= require(pad->property("radius").toDouble() == 0 && pad->height() >= 44, "sampler pads retain square touch targets");
+        ok &= require(pad->property("radius").toDouble() == 6 && pad->width() >= 44 && pad->height() >= 44,
+                      "sampler pads use the control radius with a full-size touch target");
         if (size.width() == 1280 && !qEnvironmentVariableIsEmpty("BROCKDJ_TEST_CAPTURE_DIR")) {
             QTest::qWait(40);
             window.grabWindow().save(QDir(qEnvironmentVariable("BROCKDJ_TEST_CAPTURE_DIR")).filePath("sampler-panel.png"));
@@ -5277,10 +5361,11 @@ int main(int argc, char** argv)
     app.setFont(defaultFont);
     qmlRegisterType(QUrl::fromLocalFile(QString::fromUtf8(BROCKDJ_SOURCE_DIR)
         + QStringLiteral("/src/qml/components/UiIcon.qml")), "DJSoftware", 1, 0, "UiIcon");
-    for (const auto& name : {QStringLiteral("TextInputField"), QStringLiteral("StatusDot"), QStringLiteral("ControlPalette")}) {
-        qmlRegisterType(QUrl::fromLocalFile(QString::fromUtf8(BROCKDJ_SOURCE_DIR)
-            + QStringLiteral("/src/qml/components/") + name + QStringLiteral(".qml")),
-            "DJSoftware", 1, 0, name.toLatin1().constData());
+    for (const char* name : {"Button", "ControlFrame", "IconButton", "PopupFrame", "SegmentedGroup",
+                             "TextInputField", "StatusDot", "ControlPalette", "NavigationTile", "UiProgress", "UiSwitch"}) {
+        const auto path = QString::fromUtf8(BROCKDJ_SOURCE_DIR) + QStringLiteral("/src/qml/components/")
+            + QString::fromLatin1(name) + QStringLiteral(".qml");
+        qmlRegisterType(QUrl::fromLocalFile(path), "DJSoftware", 1, 0, name);
     }
     bool ok = sliderCleanupTests();
     ok &= designSystemRuntimeTests();
@@ -5766,11 +5851,11 @@ int main(int argc, char** argv)
     ok &= require(main.find("if (window.topBarPullProgress > 0.0)") != std::string::npos
                   && main.find("window.closeTopBarPullDown()") != std::string::npos,
                   "Escape closes an open quick-access tray before other navigation");
-    ok &= require(topHeader.find("id: quickPerformanceMouse") != std::string::npos
-                  && topHeader.find("id: quickLibraryMouse") != std::string::npos
-                  && topHeader.find("id: quickSettingsMouse") != std::string::npos
-                  && topHeader.find("id: quickModeMouse") != std::string::npos
-                  && topHeader.find("id: quickFullscreenMouse") != std::string::npos
+    ok &= require(topHeader.find("objectName: \"quickPerformance\"") != std::string::npos
+                  && topHeader.find("objectName: \"quickLibrary\"") != std::string::npos
+                  && topHeader.find("objectName: \"quickSettings\"") != std::string::npos
+                  && topHeader.find("objectName: \"quickMode\"") != std::string::npos
+                  && topHeader.find("objectName: \"quickFullscreen\"") != std::string::npos
                   && occurrences(topHeader, "root.Window.window.closeTopBarPullDown()") >= 6,
                   "quick-access navigation and fullscreen actions close the tray");
     ok &= require(flx10Mapping.find("paramId=\"deckA_slip_reverse\" status=\"0x90\" control=\"0x15\"")

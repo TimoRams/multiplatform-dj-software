@@ -197,7 +197,7 @@ Rectangle {
                     Controls.MenuItem {
                         text: qsTr("Track-Details")
                         checkable: true
-                        enabled: header.browser && header.browser.width >= 1120
+                        enabled: header.browser && header.browser.workspaceInspectorAvailable
                         checked: header.browser && header.browser.workspaceInspectorVisible
                         onTriggered: {
                             header.browser.workspaceInspectorVisible = checked

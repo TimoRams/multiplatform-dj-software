@@ -426,69 +426,45 @@ Rectangle {
 
                 Item { Layout.fillHeight: true; Layout.minimumHeight: 2 }
 
-                Rectangle {
+                Button {
                     Layout.fillWidth: true
                     Layout.preferredHeight: mixer.cueH
-                    color: cueActive ? UiTheme.greenDim : UiTheme.panelRaised
-
-                    SilkLabel {
-                        anchors.centerIn: parent
-                        text: "CUE"
-                        color: cueActive ? UiTheme.green : UiTheme.textDim
-                        font.pixelSize: 10
-                    }
-                    Rectangle {
-                        anchors.bottom: parent.bottom; anchors.left: parent.left; anchors.right: parent.right
-                        height: cueActive ? 2 : 0; color: UiTheme.green
-                    }
-                    HoverHandler { id: cueHov; cursorShape: Qt.PointingHandCursor }
-                    Rectangle { anchors.fill: parent; color: UiTheme.textPrimary; opacity: cueHov.hovered && !cueActive ? 0.05 : 0 }
-                    MouseArea {
-                        anchors.fill: parent; cursorShape: Qt.PointingHandCursor
-                        onClicked: {
-                            if (mixer.mc)
-                                mixer.mc.toggleCue(channelId)
-                            else {
-                                const deck = mixer.deckForChannel(channelId)
-                                if (deck)
-                                    deck.cueEnabled = !deck.cueEnabled
-                            }
+                    text: "CUE"
+                    labelSize: 10
+                    variant: "accent"
+                    accentColor: UiTheme.green
+                    checked: cueActive
+                    leftPadding: 0
+                    rightPadding: 0
+                    Accessible.name: qsTr("Channel %1 headphone cue").arg(channelId)
+                    onClicked: {
+                        if (mixer.mc) {
+                            mixer.mc.toggleCue(channelId)
+                        } else {
+                            const deck = mixer.deckForChannel(channelId)
+                            if (deck)
+                                deck.cueEnabled = !deck.cueEnabled
                         }
                     }
                 }
 
-                Rectangle {
+                Button {
                     id: polBtn
                     Layout.fillWidth: true
                     Layout.preferredHeight: mixer.cueH
                     readonly property var polDeck: mixer.deckForChannel(knobStack.channelId)
-                    readonly property bool polActive: polDeck ? polDeck.polarityInverted : false
-                    color: polActive ? UiTheme.orangeDim : UiTheme.panelRaised
-
-                    SilkLabel {
-                        anchors.centerIn: parent
-                        text: "−"
-                        color: polBtn.polActive ? UiTheme.cue : UiTheme.textDim
-                        font.pixelSize: 11
-                    }
-                    Rectangle {
-                        anchors.bottom: parent.bottom; anchors.left: parent.left; anchors.right: parent.right
-                        height: polBtn.polActive ? 2 : 0; color: UiTheme.cue
-                    }
-                    HoverHandler { id: polHov; cursorShape: Qt.PointingHandCursor }
-                    Rectangle { anchors.fill: parent; color: UiTheme.textPrimary; opacity: polHov.hovered && !polBtn.polActive ? 0.05 : 0 }
-                    Controls.ToolTip {
-                        visible: polHov.hovered
-                        delay: 350
-                        text: "Polarity invert (180°) — can reduce phase cancellation when doubling the same track"
-                    }
-                    MouseArea {
-                        anchors.fill: parent; cursorShape: Qt.PointingHandCursor
-                        onClicked: {
-                            const deck = mixer.deckForChannel(knobStack.channelId)
-                            mixer.setPolarityInverted(knobStack.channelId, deck ? !deck.polarityInverted : false)
-                        }
-                    }
+                    text: "−"
+                    labelSize: 11
+                    variant: "accent"
+                    accentColor: UiTheme.cue
+                    checked: polDeck ? polDeck.polarityInverted : false
+                    leftPadding: 0
+                    rightPadding: 0
+                    Accessible.name: qsTr("Invert channel %1 polarity").arg(channelId)
+                    Controls.ToolTip.visible: hovered
+                    Controls.ToolTip.delay: 350
+                    Controls.ToolTip.text: qsTr("Polarity invert (180°) — can reduce phase cancellation when doubling the same track")
+                    onClicked: mixer.setPolarityInverted(knobStack.channelId, !checked)
                 }
             }
         }

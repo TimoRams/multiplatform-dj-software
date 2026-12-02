@@ -264,6 +264,7 @@ set(BROCKDJ_QML_FILES
     src/qml/components/Knob.qml
     src/qml/components/Button.qml
     src/qml/components/IconButton.qml
+    src/qml/components/NavigationTile.qml
     src/qml/components/Slider.qml
     src/qml/components/ComboBox.qml
     src/qml/deck/DeckControl.qml
@@ -281,6 +282,7 @@ set(BROCKDJ_QML_FILES
     src/qml/library/Library.qml
     src/qml/library/LibraryWorkspaceHeader.qml
     src/qml/library/LibraryWorkspaceChooser.qml
+    src/qml/library/LibrarySourceRail.qml
     src/qml/library/SourcePage.qml
     src/qml/library/UsbDeviceAction.qml
     src/qml/library/CollectionHealthView.qml

@@ -1025,13 +1025,14 @@ int runApplication(int argc, char *argv[])
                             return;
                         }
                         const QString capturePath = qEnvironmentVariable("BROCKDJ_APP_CAPTURE_DIR");
-                        const auto capture = [window, &capturePath](const QString& name) {
+                        const auto capture = [window, &capturePath](const QString& name, QWindow* target = nullptr,
+                                                                   int settleMs = 140) {
                             if (capturePath.isEmpty())
                                 return;
                             QEventLoop frameDelay;
-                            QTimer::singleShot(140, &frameDelay, &QEventLoop::quit);
+                            QTimer::singleShot(settleMs, &frameDelay, &QEventLoop::quit);
                             frameDelay.exec();
-                            auto* quickWindow = qobject_cast<QQuickWindow*>(window);
+                            auto* quickWindow = qobject_cast<QQuickWindow*>(target ? target : window);
                             const auto path = QDir(capturePath).filePath(name + QStringLiteral(".png"));
                             if (!quickWindow || !quickWindow->grabWindow().save(path))
                                 qWarning() << "[startup-smoke] Could not save capture" << path;
@@ -1046,7 +1047,7 @@ int runApplication(int argc, char *argv[])
                         auto* libraryHeader = window->findChild<QObject*>(QStringLiteral("libraryWorkspaceHeader"));
                         auto* browser = libraryHeader ? libraryHeader->property("browser").value<QObject*>() : nullptr;
                         const auto selectSource = [browser](bool usb) {
-                            return browser && QMetaObject::invokeMethod(browser, "selectWorkspaceSource",
+                            return browser && QMetaObject::invokeMethod(browser, "selectLibrarySource",
                                                                         Q_ARG(QVariant, QVariant(usb)))
                                 && browser->property("activeTab").toString()
                                     == (usb ? QStringLiteral("usb") : QStringLiteral("library"));
@@ -1100,7 +1101,22 @@ int runApplication(int argc, char *argv[])
                                 && entries.at(2).toMap().value("entry").toMap().value("id").toString() == "deep"
                                 && entries.at(2).toMap().value("guides").toList().size() == 2;
                         };
-                        const auto deliverLibraryDrop = [&runtime, window, libraryHeader, browser, &capture] {
+                        const auto sourceRailAligned = [window] {
+                            const auto* rail = window->findChild<QQuickItem*>(QStringLiteral("librarySourceRail"));
+                            const auto* local = window->findChild<QQuickItem*>(QStringLiteral("librarySourceLocal"));
+                            const auto* usb = window->findChild<QQuickItem*>(QStringLiteral("librarySourceUsb"));
+                            const auto* header = window->findChild<QQuickItem*>(QStringLiteral("sourceSelectorButton"));
+                            const auto side = header ? header->width() : 0;
+                            return rail && local && usb && rail->isVisible() && side > 0
+                                && rail->size() == QSizeF(side, window->height())
+                                && rail->mapToScene({0, 0}) == QPointF(0, 0)
+                                && local->size() == QSizeF(side, side) && usb->size() == local->size()
+                                && local->mapToScene({0, 0}) == QPointF(0, 0)
+                                && usb->mapToScene({0, 0}) == QPointF(0, side);
+                        };
+                        QTemporaryDir dropDirectory;
+                        const auto deliverLibraryDrop = [&runtime, window, libraryHeader, browser, &capture,
+                                                         &sourceRailAligned, &dropDirectory] {
                             auto* target = libraryHeader
                                 ? libraryHeader->findChild<QQuickItem*>(QStringLiteral("libraryTrackDrop")) : nullptr;
                             const auto* overview = libraryHeader
@@ -1125,7 +1141,6 @@ int runApplication(int argc, char *argv[])
                             }
                             const QPoint position = target->mapToScene(
                                 QPointF(target->width() / 2, target->height() / 2)).toPoint();
-                            QTemporaryDir dropDirectory;
                             if (!dropDirectory.isValid())
                                 return false;
                             const QString path = dropDirectory.filePath(QStringLiteral("Missing # drag fixture.mp3"));
@@ -1272,12 +1287,8 @@ int runApplication(int argc, char *argv[])
                             tap(play);
                             if (runtime.deckA->isPlaying())
                                 return false;
-                            auto* localSource = window->findChild<QQuickItem*>(QStringLiteral("workspaceLocalSource"));
-                            auto* usbSource = window->findChild<QQuickItem*>(QStringLiteral("workspaceUsbSource"));
-                            if (!localSource || !usbSource || localSource->width() <= 0
-                                || localSource->width() != localSource->height()
-                                || usbSource->width() != localSource->width() || usbSource->height() != localSource->height()) {
-                                std::fprintf(stderr, "[startup-smoke] Library source tiles are not square\n");
+                            if (!sourceRailAligned()) {
+                                std::fprintf(stderr, "[startup-smoke] Library source rail does not align with the header tile\n");
                                 return false;
                             }
                             const auto* overviewResize = libraryHeader->findChild<QQuickItem*>(QStringLiteral("libraryOverviewResize"));
@@ -1385,21 +1396,149 @@ int runApplication(int argc, char *argv[])
                             app.exit(2);
                             return;
                         }
+                        const auto* sourceRail = window->findChild<QQuickItem*>(QStringLiteral("librarySourceRail"));
+                        const auto* headerSource = window->findChild<QQuickItem*>(QStringLiteral("sourceSelectorButton"));
+                        const auto* categories = window->findChild<QQuickItem*>(QStringLiteral("aioLibraryCategoryRail"));
+                        auto* artist = window->findChild<QQuickItem*>(QStringLiteral("aioLibraryArtistTile"));
+                        auto* tracks = window->findChild<QQuickItem*>(QStringLiteral("aioLibraryTracksTile"));
+                        const auto categoryRailAligned = [&] {
+                            const auto side = headerSource ? headerSource->width() : 0;
+                            return side > 0 && sourceRail && !sourceRail->isVisible()
+                                && categories && categories->isVisible() && categories->width() == side
+                                && artist && artist->size() == QSizeF(side, side)
+                                && artist->mapToScene({0, 0}) == QPointF(0, side);
+                        };
+                        QMetaObject::invokeMethod(window, "setAllInOneMode", Q_ARG(QVariant, QVariant(true)));
+                        window->setProperty("activeMainTab", QStringLiteral("library"));
+                        QElapsedTimer railDelay;
+                        railDelay.start();
+                        while (!categoryRailAligned() && railDelay.elapsed() < 750) {
+                            QCoreApplication::processEvents();
+                            QThread::msleep(2);
+                        }
+                        if (!categoryRailAligned() || !tracks
+                            || !QMetaObject::invokeMethod(artist, "clicked")
+                            || browser->property("aioBrowseScreen") != QStringLiteral("artist")
+                            || !QMetaObject::invokeMethod(tracks, "clicked")
+                            || browser->property("aioBrowseScreen") != QStringLiteral("home")) {
+                            std::fprintf(stderr, "[startup-smoke] Performance Library categories are misaligned or do not navigate\n");
+                            app.exit(2);
+                            return;
+                        }
+
+                        const QSize previousSize = window->size();
+                        const double previousScale = runtime.uiScaleController->scale();
+                        window->resize(800, 600);
+                        runtime.uiScaleController->setScale(1.4);
+                        const auto* categoryScroll = window->findChild<QQuickItem*>(QStringLiteral("aioLibraryCategoryScroll"));
+                        railDelay.restart();
+                        while (categoryScroll && categoryScroll->property("contentHeight").toDouble() <= categoryScroll->height()
+                               && railDelay.elapsed() < 750) {
+                            QCoreApplication::processEvents();
+                            QThread::msleep(2);
+                        }
+                        browser->setProperty("aioFocusZone", QStringLiteral("nav"));
+                        browser->setProperty("aioNavCursorIndex", 7);
+                        const auto* folder = window->findChild<QQuickItem*>(QStringLiteral("aioLibraryFolderTile"));
+                        if (!categoryScroll || categoryScroll->property("contentY").toDouble() <= 0
+                            || !folder || folder->mapRectToItem(categoryScroll, folder->boundingRect()).bottom() > categoryScroll->height() + 0.5) {
+                            std::fprintf(stderr, "[startup-smoke] Performance Library category cursor does not reveal the last square tile\n");
+                            app.exit(2);
+                            return;
+                        }
+                        runtime.uiScaleController->setScale(previousScale);
+                        window->resize(previousSize);
+                        browser->setProperty("aioNavCursorIndex", 2);
+                        browser->setProperty("aioFocusZone", QStringLiteral("tracks"));
+                        QMetaObject::invokeMethod(window, "setAllInOneMode", Q_ARG(QVariant, QVariant(false)));
+                        window->setProperty("showLibrary", true);
+                        window->setProperty("activeMainTab", QStringLiteral("library"));
                         if (!capturePath.isEmpty()) {
+                            window->resize(1280, 800);
+                            capture(QStringLiteral("performance-library-rail"));
                             window->setProperty("showLibrary", false);
+                            window->setProperty("activeMainTab", QStringLiteral("performance"));
                             for (const auto& size : {QSize(1280, 720), QSize(1280, 800), QSize(1366, 768),
                                                      QSize(1920, 1080), QSize(2560, 1440), QSize(3840, 2160)}) {
                                 window->resize(size);
                                 capture(QStringLiteral("performance-%1x%2").arg(size.width()).arg(size.height()));
                             }
                             window->resize(1280, 800);
+                            const auto sendPointer = [window](const char* name, bool click) {
+                                auto* item = window->findChild<QQuickItem*>(QString::fromLatin1(name));
+                                if (!item || !item->isVisible() || !item->window())
+                                    return static_cast<QQuickWindow*>(nullptr);
+                                auto* target = item->window();
+                                const auto point = item->mapToScene({item->width() / 2, item->height() / 2});
+                                const auto send = [target, point](QEvent::Type type, Qt::MouseButton button,
+                                                                 Qt::MouseButtons buttons) {
+                                    QMouseEvent event(type, point, target->mapToGlobal(point),
+                                                      button, buttons, Qt::NoModifier);
+                                    QCoreApplication::sendEvent(target, &event);
+                                };
+                                QEnterEvent enter(point, point, target->mapToGlobal(point));
+                                QCoreApplication::sendEvent(target, &enter);
+                                send(QEvent::MouseMove, Qt::NoButton, Qt::NoButton);
+                                if (click) {
+                                    send(QEvent::MouseButtonPress, Qt::LeftButton, Qt::LeftButton);
+                                    send(QEvent::MouseButtonRelease, Qt::LeftButton, Qt::NoButton);
+                                }
+                                return target;
+                            };
+                            sendPointer("samplerNavigation", false);
+                            capture(QStringLiteral("header-navigation-hover"));
+                            sendPointer("systemMonitorReadout", true);
+                            capture(QStringLiteral("header-latency"));
+                            sendPointer("systemMonitorReadout", true);
+                            QMetaObject::invokeMethod(window, "openTopBarPullDown");
+                            capture(QStringLiteral("header-quick-access"));
+                            sendPointer("headerViewButton", true);
+                            capture(QStringLiteral("header-view-menu"));
+                            sendPointer("headerViewButton", true);
+                            QMetaObject::invokeMethod(window, "closeTopBarPullDown");
+                            if (auto* effectPanel = window->findChild<QQuickItem*>(QStringLiteral("effectPanelHandle"))) {
+                                runtime.fxManager->setEffectType(1, QStringLiteral("Echo"));
+                                runtime.fxManager->setWetDry(1, 0.35f);
+                                QMetaObject::invokeMethod(effectPanel, "clicked");
+                                window->resize(1024, 600);
+                                capture(QStringLiteral("performance-beat-fx-1024x600"), nullptr, 220);
+                                window->resize(1280, 720);
+                                capture(QStringLiteral("performance-beat-fx-1280x720"));
+                                window->resize(1920, 1080);
+                                capture(QStringLiteral("performance-beat-fx-1920x1080"));
+                                QMetaObject::invokeMethod(effectPanel, "clicked");
+                                window->resize(1280, 800);
+                            }
+                            window->setProperty("activeMainTab", QStringLiteral("source"));
+                            capture(QStringLiteral("source-selection"));
+                            window->setProperty("activeMainTab", QStringLiteral("sampler"));
+                            capture(QStringLiteral("sampler"));
+                            window->setProperty("activeMainTab", QStringLiteral("fx"));
+                            capture(QStringLiteral("effects"));
+                            window->setProperty("activeMainTab", QStringLiteral("performance"));
                             window->setProperty("fourDeckMode", true);
                             capture(QStringLiteral("performance-four-decks"));
                             window->setProperty("fourDeckMode", false);
                             QMetaObject::invokeMethod(window, "setAllInOneMode", Q_ARG(QVariant, QVariant(true)));
                             capture(QStringLiteral("aio-performance"));
+                            window->setProperty("activeMainTab", QStringLiteral("library"));
+                            capture(QStringLiteral("aio-performance-library-rail"));
                             window->setProperty("activeMainTab", QStringLiteral("settings"));
+                            QElapsedTimer settingsDelay;
+                            settingsDelay.start();
+                            while (!window->findChild<QQuickItem*>(QStringLiteral("audioSettingsScroll"))
+                                   && settingsDelay.elapsed() < 1500) {
+                                QCoreApplication::processEvents();
+                                QThread::msleep(2);
+                            }
                             capture(QStringLiteral("aio-settings"));
+                            window->setProperty("showDevelopmentControls", true);
+                            if (auto* diagnostics = sendPointer("openComponentGallery", false)) {
+                                capture(QStringLiteral("development-controls"), diagnostics);
+                                sendPointer("openComponentGallery", true);
+                                capture(QStringLiteral("component-gallery"), diagnostics);
+                            }
+                            window->setProperty("showDevelopmentControls", false);
                         }
                         window->setProperty("allowDirectClose", true);
                         if (!window->close()) {
