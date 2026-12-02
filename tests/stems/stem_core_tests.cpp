@@ -289,7 +289,7 @@ bool testStemPadEffects()
     {
         StemReadScope scope(&state, smoother, 78);
         scope.snapToTargets();
-        ok &= require(scope.apply(3000, 0, mix) == mix, "pending FX retain original audio until stems are ready");
+        ok &= require(scope.apply(3000, 0, mix) == 0.0f, "pending FX do not leak the affected dry stem");
     }
     for (int i = 0; i < 12000; ++i)
         for (int stem = 0; stem < 4; ++stem)
@@ -405,8 +405,8 @@ bool testRemixAndReadScope()
             largestStep = std::max(largestStep, std::abs(current - previous));
             previous = current;
         }
-        ok &= require(largestStep < 0.001f && previous == 0.5f,
-                      "ready-to-unready boundaries fade smoothly to the original mix");
+        ok &= require(largestStep < 0.001f && previous == 0.0f,
+                      "ready-to-unready boundaries fade smoothly without restoring muted vocals");
 
         const auto interior = kReadyBlockSamples + 1900;
         scope.advance(interior);
@@ -443,9 +443,11 @@ bool testPendingMelodySolo()
     bool ok = true;
     {
         StemReadScope pending(&state, smoother, 17);
+        for (int frame = 0; frame < 800; ++frame)
+            pending.advance(2000);
         for (int ch = 0; ch < 2; ++ch)
-            ok &= require(pending.apply(2000, ch, mix[ch]) == mix[ch],
-                          "solo before model startup keeps the original mix");
+            ok &= require(pending.apply(2000, ch, mix[ch]) == 0.0f,
+                          "solo before model startup keeps unselected stems out of the mix");
     }
     auto data = std::make_shared<StemTrackData>(17, 44100, 2 * kReadyBlockSamples);
     for (std::int64_t sample = 0; sample < data->length(); ++sample)
@@ -459,7 +461,7 @@ bool testPendingMelodySolo()
     {
         StemReadScope pending(&state, smoother, 17);
         for (int ch = 0; ch < 2; ++ch)
-            ok &= require(pending.apply(2000, ch, mix[ch]) == mix[ch],
+            ok &= require(pending.apply(2000, ch, mix[ch]) == 0.0f,
                           "unpublished stem samples never affect pending solo");
         data->markFinal(0, kReadyBlockSamples);
         for (int frame = 0; frame < 800; ++frame)
@@ -468,8 +470,8 @@ bool testPendingMelodySolo()
             ok &= require(std::abs(pending.apply(2000, ch, mix[ch])
                                    - melody[ch]) < 0.0001f,
                           "live melody solo removes vocals, bass and drums without another pad press");
-        ok &= require(pending.apply(kReadyBlockSamples + 2000, 0, mix[0]) == mix[0],
-                      "a seek to an unfinished section temporarily restores the original mix");
+        ok &= require(pending.apply(kReadyBlockSamples + 2000, 0, mix[0]) == 0.0f,
+                      "a seek to an unfinished section respects the solo selection");
     }
     data->markFinal(kReadyBlockSamples, data->length());
     {

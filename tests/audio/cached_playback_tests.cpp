@@ -123,7 +123,7 @@ bool checkStemPlayback(AudioPageCache& cache, const AudioCacheHandle& handle,
         source->setNextReadPosition(12000);
     }
     render();
-    ok &= require(!differsFrom(1.0f, 0.0f), "unready regions play the original mix");
+    ok &= require(!differsFrom(0.0f, 0.0f), "unready regions keep muted vocals out of playback");
 
     partial->markFinal(kReadyBlockSamples, handle.lengthInSamples());
     render();

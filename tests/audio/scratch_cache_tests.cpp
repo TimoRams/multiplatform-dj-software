@@ -120,6 +120,15 @@ bool checkStemScratch(AudioPageCache& cache, const AudioCacheHandle& handle)
     render(-1.0);
     ok &= require(!differsFrom(0.5f, 0.00005f), "scratch stem mute follows reverse loops");
 
+    state.publish(nullptr);
+    for (int block = 0; block < 3; ++block)
+        render(-1.0);
+    ok &= require(!differsFrom(0.0f, 0.0f), "unpublished stems respect the mute while scratching");
+    state.publish(data);
+    for (int block = 0; block < 3; ++block)
+        render(-1.0);
+    ok &= require(!differsFrom(0.5f, 0.00005f), "scratch resumes the selected mix when stems are published");
+
     if (std::getenv("BROCKDJ_STEM_BENCHMARK")) {
         stemmed.setLoopRange(0, 0, false);
         stemmed.reset(3000);

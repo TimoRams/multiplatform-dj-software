@@ -9,13 +9,13 @@ overlapping instrumental/drums effects replace each other. An FLX10's physical p
 the same actions while the STEMS page is selected in the UI. A physical
 pad-mode button switches back to its normal mode.
 
-Separation is local background processing, not instant streaming inference. While the
-playhead's data is unavailable, the original mix remains audible and the
-page shows `WAIT`: a mute or FX takes effect once that section is ready.
-Seeking may briefly return to the original mix. A selected FX pad shows
-`WAIT` until it can take effect; the stems-tab tooltip explains that the
-original mix is playing. Status and errors are shown on
-the page; a failed job can be retried there.
+Separation runs locally in the background. Until the playhead's data is
+available, the renderer applies the lowest effective stem gain to the
+original mix. Unity gains therefore pass the original signal, and a mute,
+solo or stem FX can briefly silence the deck. The pad page shows `WAIT`
+and indicates reduced output when a selection is active. The selected mix
+fades in when the section becomes available. On failure, the pad page
+offers retry and lets the DJ explicitly reset the mix.
 
 ## Setup
 
@@ -47,8 +47,8 @@ tracks already loaded. With auto separation off, using a stem pad starts a job.
 
 Live decks read and checksum-verify prepared stems on a dedicated cache worker.
 Model startup and an in-flight separation window on another deck do not block
-cache hits. A short loading interval can still occur while the file is read and
-verified; the original mix remains audible until verified stems are published.
+cache hits. The same gain-based fallback applies while the file is read and
+verified.
 A cache miss returns the job to the inference worker. Live deck requests retain
 priority over library preanalysis, including while their cache probe is pending.
 Analysis reuses its decode and resampling buffers between windows to reduce
@@ -146,8 +146,8 @@ configuration was rejected to preserve laptop stability.
   arenas and oversized graph constant folding are disabled or bounded to avoid
   retaining multi-gigabyte intermediate tensors.
 - Tracks are processed in overlapping 7.8-second windows. Readiness is tracked
-  in 4096-sample blocks; unfinished blocks play the unmodified track. Newly
-  available audio and gain changes fade in over approximately 15 ms.
+  in 4096-sample blocks. The edges of prepared ranges fade to the common-gain
+  fallback. Newly available audio and gain changes fade over about 15 ms.
 - All four model stems are stored as stereo int16, including `Other` as melody.
   Solo plays the selected model output; muted selections exclude the residual
   between the mix and summed model outputs. Equal gains retain the scaled
@@ -185,7 +185,7 @@ normal colours, so muted vocals or drums are visible at a glance.
   Renderers require both envelope and audio readiness for every displayed
   range. Their cache revisions include both publication epochs, and polling
   continues until both are complete. Unready ranges retain the original mix
-  appearance; pending pad edits explicitly show `WAIT` and `ORIGINAL MIX`.
+  appearance. Pending pad edits show `WAIT` and indicate reduced output.
 - The v4 cache stores and checksums all four audio stems and their envelopes.
   Library preanalysis prepares both, and cache hits publish them together.
   Earlier v2/v3 caches contain only three model outputs and cannot supply the

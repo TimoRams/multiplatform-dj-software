@@ -297,7 +297,7 @@ bool testTempoSweeps(const QString& path)
     return ok;
 }
 
-bool testLiveStemCompletion(const QString& path)
+bool testLiveStemCompletion(const QString& path, const QString& otherPath)
 {
     using namespace brockdj::stems;
     bool ok = true;
@@ -330,6 +330,30 @@ bool testLiveStemCompletion(const QString& path)
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
         ok &= require(absolutePeak(output) < 0.0001, "live stems mute before analysis completion");
+        const auto otherHandle = cache.openTrack({otherPath});
+        (void) cache.requestRange(otherHandle, 0, otherHandle.pageCount() - 1, AudioCachePriority::PlaybackReadAhead);
+        if (!require(cache.waitForPageRange(otherHandle, 0, otherHandle.pageCount() - 1,
+                                            std::chrono::seconds(5)), "second deck fixture resident"))
+            return false;
+        DeckAudioPipeline otherDeck(cache);
+        otherDeck.prepareToPlay(512, 48'000.0);
+        otherDeck.installPreparedTrack({otherHandle, otherHandle.sampleRate(), 1});
+        otherDeck.setTransportRunning(true);
+        graph.seekToSeconds(3.2);
+        double otherPeak = 0.0;
+        double gapPeak = 0.0;
+        for (int block = 0; block < 48; ++block) {
+            graph.getNextAudioBlock({&output, 0, 512});
+            gapPeak = std::max(gapPeak, absolutePeak(output));
+            otherDeck.getNextAudioBlock({&output, 0, 512});
+            otherPeak = std::max(otherPeak, absolutePeak(output));
+        }
+        ok &= require(graph.presentationPosition().seconds >= 3.2 && gapPeak < 0.0001,
+                      "live stem mutes stay in effect when seeking into an unfinished section");
+        ok &= require(otherPeak > 0.01, "the second playing deck stays audible across the first deck's gap");
+        otherDeck.clearTrack();
+        otherDeck.releaseResources();
+
         data->markFinal(boundary, handle.lengthInSamples());
         double peak = 0.0;
         for (int block = 0; block < 400; ++block) {
@@ -995,8 +1019,8 @@ int main(int argc, char** argv)
         return ok && testLoopCommandsAndCacheRecovery(spinPath) ? 0 : 1;
     ok &= testLoopCommandsAndCacheRecovery(spinPath);
     if (std::getenv("BROCKDJ_STEMS_ONLY") != nullptr)
-        return ok && testLiveStemCompletion(spinPath) ? 0 : 1;
-    ok &= testLiveStemCompletion(spinPath);
+        return ok && testLiveStemCompletion(spinPath, sweepPath) ? 0 : 1;
+    ok &= testLiveStemCompletion(spinPath, sweepPath);
     if (std::getenv("BROCKDJ_SCRATCH_LOOP_ONLY") != nullptr)
         return ok && testLoopRealtimeScratch(spinPath) ? 0 : 1;
     if (std::getenv("BROCKDJ_UI_SCRATCH_ONLY") != nullptr)

@@ -82,9 +82,9 @@ Item {
         ? root.engine.stemsError : ""
     readonly property bool stemsWaiting: root.stemsState === 1
         || (root.stemsState === 2 && !root.stemsPlayheadReady)
-    readonly property bool stemsSelectionPending: root.stemsWaiting
-        && (root.stemGains.some(function(gain) { return gain !== 1 })
-            || root.stemEffects.some(function(active) { return active }))
+    readonly property bool stemsSelectionEdited: root.stemGains.some(function(gain) { return gain !== 1 })
+        || root.stemEffects.some(function(active) { return active })
+    readonly property bool stemsSelectionPending: root.stemsWaiting && root.stemsSelectionEdited
     readonly property var compactTabs: ["CUE", "FX", "JUMP", "SMPL", "LOOP", "SLIP", "STEM"]
     function stemsTabLabel(compact) {
         var name = compact ? "STEM" : "STEMS"
@@ -695,8 +695,9 @@ Item {
                     }
 
                     ToolTip.visible: index === 6 && tabMouse.containsMouse
-                    ToolTip.text: root.stemsWaiting
-                        ? "Preparing this section. Original mix is playing; stem toggles and FX will apply when ready."
+                    ToolTip.text: root.stemsSelectionPending
+                        ? qsTr("Preparing this section. Output may be reduced or silent to keep muted parts out of the mix.")
+                        : root.stemsWaiting ? qsTr("Preparing stems for this section.")
                         : "Toggle vocals, melody, bass and drums. Bottom row: Vocal Echo, Instrumental Echo, Instrumental Braker and Drums Echo."
 
                     TapHandler {
@@ -716,12 +717,12 @@ Item {
         }
 
         Text {
-            objectName: "stemsOriginalMixNotice"
+            objectName: "stemsWaitingNotice"
             visible: root.activeTab === 6 && root.stemsSelectionPending
             Layout.fillWidth: true
             Layout.preferredHeight: 18
             Layout.leftMargin: 6
-            text: "ORIGINAL MIX · stem changes pending"
+            text: qsTr("Waiting for stems · output reduced")
             color: UiTheme.warning
             font.family: UiTheme.uiFontFamily
             font.pixelSize: 10
@@ -804,7 +805,7 @@ Item {
 
                         ToolTip.visible: isStemsTab && padMouse.containsMouse
                         ToolTip.text: stemPending
-                            ? "Original mix is playing here. This change starts when the section is separated."
+                            ? qsTr("Output is reduced here. The selected stem mix fades in when this section is ready.")
                             : isStemsTab ? root.stemDescriptions[index] : ""
 
                         radius: UiTheme.compactRadius
@@ -1012,6 +1013,12 @@ Item {
                 maximumLineCount: 2
                 elide: Text.ElideRight
                 text: root.stemsStatusMessage()
+            }
+            Button {
+                objectName: "stemsRestoreMixAction"
+                visible: root.stemsState === 4 && root.stemsSelectionEdited
+                text: qsTr("Reset mix")
+                onClicked: root.engine.resetStemGains()
             }
             Button {
                 objectName: "stemsStatusAction"

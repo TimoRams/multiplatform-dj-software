@@ -2023,6 +2023,12 @@ bool performancePadsThemeRuntimeTests()
                 stemFxMembers = members; stemEffects = effects
                 refreshStemPads()
             }
+            function resetStemGains() {
+                stemBaseGains = [1, 1, 1, 1]
+                stemEffects = [false, false, false, false]
+                stemFxMembers = [0, 0, 0, 0]
+                refreshStemPads()
+            }
             function separateStems() { ++stemRetries; stemsState = 2; return true }
             signal playingChanged()
             signal tempoChanged()
@@ -2214,13 +2220,13 @@ bool performancePadsThemeRuntimeTests()
     ok &= require(pads->property("stemsSelectionPending").toBool() && vocalEchoLabel
                       && vocalEchoLabel->property("text").toString() == QStringLiteral("VOCAL ECHO WAIT"),
                   "pending stem FX show WAIT");
-    auto* mixNotice = findVisualItem(item, QStringLiteral("stemsOriginalMixNotice"));
+    auto* mixNotice = findVisualItem(item, QStringLiteral("stemsWaitingNotice"));
     auto* vocalLabel = findVisualItem(item, QStringLiteral("padLabel0"));
     ok &= require(mixNotice && mixNotice->isVisible()
-                      && mixNotice->property("text").toString().contains("ORIGINAL MIX")
+                      && mixNotice->property("text").toString().contains("output reduced")
                       && cue->property("stemPending").toBool()
                       && vocalLabel->property("text").toString() == QStringLiteral("VOCALS WAIT"),
-                  "pending mutes explain the audible original mix instead of claiming the part is already silent");
+                  "pending mutes explain why the deck output is reduced");
     deck->setProperty("stemsPlayheadReady", true);
     QCoreApplication::processEvents();
     ok &= require(stemTab->property("text").toString().contains(QStringLiteral("25%")),
@@ -2235,7 +2241,7 @@ bool performancePadsThemeRuntimeTests()
     deck->setProperty("stemsPlayheadReady", false);
     QCoreApplication::processEvents();
     ok &= require(mixNotice->isVisible() && cue->property("stemPending").toBool(),
-                  "seeking into an unready section restores the original-mix notice");
+                  "seeking into an unready section shows the waiting notice");
     deck->setProperty("stemsPlayheadReady", true);
     QCoreApplication::processEvents();
     ok &= clickItem(window, vocalEcho, "pressing the selected FX again restores dry playback");
@@ -2278,6 +2284,11 @@ bool performancePadsThemeRuntimeTests()
     QCoreApplication::processEvents();
     ok &= require(stemOverlay->isVisible() && stemMessage->property("text").toString().contains("Model"),
                   "a separation failure is visible on the affected deck");
+    auto* restoreMix = findVisualItem(item, QStringLiteral("stemsRestoreMixAction"));
+    ok &= clickItem(window, restoreMix, "the original mix can be restored if separation fails");
+    ok &= require(deck->property("stemGains").toList() == QVariantList({1, 1, 1, 1})
+                      && restoreMix && !restoreMix->isVisible(),
+                  "restoring the mix clears the stem selection while leaving retry available");
     ok &= clickItem(window, stemAction, "a failed separation can be retried");
     ok &= require(deck->property("stemRetries").toInt() == 1,
                   "retry starts separation again");

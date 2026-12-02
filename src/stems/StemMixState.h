@@ -190,8 +190,10 @@ public:
             return;
         m_state->m_readers.fetch_add(1, std::memory_order_seq_cst);
         m_data = m_state->m_current.load(std::memory_order_seq_cst);
-        if (m_data && m_data->trackId() != trackId)
+        if (m_data && m_data->trackId() != trackId) {
             m_data = nullptr;
+            return;
+        }
         if (m_data) {
             m_allReady = m_data->complete();
             m_edgeFadeSamples = std::clamp<std::int64_t>(
@@ -204,15 +206,12 @@ public:
             m_effectStart[i] = m_state->m_effectStart[i].load(std::memory_order_relaxed);
             m_effectBeat[i] = m_state->m_effectBeat[i].load(std::memory_order_relaxed);
         }
-        if (!m_data) {
-            m_smoother.snap(m_targets);
+        if (!m_data)
             m_smoother.availability = 0.0f;
-            m_smoother.effectAmounts = {};
-        }
         const bool effectFading = std::any_of(m_smoother.effectAmounts.begin(), m_smoother.effectAmounts.end(),
             [](const auto& amounts) { return std::any_of(amounts.begin(), amounts.end(),
                                                        [](float value) { return value > 0.0f; }); });
-        m_active = m_data && (m_effectMask || effectFading || !(isUnity(m_targets) && isUnity(m_smoother.gains)));
+        m_active = m_effectMask || effectFading || !(isUnity(m_targets) && isUnity(m_smoother.gains));
     }
     ~StemReadScope()
     {
@@ -250,9 +249,39 @@ public:
 
     [[nodiscard]] float apply(std::int64_t sample, int channel, float mix) noexcept
     {
-        if (!m_active || !m_data->isReady(sample))
+        if (!m_active)
             return mix;
+        const bool ready = m_data && m_data->isReady(sample);
         const int ch = channel > 0 ? 1 : 0;
+        auto dryGains = m_smoother.gains;
+        float wet = 0.0f;
+        for (int effect = 0; effect < 4; ++effect) {
+            const auto& amounts = m_smoother.effectAmounts[effect];
+            if (std::none_of(amounts.begin(), amounts.end(), [](float value) { return value > 0.0f; })) continue;
+            double& start = m_effectStart[effect];
+            const double now = m_data ? sample / m_data->sampleRate() : 0.0;
+            if (ready && start < 0.0) {
+                double expected = -1.0;
+                m_state->m_effectStart[effect].compare_exchange_strong(expected, now, std::memory_order_relaxed);
+                start = expected < 0.0 ? now : expected;
+            }
+            if (m_data && now < start) continue; // read-ahead/interpolation before the trigger
+            for (int stem = 0; stem < kStemCount; ++stem) {
+                const float amount = amounts[stem];
+                if (amount <= 0.0f) continue;
+                // Old/new overlapping FX crossfade with a shared dry budget;
+                // multiplying suppressions would add extra dry signal midway.
+                dryGains[stem] = std::max(0.0f, dryGains[stem] - m_smoother.gains[stem] * amount);
+            }
+            if (ready)
+                wet += renderEffect(effect, ch, now - start);
+        }
+        // Only the gain common to every stem can be rendered from the original
+        // mix. Use it at the edges too, so the fade never brings a mute back.
+        const float fallback = *std::min_element(dryGains.begin(), dryGains.end()) * mix;
+        if (!ready)
+            return fallback;
+
         float weight = m_smoother.availability;
         if (!m_allReady) {
             const auto blockStart = (sample / kReadyBlockSamples) * kReadyBlockSamples;
@@ -268,55 +297,45 @@ public:
                                           / static_cast<float>(m_edgeFadeSamples));
             }
         }
-        auto dryGains = m_smoother.gains;
-        float wet = 0.0f;
-        for (int effect = 0; effect < 4; ++effect) {
-            const auto& amounts = m_smoother.effectAmounts[effect];
-            if (std::none_of(amounts.begin(), amounts.end(), [](float value) { return value > 0.0f; })) continue;
-            double& start = m_effectStart[effect];
-            const double now = sample / m_data->sampleRate();
-            if (start < 0.0) {
-                double expected = -1.0;
-                m_state->m_effectStart[effect].compare_exchange_strong(expected, now, std::memory_order_relaxed);
-                start = expected < 0.0 ? now : expected;
-            }
-            if (now < start) continue; // read-ahead/interpolation before the trigger
-            const double elapsed = std::max(0.0, now - start);
-            const double period = m_effectBeat[effect];
-            double sourceTime = 0.0;
-            float envelope = 0.0f;
-            if (effect == 2) {
-                const double duration = std::clamp(period * 2.0, 0.3, 2.0);
-                const double t = std::min(elapsed / duration, 1.0);
-                sourceTime = start + duration * (t - 0.5 * t * t);
-                envelope = static_cast<float>(std::sqrt(1.0 - t));
-            } else if (elapsed < period * 8.0) {
-                const double phase = std::fmod(elapsed, period);
-                sourceTime = start - period + phase;
-                const double edge = std::min(0.005, period * 0.02);
-                envelope = static_cast<float>(std::exp(-elapsed / (period * 1.8))
-                    * std::clamp(std::min(phase, period - phase) / edge, 0.0, 1.0));
-            }
-            for (int stem = 0; stem < kStemCount; ++stem) {
-                const float amount = amounts[stem];
-                if (amount <= 0.0f) continue;
-                // Old/new overlapping FX crossfade with a shared dry budget;
-                // multiplying suppressions would add extra dry signal midway.
-                dryGains[stem] = std::max(0.0f, dryGains[stem] - m_smoother.gains[stem] * amount);
-                if (envelope > 0.0f)
-                    wet += amount * m_smoother.gains[stem] * envelope * effectSample(stem, ch, sourceTime);
-            }
-        }
         const float separated = wet + remixSample(mix,
                                              m_data->stored(StoredStem::Vocals, ch, sample),
                                              m_data->stored(StoredStem::Melody, ch, sample),
                                              m_data->stored(StoredStem::Bass, ch, sample),
                                              m_data->stored(StoredStem::Drums, ch, sample),
                                              dryGains);
-        return std::lerp(mix, separated, weight);
+        return std::lerp(fallback, separated, weight);
     }
 
 private:
+    [[nodiscard]] float renderEffect(int effect, int channel, double elapsed) const noexcept
+    {
+        const double start = m_effectStart[effect];
+        const double period = m_effectBeat[effect];
+        double sourceTime = 0.0;
+        float envelope = 0.0f;
+        if (effect == 2) {
+            const double duration = std::clamp(period * 2.0, 0.3, 2.0);
+            const double t = std::min(elapsed / duration, 1.0);
+            sourceTime = start + duration * (t - 0.5 * t * t);
+            envelope = static_cast<float>(std::sqrt(1.0 - t));
+        } else if (elapsed < period * 8.0) {
+            const double phase = std::fmod(elapsed, period);
+            sourceTime = start - period + phase;
+            const double edge = std::min(0.005, period * 0.02);
+            envelope = static_cast<float>(std::exp(-elapsed / (period * 1.8))
+                * std::clamp(std::min(phase, period - phase) / edge, 0.0, 1.0));
+        }
+        if (envelope <= 0.0f)
+            return 0.0f;
+
+        const auto& amounts = m_smoother.effectAmounts[effect];
+        float wet = 0.0f;
+        for (int stem = 0; stem < kStemCount; ++stem)
+            if (amounts[stem] > 0.0f)
+                wet += amounts[stem] * m_smoother.gains[stem] * envelope * effectSample(stem, channel, sourceTime);
+        return wet;
+    }
+
     [[nodiscard]] float effectSample(int stem, int channel, double time) const noexcept
     {
         const double position = time * m_data->sampleRate();

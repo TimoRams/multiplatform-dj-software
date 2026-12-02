@@ -292,9 +292,10 @@ std::uint64_t ScratchResampler::currentStemSignature() const noexcept
     {
         brockdj::stems::StemGainSmoother scratch;
         brockdj::stems::StemReadScope scope(m_stems, scratch, m_cacheHandle.id());
-        if (!scope.data())
+        if (!scope.active())
             return 0;
-        ready = scope.data()->readyEpoch();
+        if (scope.data())
+            ready = scope.data()->readyEpoch();
     }
     return ((m_stems->epoch() + 1) * 0x9e3779b97f4a7c15ull) ^ (ready + 1);
 }

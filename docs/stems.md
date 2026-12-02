@@ -22,16 +22,17 @@ parts manually muted before the FX stay muted. FX on an entirely muted group
 do nothing. Resetting stems or loading a new track clears FX.
 
 Separation runs in the background and starts at the playhead when a track is
-loaded. Sections that are not separated yet play the normal mix. The pad tab
-shows `STEMS WAIT` until the playhead is covered, then the progress in percent.
-While a change is pending, the pad page explicitly says **ORIGINAL MIX**;
-affected pads have an amber pending state and a `WAIT` label. These are queued
-selections, not a claim that the corresponding audio is already silent.
+loaded. The pad tab shows `STEMS WAIT` until the playhead is covered, then
+displays progress in percent. With all stems enabled, unprocessed sections
+play the normal mix. With a mute, solo or stem FX selected, the deck can
+briefly go quiet to keep muted parts out of the mix. Affected pads show
+`WAIT` and the page indicates that output is reduced.
 Waveforms retain the original appearance wherever audio stems are not ready,
 even if their display envelope has already been analysed.
-A selected FX pad also shows `WAIT` while it is pending. Track progress does
-not mean that the section currently playing is ready; a mute or FX starts
-automatically once that section is prepared. On a modern laptop CPU the
+A selected FX pad also shows `WAIT` while it is pending. The selected mix
+fades in automatically once the current section is ready. If separation
+fails, **Reset mix** restores the original audio and **Retry** restarts
+separation. On a modern laptop CPU the
 first separated audio is usually ready a few seconds after loading, while a
 full track can take a few minutes, depending on the hardware.
 
@@ -81,7 +82,7 @@ the legacy export fell back to CPU because the provider could not compile its
 Fourier convolution. **Active backend** shows the result for the selected model.
 
 Live separation and preanalysis use the selected model. Preparing tracks avoids
-temporary returns to the original mix while new stems are being calculated.
+gaps in stem playback while new sections are being calculated.
 Melody now uses the model's own melody output. Earlier versions reconstructed
 it from the original mix, which could add vocal residuals. Old prepared stems
 need to be analysed again; the application automatically uses a new cache
