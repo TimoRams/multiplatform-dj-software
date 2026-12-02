@@ -450,6 +450,21 @@ bool testLiveDeckFeatures(QString& error)
             require(std::abs(midi.flx10BeatFxDiagnostics().value("bpm").toDouble() - 129.60) < 0.01,
                     "the FLX10 display uses the selected deck's adjusted BPM");
             deck.setTempoPercent(priorTempo);
+            deck.storeCuePad(7);
+            require(midi.flx10JogCues(1).cues[7].present && !midi.flx10JogCues(2).cues[7].present,
+                    "a new native cue is isolated to its own deck");
+            require(!midi.flx10PadOverview(1)[8].text.isEmpty(), "new hot cue appears in its actual pad slot");
+            deck.clearCuePad(7);
+            require(!midi.flx10JogCues(1).cues[7].present && midi.flx10PadOverview(1)[8].style == 0x3f,
+                    "deleting a cue clears xx30 and xx39");
+            midi.selectPerformancePadMode("deckA", static_cast<int>(MidiPadMode::PadFx));
+            require(midi.flx10PadOverview(1)[6].text == "BACKSPIN"
+                        && midi.flx10PadOverview(2)[0].text == "HOT CUE",
+                    "native pad overview uses the selected mode and BrockDJ's actual pad dispatch");
+            midi.selectPerformancePadMode("deckA", static_cast<int>(MidiPadMode::KeyShift));
+            midi.stepPerformanceKeyShiftPage("deckA", 1);
+            require(midi.flx10PadOverview(1)[1].text == "+4",
+                    "native pad overview follows key-shift paging");
             for (const auto& [note, expected] : std::array<std::pair<int, QVariantList>, 3> {{
                      {0x0d, {1.0, 1.0, 1.0, 0.0}},
                      {0x0e, {0.0, 1.0, 1.0, 1.0}},

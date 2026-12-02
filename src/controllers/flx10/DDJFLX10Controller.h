@@ -24,6 +24,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <thread>
 #include <vector>
 
@@ -35,6 +36,7 @@
 #endif
 
 class Flx10MacHidTransport;
+class MidiControllerManager;
 namespace juce { class MidiOutput; }
 
 class DDJFLX10Controller : public QObject
@@ -51,6 +53,10 @@ public:
     flx10::ConnectionFailure connectionFailure() const { return m_connectionFailure; }
     void prepareForShutdown() noexcept;
     void setDecks(DjEngine* deckA, DjEngine* deckB);
+    void setMidiManager(MidiControllerManager* midi);
+    [[nodiscard]] QVariantMap jogDiagnostics(int deck) const;
+    bool replayJogReports(int deck, const QString& hex);
+    bool setJogCueTest(int deck, int flags, int state, int code);
 
     bool isConnected() const { return m_connected; }
     bool keepAliveActive() const { return m_connected && m_keepAliveEnabled; }
@@ -76,6 +82,7 @@ private:
     bool sendVendorUnlock();
     bool claimScreenInterface();
     bool writePacket(const QByteArray& packet);
+    bool writePackets(std::span<const QByteArray> packets);
 #if defined(BROCKDJ_FLX10_HAS_HID)
     void startHidWriter();
     void stopHidWriter() noexcept;
@@ -94,6 +101,7 @@ private:
     bool uploadDeck(int deck, bool startWindowSweep = true);
     bool sendXx30(int deck);
     bool sendXx39(int deck);
+    void refreshJogMetadata();
     bool sendXx33Album(int deck, const QByteArray& jpeg);
     bool sendXx35(int deck);
     bool sendXx36Window(int deck, const QByteArray& waveform, int entry);
@@ -152,6 +160,10 @@ private:
         bool reverse = false;
         bool hasEngine = false;
         std::uint8_t keyByte = 0x80;
+        flx10_protocol::Xx30Cues cues;
+        int cueTestState = -1;
+        int cueTestCode = 0;
+        std::uint8_t displayFlags = 0x80;
     };
     // Published by the owner thread, consumed by the display thread. The lock is
     // held only across a copy of the struct above, so neither side can be made
@@ -164,6 +176,15 @@ private:
         std::atomic<bool> forceResend {false};
     };
     std::array<DeckStateCell, 5> m_deckStateCells;
+    QPointer<MidiControllerManager> m_midiManager;
+    std::array<flx10_protocol::Xx30Cues, 5> m_nativeCues;
+    std::array<QByteArray, 5> m_lastCueReports;
+    using PadReports = std::array<QByteArray, flx10_protocol::kXx39Fragments>;
+    std::array<PadReports, 5> m_lastPadReports;
+    std::array<std::optional<flx10_protocol::Xx39Overview>, 5> m_padOverviews;
+    struct CueTest { int state = -1; int code = 0; uint8_t flags = 0x80; };
+    std::array<CueTest, 5> m_cueTests;
+    qint64 m_nextJogMetadataMs = 0;
     [[nodiscard]] DeckStateFeed captureDeckStateFeed(int deck) const;
     void publishDeckState(int deck);
     [[nodiscard]] DeckStateFeed readDeckState(int deck) const;
@@ -289,7 +310,7 @@ private:
     bool m_interfaceClaimed = false;
 #endif
 #if defined(BROCKDJ_FLX10_HAS_HID)
-    std::mutex m_hidWriteMutex;
+    mutable std::mutex m_hidWriteMutex;
     std::condition_variable m_hidWriteCondition;
     std::deque<QByteArray> m_hidWriteQueue;
     flx10_protocol::LatestDisplayPacketSlots m_latestHidDisplayPackets;

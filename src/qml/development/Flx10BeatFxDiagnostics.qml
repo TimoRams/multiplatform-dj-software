@@ -10,12 +10,15 @@ ColumnLayout {
     readonly property var manager: typeof midiManager !== "undefined" ? midiManager : null
     readonly property var hid: typeof controllerManager !== "undefined" ? controllerManager : null
     property var status: ({})
+    property var jogStatus: ({})
     property string result: ""
     spacing: UiTheme.space2
 
     function refresh() {
         if (manager)
             status = manager.flx10BeatFxDiagnostics()
+        if (hid && showJog.checked)
+            jogStatus = hid.flx10JogDiagnostics(jogDeck.currentIndex + 1)
     }
 
     Component.onCompleted: refresh()
@@ -203,6 +206,102 @@ ColumnLayout {
         wrapMode: Text.WrapAnywhere
         font.pixelSize: 11
         color: UiTheme.textSecondary
+    }
+
+    RowLayout {
+        visible: !!root.hid
+        UiCheckBox {
+            id: showJog
+            text: qsTr("Jog display diagnostics")
+            onToggled: root.refresh()
+        }
+        ComboBox {
+            id: jogDeck
+            visible: showJog.checked
+            model: [qsTr("Deck 1"), qsTr("Deck 2"), qsTr("Deck 3"), qsTr("Deck 4")]
+            onCurrentIndexChanged: if (showJog.checked) root.refresh()
+        }
+        DiagnosticLabel {
+            visible: showJog.checked
+            text: qsTr("Cue %1 · 0x27 flags %2 · cue bytes %3 %4")
+                .arg(root.jogStatus.cueSlot || "—")
+                .arg(Number(root.jogStatus.displayFlags || 0).toString(16).toUpperCase())
+                .arg(Number(root.jogStatus.cueState || 0).toString(16).toUpperCase())
+                .arg(Number(root.jogStatus.cueCode || 0).toString(16).toUpperCase())
+        }
+    }
+
+    DiagnosticLabel {
+        Layout.fillWidth: true
+        visible: showJog.checked
+        wrapMode: Text.Wrap
+        text: (root.jogStatus.pads || []).map(function(pad, index) {
+            return (index > 0 ? index + " " : "") + (pad.text || "—")
+                + " [" + Number(pad.style).toString(16).toUpperCase() + "/" + pad.flag + "]"
+        }).join(" · ")
+    }
+    DiagnosticLabel {
+        Layout.fillWidth: true
+        visible: showJog.checked
+        wrapMode: Text.Wrap
+        text: (root.jogStatus.cues || []).filter(function(cue) { return cue.present }).map(function(cue) {
+            return cue.slot + " · " + cue.seconds.toFixed(3) + " s · " + Number(cue.code).toString(16).toUpperCase()
+        }).join("     ")
+    }
+
+    RowLayout {
+        Layout.fillWidth: true
+        visible: showJog.checked
+        TextInputField {
+            id: jogFixture
+            Layout.fillWidth: true
+            placeholderText: qsTr("Paste one xx30 report or three complete xx39 fragments")
+        }
+        Button {
+            text: qsTr("Replay HID")
+            enabled: !!root.jogStatus.connected && jogFixture.length > 0
+            onClicked: root.result = root.hid.replayFlx10JogReports(jogDeck.currentIndex + 1, jogFixture.text)
+                ? qsTr("HID fixture queued.") : qsTr("Check the fixture command, size and fragment order.")
+        }
+        Button {
+            text: qsTr("Restore live jog")
+            enabled: !!root.jogStatus.connected
+            onClicked: root.hid.setFlx10JogCueTest(jogDeck.currentIndex + 1, 0x80, -1, 0)
+        }
+    }
+
+    RowLayout {
+        visible: showJog.checked && jogDeck.currentIndex < 2
+        ComboBox { id: jogFlags; model: ["0x80", "0x88"] }
+        ComboBox { id: jogCueState; model: [qsTr("Automatic"), "00", "04", "05"] }
+        TextInputField {
+            id: jogCueCode
+            Layout.preferredWidth: 105
+            placeholderText: qsTr("Cue code hex")
+            validator: RegularExpressionValidator { regularExpression: /[0-9a-fA-F]{0,2}/ }
+        }
+        Button {
+            text: qsTr("Test 0x27 fields")
+            enabled: !!root.jogStatus.connected
+            onClicked: root.hid.setFlx10JogCueTest(jogDeck.currentIndex + 1, jogFlags.currentIndex === 0 ? 0x80 : 0x88,
+                [-1, 0, 4, 5][jogCueState.currentIndex], parseInt(jogCueCode.text, 16) || 0)
+        }
+    }
+    UiCheckBox {
+        id: showJogReports
+        visible: showJog.checked
+        text: qsTr("Show HID bytes")
+    }
+    TextEdit {
+        Layout.fillWidth: true
+        visible: showJog.checked && showJogReports.checked
+        text: visible ? [root.jogStatus.xx30 || "", ...(root.jogStatus.xx39 || [])].join("\n") : ""
+        color: UiTheme.textSecondary
+        font.family: UiTheme.numericFontFamily
+        font.pixelSize: UiTheme.fontBody
+        wrapMode: TextEdit.WrapAnywhere
+        readOnly: true
+        selectByMouse: true
     }
 
     FileDialog {

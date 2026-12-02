@@ -257,6 +257,27 @@ bool DDJFLX10Controller::writePacket(const QByteArray& packetBytes)
 #endif
 }
 
+bool DDJFLX10Controller::writePackets(std::span<const QByteArray> packets)
+{
+#if defined(BROCKDJ_FLX10_HAS_HID)
+    if (packets.empty() || !std::ranges::all_of(packets, [](const auto& packet) {
+            return packet.size() == kHidPacketSize;
+        }))
+        return false;
+    std::lock_guard lock(m_hidWriteMutex);
+    if (!m_hidWriterRunning || m_hidWriterStopping
+        || !m_hidWriteHealthy.load(std::memory_order_acquire)
+        || m_hidWriteQueue.size() + packets.size() > kHidWriteQueueCapacity)
+        return false;
+    m_hidWriteQueue.insert(m_hidWriteQueue.end(), packets.begin(), packets.end());
+    m_hidWriteCondition.notify_one();
+    return true;
+#else
+    Q_UNUSED(packets)
+    return false;
+#endif
+}
+
 #if defined(BROCKDJ_FLX10_HAS_HID)
 
 void DDJFLX10Controller::startHidWriter()
@@ -266,6 +287,7 @@ void DDJFLX10Controller::startHidWriter()
         std::lock_guard lock(m_hidWriteMutex);
         m_hidWriteQueue.clear();
         m_latestHidDisplayPackets.clear();
+        m_lastPadReports = {};
         m_hidWriterStopping = false;
         m_hidWriterRunning = true;
         m_hidWriteHealthy.store(true, std::memory_order_release);
@@ -327,7 +349,8 @@ void DDJFLX10Controller::discardQueuedDeckPackets(int deck)
     const char targetDeck = static_cast<char>(deckByte(deck));
     std::lock_guard lock(m_hidWriteMutex);
     std::erase_if(m_hidWriteQueue, [targetDeck](const QByteArray& queued) {
-        return queued.size() == kHidPacketSize && queued.at(0) == targetDeck;
+        // The writer may already have sent the first pad overview fragment.
+        return queued.size() == kHidPacketSize && queued.at(0) == targetDeck && queued.at(1) != char(0x39);
     });
     m_latestHidDisplayPackets.clearDeck(deck);
 }
@@ -343,6 +366,7 @@ void DDJFLX10Controller::hidWriterLoop()
 #endif
     int consecutiveDroppedPackets = 0;
     HidPacketFairness fairness;
+    std::array<PadReports, 5> pendingPadReports;
     while (true) {
         QByteArray packetBytes;
         std::uint64_t displaySequence = 0;
@@ -406,6 +430,18 @@ void DDJFLX10Controller::hidWriterLoop()
 
         if (result == 0 && transferred == packetBytes.size()) {
             consecutiveDroppedPackets = 0;
+            if (packetBytes[1] == char(0x39)) {
+                const int deck = static_cast<unsigned char>(packetBytes[0]) >> 4;
+                const int fragment = static_cast<unsigned char>(packetBytes[2]) - 1;
+                if (deck >= 1 && deck <= 4 && fragment >= 0 && fragment < kXx39Fragments) {
+                    auto& reports = pendingPadReports[deck];
+                    reports[fragment] = packetBytes;
+                    if (fragment == kXx39Fragments - 1) {
+                        std::lock_guard lock(m_hidWriteMutex);
+                        m_lastPadReports[deck] = reports;
+                    }
+                }
+            }
             if (packetBytes.at(1) == char(0x30)
                 || (packetBytes.at(1) == char(0x33)
                     && packetBytes.at(2) == packetBytes.at(4))) {

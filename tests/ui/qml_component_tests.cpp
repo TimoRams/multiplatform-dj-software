@@ -5572,7 +5572,9 @@ int main(int argc, char** argv)
                       && applicationBootstrap.find("window->setProperty(\"allowDirectClose\", true)")
                           != std::string::npos
                       && applicationBootstrap.find("if (!window->close())") != std::string::npos
-                      && applicationBootstrap.find("if (!startupCloseSmoke)") != std::string::npos
+                      && applicationBootstrap.find("if (!startupCloseSmoke || startupFlx10Smoke)") != std::string::npos
+                      && applicationBootstrap.find("qEnvironmentVariableIntValue(\"BROCKDJ_SMOKE_FLX10\") == 1")
+                          != std::string::npos
                       && applicationBootstrap.find("!startupCloseSmoke, nullptr")
                           != std::string::npos
                       && applicationBootstrap.find("startupEarlyCloseSmoke")
@@ -5581,7 +5583,7 @@ int main(int argc, char** argv)
                           != std::string::npos
                       && applicationBootstrap.find("runtime.stopping = true;\n                rootWindow->setProperty(\"allowDirectClose\", true)")
                           != std::string::npos,
-                  "headless smoke verifies Qt Quick software rendering, normal and early QML-policy closes, and skips hardware discovery");
+                  "headless smoke verifies Qt Quick software rendering and QML-policy closes with explicit opt-in for FLX10 hardware");
     const auto library = read("src/qml/library/Library.qml");
     ok &= libraryActionTests(library);
     ok &= stemPreanalysisUiTests(library);

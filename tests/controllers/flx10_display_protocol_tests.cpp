@@ -296,6 +296,74 @@ void latestDisplayStateWinsWithoutBacklog()
     assert(pendingDisplay.empty());
 }
 
+void nativeCueAndPadReports()
+{
+    using namespace flx10_protocol;
+    const Xx30Cues cues {{
+        {16.129, 1, true}, {18.100, 3, true}, {18.322, 0x0d, true}, {19.952, 4, true},
+        {19.435, 7, true}, {19.763, 0x10, true}, {17.269, 0x0a, true}, {19.663, 0x0f, true}
+    }};
+    const auto report = encodeXx30Packet(2, true, 183.589, cues);
+    assert(report.size() == 128);
+    assert(report.left(10) == QByteArray::fromHex("20300100010003034d02"));
+    assert(report.mid(10, 48) == QByteArray::fromHex(
+        "010100108100010300126400010d0012420101040013b803"
+        "01070013b30101100013fb02010a00110d01010f00139702"));
+    assert(report.mid(58) == QByteArray(70, '\0'));
+    auto edited = cues;
+    edited[1] = {};
+    edited[2].code = 7;
+    const auto updated = encodeXx30Packet(4, true, 183.589, edited);
+    assert(updated[0] == char(0x40));
+    assert(updated.mid(16, 6) == QByteArray(6, '\0'));
+    assert(updated.mid(22, 6) == QByteArray::fromHex("010700124201"));
+    assert(encodeXx30Packet(4, false, 183.589, edited)[10] == char(0xff));
+
+    Xx39Overview overview;
+    const std::array styles {0x2a, 0x25, 0x01, 0x1f, 0x15, 0x35, 0x0e, 0x3a};
+    const QStringList labels {"00:16", "00:18", "00:18", "00:20", "00:19", "00:20", "00:17", "00:20"};
+    overview[0].text = QStringLiteral("HOT CUE");
+    for (int i = 0; i < 8; ++i)
+        overview[i + 1] = {static_cast<uint8_t>(styles[i]), labels[i], 2};
+    const auto fragments = encodeXx39Packets(1, overview);
+    QByteArray payload;
+    for (int i = 0; i < kXx39Fragments; ++i) {
+        assert(fragments[i].size() == 128);
+        assert(fragments[i].left(6) == QByteArray::fromHex(QByteArray("10390") + QByteArray::number(i + 1) + "000300"));
+        payload += fragments[i].mid(6);
+    }
+    QByteArray expected = QByteArray(1, '\0') + QByteArray("HOT CUE").leftJustified(31, '\0');
+    for (int i = 0; i < 8; ++i)
+        expected += QByteArray(1, static_cast<char>(styles[i]))
+            + labels[i].toLatin1().leftJustified(30, '\0') + char(2);
+    assert(payload == expected.leftJustified(366, '\0'));
+    overview[4] = {0x3f, {}, 2};
+    const auto changed = encodeXx39Packets(3, overview);
+    assert(changed[1][0] == char(0x30));
+    assert(changed[1][12] == char(0x3f)); // Slot 4 starts at 128; fragment 2 starts at 122.
+
+    const auto checkIndicator = [&](double position, int state, int code, bool reverse = false) {
+        DeckDisplaySnapshot frame;
+        frame.sourcePositionSec = position;
+        frame.trackDurationSec = 183.589;
+        frame.hotCue = cueIndicator(cues, position, reverse);
+        const auto packet = encodeXx27Packet(1, frame);
+        assert(packet[3] == char(0x80));
+        assert(packet[18] == char(state) && packet[19] == char(code));
+        frame.displayFlags = 0x88;
+        const auto experimental = encodeXx27Packet(1, frame);
+        assert(experimental[3] == char(0x88) && experimental.mid(4) == packet.mid(4));
+    };
+    checkIndicator(15.063, 0, 0);
+    checkIndicator(16.148, 5, 1);
+    checkIndicator(17.042, 4, 1);
+    checkIndicator(17.274, 5, 0x0a);
+    checkIndicator(19.963, 5, 4);
+    checkIndicator(16.08, 5, 1);
+    checkIndicator(17.05, 4, 0x0a, true);
+    assert(cueIndicator({}, 16.148, false).slot == -1);
+}
+
 void waveformSweepKeepsItsOriginAndCoversEveryWindow()
 {
     constexpr int totalWindows = 37;
@@ -371,6 +439,7 @@ int main(int argc, char** argv)
     waveformMarkersUseTheVisiblePwv5Path();
     longPositionDoesNotOverflow();
     tempoDoesNotMoveAbsoluteProgress();
+    nativeCueAndPadReports();
     latestDisplayStateWinsWithoutBacklog();
     waveformSweepKeepsItsOriginAndCoversEveryWindow();
     beatgridTintsWithoutInventingTransients();

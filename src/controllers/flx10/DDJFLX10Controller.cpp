@@ -132,6 +132,11 @@ bool DDJFLX10Controller::start(bool quiet)
     setConnected(true);
     m_clockStartMs = QDateTime::currentMSecsSinceEpoch();
     m_hidTrafficClock.restart();
+    m_nativeCues = {};
+    m_lastCueReports = {};
+    m_padOverviews = {};
+    m_cueTests = {};
+    m_nextJogMetadataMs = 0;
     m_lastXx36SentMs.fill(-kXx36TrickleIntervalMs);
     m_jogRingStateKnown.fill(false);
     for (int deck = flx10::kFirstNativeDeckNumber;
@@ -532,6 +537,10 @@ void DDJFLX10Controller::invalidateDeckSnapshot(int deck, const QString& trackPa
     if (deck < 1 || deck > 2)
         return;
 
+    m_nativeCues[deck] = {};
+    m_lastCueReports[deck].clear();
+    m_padOverviews[deck].reset();
+    m_nextJogMetadataMs = 0;
     m_waveforms[deck].clear();
     ++m_waveformRequestEpoch[deck];
     m_deckInitialised[deck] = false;
@@ -1117,6 +1126,7 @@ void DDJFLX10Controller::sendStateTick()
     }
 #endif
 
+    refreshJogMetadata();
     for (int deck = 1; deck <= 2; ++deck) {
         if (!m_deckInitialised[deck]) {
             if (const auto* engine = deckEngine(deck); engine && engine->hasTrack())

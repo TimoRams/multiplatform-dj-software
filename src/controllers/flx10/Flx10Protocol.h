@@ -94,6 +94,78 @@ struct JogPhaseBytes
 // One control-tick-consistent source-timeline snapshot. Fast display fields
 // are encoded from this value object instead of re-reading DjEngine between
 // individual bytes while MIDI/transport state may be changing.
+struct Xx30Cue
+{
+    double seconds = 0.0;
+    uint8_t code = 0;
+    bool present = false;
+    bool operator==(const Xx30Cue&) const = default;
+};
+
+using Xx30Cues = std::array<Xx30Cue, 8>;
+
+struct Xx39Record
+{
+    uint8_t style = 0;
+    QString text;
+    uint8_t flag = 0;
+    bool operator==(const Xx39Record&) const = default;
+};
+
+using Xx39Overview = std::array<Xx39Record, 9>;
+constexpr int kXx39Fragments = 3;
+
+struct CueColors {
+    uint8_t cue;
+    uint8_t pad;
+};
+
+inline constexpr CueColors cueColorsForLed(int led) noexcept
+{
+    switch (led) {
+    case 0x25: return {0x03, 0x25};
+    case 0x1d: return {0x04, 0x1f};
+    case 0x15: return {0x07, 0x15};
+    case 0x11: return {0x0a, 0x0e};
+    case 0x01: return {0x0d, 0x01};
+    case 0x35: return {0x10, 0x35};
+    case 0x3d: return {0x0f, 0x3a};
+    default: return {0x01, 0x2a};
+    }
+}
+
+struct JogCues {
+    bool loaded = false;
+    double duration = 0.0;
+    Xx30Cues cues;
+};
+
+struct CueIndicator {
+    uint8_t state = 0;
+    uint8_t code = 0;
+    int slot = -1;
+};
+
+inline CueIndicator cueIndicator(const Xx30Cues& cues, double sourceSeconds, bool reverse) noexcept
+{
+    // Provisional proximity policy consistent with the supplied excerpt.
+    // 0x05 covers the cue vicinity, 0x04 keeps the recently crossed cue visible.
+    constexpr double vicinity = 0.1;
+    constexpr double recent = 1.0;
+    CueIndicator result;
+    double best = recent;
+    for (int slot = 0; slot < static_cast<int>(cues.size()); ++slot) {
+        const auto& cue = cues[slot];
+        const double age = (sourceSeconds - cue.seconds) * (reverse ? -1.0 : 1.0);
+        const double distance = std::abs(age);
+        if (!cue.present || !std::isfinite(distance) || distance >= best || age < -vicinity)
+            continue;
+        best = distance;
+        result = {static_cast<uint8_t>(distance <= vicinity ? 0x05 : 0x04), cue.code, slot};
+    }
+    return result;
+}
+
 struct DeckDisplaySnapshot
 {
     double sourcePositionSec = 0.0;
@@ -104,6 +176,8 @@ struct DeckDisplaySnapshot
     bool scratching = false;
     bool reverse = false;
     uint8_t keyByte = 0x80;
+    CueIndicator hotCue;
+    uint8_t displayFlags = 0x80;
 };
 
 struct Xx27TimelineEncoding
@@ -192,12 +266,6 @@ constexpr const char* kDeckInit[] = {
 };
 constexpr const char* kGlobalB = "F0 00 40 05 00 00 04 01 00 0B 31 00 00 00 00 00 F7";
 constexpr const char* kGlobalC = "F0 00 40 05 00 00 04 01 00 0C 00 00 02 0E 0E 05 00 01 F7";
-
-inline const QList<QByteArray> kXx39Packets = {
-    QByteArrayLiteral("10390100030000484f54204355450000000000000000000000000000000000000000000000003f000000000000000000000000000000000000000000000000000000000000023f000000000000000000000000000000000000000000000000000000000000023f00000000000000000000000000000000000000000000000000"),
-    QByteArrayLiteral("1039020003000000000000023f000000000000000000000000000000000000000000000000000000000000023f000000000000000000000000000000000000000000000000000000000000023f000000000000000000000000000000000000000000000000000000000000023f00000000000000000000000000000000000000"),
-    QByteArrayLiteral("1039030003000000000000000000000000023f00000000000000000000000000000000000000000000000000000000000002000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"),
-};
 
 inline uint8_t deckByte(int deck)
 {
@@ -303,6 +371,67 @@ inline void put8(QByteArray& p, int index, int value)
     p[index] = static_cast<char>(value & 0xFF);
 }
 
+inline void putTimelineTime(QByteArray& report, int offset, double seconds)
+{
+    constexpr auto maxMs = (kMaximumDisplayMinutes + 1) * 60000LL - 1;
+    const auto ms = std::llround(std::clamp(std::isfinite(seconds) ? seconds : 0.0,
+                                            0.0, maxMs / 1000.0) * 1000.0);
+    put8(report, offset, ms / 60000);
+    put8(report, offset + 1, (ms / 1000) % 60);
+    put8(report, offset + 2, ms % 1000);
+    put8(report, offset + 3, (ms % 1000) >> 8);
+}
+
+inline QByteArray encodeXx30Packet(int deck, bool loaded, double duration, const Xx30Cues& cues)
+{
+    auto report = packet();
+    put8(report, 0, deckByte(deck));
+    put8(report, 1, 0x30);
+    put8(report, 2, 1);
+    put8(report, 4, 1);
+    if (loaded)
+        putTimelineTime(report, 6, duration);
+    for (int slot = 0; slot < static_cast<int>(cues.size()); ++slot) {
+        const auto& cue = cues[slot];
+        const int offset = 10 + slot * 6;
+        if (!loaded || !cue.present) {
+            put8(report, offset, loaded ? 0 : 0xff);
+            continue;
+        }
+        put8(report, offset, 1);
+        put8(report, offset + 1, cue.code);
+        putTimelineTime(report, offset + 2, cue.seconds);
+    }
+    return report;
+}
+
+inline std::array<QByteArray, kXx39Fragments> encodeXx39Packets(int deck, const Xx39Overview& records)
+{
+    constexpr int payloadBytes = kHidPacketSize - 6;
+    QByteArray payload(payloadBytes * kXx39Fragments, '\0');
+    for (int index = 0; index < static_cast<int>(records.size()); ++index) {
+        const auto& record = records[index];
+        const int offset = index * 32;
+        put8(payload, offset, record.style);
+        // Keep the 30-byte field terminated by its separate flag byte.
+        const QByteArray text = record.text.toLatin1().left(30);
+        for (int i = 0; i < text.size(); ++i)
+            put8(payload, offset + 1 + i, static_cast<unsigned char>(text[i]));
+        put8(payload, offset + 31, record.flag);
+    }
+    std::array<QByteArray, kXx39Fragments> reports;
+    for (int fragment = 0; fragment < kXx39Fragments; ++fragment) {
+        auto& report = reports[fragment];
+        report = packet();
+        put8(report, 0, deckByte(deck));
+        put8(report, 1, 0x39);
+        put8(report, 2, fragment + 1);
+        put8(report, 4, kXx39Fragments);
+        std::copy_n(payload.constData() + fragment * payloadBytes, payloadBytes, report.data() + 6);
+    }
+    return reports;
+}
+
 inline QByteArray encodeXx27Packet(int deck, const DeckDisplaySnapshot& snapshot)
 {
     const uint8_t db = deckByte(deck);
@@ -310,7 +439,7 @@ inline QByteArray encodeXx27Packet(int deck, const DeckDisplaySnapshot& snapshot
     put8(p, 0, db);
     put8(p, 1, 0x27);
     put8(p, 2, 0xB4);
-    put8(p, 3, 0x80);
+    put8(p, 3, snapshot.displayFlags);
     put8(p, 4, 0x01);
 
     const Xx27TimelineEncoding timeline = xx27TimelineEncoding(
@@ -346,6 +475,8 @@ inline QByteArray encodeXx27Packet(int deck, const DeckDisplaySnapshot& snapshot
     const auto tempoWire = static_cast<uint16_t>(tempoEncoded & 0xFFFF);
     put8(p, 16, tempoWire & 0xFF);
     put8(p, 17, (tempoWire >> 8) & 0xFF);
+    put8(p, 18, snapshot.hotCue.state);
+    put8(p, 19, snapshot.hotCue.code);
     put8(p, 20, 0x0E);
 
     const JogPhaseBytes phase = jogPhaseBytes(snapshot.sourcePositionSec);

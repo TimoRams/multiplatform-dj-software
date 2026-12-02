@@ -1,6 +1,7 @@
 #include "DDJFLX10Controller.h"
 
 #include "deck/DjEngine.h"
+#include "controllers/midi/MidiControllerManager.h"
 #include "domain/TrackData.h"
 
 #include <QDateTime>
@@ -214,7 +215,7 @@ bool DDJFLX10Controller::uploadDeck(int deck, bool startWindowSweep)
 #if defined(BROCKDJ_FLX10_HAS_HID)
         {
             std::lock_guard lock(m_hidWriteMutex);
-            const auto reserve = static_cast<std::size_t>(256 + kXx39Packets.size() + 4);
+            const auto reserve = static_cast<std::size_t>(256 + kXx39Fragments + 4);
             if (m_hidWriteQueue.size() + reserve > kHidWriteQueueCapacity)
                 return false;
         }
@@ -249,31 +250,148 @@ void DDJFLX10Controller::beginWaveformSweep(int deck)
         : 0;
     m_uploadActive[deck] = totalWindows > 0;
 }
+void DDJFLX10Controller::setMidiManager(MidiControllerManager* midi)
+{
+    m_midiManager = midi;
+}
+
 bool DDJFLX10Controller::sendXx30(int deck)
 {
-    QByteArray p = packet();
-    put8(p, 0, deckByte(deck));
-    put8(p, 1, 0x30);
-    put8(p, 2, 0x01);
-    put8(p, 4, 0x01);
-    for (int index : {10, 16, 22, 28, 34, 40, 46, 52})
-        put8(p, index, 0xFF);
-    return writePacket(p);
+    const auto cues = m_midiManager ? m_midiManager->flx10JogCues(deck) : JogCues{};
+    const auto report = encodeXx30Packet(deck, cues.loaded, cues.duration, cues.cues);
+    if (m_lastCueReports[deck] == report)
+        return true;
+    if (!writePacket(report))
+        return false;
+    m_lastCueReports[deck] = report;
+    m_nativeCues[deck] = cues.cues;
+    return true;
 }
+
 bool DDJFLX10Controller::sendXx39(int deck)
 {
-    bool ok = true;
-    for (int packetIndex = 0; packetIndex < kXx39Packets.size(); ++packetIndex) {
-        const QByteArray& hex = kXx39Packets[packetIndex];
-        QByteArray p = QByteArray::fromHex(hex);
-        if (p.size() < kHidPacketSize)
-            p.resize(kHidPacketSize);
-        if (p.size() > kHidPacketSize)
-            p.truncate(kHidPacketSize);
-        put8(p, 0, deckByte(deck));
-        ok = writePacket(p) && ok;
+    Xx39Overview overview;
+    if (m_midiManager) {
+        overview = m_midiManager->flx10PadOverview(deck);
+    } else {
+        overview[0].text = QStringLiteral("HOT CUE");
+        std::fill(overview.begin() + 1, overview.end(), Xx39Record{0x3f, {}, 2});
     }
-    return ok;
+    if (m_padOverviews[deck] == overview)
+        return true;
+    const auto reports = encodeXx39Packets(deck, overview);
+    if (!writePackets(reports))
+        return false;
+    m_padOverviews[deck] = overview;
+    return true;
+}
+
+void DDJFLX10Controller::refreshJogMetadata()
+{
+    const auto now = m_hidTrafficClock.elapsed();
+    if (now < m_nextJogMetadataMs)
+        return;
+    m_nextJogMetadataMs = now + 50;
+    for (int deck = 1; deck <= 4; ++deck) {
+        sendXx30(deck);
+        sendXx39(deck);
+    }
+}
+
+QVariantMap DDJFLX10Controller::jogDiagnostics(int deck) const
+{
+    if (deck < 1 || deck > 4)
+        return {};
+    const auto feed = deck <= 2 ? captureDeckStateFeed(deck) : DeckStateFeed{};
+    const auto* engine = deckEngine(deck);
+    const auto source = engine ? compensatedDisplayPosition(engine->getPlayheadPositionAtomic(),
+        feed.trackDurationSec, feed.latencyCompensationSec, feed.playing, feed.scratching, feed.reverse) : 0.0;
+    const auto indicator = cueIndicator(feed.cues, source, feed.reverse);
+    const auto format = [](const QByteArray& packet) {
+        return QString::fromLatin1(packet.toHex(' ')).toUpper();
+    };
+    PadReports lastReports;
+#if defined(BROCKDJ_FLX10_HAS_HID)
+    {
+        std::lock_guard lock(m_hidWriteMutex);
+        lastReports = m_lastPadReports[deck];
+    }
+#endif
+    QStringList reports;
+    for (const auto& report : lastReports)
+        if (!report.isEmpty())
+            reports.append(format(report));
+    QVariantList pads;
+    if (m_midiManager) {
+        for (const auto& pad : m_midiManager->flx10PadOverview(deck))
+            pads.append(QVariantMap{{"text", pad.text}, {"style", pad.style}, {"flag", pad.flag}});
+    }
+    QVariantList cues;
+    for (int i = 0; i < 8; ++i) {
+        const auto& cue = m_nativeCues[deck][i];
+        cues.append(QVariantMap{{"slot", i + 1}, {"present", cue.present}, {"seconds", cue.seconds}, {"code", cue.code}});
+    }
+    return {
+        {"connected", m_connected}, {"pads", pads}, {"xx39", reports},
+        {"cues", cues}, {"xx30", format(m_lastCueReports[deck])}, {"cueSlot", indicator.slot + 1},
+        {"cueState", feed.cueTestState < 0 ? indicator.state : feed.cueTestState},
+        {"cueCode", feed.cueTestState < 0 ? indicator.code : feed.cueTestCode},
+        {"displayFlags", feed.displayFlags}
+    };
+}
+
+bool DDJFLX10Controller::replayJogReports(int deck, const QString& hex)
+{
+    if (!m_connected || deck < 1 || deck > 4 || hex.size() > kHidPacketSize * kXx39Fragments * 4)
+        return false;
+    QByteArray digits;
+    for (auto ch : hex) {
+        if (ch.isSpace())
+            continue;
+        const auto c = ch.toLower().toLatin1();
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')))
+            return false;
+        digits.append(c);
+    }
+    const auto bytes = QByteArray::fromHex(digits);
+    if (digits.size() != bytes.size() * 2 || bytes.size() < kHidPacketSize)
+        return false;
+    if (bytes[1] == char(0x30) && bytes.size() == kHidPacketSize
+        && bytes.mid(2, 4) == QByteArray::fromHex("01000100")) {
+        auto report = bytes;
+        put8(report, 0, deckByte(deck));
+        return writePacket(report);
+    }
+    if (bytes[1] != char(0x39) || bytes.size() != kHidPacketSize * kXx39Fragments)
+        return false;
+    PadReports reports;
+    for (int i = 0; i < kXx39Fragments; ++i) {
+        auto& report = reports[i];
+        report = bytes.mid(i * kHidPacketSize, kHidPacketSize);
+        if (report[1] != char(0x39) || report[2] != char(i + 1)
+            || report[3] != 0 || report[4] != char(kXx39Fragments) || report[5] != 0)
+            return false;
+        put8(report, 0, deckByte(deck));
+    }
+    return writePackets(reports);
+}
+
+bool DDJFLX10Controller::setJogCueTest(int deck, int flags, int state, int code)
+{
+    if (!m_connected || deck < 1 || deck > 4 || (flags != 0x80 && flags != 0x88)
+        || (state != -1 && state != 0 && state != 4 && state != 5) || code < 0 || code > 255)
+        return false;
+    if (deck > 2 && (state != -1 || flags != 0x80))
+        return false;
+    m_cueTests[deck] = {state, code, static_cast<uint8_t>(flags)};
+    if (state < 0 && flags == 0x80) {
+        // Restore the live cue and pad content after manual fixture replay.
+        m_lastCueReports[deck].clear();
+        m_padOverviews[deck].reset();
+        m_nextJogMetadataMs = 0;
+    }
+    publishDeckState(deck);
+    return true;
 }
 bool DDJFLX10Controller::sendXx33Album(int deck, const QByteArray& jpeg)
 {
@@ -513,6 +631,10 @@ DDJFLX10Controller::captureDeckStateFeed(int deck) const
     feed.reverse = engine->isReverse();
     feed.latencyCompensationSec = engine->visualLatencyCompensationSeconds();
     feed.keyByte = m_cachedDeckKeyBytes[deck];
+    feed.cues = m_nativeCues[deck];
+    feed.cueTestState = m_cueTests[deck].state;
+    feed.cueTestCode = m_cueTests[deck].code;
+    feed.displayFlags = m_cueTests[deck].flags;
     return feed;
 }
 
@@ -562,6 +684,8 @@ void DDJFLX10Controller::displayThreadLoop()
     const auto period = std::chrono::milliseconds(kJogStateIntervalMs);
     const auto epoch = clock::now();
     auto next = epoch + period;
+    std::array<std::optional<double>, 5> lastScratchPosition;
+    std::array<bool, 5> scratchReverse {};
 
     while (!m_displayThreadStopping.load(std::memory_order_acquire)) {
         std::this_thread::sleep_until(next);
@@ -584,8 +708,10 @@ void DDJFLX10Controller::displayThreadLoop()
 
         for (int deck = 1; deck <= 2; ++deck) {
             auto& cell = m_deckStateCells[static_cast<std::size_t>(deck)];
-            if (cell.forceResend.exchange(false, std::memory_order_acq_rel))
+            if (cell.forceResend.exchange(false, std::memory_order_acq_rel)) {
                 m_displayLastPacket[deck].clear();
+                lastScratchPosition[deck].reset();
+            }
 
             const DeckStateFeed feed = readDeckState(deck);
             DeckDisplaySnapshot snapshot;
@@ -619,6 +745,20 @@ void DDJFLX10Controller::displayThreadLoop()
                     feed.reverse);
             }
 
+            if (snapshot.scratching) {
+                if (!lastScratchPosition[deck])
+                    scratchReverse[deck] = snapshot.reverse;
+                else if (snapshot.sourcePositionSec != *lastScratchPosition[deck])
+                    scratchReverse[deck] = snapshot.sourcePositionSec < *lastScratchPosition[deck];
+                lastScratchPosition[deck] = snapshot.sourcePositionSec;
+            } else {
+                lastScratchPosition[deck].reset();
+            }
+            snapshot.hotCue = cueIndicator(feed.cues, snapshot.sourcePositionSec,
+                                           snapshot.scratching ? scratchReverse[deck] : snapshot.reverse);
+            snapshot.displayFlags = feed.displayFlags;
+            if (feed.cueTestState >= 0)
+                snapshot.hotCue = {static_cast<uint8_t>(feed.cueTestState), static_cast<uint8_t>(feed.cueTestCode), -1};
             sendXx27(deck, snapshot, nowMs);
         }
     }

@@ -23,6 +23,11 @@ public:
     ~ControllerIntegrationManager() override;
 
     void setDecks(DjEngine* deckA, DjEngine* deckB);
+    void setMidiManager(MidiControllerManager* midi) { m_flx10.setMidiManager(midi); }
+    Q_INVOKABLE QVariantMap flx10JogDiagnostics(int deck) const { return m_flx10.jogDiagnostics(deck); }
+    Q_INVOKABLE bool replayFlx10JogReports(int deck, const QString& hex) { return m_flx10.replayJogReports(deck, hex); }
+    Q_INVOKABLE bool setFlx10JogCueTest(int deck, int flags, int state, int code)
+    { return m_flx10.setJogCueTest(deck, flags, state, code); }
     void prepareForShutdown() noexcept;
 
     bool flx10Enabled() const { return m_flx10Enabled; }

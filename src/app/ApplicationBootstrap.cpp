@@ -279,6 +279,8 @@ int runApplication(int argc, char *argv[])
             break;
         }
     }
+    const bool startupFlx10Smoke = startupCloseSmoke && !startupEarlyCloseSmoke
+        && qEnvironmentVariableIntValue("BROCKDJ_SMOKE_FLX10") == 1;
 
     std::unique_ptr<QTemporaryDir> startupSmokeDirectory;
     if (startupCloseSmoke) {
@@ -736,7 +738,7 @@ int runApplication(int argc, char *argv[])
             ApplicationLifecycle::setQmlContextProperty(
                 engine, QmlContextProperty::DeckD, runtime.deckD.get());
 
-            if (!startupCloseSmoke) {
+            if (!startupCloseSmoke || startupFlx10Smoke) {
                 auto* midi = new MidiControllerManager(runtime.parameterStore.get(),
                                                        *runtime.controlClock, &app);
                 QQmlEngine::setObjectOwnership(midi, QQmlEngine::CppOwnership);
@@ -750,6 +752,7 @@ int runApplication(int argc, char *argv[])
                 runtime.controllerManager = std::make_unique<ControllerIntegrationManager>(
                     *runtime.controlClock);
                 runtime.controllerManager->setDecks(runtime.deckA.get(), runtime.deckB.get());
+                runtime.controllerManager->setMidiManager(midi);
                 QObject::connect(runtime.controllerManager.get(), &ControllerIntegrationManager::flx10StatusChanged,
                                  midi, [midi, controller = runtime.controllerManager.get()] {
                                      midi->setFlx10HidKeepAlive(controller->flx10KeepAliveActive());
@@ -764,7 +767,7 @@ int runApplication(int argc, char *argv[])
                                          settingsManager.flx10ControllerSupportEnabled());
                                  });
                 runtime.controllerManager->setFlx10Enabled(
-                    settingsManager.flx10ControllerSupportEnabled());
+                    settingsManager.flx10ControllerSupportEnabled() || startupFlx10Smoke);
                 QObject::connect(&settingsManager,
                                  &SettingsManager::controllerSettingsChanged,
                                  midi,
@@ -1020,7 +1023,7 @@ int runApplication(int argc, char *argv[])
                 startupSmokeReady = true;
                 qInfo() << "[startup-smoke] Runtime ready; closing initialized root";
                 if (!startupEarlyCloseSmoke) {
-                    QTimer::singleShot(0, &app, [&runtime, &app] {
+                    QTimer::singleShot(0, &app, [&runtime, &app, startupFlx10Smoke] {
                         auto* window = qobject_cast<QWindow*>(
                             runtime.rootObjectForStartup.data());
                         if (!window) {
@@ -1399,6 +1402,33 @@ int runApplication(int argc, char *argv[])
                             qCritical() << "[startup-smoke] Library workspace, player drop or saved startup modes did not route correctly";
                             app.exit(2);
                             return;
+                        }
+                        if (startupFlx10Smoke) {
+                            const auto sentPadMode = [&runtime](const QByteArray& title) {
+                                QElapsedTimer wait;
+                                wait.start();
+                                do {
+                                    const auto report = runtime.controllerManager->flx10JogDiagnostics(1);
+                                    const auto fragments = report.value(QStringLiteral("xx39")).toStringList();
+                                    const auto cue = QByteArray::fromHex(report.value(QStringLiteral("xx30")).toByteArray());
+                                    if (report.value(QStringLiteral("connected")).toBool() && cue.size() == 128
+                                        && cue[10] == 1 && fragments.size() == 3
+                                        && QByteArray::fromHex(fragments.front().toLatin1()).mid(7).startsWith(title))
+                                        return true;
+                                    QCoreApplication::processEvents();
+                                    QThread::msleep(5);
+                                } while (wait.elapsed() < 2000);
+                                return false;
+                            };
+                            const bool sentHotCue = sentPadMode(QByteArrayLiteral("HOT CUE"));
+                            runtime.midiManager->selectPerformancePadMode(
+                                QStringLiteral("deckA"), static_cast<int>(MidiPadMode::PadFx));
+                            if (!sentHotCue || !sentPadMode(QByteArrayLiteral("PAD FX"))) {
+                                qCritical() << "[startup-smoke] FLX10 jog delivery:" << runtime.controllerManager->flx10Status();
+                                app.exit(2);
+                                return;
+                            }
+                            qInfo() << "[startup-smoke] FLX10 accepted HOT CUE and PAD FX fragments over HID";
                         }
                         const auto* sourceRail = window->findChild<QQuickItem*>(QStringLiteral("librarySourceRail"));
                         const auto* headerSource = window->findChild<QQuickItem*>(QStringLiteral("sourceSelectorButton"));

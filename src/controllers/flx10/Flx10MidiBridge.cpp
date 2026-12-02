@@ -217,6 +217,9 @@ static constexpr int kFlx10KeyShiftTable[3][8] = {
 static constexpr double kBeatLoopPadBeats[8] = { 0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0 };
 static constexpr double kSlipLoopPadBeats[8] = { 1.0 / 32.0, 1.0 / 16.0, 0.125, 0.25,
                                                  0.5, 1.0, 2.0, 4.0 };
+static constexpr int kBeatJumpPads[8] = { -16, -8, -4, -2, 2, 4, 8, 16 };
+static constexpr int kPadFxColors[8] = { 0x11, 0x11, 0x15, 0x15, 0x25, 0x25, 0x29, 0x29 };
+static constexpr int kBeatJumpColors[8] = { 0x01, 0x01, 0x11, 0x11, 0x15, 0x15, 0x1D, 0x1D };
 
 bool parsePadModeParam(const QString& paramId, QChar& deck, MidiPadMode& mode)
 {
@@ -928,8 +931,6 @@ void MidiControllerManager::refreshPerformancePadLeds(QChar deck, DjEngine* engi
 
     refreshHotCueLeds(deck, engine);
 
-    static constexpr int kPadFxColors[8] = { 0x11, 0x11, 0x15, 0x15, 0x25, 0x25, 0x29, 0x29 };
-    static constexpr int kBeatJumpColors[8] = { 0x01, 0x01, 0x11, 0x11, 0x15, 0x15, 0x1D, 0x1D };
     for (int i = 0; i < 8; ++i) {
         sendMidiNoteLed(status, 0x10 + i, kPadFxColors[i]);
         sendMidiNoteLed(status, 0x20 + i, kBeatJumpColors[i]);
@@ -1020,6 +1021,108 @@ MidiPadMode MidiControllerManager::padModeForDeck(QChar deck) const
     case 'D': return m_deckDPadMode;
     default: return MidiPadMode::HotCue;
     }
+}
+
+flx10_protocol::JogCues MidiControllerManager::flx10JogCues(int deck) const
+{
+    using namespace flx10_protocol;
+    JogCues result;
+    const auto* engine = deck >= 1 && deck <= 4 ? engineForDeck(QChar('A' + deck - 1)) : nullptr;
+    if (!engine || !engine->hasTrack())
+        return result;
+    result.loaded = true;
+    result.duration = engine->getDuration();
+    const auto cues = engine->hotCues();
+    for (int i = 0; i < static_cast<int>(result.cues.size()); ++i) {
+        const auto cue = cues.value(i).toMap();
+        if (cue.value(QStringLiteral("set")).toBool()) {
+            const auto color = cueColorsForLed(hotCueLedValueForColor(cue.value(QStringLiteral("color")).toString()));
+            result.cues[i] = {cue.value(QStringLiteral("positionSec")).toDouble(), color.cue, true};
+        }
+    }
+    return result;
+}
+
+flx10_protocol::Xx39Overview MidiControllerManager::flx10PadOverview(int deck) const
+{
+    using namespace flx10_protocol;
+    Xx39Overview result;
+    if (deck < 1 || deck > 4)
+        return result;
+    const QChar letter('A' + deck - 1);
+    const auto mode = padModeForDeck(letter);
+    static constexpr std::array titles {
+        "HOT CUE", "PAD FX", "BEAT JUMP", "SAMPLER", "KEY SHIFT", "BEAT LOOP", "SLIP LOOP", "STEMS"
+    };
+    result[0].text = QString::fromLatin1(titles[static_cast<std::size_t>(mode)]);
+    const auto keyRange = static_cast<std::size_t>(keyShiftRangeForDeck(letter));
+    if (mode == MidiPadMode::KeyShift)
+        result[0].text += QStringLiteral(" %1").arg(keyRange + 1);
+    if (mode == MidiPadMode::Sampler && m_sampler)
+        result[0].text += QStringLiteral(" %1").arg(QChar('A' + m_sampler->bank()));
+    const auto* engine = engineForDeck(letter);
+    const auto cues = mode == MidiPadMode::HotCue && engine && engine->hasTrack()
+        ? engine->hotCues() : QVariantList{};
+    const auto samples = mode == MidiPadMode::Sampler && m_sampler
+        ? m_sampler->slotList() : QVariantList{};
+    static constexpr std::array padFxLabels {"ECHO", "FLANGE", "REVERB", "REPEAT",
+        "ECHO OUT", "BACKSPIN", "BRAKE", "ROLLOUT"};
+    static constexpr std::array stemLabels {"VOCALS", "MELODY", "BASS", "DRUMS",
+        "VOCAL ECHO", "INST ECHO", "INST BRAKER", "DRUMS ECHO"};
+    const auto beatsText = [](double beats) {
+        return beats < 1.0 ? QStringLiteral("1/%1").arg(qRound(1.0 / beats))
+                           : QString::number(static_cast<int>(beats));
+    };
+    for (int i = 0; i < 8; ++i) {
+        auto& pad = result[i + 1];
+        switch (mode) {
+        case MidiPadMode::HotCue: {
+            pad = {0x3f, {}, 0x02};
+            const auto cue = cues.value(i).toMap();
+            if (!cue.value(QStringLiteral("set")).toBool())
+                break;
+            pad.style = cueColorsForLed(hotCueLedValueForColor(cue.value(QStringLiteral("color")).toString())).pad;
+            pad.text = cue.value(QStringLiteral("label")).toString();
+            if (pad.text.isEmpty()) {
+                const int sec = static_cast<int>(cue.value(QStringLiteral("positionSec")).toDouble());
+                pad.text = QStringLiteral("%1:%2").arg(sec / 60, 2, 10, QLatin1Char('0'))
+                                                  .arg(sec % 60, 2, 10, QLatin1Char('0'));
+            }
+            break;
+        }
+        case MidiPadMode::PadFx:
+            pad = {cueColorsForLed(kPadFxColors[i]).pad, QString::fromLatin1(padFxLabels[i]), 0};
+            break;
+        case MidiPadMode::BeatJump:
+            pad = {cueColorsForLed(kBeatJumpColors[i]).pad,
+                   QStringLiteral("%1%2").arg(kBeatJumpPads[i] > 0 ? QStringLiteral("+") : QString())
+                                          .arg(kBeatJumpPads[i]), 0};
+            break;
+        case MidiPadMode::Sampler: {
+            const auto sample = samples.value(i).toMap();
+            pad = sample.value(QStringLiteral("loaded")).toBool()
+                ? Xx39Record{cueColorsForLed(hotCueLedValueForColor(sample.value(QStringLiteral("color")).toString())).pad,
+                             sample.value(QStringLiteral("name")).toString(), 0}
+                : Xx39Record{0x3f, {}, 0};
+            break;
+        }
+        case MidiPadMode::KeyShift: {
+            const int key = kFlx10KeyShiftTable[keyRange][i];
+            pad = {0x01, key > 0 ? QStringLiteral("+%1").arg(key) : QString::number(key), 0};
+            break;
+        }
+        case MidiPadMode::BeatLoop:
+            pad = {0x0e, beatsText(kBeatLoopPadBeats[i]), 0};
+            break;
+        case MidiPadMode::SlipLoop:
+            pad = {0x3a, beatsText(kSlipLoopPadBeats[i]), 0};
+            break;
+        case MidiPadMode::Stems:
+            pad = {static_cast<uint8_t>(i < 4 ? 0x01 : 0x25), QString::fromLatin1(stemLabels[i]), 0};
+            break;
+        }
+    }
+    return result;
 }
 
 DjEngine* MidiControllerManager::engineForDeck(QChar deck) const noexcept
@@ -1652,7 +1755,6 @@ void MidiControllerManager::handlePerformancePad(QChar deck,
     if (mode == MidiPadMode::BeatJump) {
         if (!pressed)
             return;
-        static constexpr double kBeatJumpPads[8] = { -16.0, -8.0, -4.0, -2.0, 2.0, 4.0, 8.0, 16.0 };
         engine->beatJump(kBeatJumpPads[padIndex]);
         return;
     }

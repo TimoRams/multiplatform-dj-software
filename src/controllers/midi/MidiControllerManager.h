@@ -11,6 +11,7 @@
 #include "app/ControlClock.h"
 #include "controllers/flx10/Flx10BeatFxDisplay.h"
 #include "controllers/flx10/Flx10InputOwnership.h"
+#include "controllers/flx10/Flx10Protocol.h"
 #include "controllers/flx10/Flx10JogRouter.h"
 #include "controllers/flx10/Flx10RealtimeScratchIngress.h"
 #include "MidiInputState.h"
@@ -125,6 +126,8 @@ public:
     void connectDecks(DjEngine* deckA, DjEngine* deckB,
                       DjEngine* deckC, DjEngine* deckD);
     void connectFxManager(FxManager* fxManager);
+    [[nodiscard]] flx10_protocol::JogCues flx10JogCues(int deck) const;
+    [[nodiscard]] flx10_protocol::Xx39Overview flx10PadOverview(int deck) const;
     void setFlx10HidKeepAlive(bool active);
     Q_INVOKABLE QVariantMap flx10BeatFxDiagnostics() const;
     Q_INVOKABLE void setFlx10BeatFxSpacing(int ms);
