@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QDateTime>
 #include <QObject>
 #include <QString>
 #include <QSqlDatabase>
@@ -233,6 +234,7 @@ public:
     // Human-readable mirrored database status for the exit dialog.
     Q_PROPERTY(QString mirroredDatabaseStatus READ mirroredDatabaseStatus NOTIFY mirroredDatabaseStatusChanged)
     Q_INVOKABLE QString mirroredDatabaseStatus() const;
+    Q_INVOKABLE QDateTime lastManualBackupTime() const;
 
     // True only when the previous session ended uncleanly *and* had pending library
     // writes — not on a normal Ctrl+C exit with no DB mutations.

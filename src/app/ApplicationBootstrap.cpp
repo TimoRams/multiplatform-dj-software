@@ -1534,6 +1534,9 @@ int runApplication(int argc, char *argv[])
                             capture(QStringLiteral("performance-library-rail"));
                             window->setProperty("showLibrary", false);
                             window->setProperty("activeMainTab", QStringLiteral("performance"));
+                            QMetaObject::invokeMethod(window, "requestAppClose");
+                            capture(QStringLiteral("exit-manual-backup"));
+                            QMetaObject::invokeMethod(window, "cancelAppClosePrompt");
                             for (const auto& size : {QSize(1280, 720), QSize(1280, 800), QSize(1366, 768),
                                                      QSize(1920, 1080), QSize(2560, 1440), QSize(3840, 2160)}) {
                                 window->resize(size);

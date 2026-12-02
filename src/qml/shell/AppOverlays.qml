@@ -627,11 +627,27 @@ Item {
             }
 
             Text {
+                id: databaseStatus
                 width: parent.width
                 visible: !window.exitShutdownInProgress
-                text: (typeof libraryDb !== "undefined" && libraryDb !== null)
-                      ? (libraryDb.mirroredDatabaseStatus ? libraryDb.mirroredDatabaseStatus : "DB A: unknown | DB B: unknown")
-                      : "DB A: unknown | DB B: unknown"
+                text: (typeof libraryDb !== "undefined" && libraryDb)
+                    ? (libraryDb.mirroredDatabaseStatus || qsTr("DB A: unknown | DB B: unknown"))
+                    : qsTr("DB A: unknown | DB B: unknown")
+                color: UiTheme.textSecondary
+                horizontalAlignment: Text.AlignHCenter
+                wrapMode: Text.WordWrap
+                font.pixelSize: window.sp(11)
+            }
+
+            Text {
+                objectName: "lastManualBackupStatus"
+                width: parent.width
+                visible: databaseStatus.visible
+                readonly property var backupTime: visible && typeof libraryDb !== "undefined" && libraryDb
+                    ? libraryDb.lastManualBackupTime() : null
+                text: backupTime && !isNaN(backupTime.getTime())
+                    ? qsTr("Last manual backup: %1").arg(backupTime.toLocaleString(Qt.locale(), Locale.ShortFormat))
+                    : qsTr("No manual backup yet")
                 color: UiTheme.textSecondary
                 horizontalAlignment: Text.AlignHCenter
                 wrapMode: Text.WordWrap

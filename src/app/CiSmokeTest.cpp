@@ -90,6 +90,8 @@ bool testLiveDeckFeatures(QString& error)
         if (!condition) { error = QString::fromLatin1(message); ok = false; }
         return condition;
     };
+    require(!database.lastManualBackupTime().isValid(),
+            "a new library must not report a manual backup from its mirrors");
     {
         const int master = AudioEngine::masterFirstChannel();
         const int booth = AudioEngine::boothFirstChannel();
@@ -885,7 +887,19 @@ bool testLiveDeckFeatures(QString& error)
         bus.releaseResources();
         deck.releaseTransportReaders();
     }
-    database.shutdown(false);
+    database.shutdown(true);
+    const auto backupTime = database.lastManualBackupTime();
+    require(backupTime.isValid(), "manual shutdown backup was not published");
+    {
+        LibraryDatabase reopened;
+        if (require(reopened.open(), "cannot reopen library after manual backup")) {
+            require(reopened.lastManualBackupTime() == backupTime,
+                    "manual backup timestamp must survive reopening");
+            reopened.shutdown(false);
+            require(reopened.lastManualBackupTime() == backupTime,
+                    "automatic mirror maintenance must not change the manual backup timestamp");
+        }
+    }
     settings.getAppProperties().closeFiles();
     return ok;
 }

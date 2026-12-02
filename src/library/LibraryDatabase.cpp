@@ -151,6 +151,12 @@ bool LibraryDatabase::open()
 
     return true;
 }
+QDateTime LibraryDatabase::lastManualBackupTime() const
+{
+    const QFileInfo backup(m_manualBackupDbPath);
+    return backup.isFile() && backup.size() > 0 ? backup.lastModified() : QDateTime{};
+}
+
 QString LibraryDatabase::mirroredDatabaseStatus() const
 {
     if (m_lastRecoveryEvent.isEmpty())

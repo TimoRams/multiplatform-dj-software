@@ -2385,6 +2385,8 @@ bool appOverlaysRuntimeTests(const std::string& source)
         import QtQml
         QtObject {
             property bool recoveryWarningNeeded: true
+            property date backupTime: new Date(NaN)
+            function lastManualBackupTime() { return backupTime }
             function recoveryWarningMessage() { return "Recovered from an interrupted shutdown" }
         }
     )"), "AppOverlays recovery sink instantiates");
@@ -2586,6 +2588,17 @@ bool appOverlaysRuntimeTests(const std::string& source)
     QCoreApplication::processEvents();
     ok &= require(exitItem->isVisible() && exitItem->property("focus").toBool() && !statusItem->isVisible(),
                   "exit prompt visibility and focus follow the application window");
+    auto* backupStatus = exitItem->findChild<QObject*>("lastManualBackupStatus");
+    ok &= require(backupStatus && backupStatus->property("text") == "No manual backup yet",
+                  "exit prompt shows when no manual backup exists");
+    const QDateTime backupTime(QDate(2025, 10, 4), QTime(14, 35));
+    appWindow->setProperty("exitPromptVisible", false);
+    libraryDb->setProperty("backupTime", backupTime);
+    appWindow->setProperty("exitPromptVisible", true);
+    QCoreApplication::processEvents();
+    ok &= require(backupStatus && backupStatus->property("text").toString()
+                      == "Last manual backup: " + QLocale().toString(backupTime, QLocale::ShortFormat),
+                  "the reopened exit prompt shows the actual backup date and local time");
     auto* backdrop = exitItem->findChild<QObject*>("exitBackdrop");
     if (!require(backdrop != nullptr, "exit uses the shared GPU backdrop"))
         return false;
