@@ -450,6 +450,20 @@ bool testLiveDeckFeatures(QString& error)
             require(std::abs(midi.flx10BeatFxDiagnostics().value("bpm").toDouble() - 129.60) < 0.01,
                     "the FLX10 display uses the selected deck's adjusted BPM");
             deck.setTempoPercent(priorTempo);
+            for (const auto& [note, expected] : std::array<std::pair<int, QVariantList>, 3> {{
+                     {0x0d, {1.0, 1.0, 1.0, 0.0}},
+                     {0x0e, {0.0, 1.0, 1.0, 1.0}},
+                     {0x0f, {1.0, 0.0, 0.0, 1.0}}}}) {
+                const QVariantList unity {1.0, 1.0, 1.0, 1.0};
+                sendMidi(juce::MidiMessage::noteOn(1, note, static_cast<juce::uint8>(127)));
+                sendMidi(juce::MidiMessage::noteOn(1, note, static_cast<juce::uint8>(127)));
+                sendMidi(juce::MidiMessage::noteOff(1, note));
+                require(deck.stemGains() == (stemController.supported() ? expected : unity),
+                        "ACTIVE PART press must map to the correct stem group");
+                sendMidi(juce::MidiMessage::noteOn(1, note, static_cast<juce::uint8>(127)));
+                sendMidi(juce::MidiMessage::noteOff(1, note));
+                require(deck.stemGains() == unity, "ACTIVE PART can restore the group");
+            }
             midi.selectPerformancePadMode("deckA", static_cast<int>(MidiPadMode::Stems));
             for (const int note : {0x00, 0x10, 0x20, 0x30, 0x70, 0x78}) {
                 deck.resetStemGains();

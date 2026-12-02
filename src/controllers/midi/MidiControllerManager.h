@@ -501,6 +501,7 @@ private:
     [[nodiscard]] flx10::Flx10BeatFxDisplay::State flx10BeatFxState() const;
     void traceFlx10BeatFx(const QString& direction, const QByteArray& packet);
     void traceFlx10BeatFxInput(int msgId, float value, bool noteOff);
+    void refreshFlx10StemLeds(QChar deck, DjEngine* engine);
     void stepBeatFxDivision(int direction);
     void updateBeatFxBlink();
     bool sendMidiShort(int statusNo, int controlNo, int value, const QString& messageType = QStringLiteral("raw"));

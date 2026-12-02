@@ -97,6 +97,27 @@ void DjEngine::toggleStemMute(int stem)
     setStemGain(stem, state->gain(static_cast<Stem>(stem)) > 0.5f ? 0.0 : 1.0);
 }
 
+void DjEngine::toggleStemGroup(unsigned mask)
+{
+    const auto state = m_audioPipeline ? m_audioPipeline->stemMixState() : nullptr;
+    mask &= (1u << brockdj::stems::kStemCount) - 1u;
+    if (!state || !mask || !m_hasTrack)
+        return;
+    const auto gains = state->audibleGains();
+    const bool anyAudible = [&] {
+        for (int stem = 0; stem < brockdj::stems::kStemCount; ++stem)
+            if ((mask & (1u << stem)) && gains[stem] > 0.5f)
+                return true;
+        return false;
+    }();
+    if (anyAudible && !ensureStemsRequested())
+        return;
+    for (int stem = 0; stem < brockdj::stems::kStemCount; ++stem)
+        if (mask & (1u << stem))
+            state->setGain(static_cast<Stem>(stem), anyAudible ? 0.0f : 1.0f);
+    emit stemGainsChanged();
+}
+
 void DjEngine::soloStem(int stem)
 {
     if (stem < 0 || stem >= brockdj::stems::kStemCount || !m_audioPipeline)

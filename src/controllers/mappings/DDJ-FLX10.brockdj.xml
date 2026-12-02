@@ -337,6 +337,20 @@
     <Entry paramId="deckA_beatjump_search_forward" status="0x90" control="0x71" type="momentary"/>
     <Entry paramId="deckB_beatjump_search_forward" status="0x91" control="0x71" type="momentary"/>
 
+    <!-- ACTIVE PART buttons use the deck MIDI channel, independent of pad mode. -->
+    <Entry paramId="deckA_active_part_drums" status="0x90" control="0x0D" type="momentary"/>
+    <Entry paramId="deckA_active_part_vocal" status="0x90" control="0x0E" type="momentary"/>
+    <Entry paramId="deckA_active_part_inst" status="0x90" control="0x0F" type="momentary"/>
+    <Entry paramId="deckB_active_part_drums" status="0x91" control="0x0D" type="momentary"/>
+    <Entry paramId="deckB_active_part_vocal" status="0x91" control="0x0E" type="momentary"/>
+    <Entry paramId="deckB_active_part_inst" status="0x91" control="0x0F" type="momentary"/>
+    <Entry paramId="deckC_active_part_drums" status="0x92" control="0x0D" type="momentary"/>
+    <Entry paramId="deckC_active_part_vocal" status="0x92" control="0x0E" type="momentary"/>
+    <Entry paramId="deckC_active_part_inst" status="0x92" control="0x0F" type="momentary"/>
+    <Entry paramId="deckD_active_part_drums" status="0x93" control="0x0D" type="momentary"/>
+    <Entry paramId="deckD_active_part_vocal" status="0x93" control="0x0E" type="momentary"/>
+    <Entry paramId="deckD_active_part_inst" status="0x93" control="0x0F" type="momentary"/>
+
     <!-- Beat FX section, MIDI channel 5 in FLX10 terms. -->
     <Entry paramId="beat_fx_select_1" status="0x94" control="0x20" type="toggle"/>
     <Entry paramId="beat_fx_select_2" status="0x94" control="0x21" type="toggle"/>

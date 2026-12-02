@@ -60,6 +60,15 @@ AUTO/TAP indicator semantics and beat indicator remain unverified.
   have no Beat FX DSP route. Selecting them does not create a second DSP
   instance or route them through Master.
 
+## Active Part buttons
+
+The three deck buttons are assigned on deck MIDI channels 1–4. `0D` toggles
+Drums, `0E` toggles Vocals and `0F` toggles Melody and Bass as a group. When
+only one instrumental part is audible, the next INST press mutes both. When
+both are muted, the next press restores both. The LEDs follow the actual deck
+gains, including changes made from the Stem pads. These bindings work in
+every pad mode.
+
 ## Diagnostics and hardware acceptance
 
 Open **Development Controls → FLX10 Beat FX**. You can encode/decode offline,
@@ -82,6 +91,8 @@ commands is disabled. To send a test, enable experimental sends explicitly.
   variants through the manual test.
 - [ ] Test standalone channel BPM and name messages only with experimental
   sends enabled. Record any LCD or internal effect changes.
+- [ ] Mute and restore DRUMS, VOCAL and INST on each deck across pad modes.
+  From the UI, mute only Melody and check the mixed-to-muted INST transition.
 - [ ] Reconnect during playback. Check the restored FX display, jog waveforms,
   Hot Cue markers, PAGE overview and audio routing.
 

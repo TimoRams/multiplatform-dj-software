@@ -13,6 +13,7 @@ using namespace midi;
 #include "app/SettingsManager.h"
 #include "controllers/flx10/Flx10JogRouter.h"
 #include "controllers/flx10/Flx10TransportControls.h"
+#include "stems/StemTrackData.h"
 
 #include <QDebug>
 #include <QMetaObject>
@@ -54,6 +55,21 @@ constexpr std::array<BeatFxChannelMapping, 7> kBeatFxChannels {{
     { "beat_fx_channel_master", MidiBeatFxTarget::Master },
     { "beat_fx_channel_mic", MidiBeatFxTarget::Mic },
     { "beat_fx_channel_sampler", MidiBeatFxTarget::Sampler }
+}};
+
+struct ActivePart {
+    const char* control;
+    int note;
+    unsigned mask;
+};
+constexpr unsigned stemBit(brockdj::stems::Stem stem)
+{
+    return 1u << static_cast<int>(stem);
+}
+constexpr std::array<ActivePart, 3> kActiveParts {{
+    {"active_part_drums", 0x0d, stemBit(brockdj::stems::Stem::Drums)},
+    {"active_part_vocal", 0x0e, stemBit(brockdj::stems::Stem::Vocals)},
+    {"active_part_inst", 0x0f, stemBit(brockdj::stems::Stem::Melody) | stemBit(brockdj::stems::Stem::Bass)}
 }};
 
 constexpr int beatFxDeckNumber(MidiBeatFxTarget target) noexcept
@@ -976,8 +992,23 @@ void MidiControllerManager::refreshAllDeckLeds()
     refreshDeckLeds(QLatin1Char('B'), m_deckB);
     refreshDeckLeds(QLatin1Char('C'), m_deckC);
     refreshDeckLeds(QLatin1Char('D'), m_deckD);
+    for (const char deck : {'A', 'B', 'C', 'D'})
+        refreshFlx10StemLeds(QLatin1Char(deck), engineForDeck(QLatin1Char(deck)));
     refreshFxLeds();
     refreshMixerLeds();
+}
+
+void MidiControllerManager::refreshFlx10StemLeds(QChar deck, DjEngine* engine)
+{
+    if (!m_beatFxDisplay.running())
+        return;
+    const auto gains = engine && engine->hasTrack() ? engine->stemGains() : QVariantList {};
+    for (const auto& part : kActiveParts) {
+        bool audible = false;
+        for (qsizetype stem = 0; stem < gains.size(); ++stem)
+            audible |= (part.mask & (1u << stem)) && gains[stem].toDouble() > 0.5;
+        sendMidiNoteLed(0x90 + deck.toLatin1() - 'A', part.note, audible ? 0x7f : 0);
+    }
 }
 
 MidiPadMode MidiControllerManager::padModeForDeck(QChar deck) const
@@ -2300,6 +2331,7 @@ void MidiControllerManager::connectDecks(DjEngine* deckA, DjEngine* deckB,
                          this, [this, deck, engine] { refreshPerformancePadLeds(deck, engine); });
         QObject::connect(engine, &DjEngine::stemGainsChanged,
                          this, [this, deck, engine] {
+                             refreshFlx10StemLeds(deck, engine);
                              if (padModeForDeck(deck) == MidiPadMode::Stems)
                                  refreshPerformancePadLeds(deck, engine);
                          });
@@ -2629,6 +2661,16 @@ void MidiControllerManager::connectDecks(DjEngine* deckA, DjEngine* deckB,
         QChar directDeck;
         if (handleBeatJumpButton(id, value))
             return;
+        if (id.contains(QLatin1String("_active_part_"))) {
+            for (const auto& part : kActiveParts) {
+                if (parseDeckButtonParam(id, QLatin1String(part.control), directDeck)) {
+                    if (value >= 0.5f)
+                        if (auto* engine = engineForDeck(directDeck))
+                            engine->toggleStemGroup(part.mask);
+                    return;
+                }
+            }
+        }
         int beatFxPosition = -1;
         if (parseBeatFxSelectParam(id, beatFxPosition)) {
             if (value >= 0.5f) {

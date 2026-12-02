@@ -547,6 +547,7 @@ public slots:
     Q_INVOKABLE void toggleStemEffect(int effect);
     Q_INVOKABLE void setStemGain(int stem, double gain);
     Q_INVOKABLE void toggleStemMute(int stem);
+    void toggleStemGroup(unsigned mask);
     // Only `stem` audible; pressing the same solo again restores all stems.
     Q_INVOKABLE void soloStem(int stem);
     Q_INVOKABLE void resetStemGains();
