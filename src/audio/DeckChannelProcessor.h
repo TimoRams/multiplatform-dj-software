@@ -75,7 +75,7 @@ struct MixerFilterBank {
 
     void setSnapshot(const MixerCoefficientSnapshot& snapshot) noexcept;
     void clearState() noexcept;
-    [[nodiscard]] float process(int channel, float input) noexcept;
+    [[nodiscard]] float process(int channel, float input, bool useColor = true) noexcept;
 };
 
 class DeckChannelProcessor : public juce::AudioSource {
@@ -98,7 +98,7 @@ public:
 
     void setFxSlotEffectType(int slot, EffectType type);
     void setFxSlotAmount(int slot, float amount);
-    void setFxSlotExternalDelayTime(int slot, float seconds);
+    void setFxSlotExternalDelayTime(int slot, float seconds, bool falling = false);
     void setFxSlotQuantizeEnabled(int slot, bool enabled);
     void setFxSlotBandMask(int slot, int mask);
     void setFxSlotPrimaryParam(int slot, float v);
@@ -170,7 +170,7 @@ private:
     [[nodiscard]] float getDecibelsFromKnob(float kb) const;
     void publishFilterSnapshot() noexcept;
     void activateFilterSnapshot() noexcept;
-    void processPreparedFilters(const juce::AudioSourceChannelInfo&) noexcept;
+    void processPreparedFilters(const juce::AudioSourceChannelInfo&, bool useColor) noexcept;
     FxProcessor* fxChainSlot(int slot);
 
     juce::AudioSource* source = nullptr;

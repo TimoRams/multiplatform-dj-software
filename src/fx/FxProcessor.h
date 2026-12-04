@@ -1,5 +1,7 @@
 #pragma once
 
+#include <limits>
+
 #include "fx/FxTypes.h"
 #include <juce_dsp/juce_dsp.h>
 #include <juce_audio_basics/juce_audio_basics.h>
@@ -37,7 +39,7 @@ public:
     ~FxProcessor();
 
     // Called once from prepareToPlay() on the audio thread.
-    void prepare(double sampleRate, int maxBlockSize, int numChannels);
+    void prepare(double sampleRate, int maxBlockSize, int numChannels, double maximumDelaySeconds = 16.0);
     void prepareSoundColor(double sampleRate, int maxBlockSize, int numChannels);
 
     // Called every audio block (audio thread only).
@@ -63,7 +65,7 @@ public:
     /// Override delay time for BPM-synced effects. seconds < 0 disables the
     /// override and falls back to amount-derived timing. Affects all timing-
     /// based effects (Echo, Flanger, Phaser, Tremolo, Roll, Mobius, etc.).
-    void setExternalDelayTime(float seconds);
+    void setExternalDelayTime(float seconds, bool falling = false);
     void setBandMask(int mask) noexcept { m_bandMask.store(mask & 7, std::memory_order_relaxed); }
     void setPostFaderSend(bool enabled) noexcept { m_postFaderSend.store(enabled, std::memory_order_relaxed); }
     bool hasPostFaderSend() const noexcept {
@@ -127,7 +129,8 @@ private:
     std::atomic<float> m_scParamAtomic{ 0.5f };  // generic 0..1 parameter for SC modes
     // BPM sync: overrides amount-derived delay when ≥ 0. Stored in seconds;
     // processEcho/processMtDelay multiply by m_sampleRate. -1 = disabled.
-    std::atomic<float> m_externalDelaySeconds { -1.f };
+    // A negative finite duration reverses signed sweeps. NaN selects free timing.
+    std::atomic<float> m_externalDelaySeconds { std::numeric_limits<float>::quiet_NaN() };
     std::atomic<bool> m_quantizeEnabled { true };
     bool m_audioQuantizeEnabled = true;
     bool m_delayStartPending = true;
@@ -190,6 +193,7 @@ private:
     void processPitchShifter(juce::AudioBuffer<float>& wet, int start, int n, float amount);
 
     // ── Echo / Low-Cut Echo / MT Delay ────────────────────────────────────────
+    int m_beatDelayCapacity = 0;
     static constexpr int kMaxDelaySamples = 192000; // up to ~4 s at 48 kHz
     // Fractional-delay line from the DSP layer — drop-in for the old hand-rolled
     // integer DelayLine, with an additional readFrac() for smooth time transitions.
@@ -206,7 +210,7 @@ private:
     // click that occurs when the amount knob moves between audio blocks.
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> m_echoDelaySmooth;
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> m_mtDelayTimeSmooth;
-    void prepareDelay();
+    void prepareDelay(double maximumDelaySeconds);
     void processEcho(juce::AudioBuffer<float>& wet, int start, int n,
                      float amount, bool lowCut);
     void processMtDelay(juce::AudioBuffer<float>& wet, int start, int n, float amount);

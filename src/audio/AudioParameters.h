@@ -47,6 +47,7 @@ struct AudioParameters {
     int masterFxType = 0;
     float masterFxAmount = 0.0f;
     float masterFxExternalDelaySeconds = -1.0f;
+    bool masterFxFalling = false;
     float masterFxPrimaryParameter = 0.5f;
 
     float crossfaderPosition = 0.0f;

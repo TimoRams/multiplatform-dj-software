@@ -3,6 +3,8 @@
 #include "controllers/midi/MidiParameterDispatch.h"
 #include "controllers/flx10/Flx10ControllerIdentity.h"
 #include "audio/AudioEngine.h"
+#include "audio/DeckAudioPipeline.h"
+#include "audio/RenderModeRouter.h"
 #include "fx/FxManager.h"
 #include "fx/FxTypes.h"
 
@@ -610,12 +612,15 @@ bool MidiControllerManager::sendMidiMessageWithDebug(const juce::MidiMessage& me
     const int data2 = size > 2 ? static_cast<unsigned char>(raw[2]) : 0;
     const int channel = (status & 0x0f) + 1;
 
-    // The latched Beat FX OFF note is actionable as well as a positive note.
+    // Latched FX OFF values are actionable just like ON values.
     const auto recordNoteFeedback = [&] {
         if (size == 3 && (status & 0xf0) == 0x90)
             m_outputEchoGuard.noteSent(10000 + (status & 0x0f) * 2000 + data1, data2,
                                        juce::Time::getMillisecondCounterHiRes() * 0.001,
-                                       status == 0x94 && data1 == 0x46 && m_beatFxDisplay.running());
+                                       (status == 0x94 && data1 == 0x46 && m_beatFxDisplay.running())
+                                           || (status == 0x96 && data1 >= 0x1b && data1 <= 0x1d));
+        if (m_flx10BeatFxTrace && status == 0x96 && data1 >= 0x1b && data1 <= 0x1d)
+            traceFlx10BeatFx(QStringLiteral("FX PART OUT"), QByteArray(reinterpret_cast<const char*>(raw), size));
     };
 
     QString type = messageType;
@@ -1392,15 +1397,8 @@ void MidiControllerManager::connectFxManager(FxManager* fxManager)
                      this, &MidiControllerManager::refreshFxLeds);
     QObject::connect(m_fxManager, &FxManager::soundColorStemMaskChanged,
                      this, &MidiControllerManager::refreshFxLeds);
-    // Keep the hardware's beat division in step with the on-screen unit, and
-    // re-derive the echo length whenever the assigned deck's tempo moves.
-    QObject::connect(m_fxManager, &FxManager::beatDiv1Changed, this, [this]
-    {
-        if (!m_fxManager)
-            return;
-        m_beatFxDivision = m_fxManager->beatDiv1();
-        pushBeatFxTiming();
-    });
+    QObject::connect(m_fxManager, &FxManager::beatDiv1Changed,
+                     this, &MidiControllerManager::pushBeatFxTiming);
     QObject::connect(m_fxManager, &FxManager::displayBpm1Changed,
                      this, &MidiControllerManager::pushBeatFxTiming);
     QObject::connect(m_fxManager, &FxManager::primaryParam1Changed,
@@ -1513,8 +1511,6 @@ void MidiControllerManager::applyBeatFxState(BeatFxEngage engage)
 void MidiControllerManager::pushBeatFxTiming()
 {
     m_beatFxDisplayDirty = true;
-    if (m_fxManager)
-        m_fxManager->setBeatDivision(1, m_beatFxDivision);
 }
 
 flx10::Flx10BeatFxDisplay::State MidiControllerManager::flx10BeatFxState() const
@@ -1546,13 +1542,7 @@ flx10::Flx10BeatFxDisplay::State MidiControllerManager::flx10BeatFxState() const
     if (type == EffectType::Reverb && m_fxManager) {
         result.parameter = QByteArray::number(qRound(m_fxManager->primaryParam1() * 100)) + '%';
     } else if (type != EffectType::Stretch && (!m_fxManager || m_fxManager->syncEnabled1())) {
-        static constexpr std::array<float, 8> kValues {0.0625f, 0.125f, 0.25f, 0.5f, 0.75f, 1, 2, 4};
-        static constexpr std::array<const char*, 8> kLabels {"1/16", "1/8", "1/4", "1/2", "3/4", "1", "2", "4"};
-        const auto match = std::ranges::find_if(kValues, [this](float beats) {
-            return std::abs(beats - m_beatFxDivision) < 0.001f;
-        });
-        if (match != kValues.end())
-            result.parameter = kLabels[static_cast<std::size_t>(match - kValues.begin())];
+        result.parameter = m_fxManager ? m_fxManager->beatDivisionLabel(1) : QByteArrayLiteral("1/4");
     }
     return result;
 }
@@ -1563,9 +1553,17 @@ QVariantMap MidiControllerManager::flx10BeatFxDiagnostics() const
     static const QStringList channels {tr("CH 1"), tr("CH 2"), tr("CH 3"), tr("CH 4"),
                                        tr("Master"), tr("Microphone"), tr("Sampler")};
     const int colorMask = m_fxManager ? m_fxManager->soundColorStemMask() : 0x0f;
-    QVariantList colorRouting, colorLeds;
+    QVariantList colorRouting, colorLeds, requestedLeds, colorKnobs, rendering;
     for (const char deck : {'A', 'B', 'C', 'D'}) {
         const auto* engine = engineForDeck(QLatin1Char(deck));
+        colorKnobs.append(m_fxManager ? m_fxManager->soundColorValue(deck - 'A') : 0.0f);
+        const auto mode = engine ? engine->audioEndpoint().renderModeRouter().activeRenderMode()
+                                 : engine::audio::RenderMode::Direct;
+        const auto path = !engine ? tr("Unavailable") : engine->jogFrameCueActive() ? tr("Frame cue")
+            : mode == engine::audio::RenderMode::Scratch ? tr("Scratch")
+            : !engine->isPlaying() ? tr("Paused")
+            : mode == engine::audio::RenderMode::Keylock ? tr("Keylock") : tr("Direct");
+        rendering.append(engine ? path + (engine->vinylJogEnabled() ? tr(" / Vinyl") : tr(" / CDJ")) : path);
         colorRouting.append(colorMask == 0x0f ? tr("Full mix") : colorMask == 0 ? tr("Dry")
             : engine && engine->hasTrack() && engine->stemsPlayheadReady() && !engine->isScratchVisualActive()
                 ? tr("Stem FX available") : tr("Dry / waiting"));
@@ -1573,6 +1571,7 @@ QVariantMap MidiControllerManager::flx10BeatFxDiagnostics() const
     for (const auto& part : kFxParts) {
         const auto led = m_lastMidiShortValues.find(0x9600 | part.note);
         colorLeds.append(led != m_lastMidiShortValues.end() ? led->second : -1);
+        requestedLeds.append((colorMask & part.mask) == part.mask ? 127 : 0);
     }
     return {
         {"connected", m_beatFxDisplay.running()},
@@ -1587,40 +1586,41 @@ QVariantMap MidiControllerManager::flx10BeatFxDiagnostics() const
         {"transmittedBpm", m_beatFxDisplay.transmittedBpm()},
         {"active", state.active},
         {"routeSupported", state.channel >= 0 && state.channel <= static_cast<int>(MidiBeatFxTarget::Master)},
-        {"beatDivision", m_beatFxDivision},
+        {"beatDivision", m_fxManager ? m_fxManager->beatDiv1() : 0.25f},
         {"parameter", QString::fromLatin1(state.parameter)},
         {"manualBpm", m_fxManager && m_fxManager->manualBpm1()},
         {"spacing", m_beatFxDisplay.spacing()},
         {"colorMask", colorMask},
         {"colorRouting", colorRouting},
         {"colorLeds", colorLeds},
+        {"colorLedsRequested", requestedLeds},
+        {"colorPreviousMask", m_fxPartPreviousMask},
+        {"colorEffect", m_fxManager ? m_fxManager->soundColorMode() : QString{}},
+        {"colorKnobs", colorKnobs},
+        {"renderPaths", rendering},
         {"log", m_flx10BeatFxLog}
     };
 }
 
+void MidiControllerManager::setFlx10ColorMask(int mask)
+{
+    if (m_fxManager && mask >= 0 && mask <= 0x0f) {
+        const int previous = m_fxManager->soundColorStemMask();
+        if (previous != mask) {
+            m_fxPartPreviousMask = previous;
+            m_fxManager->setSoundColorStemMask(mask);
+        }
+    }
+}
+
 void MidiControllerManager::stepBeatFxDivision(int direction)
 {
-    if (m_fxManager && m_fxManager->effectType1() == QStringLiteral("Reverb")) {
-        m_fxManager->stepReverbSize(1, direction);
+    if (!m_fxManager)
         return;
-    }
-
-    // Reaching for BEAT ◄ / ► is a request for a beat-locked effect length.
-    if (m_fxManager)
-        m_fxManager->setSyncEnabled(1, true);
-
-    static constexpr std::array<float, 7> kDivisions {
-        0.0625f, 0.125f, 0.25f, 0.5f, 1.0f, 2.0f, 4.0f
-    };
-    const float current = m_beatFxDivision;
-    const auto nearest = std::min_element(
-        kDivisions.begin(), kDivisions.end(), [current](float a, float b) {
-            return std::abs(a - current) < std::abs(b - current);
-        });
-    int index = static_cast<int>(std::distance(kDivisions.begin(), nearest)) + direction;
-    index = std::clamp(index, 0, static_cast<int>(kDivisions.size()) - 1);
-    m_beatFxDivision = kDivisions[static_cast<std::size_t>(index)];
-    pushBeatFxTiming();
+    if (m_fxManager->effectType1() == QStringLiteral("Reverb"))
+        m_fxManager->stepReverbSize(1, direction);
+    else
+        m_fxManager->stepBeatDivision(1, direction);
 }
 
 void MidiControllerManager::updateBeatFxBlink()
@@ -1640,7 +1640,7 @@ void MidiControllerManager::refreshFxLeds()
         sendMappedNoteLed(QString::fromLatin1(paramId),
                           soundColorMode == QLatin1String(mode));
     }
-    if (m_beatFxDisplay.running() && m_fxManager)
+    if (m_fxManager)
         for (const auto& part : kFxParts)
             sendMappedNoteLed(QString::fromLatin1(part.control),
                               (m_fxManager->soundColorStemMask() & part.mask) == part.mask);
@@ -2554,13 +2554,13 @@ void MidiControllerManager::connectDecks(DjEngine* deckA, DjEngine* deckB,
             return;
         }
 
-        if (id.startsWith(QLatin1String("fx_part_"))) {
-            if (m_fxManager && value >= 0.5f)
-                for (const auto& part : kFxParts)
-                    if (id == QLatin1String(part.control)) {
-                        m_fxManager->setSoundColorStemMask(m_fxManager->soundColorStemMask() ^ part.mask);
-                        break;
-                    }
+        for (const auto& part : kFxParts) {
+            if (id != QLatin1String(part.control))
+                continue;
+            if (m_fxManager) {
+                const int mask = m_fxManager->soundColorStemMask();
+                setFlx10ColorMask(value >= 0.5f ? mask | part.mask : mask & ~part.mask);
+            }
             return;
         }
 

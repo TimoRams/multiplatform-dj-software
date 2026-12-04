@@ -8,6 +8,7 @@
 #include <QPointer>
 #include <QString>
 #include <QVariantList>
+#include <array>
 
 class DjEngine;
 
@@ -76,6 +77,10 @@ public:
 
     // ── SoundColor ───────────────────────────────────────────────────────────
     QString soundColorMode() const { return m_soundColorMode; }
+    float soundColorValue(int deck) const {
+        return std::array{m_soundColorValueA, m_soundColorValueB,
+                          m_soundColorValueC, m_soundColorValueD}[deck];
+    }
     float soundColorParam() const { return m_soundColorParam; }
     bool soundColorAdjustEnabled() const { return m_soundColorAdjustEnabled; }
     int soundColorStemMask() const { return m_soundColorStemMask; }
@@ -161,11 +166,15 @@ public:
     Q_INVOKABLE void tapBpm(int unitId);
     Q_INVOKABLE void useAutoBpm(int unitId);
     Q_INVOKABLE void setBandMask(int unitId, int mask);
+    Q_INVOKABLE void toggleBand(int unitId, int band);
     Q_INVOKABLE void setDeckAssignment(int unitId, int deck, bool active);
     /// Toggle BPM sync on/off for a unit. When enabled, delay time is locked
     /// to beatDiv beats of the assigned deck's BPM.
     Q_INVOKABLE void setSyncEnabled(int unitId, bool enabled);
-    /// Set beat division for synced delay (e.g. 0.25 = 1/4 note, 1.0 = 1 bar).
+    Q_INVOKABLE QVariantList beatDivisionOptions(const QString& effect) const;
+    Q_INVOKABLE void stepBeatDivision(int unitId, int direction);
+    QByteArray beatDivisionLabel(int unitId) const;
+    /// Effect timing in beats. Signed sweeps use negative values for falling motion.
     Q_INVOKABLE void setBeatDivision(int unitId, float div);
     /// Set effect-specific primary parameter (0..1). Reverb: room size.
     Q_INVOKABLE void setPrimaryParam(int unitId, float v);

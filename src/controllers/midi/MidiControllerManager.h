@@ -130,6 +130,7 @@ public:
     [[nodiscard]] flx10_protocol::Xx39Overview flx10PadOverview(int deck) const;
     void setFlx10HidKeepAlive(bool active);
     Q_INVOKABLE QVariantMap flx10BeatFxDiagnostics() const;
+    Q_INVOKABLE void setFlx10ColorMask(int mask);
     Q_INVOKABLE void setFlx10BeatFxSpacing(int ms);
     Q_INVOKABLE void setFlx10BeatFxTrace(bool enabled);
     Q_INVOKABLE void resyncFlx10BeatFx();
@@ -264,6 +265,7 @@ private:
     // Native FLX10 motion is mirrored into these streams on the MIDI/ALSA
     // producer thread. The audio callback reads them without waiting for Qt.
     std::array<flx10::Flx10RealtimeScratchIngress, 4> m_realtimeScratchIngress;
+    int m_fxPartPreviousMask = 0x0f;
     std::atomic<bool> m_nativeFlx10ScratchEnabled { false };
     QTimer m_startupRefreshTimer;
     QTimer m_14BitFallbackTimer;
@@ -313,7 +315,6 @@ private:
     bool m_applyingBeatFxState = false;
     // Until LEVEL/DEPTH reports a position, preserve the manager's mix amount.
     bool m_beatFxDepthFromKnob = false;
-    float m_beatFxDivision = 0.25f;   // 1/4 beat, the usual power-up default
 
     std::vector<std::unique_ptr<juce::MidiInput>> m_midiInputs;
     std::unique_ptr<juce::MidiOutput> m_midiOutput;

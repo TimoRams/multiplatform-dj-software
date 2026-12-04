@@ -8,6 +8,7 @@
 #include <array>
 #include <cmath>
 #include <algorithm>
+#include <numeric>
 
 // ─────────────────────────────────────────────────────────────────────────────
 // FxManager implementation
@@ -521,6 +522,12 @@ void FxManager::useAutoBpm(int unitId)
     else emit displayBpm2Changed();
 }
 
+void FxManager::toggleBand(int unitId, int band)
+{
+    if (unitId >= 1 && unitId <= 2 && band >= 0 && band < 3)
+        setBandMask(unitId, m_bandMasks[unitId - 1] ^ (1 << band));
+}
+
 void FxManager::setBandMask(int unitId, int mask)
 {
     if (unitId < 1 || unitId > 2)
@@ -533,12 +540,45 @@ void FxManager::setBandMask(int unitId, int mask)
     else emit bandMask2Changed();
 }
 
+namespace {
+bool hasSignedRate(EffectType effect)
+{
+    return effect == EffectType::MobiusSaw || effect == EffectType::MobiusTri
+        || effect == EffectType::EnigmaJet;
+}
+
+float maximumBeats(EffectType effect)
+{
+    if (hasSignedRate(effect) || effect == EffectType::Flanger || effect == EffectType::Phaser)
+        return 64.0f;
+    if (effect == EffectType::Echo || effect == EffectType::LowCutEcho || effect == EffectType::MtDelay
+        || effect == EffectType::Trans || effect == EffectType::Spiral)
+        return 16.0f;
+    return 4.0f;
+}
+
+QByteArray timingLabel(float value, bool signedRate)
+{
+    const float magnitude = std::abs(value);
+    const QByteArray sign = value < 0 ? "-" : signedRate ? "+" : "";
+    if (magnitude < 1.0f) {
+        const int numerator = qRound(magnitude * 16);
+        if (std::abs(magnitude - numerator / 16.0f) < 0.0001f) {
+            const int divisor = std::gcd(numerator, 16);
+            return sign + QByteArray::number(numerator / divisor) + '/' + QByteArray::number(16 / divisor);
+        }
+    }
+    return sign + QByteArray::number(magnitude, 'g', 3);
+}
+}
+
 void FxManager::pushSyncedDelay(int unitId)
 {
     if (unitId < 1 || unitId > 2) return;
     const bool enabled = m_syncEnabled[unitId - 1];
+    const bool falling = m_beatDiv[unitId - 1] < 0.0f;
     const float seconds = enabled && bpmForUnit(unitId) > 0.0
-        ? static_cast<float>((60.0 / std::max(1.0, bpmForUnit(unitId))) * m_beatDiv[unitId - 1])
+        ? static_cast<float>((60.0 / std::max(1.0, bpmForUnit(unitId))) * std::abs(m_beatDiv[unitId - 1]))
         : -1.f;
 
     const bool quantize = m_quantizeEnabled[unitId - 1];
@@ -546,13 +586,13 @@ void FxManager::pushSyncedDelay(int unitId)
     if (m_masterFxUnit == unitId) {
         const auto type = effectTypeFromString(unitId == 1 ? m_effectType1 : m_effectType2);
         AudioEngine::configureMasterFx(type, effectiveWetDry(unitId), seconds,
-                                       m_primaryParam[unitId - 1], mask);
+                                       m_primaryParam[unitId - 1], mask, falling);
         updateMasterBeatGrid();
     }
-    forEachAssignedEngine(unitId, [seconds, quantize, mask](DjEngine* engine, int slot) {
+    forEachAssignedEngine(unitId, [seconds, quantize, mask, falling](DjEngine* engine, int slot) {
         engine->setFxSlotBandMask(slot, mask);
         engine->setFxSlotQuantizeEnabled(slot, quantize);
-        engine->setFxSlotExternalDelayTime(slot, seconds);
+        engine->setFxSlotExternalDelayTime(slot, seconds, falling);
     });
 }
 
@@ -579,10 +619,62 @@ void FxManager::setQuantizeEnabled(int unitId, bool enabled)
     pushSyncedDelay(unitId);
 }
 
+QVariantList FxManager::beatDivisionOptions(const QString& name) const
+{
+    const auto effect = effectTypeFromString(name);
+    const bool signedRate = hasSignedRate(effect);
+    const float limit = maximumBeats(effect);
+    static constexpr std::array<float, 12> steps {1.f/16, 1.f/8, 1.f/4, 1.f/2, 3.f/4,
+                                                  1, 2, 4, 8, 16, 32, 64};
+    QVariantList options;
+    auto append = [&](float value) {
+        options.append(QVariantMap{{"value", value}, {"label", QString::fromLatin1(timingLabel(value, signedRate))}});
+    };
+    if (signedRate)
+        for (auto it = steps.rbegin(); it != steps.rend(); ++it)
+            if (*it <= limit)
+                append(-*it);
+    for (const float value : steps)
+        if (value <= limit)
+            append(value);
+    return options;
+}
+
+void FxManager::stepBeatDivision(int unitId, int direction)
+{
+    if ((unitId != 1 && unitId != 2) || direction == 0)
+        return;
+    const auto& effect = unitId == 1 ? m_effectType1 : m_effectType2;
+    const auto options = beatDivisionOptions(effect);
+    const auto current = m_beatDiv[unitId - 1];
+    const auto valueAt = [&](int index) { return options[index].toMap().value(QStringLiteral("value")).toFloat(); };
+    int index = 0;
+    for (int i = 1; i < options.size(); ++i)
+        if (std::abs(valueAt(i) - current) < std::abs(valueAt(index) - current))
+            index = i;
+    const int count = static_cast<int>(options.size());
+    const int next = index + (direction > 0 ? 1 : -1);
+    index = hasSignedRate(effectTypeFromString(effect)) ? (next + count) % count : std::clamp(next, 0, count - 1);
+    setSyncEnabled(unitId, true);
+    setBeatDivision(unitId, valueAt(index));
+}
+
+QByteArray FxManager::beatDivisionLabel(int unitId) const
+{
+    if (unitId != 1 && unitId != 2)
+        return {};
+    return timingLabel(m_beatDiv[unitId - 1], hasSignedRate(effectTypeFromString(
+        unitId == 1 ? m_effectType1 : m_effectType2)));
+}
+
 void FxManager::setBeatDivision(int unitId, float div)
 {
     const int idx = unitId - 1;
-    if (idx < 0 || idx > 1 || qFuzzyCompare(m_beatDiv[idx], div)) return;
+    if (idx < 0 || idx > 1 || !std::isfinite(div)) return;
+    const auto effect = effectTypeFromString(unitId == 1 ? m_effectType1 : m_effectType2);
+    const bool falling = hasSignedRate(effect) && div < 0.0f;
+    div = std::clamp(std::abs(div), 1.0f / 16.0f, maximumBeats(effect)) * (falling ? -1.0f : 1.0f);
+    if (qFuzzyCompare(m_beatDiv[idx], div)) return;
     m_beatDiv[idx] = div;
     if (unitId == 1) emit beatDiv1Changed();
     else             emit beatDiv2Changed();
@@ -631,9 +723,11 @@ void FxManager::setEffectType1(const QString& type)
 {
     if (m_effectType1 == type) return;
     m_effectType1 = type;
+    if (type != QStringLiteral("Reverb") && type != QStringLiteral("---"))
+        setBeatDivision(1, m_beatDiv[0]);
     emit effectType1Changed();
-    if (m_masterFxUnit == 1) pushSyncedDelay(1);
     routeToEngines(1, effectTypeFromString(type), effectiveWetDry(1));
+    pushSyncedDelay(1);
 }
 
 void FxManager::setWetDry1(float amount)
@@ -687,9 +781,11 @@ void FxManager::setEffectType2(const QString& type)
 {
     if (m_effectType2 == type) return;
     m_effectType2 = type;
+    if (type != QStringLiteral("Reverb") && type != QStringLiteral("---"))
+        setBeatDivision(2, m_beatDiv[1]);
     emit effectType2Changed();
-    if (m_masterFxUnit == 2) pushSyncedDelay(2);
     routeToEngines(2, effectTypeFromString(type), effectiveWetDry(2));
+    pushSyncedDelay(2);
 }
 
 void FxManager::setWetDry2(float amount)

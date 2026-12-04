@@ -446,9 +446,11 @@ bool testSelectiveColorFx(const QString& path)
     }
     data->markAllFinal();
     graph.stemMixState()->publish(data);
+    mixer.setFilterVal(1.0f);
     const auto direct = energy(render);
     ok &= require(direct[1] > 0.1 && direct[0] < direct[1] * 0.2,
-                  "the deck filter acts on vocals and leaves the other stems audible");
+                  "the deck filter acts on vocals even with a non-neutral full-mix coefficient snapshot");
+    mixer.setFilterVal(0.0f);
 
     auto& router = graph.renderModeRouter();
     router.setReadAheadPosition(0.5, 1.0, frames, 24 * frames);
@@ -488,6 +490,10 @@ bool testSelectiveColorFx(const QString& path)
     const auto full = energy(render);
     ok &= require(full[0] < neutral[0] * 0.2 && std::abs(full[0] - full[1]) < 0.001,
                   "all parts selected retain the full-track Color effect");
+    mixer.setSoundColorStemMask(0);
+    const auto dry = energy(render);
+    ok &= require(dry[0] > 0.1 && std::abs(dry[0] - dry[1]) < 0.001,
+                  "mask zero bypasses Sound Color processing even with the knob turned");
     graph.clearTrack();
     graph.releaseResources();
     return ok;

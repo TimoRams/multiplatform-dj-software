@@ -148,7 +148,7 @@ void MasterMixer::finalize(const AudioParameters& parameters,
     m_masterFx.setQuantizeEnabled(parameters.masterFxQuantize);
     m_masterFx.setBeatSyncPosition(parameters.masterFxBeatPosition, parameters.masterFxBeatDuration);
     m_masterFx.setAmount(parameters.masterFxAmount);
-    m_masterFx.setExternalDelayTime(parameters.masterFxExternalDelaySeconds);
+    m_masterFx.setExternalDelayTime(parameters.masterFxExternalDelaySeconds, parameters.masterFxFalling);
     m_masterFx.setPrimaryParam(parameters.masterFxPrimaryParameter);
     m_masterFx.process(master, 0, samples);
     // Fold after stereo master FX, before cue tap, metering and protection.

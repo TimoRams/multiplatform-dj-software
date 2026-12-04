@@ -66,6 +66,20 @@ void testFxBandMask(bool& ok)
     }
     ok &= require(tailPeak > 0.05f, "mid/high echo produces a delayed return");
 
+    fx->setBandMask(0);
+    for (int channel = 0; channel < 2; ++channel)
+        std::fill_n(input.getWritePointer(channel), 64, 0.2f);
+    fx->processWetReturn(input, tail, 0, 64);
+    ok &= require(input.getSample(0, 63) == 0.2f && tail.getMagnitude(0, 0, 64) == 0.0f,
+                  "deselecting all frequency bands silences existing echo tails and preserves dry");
+
+    fx->setEffectType(EffectType::MobiusTri);
+    fx->applyPendingCommandAtBlockBoundary();
+    input.clear();
+    fx->process(input, 0, 64);
+    ok &= require(input.getMagnitude(0, 0, 64) == 0.0f,
+                  "a tone-generating effect stays inaudible with every band deselected");
+
     Sine tone(1200.0);
     auto mixer = std::make_unique<DeckChannelProcessor>(&tone);
     mixer->prepareToPlay(64, 48000.0);
@@ -82,6 +96,39 @@ void testFxBandMask(bool& ok)
     ok &= require(input.getMagnitude(0, 0, 64) < 1.0e-4f
                       && mixer->getPostFaderTailBuffer().getMagnitude(0, 0, 64) > 1.0e-3f,
                   "Beat FX preserve the captured return after a channel fader cut");
+}
+
+void testLongEcho(bool& ok)
+{
+    constexpr int sampleRate = 48000;
+    constexpr int blockSize = 256;
+    constexpr int delay = sampleRate * 6;
+    auto fx = std::make_unique<FxProcessor>();
+    fx->prepare(sampleRate, blockSize, 2);
+    fx->setEffectType(EffectType::Echo);
+    fx->setAmount(1.0f);
+    fx->setExternalDelayTime(6.0f);
+    fx->applyPendingCommandAtBlockBoundary();
+    juce::AudioBuffer<float> input(2, blockSize), tail(2, blockSize);
+    for (int block = 0; block < 64; ++block) {
+        input.clear();
+        fx->processWetReturn(input, tail, 0, blockSize);
+    }
+    int firstRepeat = -1;
+    for (int start = 0; start < delay + blockSize && firstRepeat < 0; start += blockSize) {
+        input.clear();
+        if (start == 0)
+            input.setSample(0, 0, 0.5f);
+        fx->processWetReturn(input, tail, 0, blockSize);
+        for (int sample = 0; sample < blockSize; ++sample) {
+            if (start + sample > 0 && std::abs(tail.getSample(0, sample)) > 1e-3f) {
+                firstRepeat = start + sample;
+                break;
+            }
+        }
+    }
+    ok &= require(std::abs(firstRepeat - delay) <= 1,
+                  "the echo delay line reaches six seconds without folding back at four");
 }
 
 void testFxQuantize(bool& ok)
@@ -413,6 +460,7 @@ double eqResponseDb(MixerFilterTargets t,double hz,double sr=48000.0){
 int main(){bool ok=true;
  testFxQuantize(ok);
  testFxBandMask(ok);
+ testLongEcho(ok);
  testFxPrimitives(ok);
  testColorCrushLeftTexture(ok);
  testEffectMixEndpoints(ok);

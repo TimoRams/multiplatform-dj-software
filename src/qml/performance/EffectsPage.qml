@@ -18,8 +18,12 @@ Rectangle {
     property var touchOwner: null
     readonly property var effectNames: ["---", "Echo", "Low Cut Echo", "Multi-Tap Delay", "Roll", "Roll Out", "Slip Roll",
         "Mobius Saw", "Mobius Tri", "Tremolo", "Flanger", "Phaser", "Spiral", "Enigma Jet", "Reverb", "Bitcrusher", "Stretch"]
-    readonly property var divisions: [0.0625, 0.125, 0.25, 0.5, 1, 2, 4]
-    readonly property var divisionLabels: ["1/16", "1/8", "1/4", "1/2", "1", "2", "4"]
+    readonly property var divisions: manager && typeof manager.beatDivisionOptions === "function"
+        ? manager.beatDivisionOptions(effect) : [
+            { label: "1/16", value: 0.0625 }, { label: "1/8", value: 0.125 },
+            { label: "1/4", value: 0.25 }, { label: "1/2", value: 0.5 },
+            { label: "1", value: 1 }, { label: "2", value: 2 }, { label: "4", value: 4 }
+        ]
     readonly property string effect: manager ? manager["effectType" + selectedUnit] : "---"
     readonly property bool effectEnabled: manager ? manager["enabled" + selectedUnit] : false
     readonly property real mix: manager ? manager["wetDry" + selectedUnit] : 0
@@ -39,10 +43,11 @@ Rectangle {
     radius: 0
 
     function assigned(deck) { return !!manager && manager["deck" + selectedUnit + "ABCD"[deck]] === true }
+    function touchDivisionIndex() { return Math.min(divisions.length - 1, Math.floor(touchY * divisions.length)) }
     function nearestDivision(value) {
         let nearest = 0
         for (let i = 1; i < divisions.length; ++i)
-            if (Math.abs(divisions[i] - value) < Math.abs(divisions[nearest] - value)) nearest = i
+            if (Math.abs(divisions[i].value - value) < Math.abs(divisions[nearest].value - value)) nearest = i
         return nearest
     }
     function moveTouch(x, y) {
@@ -54,7 +59,7 @@ Rectangle {
         if (touchSnapshot.reverb) touchOwner.setPrimaryParam(unit, Math.max(0.01, touchY))
         else {
             touchOwner.setSyncEnabled(unit, true)
-            touchOwner.setBeatDivision(unit, divisions[Math.min(6, Math.floor(touchY * 7))])
+            touchOwner.setBeatDivision(unit, divisions[touchDivisionIndex()].value)
         }
     }
     function beginTouch(x, y) {
@@ -179,7 +184,9 @@ Rectangle {
                         variant: "outline"
                         checked: (root.bandMask & (1 << index)) !== 0
                         enabled: !!root.manager && !root.touching
-                        onClicked: root.manager.setBandMask(root.selectedUnit, root.bandMask ^ (1 << index))
+                        Accessible.checkable: true
+                        Accessible.checked: checked
+                        onClicked: root.manager.toggleBand(root.selectedUnit, index)
                     }
                 }
                 Item { Layout.fillWidth: true }
@@ -228,7 +235,7 @@ Rectangle {
                         anchors.centerIn: parent
                         text: !root.routed ? "SELECT A DECK ABOVE" : root.effect === "---" ? "SELECT AN EFFECT"
                             : !root.touchAvailable ? "SELECT REVERB OR A BEAT FX WITH BPM"
-                            : root.touching ? Math.round(root.touchX * 100) + "%  ·  " + (root.reverb ? Math.round(root.touchY * 100) + "%" : root.divisionLabels[Math.min(6, Math.floor(root.touchY * 7))])
+                            : root.touching ? Math.round(root.touchX * 100) + "%  ·  " + (root.reverb ? Math.round(root.touchY * 100) + "%" : root.divisions[root.touchDivisionIndex()].label)
                             : "HOLD + DRAG"
                         color: root.touching ? root.accent : UiTheme.textSecondary
                         font.pixelSize: 18; font.family: UiTheme.numericFontFamily
@@ -261,7 +268,16 @@ Rectangle {
                 RowLayout {
                     Button { text: qsTr("BPM sync"); variant: "outline"; checked: root.synced; onClicked: if (root.manager) root.manager.setSyncEnabled(root.selectedUnit, !root.synced) }
                     Button { text: qsTr("Quantize"); variant: "outline"; checked: root.quantized; onClicked: if (root.manager) root.manager.setQuantizeEnabled(root.selectedUnit, !root.quantized) }
-                    ComboBox { model: root.divisionLabels; currentIndex: root.nearestDivision(root.division); onActivated: if (root.manager) root.manager.setBeatDivision(root.selectedUnit, root.divisions[currentIndex]) }
+                    ComboBox {
+                        model: root.divisions
+                        textRole: "label"
+                        currentIndex: root.nearestDivision(root.division)
+                        onActivated: (index) => {
+                            if (!root.manager) return
+                            root.manager.setBeatDivision(root.selectedUnit, root.divisions[index].value)
+                            root.manager.setSyncEnabled(root.selectedUnit, true)
+                        }
+                    }
                 }
                 RowLayout {
                     visible: root.reverb

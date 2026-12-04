@@ -803,12 +803,13 @@ void AudioEngine::setMasterFx(EffectType type, float amount)
 }
 
 void AudioEngine::configureMasterFx(EffectType type, float amount, float seconds,
-                                    float parameter, int bandMask)
+                                    float parameter, int bandMask, bool falling)
 {
     s_parameterStore.update([=](AudioParameters& parameters) {
         parameters.masterFxType = static_cast<int>(type);
         parameters.masterFxAmount = std::clamp(amount, 0.0f, 1.0f);
         parameters.masterFxExternalDelaySeconds = seconds;
+        parameters.masterFxFalling = falling;
         parameters.masterFxPrimaryParameter = std::clamp(parameter, 0.0f, 1.0f);
         parameters.masterFxBandMask = bandMask & 7;
     });
@@ -827,6 +828,7 @@ void AudioEngine::setMasterFxTiming(float externalDelaySeconds, float primaryPar
 {
     s_parameterStore.update([externalDelaySeconds, primaryParameter](AudioParameters& parameters) {
         parameters.masterFxExternalDelaySeconds = externalDelaySeconds;
+        parameters.masterFxFalling = false;
         parameters.masterFxPrimaryParameter = std::clamp(primaryParameter, 0.0f, 1.0f);
     });
 }

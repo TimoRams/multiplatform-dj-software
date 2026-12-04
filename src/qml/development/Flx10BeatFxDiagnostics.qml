@@ -222,10 +222,30 @@ ColumnLayout {
     DiagnosticLabel {
         Layout.fillWidth: true
         visible: root.status.colorRouting !== undefined
-        text: visible ? qsTr("Color FX mask %1 · VOCAL / DRUMS / INST LED %2 · A–D %3")
+        text: visible ? qsTr("%1 · COLOR A–D %2 · Mask %3 → %4\nLED requested %5 · Sent %6\nRouting A–D %7\nPlayback A–D %8")
+            .arg(root.status.colorEffect).arg(root.status.colorKnobs.join(" / "))
+            .arg(Number(root.status.colorPreviousMask).toString(16).toUpperCase())
             .arg(Number(root.status.colorMask).toString(16).toUpperCase())
-            .arg(root.status.colorLeds.join(" / ")).arg(root.status.colorRouting.join(" / ")) : ""
+            .arg(root.status.colorLedsRequested.join(" / "))
+            .arg(root.status.colorLeds.join(" / ")).arg(root.status.colorRouting.join(" / "))
+            .arg(root.status.renderPaths.join(" · ")) : ""
         wrapMode: Text.Wrap
+    }
+
+    RowLayout {
+        Repeater {
+            model: [0x00, 0x01, 0x08, 0x06, 0x0f]
+            Button {
+                required property int modelData
+                text: ["Dry", "VOCAL", "DRUMS", "INST", "All"][index]
+                required property int index
+                enabled: !!root.manager
+                onClicked: {
+                    root.manager.setFlx10ColorMask(modelData)
+                    root.refresh()
+                }
+            }
+        }
     }
 
     RowLayout {

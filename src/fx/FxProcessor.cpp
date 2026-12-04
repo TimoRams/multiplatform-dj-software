@@ -179,7 +179,8 @@ void FxProcessor::prepareSoundColor(double sampleRate, int maxBlockSize, int num
     m_scDubDelaySmooth.setCurrentAndTargetValue(static_cast<float>(sampleRate * 0.3));
 }
 
-void FxProcessor::prepare(double sampleRate, int maxBlockSize, int numChannels)
+void FxProcessor::prepare(double sampleRate, int maxBlockSize, int numChannels,
+                          double maximumDelaySeconds)
 {
     prepareSoundColor(sampleRate, maxBlockSize, numChannels);
     m_selectedInput.setSize(numChannels, maxBlockSize);
@@ -197,7 +198,7 @@ void FxProcessor::prepare(double sampleRate, int maxBlockSize, int numChannels)
 
     m_bcState.assign(static_cast<size_t>(numChannels), BitcrusherState{});
 
-    prepareDelay();
+    prepareDelay(maximumDelaySeconds);
     prepareSpiral();
     prepareFlanger();
     prepareEnigma();
@@ -280,8 +281,13 @@ void FxProcessor::process(juce::AudioBuffer<float>& buffer, int startSample, int
         }
     }
     processWetEffect(type, m_wetScratch, numSamples, amount);
-    mixWetDrySmoothed(buffer, m_wetScratch, startSample, numSamples,
-                      mask == 7 ? nullptr : &m_selectedInput);
+    if (mask != 0) {
+        mixWetDrySmoothed(buffer, m_wetScratch, startSample, numSamples,
+                          mask == 7 ? nullptr : &m_selectedInput);
+    } else {
+        m_wetSmooth.skip(numSamples);
+        m_drySmooth.skip(numSamples);
+    }
     advanceBeatSyncBlock(numSamples);
     finishProfile();
 }
@@ -355,6 +361,12 @@ void FxProcessor::processWetReturn(juce::AudioBuffer<float>& input,
     m_wetSmooth.setTargetValue(amount);
     m_drySmooth.setTargetValue(1.0f - amount);
     processWetEffect(type, m_wetScratch, numSamples, amount);
+    if (mask == 0) {
+        m_wetSmooth.skip(numSamples);
+        m_drySmooth.skip(numSamples);
+        advanceBeatSyncBlock(numSamples);
+        return;
+    }
     for (int sample = 0; sample < numSamples; ++sample) {
         const float wetGain = m_wetSmooth.getNextValue();
         const float dryGain = m_drySmooth.getNextValue();
@@ -643,9 +655,11 @@ void FxProcessor::setSCParamValue(float param)
     m_scParamAtomic.store(std::clamp(param, 0.0f, 1.0f), std::memory_order_relaxed);
 }
 
-void FxProcessor::setExternalDelayTime(float seconds)
+void FxProcessor::setExternalDelayTime(float seconds, bool falling)
 {
-    m_externalDelaySeconds.store(seconds, std::memory_order_relaxed);
+    const float timing = std::isfinite(seconds) && seconds >= 0.f
+        ? (falling ? -seconds : seconds) : std::numeric_limits<float>::quiet_NaN();
+    m_externalDelaySeconds.store(timing, std::memory_order_relaxed);
 }
 
 void FxProcessor::setBeatSyncPosition(double beatPosition, double beatDurationSec)
@@ -863,10 +877,12 @@ void FxProcessor::copyToWet(const juce::AudioBuffer<float>& src,
 // Echo / Low-Cut Echo
 // ─────────────────────────────────────────────────────────────────────────────
 
-void FxProcessor::prepareDelay()
+void FxProcessor::prepareDelay(double maximumDelaySeconds)
 {
-    m_delayState.lineL.prepare(kMaxDelaySamples);
-    m_delayState.lineR.prepare(kMaxDelaySamples);
+    // 16 beats at 60 BPM are 16 seconds. Bound memory at high sample rates.
+    m_beatDelayCapacity = static_cast<int>(std::clamp(m_sampleRate * maximumDelaySeconds + 1.0, 192000.0, 1536001.0));
+    m_delayState.lineL.prepare(m_beatDelayCapacity);
+    m_delayState.lineR.prepare(m_beatDelayCapacity);
     m_delayState.hpStateL = 0.f;
     m_delayState.hpStateR = 0.f;
     m_delayState.lpBiquadL.reset();
@@ -881,7 +897,7 @@ void FxProcessor::processEcho(juce::AudioBuffer<float>& wet,
         extSec >= 0.f
             ? extSec * static_cast<float>(m_sampleRate)
             : static_cast<float>(m_sampleRate * (0.1 + amount * 0.5)),
-        1.0f, static_cast<float>(kMaxDelaySamples - 1));
+        1.0f, static_cast<float>(m_beatDelayCapacity - 1));
     m_echoDelaySmooth.setTargetValue(targetDelay);
 
     const float feedback  = 0.28f + amount * 0.32f;
@@ -936,7 +952,7 @@ void FxProcessor::processMtDelay(juce::AudioBuffer<float>& wet,
         extSec >= 0.f
             ? extSec * static_cast<float>(m_sampleRate)
             : static_cast<float>(m_sampleRate * (0.1 + amount * 0.5)),
-        4.0f, static_cast<float>(kMaxDelaySamples - 1));
+        4.0f, static_cast<float>(m_beatDelayCapacity - 1));
     m_mtDelayTimeSmooth.setTargetValue(targetMax);
 
     const float feedback = 0.18f + amount * 0.30f;
@@ -1164,7 +1180,9 @@ void FxProcessor::prepareEnigma()
 void FxProcessor::processEnigmaJet(juce::AudioBuffer<float>& wet,
                                     int start, int n, float amount)
 {
-    const float extSec       = m_externalDelaySeconds.load(std::memory_order_relaxed);
+    const float timing = m_externalDelaySeconds.load(std::memory_order_relaxed);
+    const float extSec = std::abs(timing);
+    const float direction = timing < 0.f ? -1.f : 1.f;
     const float phaseLfoRate = (extSec >= 0.001f)
         ? std::clamp(1.0f / extSec, 0.01f, 10.f)
         : 0.03f + amount * 0.67f;
@@ -1176,9 +1194,9 @@ void FxProcessor::processEnigmaJet(juce::AudioBuffer<float>& wet,
     const float detLfoRate = 0.2f + amount * 1.5f;
     const float detDepth   = static_cast<float>(m_sampleRate) * (0.003f + amount * 0.007f);
 
-    m_enigmaState.phaseLfo.setRate(phaseLfoRate);
+    m_enigmaState.phaseLfo.setRate(direction * phaseLfoRate);
     if (m_audioQuantizeEnabled && extSec >= 0.001f)
-        m_enigmaState.phaseLfo.setPhase(syncedDivisionPhase(extSec));
+        m_enigmaState.phaseLfo.setPhase(direction * syncedDivisionPhase(extSec));
     m_enigmaState.detLfo.setRate(detLfoRate);
 
     const int numCh = std::min(wet.getNumChannels(), 2);
@@ -1409,10 +1427,9 @@ void FxProcessor::processRollOut(juce::AudioBuffer<float>& wet,
 // ─────────────────────────────────────────────────────────────────────────────
 // Mobius Saw / Mobius Tri — endlessly gliding synth tone (Shepard glissando).
 //
-// kMobiusVoices oscillators sit an octave apart and all glide upward at the same
-// rate. A raised-cosine window over the octave stack fades the top voice out as
-// a fresh one fades in at the bottom, so the tone rises without bound while its
-// spectrum stays put — it sounds like it climbs forever.
+// kMobiusVoices oscillators sit an octave apart and glide at the same rate.
+// A raised-cosine window fades the top and bottom voices as they trade places,
+// giving a continuous rising or falling tone.
 //   Saw: sawtooth oscillators, bright and buzzy (polyBLEP keeps the reset from
 //        aliasing across the whole glide range).
 //   Tri: triangle oscillators, soft and hollow.
@@ -1423,23 +1440,26 @@ void FxProcessor::processRollOut(juce::AudioBuffer<float>& wet,
 void FxProcessor::processMobius(juce::AudioBuffer<float>& wet,
                                  int start, int n, float amount, bool sawtooth)
 {
-    const float extSec = m_externalDelaySeconds.load(std::memory_order_relaxed);
+    const float timing = m_externalDelaySeconds.load(std::memory_order_relaxed);
+    const float extSec = std::abs(timing);
+    const double direction = timing < 0.f ? -1.0 : 1.0;
     // One full trip through the octave stack per glide cycle. Beat-synced when
     // a length is supplied, otherwise the knob picks something musical.
     const double cycleSeconds = (extSec > 0.f)
         ? std::max(0.05, static_cast<double>(extSec) * 4.0)
         : (4.0 - 3.5 * static_cast<double>(amount));
     const double sweepPerSample =
-        static_cast<double>(kMobiusVoices) / (cycleSeconds * m_sampleRate);
+        direction * kMobiusVoices / (cycleSeconds * m_sampleRate);
 
     // The tone rides on top of the incoming signal; the effect's wet/dry mix
     // then decides how far it comes forward.
     const float level = 0.12f + 0.5f * amount;
 
     auto& st = m_mobiusState;
-    if (m_audioQuantizeEnabled && extSec >= 0.001f)
-        st.sweep = static_cast<double>(kMobiusVoices)
-            * syncedDivisionPhase(static_cast<float>(cycleSeconds));
+    if (m_audioQuantizeEnabled && extSec >= 0.001f) {
+        const double phase = direction * syncedDivisionPhase(static_cast<float>(cycleSeconds));
+        st.sweep = kMobiusVoices * (phase - std::floor(phase));
+    }
     const int channels = std::min(2, wet.getNumChannels());
 
     // A polyBLEP step correction removes the alias burst a naive sawtooth
@@ -1501,6 +1521,8 @@ void FxProcessor::processMobius(juce::AudioBuffer<float>& wet,
         st.sweep += sweepPerSample;
         if (st.sweep >= kMobiusVoices)
             st.sweep -= kMobiusVoices;
+        else if (st.sweep < 0.0)
+            st.sweep += kMobiusVoices;
     }
 }
 

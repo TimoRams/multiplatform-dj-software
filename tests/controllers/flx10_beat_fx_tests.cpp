@@ -30,7 +30,7 @@ bool testCodec()
     bool ok = true;
     const auto checkText = [&](const char* value, const char* body) {
         const auto packet = beatfx::parameter(QByteArrayView(value));
-        ok &= require(packet == captured(body), "parameter wire bytes match capture");
+        ok &= require(packet == captured(body), "parameter wire bytes match the expected seven-bit packing");
         ok &= require(beatfx::describe(packet) == QStringLiteral("Parameter: ") + QString::fromLatin1(value),
                       "parameter decodes symmetrically");
     };
@@ -41,6 +41,12 @@ bool testCodec()
     checkText("50%", "000B356014010000");
     checkText("+4", "000B2B6800000000");
     checkText("1/4", "000B315E50010000");
+    // Calculated vectors for extended and signed division labels.
+    checkText("16", "000B316C00000000");
+    checkText("+64", "000B2B6C50010000");
+    checkText("-64", "000B2D6C50010000");
+    checkText("+1/16", "000B2B623C096306");
+    checkText("-1/16", "000B2D623C096306");
     ok &= require(beatfx::parameter("123456").isEmpty() && beatfx::parameter("\x7f").isEmpty(),
                   "invalid parameters are rejected");
     QByteArray bytes;

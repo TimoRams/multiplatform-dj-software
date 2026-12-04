@@ -66,7 +66,16 @@ void MidiControllerManager::traceFlx10BeatFx(const QString& direction, const QBy
 
 void MidiControllerManager::traceFlx10BeatFxInput(int msgId, float value, bool noteOff)
 {
-    if (!m_flx10BeatFxTrace || msgId < 18000 || msgId >= 20000)
+    if (!m_flx10BeatFxTrace)
+        return;
+    if (msgId >= 22000 + 0x1b && msgId <= 22000 + 0x20) {
+        const char bytes[] {
+            char(noteOff ? 0x86 : 0x96), char(msgId - 22000),
+            char(midi::clampMidi7bit(static_cast<int>(std::lround(value * 127.0f))))};
+        traceFlx10BeatFx(QStringLiteral("FX PART IN"), QByteArray(bytes, 3));
+        return;
+    }
+    if (msgId < 18000 || msgId >= 20000)
         return;
 
     const int sub = msgId - 18000; // Zero-based MIDI channel 4.

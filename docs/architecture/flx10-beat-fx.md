@@ -60,6 +60,20 @@ AUTO/TAP indicator semantics and beat indicator remain unverified.
   have no Beat FX DSP route. Selecting them does not create a second DSP
   instance or route them through Master.
 
+The BEAT buttons and software selectors use the same timing steps. Echo,
+Low Cut Echo, MT Delay, Spiral and Trans reach 16 beats. Flanger and Phaser
+reach 64 beats. Mobius Saw, Mobius Tri and Enigma Jet support rising and
+falling motion from 1/16 to 64 beats. The signed list wraps at its endpoints
+and steps directly across zero. The same signed value sets the DSP direction
+and provides up to five ASCII characters for the display. Echo storage is
+allocated at preparation time and remains bounded at slow tempos and high
+sample rates. Roll, Slip Roll and Stretch retain their existing DSP limits.
+[AlphaTheta FLX10 manual, pp. 142–147](https://www.eprodance.cz/user/documents/related_files/Pioneer/FLX10/DDJ-FLX10_manual_EN.pdf#page=142)
+
+LOW, MID and HIGH toggle each unit's input bands. With no band selected,
+the effect contributes no audio, including any tone or tail it would
+otherwise produce.
+
 ## Active Part buttons
 
 The three deck buttons are assigned on deck MIDI channels 1–4. `0D` toggles

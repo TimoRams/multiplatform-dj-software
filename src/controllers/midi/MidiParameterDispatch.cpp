@@ -92,7 +92,8 @@ void MidiControllerManager::processDecodedMidiEvent(int msgId, float value, bool
     // Our own lamp writes must never be mistaken for a press. Checked on the
     // local clock because the input paths timestamp events on different ones,
     // and the write was stamped here too.
-    const bool latchedFx = m_beatFxDisplay.running() && msgId == 18000 + 0x46;
+    const bool latchedFx = (m_beatFxDisplay.running() && msgId == 18000 + 0x46)
+        || (msgId >= 22000 + 0x1b && msgId <= 22000 + 0x1d);
     if (latchedFx || (!isNoteOff && ((msgId >= 10000 && (msgId - 10000) % 2000 < 1000) || msgId < 1000))) {
         const int rawValue = midi::clampMidi7bit(static_cast<int>(std::lround(value * 127.0f)));
         if (m_outputEchoGuard.isEcho(msgId, rawValue,
@@ -367,7 +368,8 @@ void MidiControllerManager::processDecodedMidiEvent(int msgId, float value, bool
 
         // Color selectors report latched ON/OFF state, not a press/release pair.
         if (interactionType == MidiInteractionType::Toggle && !pressed
-            && !paramId.startsWith(QStringLiteral("sound_color_fx_"))) {
+            && !paramId.startsWith(QStringLiteral("sound_color_fx_"))
+            && !paramId.startsWith(QStringLiteral("fx_part_"))) {
             if (m_midiTraceEnabled) qDebug() << "[MIDI MAP]" << midiControlLabel(msgId)
                      << "value:" << rawMidiValue
                      << "interpreted:released"

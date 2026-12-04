@@ -4,7 +4,6 @@
 #include "stems/StemFxSend.h"
 
 #include <algorithm>
-#include <atomic>
 
 class SelectiveColorFx final : public brockdj::stems::StemFxSend
 {
@@ -24,14 +23,15 @@ public:
         m_inactiveFrames = 0;
     }
 
-    void setMask(unsigned mask) noexcept { m_mask.store(mask & allParts, std::memory_order_relaxed); }
+    // Both sends and the full-mix path use the same callback-boundary mask.
+    void setMask(unsigned mask) noexcept { m_mask = mask & allParts; }
     void setType(EffectType type) { m_fx.setEffectType(type); }
     void setKnob(float knob) { m_fx.setSCKnobValue(knob); }
     void setParameter(float parameter) { m_fx.setSCParamValue(parameter); }
 
     bool begin(int frames) noexcept override
     {
-        const unsigned mask = m_mask.load(std::memory_order_relaxed);
+        const unsigned mask = m_mask;
         if (mask == allParts || frames > selected.getNumSamples() || frames <= 0) {
             m_weights = {};
             m_inactiveFrames = 0;
@@ -60,6 +60,10 @@ public:
 
     void add(juce::AudioBuffer<float>& mix, int offset, int frames) noexcept override
     {
+        if (m_target == 0 && !hasSelection) {
+            m_inactiveFrames = 0;
+            return;
+        }
         // Echo and space can return audio after the selected input dries up.
         // Noise must never fabricate a send while the requested stems are missing.
         if (hasSelection)
@@ -95,7 +99,7 @@ public:
 private:
     FxProcessor m_fx;
     juce::AudioBuffer<float> m_processed;
-    std::atomic<unsigned> m_mask{allParts};
+    unsigned m_mask = allParts;
     unsigned m_target = 0;
     Weights m_weights {};
     float m_step = 1.0f / 720.0f;

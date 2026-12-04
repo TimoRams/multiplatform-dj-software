@@ -567,9 +567,9 @@ void DjEngine::setFxSlotWetDry(int slot, float amount)
 }
 
 
-void DjEngine::setFxSlotExternalDelayTime(int slot, float seconds)
+void DjEngine::setFxSlotExternalDelayTime(int slot, float seconds, bool falling)
 {
-    if (m_audioPipeline->mixerPtr()) m_audioPipeline->mixer().setFxSlotExternalDelayTime(slot, seconds);
+    if (m_audioPipeline->mixerPtr()) m_audioPipeline->mixer().setFxSlotExternalDelayTime(slot, seconds, falling);
 }
 
 

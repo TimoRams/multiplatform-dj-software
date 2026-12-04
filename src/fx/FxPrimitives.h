@@ -83,7 +83,7 @@ public:
     // Set target rate with 50 ms smooth ramp. Safe to call per block.
     void setRate(float hz)
     {
-        m_rateSmooth.setTargetValue(std::max(0.0001f, hz));
+        m_rateSmooth.setTargetValue(hz);
     }
 
     // Set rate immediately — no ramp. Use at init time or on effect activation.
@@ -97,6 +97,7 @@ public:
     {
         m_phase += static_cast<double>(m_rateSmooth.getNextValue()) / m_sampleRate;
         if (m_phase >= 1.0) m_phase -= 1.0;
+        else if (m_phase < 0.0) m_phase += 1.0;
     }
 
     // Read bipolar sine (-1..+1) at current phase + optional offset (0..1 = 0°..360°).

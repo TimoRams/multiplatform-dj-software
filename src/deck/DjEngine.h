@@ -576,7 +576,7 @@ public slots:
     // Beat FX chain slots (1-based slot index)
     void setFxSlotEffectType(int slot, EffectType type);
     void setFxSlotWetDry(int slot, float amount);
-    void setFxSlotExternalDelayTime(int slot, float seconds);
+    void setFxSlotExternalDelayTime(int slot, float seconds, bool falling = false);
     void setFxSlotQuantizeEnabled(int slot, bool enabled);
     void setFxSlotBandMask(int slot, int mask);
     void setFxSlotPrimaryParam(int slot, float v);

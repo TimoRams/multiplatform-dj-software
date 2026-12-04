@@ -419,9 +419,9 @@
     <Entry paramId="sound_color_fx_noise" status="0x96" control="0x04" type="toggle"/>
     <Entry paramId="sound_color_fx_filter" status="0x96" control="0x05" type="toggle"/>
     <!-- FX PART SELECT affects the Sound Color send, independent of ACTIVE PART. -->
-    <Entry paramId="fx_part_vocal" status="0x96" control="0x1B" type="momentary"/>
-    <Entry paramId="fx_part_drums" status="0x96" control="0x1C" type="momentary"/>
-    <Entry paramId="fx_part_inst" status="0x96" control="0x1D" type="momentary"/>
+    <Entry paramId="fx_part_vocal" status="0x96" control="0x1B" type="toggle"/>
+    <Entry paramId="fx_part_drums" status="0x96" control="0x1C" type="toggle"/>
+    <Entry paramId="fx_part_inst" status="0x96" control="0x1D" type="toggle"/>
 
     <!-- Mixer. The FLX10 sends these controls as 14-bit CC pairs (MSB plus LSB at +0x20). -->
     <Entry paramId="deckA_gain" status="0xB0" control="0x04" type="encoder-absolute"/>

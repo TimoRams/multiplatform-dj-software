@@ -90,9 +90,16 @@ Rectangle {
 
         color: UiTheme.panelDeep
 
-        // ── Beat divisions ────────────────────────────────────────────────────
-        readonly property var kDivValues: [0.0625, 0.125, 0.25, 0.5, 1.0, 2.0, 4.0]
-        readonly property var kDivLabels: ["1/16", "1/8", "1/4", "1/2", "1", "2", "4"]
+        readonly property var beatDivisions: fxManager && typeof fxManager.beatDivisionOptions === "function"
+            ? fxManager.beatDivisionOptions(fxManager["effectType" + unitId]) : []
+        readonly property int activeDivisionIndex: {
+            let nearest = 0
+            for (let i = 1; i < beatDivisions.length; ++i) {
+                if (Math.abs(beatDivisions[i].value - activeDiv) < Math.abs(beatDivisions[nearest].value - activeDiv))
+                    nearest = i
+            }
+            return nearest
+        }
 
         // ── Room size steps (Reverb) ──────────────────────────────────────────
         readonly property var kRoomValues: fxManager ? fxManager.reverbSizeSteps : []
@@ -133,19 +140,16 @@ Rectangle {
             { name: "Pitch Shifter",   paramType: "none",    knobLabel: "PITCH", bpmSync: false, wip: true  }
         ]
 
-        // ── Active effect metadata ────────────────────────────────────────────
-        readonly property var currentEffect: (effectCombo.currentIndex >= 0 && effectCombo.currentIndex < effectsList.length)
-            ? effectsList[effectCombo.currentIndex]
-            : effectsList[0]
+        readonly property string effectName: fxManager ? fxManager["effectType" + unitId] : "---"
+        readonly property int effectIndex: {
+            const name = effectName === "Trans" ? "Tremolo"
+                       : effectName === "MT Delay" ? "Multi-Tap Delay" : effectName
+            return Math.max(0, effectsList.findIndex(effect => effect.name === name))
+        }
+        readonly property var currentEffect: effectsList[effectIndex]
         readonly property string paramType: currentEffect.paramType
         readonly property string knobLabel: currentEffect.knobLabel
-        readonly property bool hasBpmSync: {
-            const selectedName = fxManager != null
-                ? (unitId === 1 ? fxManager.effectType1 : fxManager.effectType2) : currentEffect.name
-            const name = selectedName === "Trans" ? "Tremolo"
-                       : selectedName === "MT Delay" ? "Multi-Tap Delay" : selectedName
-            return effectsList.some(function(effect) { return effect.name === name && effect.bpmSync })
-        }
+        readonly property bool hasBpmSync: currentEffect.bpmSync
 
         // ── Sync state (mirrors fxManager properties) ────────────────────────
         readonly property bool   syncOn:   unitId === 1
@@ -222,6 +226,7 @@ Rectangle {
                     id: effectCombo
                     objectName: "fxEffectCombo"
                     model: root.effectsList.length
+                    currentIndex: root.effectIndex
                     Layout.fillWidth:       true
                     Layout.preferredHeight: 22
                     Layout.alignment:       Qt.AlignVCenter
@@ -306,12 +311,10 @@ Rectangle {
                     popup.padding: UiTheme.menuInset
                     popup.background: PopupFrame {}
 
-                    onCurrentIndexChanged: {
-                        if (currentIndex < 0) return
-                        const e = root.effectsList[currentIndex]
-                        if (e.wip) { currentIndex = 0; return }
-                        if (fxManager != null)
-                            fxManager.setEffectType(root.unitId, e.name)
+                    onActivated: (index) => {
+                        const effect = root.effectsList[index]
+                        if (fxManager && effect && !effect.wip)
+                            fxManager.setEffectType(root.unitId, effect.name)
                     }
                 }
 
@@ -379,8 +382,9 @@ Rectangle {
                         text: modelData
                         checked: (root.bandMask & (1 << index)) !== 0
                         Layout.preferredHeight: 18
-                        onClicked: if (fxManager)
-                            fxManager.setBandMask(root.unitId, root.bandMask ^ (1 << index))
+                        Accessible.checkable: true
+                        Accessible.checked: checked
+                        onClicked: if (fxManager) fxManager.toggleBand(root.unitId, index)
                     }
                 }
                 Button {
@@ -498,55 +502,17 @@ Rectangle {
                     Layout.fillWidth:       true
                     Layout.preferredHeight: 18
 
-                    // ── beatDiv: 7 beat-division buttons ─────────────────────
-                    RowLayout {
+                    ComboBox {
                         anchors.fill: parent
-                        spacing: 2
                         visible: root.paramType === "beatDiv"
-
-                        Repeater {
-                            model: root.kDivLabels
-                            delegate: Rectangle {
-                                readonly property real divVal:   root.kDivValues[index]
-                                readonly property bool isActive: root.syncOn
-                                    && Math.abs(root.activeDiv - divVal) < 0.001
-
-                                Layout.fillWidth:       true
-                                Layout.preferredHeight: 18
-                                radius: 0
-                                color: isActive ? UiTheme.panelRaised : UiTheme.panelDeep
-
-                                Rectangle {
-                                    anchors.bottom: parent.bottom; anchors.left: parent.left; anchors.right: parent.right
-                                    height: 1
-                                    visible: isActive
-                                    color: root.accentColor
-                                }
-
-                                Text {
-                                    anchors.centerIn: parent
-                                    text:           modelData
-                                    color:          isActive ? root.accentColor : UiTheme.textMuted
-                                    font.pixelSize: 8
-                                    font.bold:      isActive
-                                    font.family:    UiTheme.numericFontFamily
-                                }
-
-                                HoverHandler { id: divHov }
-                                Rectangle { anchors.fill: parent; color: UiTheme.textPrimary; opacity: divHov.hovered ? 0.04 : 0 }
-
-                                MouseArea {
-                                    anchors.fill: parent
-                                    cursorShape:  Qt.PointingHandCursor
-                                    onClicked: {
-                                        if (fxManager != null) {
-                                            fxManager.setBeatDivision(root.unitId, divVal)
-                                            if (!root.syncOn)
-                                                fxManager.setSyncEnabled(root.unitId, true)
-                                        }
-                                    }
-                                }
-                            }
+                        enabled: root.beatDivisions.length > 0
+                        model: root.beatDivisions
+                        textRole: "label"
+                        currentIndex: root.beatDivisions.length ? root.activeDivisionIndex : -1
+                        Accessible.name: qsTr("Beat FX division")
+                        onActivated: (index) => {
+                            fxManager.setBeatDivision(root.unitId, root.beatDivisions[index].value)
+                            fxManager.setSyncEnabled(root.unitId, true)
                         }
                     }
 

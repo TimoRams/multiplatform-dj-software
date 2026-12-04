@@ -746,7 +746,8 @@ Item {
         readonly property bool timingRelevant: fx && ["Echo", "Low Cut Echo", "MT Delay", "Multi-Tap Delay",
             "Spiral", "Flanger", "Phaser", "Trans", "Tremolo", "Enigma Jet", "Roll", "Slip Roll",
             "Roll Out", "Mobius Saw", "Mobius Tri"].indexOf(fx.effectType1) >= 0
-        readonly property var beatDivisions: [
+        readonly property var beatDivisions: fx && typeof fx.beatDivisionOptions === "function"
+            ? fx.beatDivisionOptions(fx.effectType1) : [
             { label: "1/16", value: 0.0625 }, { label: "1/8", value: 0.125 },
             { label: "1/4", value: 0.25 }, { label: "1/2", value: 0.5 },
             { label: "1", value: 1.0 }, { label: "2", value: 2.0 }, { label: "4", value: 4.0 }
@@ -755,6 +756,7 @@ Item {
             ? fx.reverbSizeSteps.map(function(value) {
                 return { label: Math.round(value * 100) + "%", value: value }
             }) : beatDivisions
+        readonly property bool wrapDivisions: !percentParameter && divisions[0].value < 0
         readonly property real currentDiv: fx
             ? (percentParameter ? fx.primaryParam1 : fx.beatDiv1) : 0.25
         readonly property int currentDivIndex: {
@@ -768,7 +770,7 @@ Item {
         }
         readonly property real effectMs: {
             var bpm = fx && fx.displayBpm1 > 0 ? fx.displayBpm1 : 0
-            return bpm > 0 ? divisions[currentDivIndex].value * 60000 / bpm : 0
+            return bpm > 0 ? Math.abs(divisions[currentDivIndex].value) * 60000 / bpm : 0
         }
         readonly property int bandMask: fx ? (fx.bandMask1 ?? 7) : 7
         // The unit's own engage flag, not a guess derived from the mix amount.
@@ -782,7 +784,9 @@ Item {
         border.width: 1
         radius: 0
 
-        readonly property var effectOptions: ["Echo", "Reverb", "Flanger", "Roll", "Phaser", "---"]
+        readonly property var effectOptions: ["Echo", "Reverb", "Flanger", "Roll", "Phaser",
+            "Low Cut Echo", "MT Delay", "Spiral", "Trans", "Enigma Jet", "Stretch", "Slip Roll",
+            "Mobius Saw", "Mobius Tri", "---"]
 
         function selectNextEffect() {
             if (!fx) return
@@ -809,8 +813,10 @@ Item {
             index = Math.max(0, Math.min(divisions.length - 1, index))
             if (percentParameter)
                 fx.setPrimaryParam(1, divisions[index].value)
-            else
+            else {
                 fx.setBeatDivision(1, divisions[index].value)
+                fx.setSyncEnabled(1, true)
+            }
         }
 
         // Dragging the mix is a request to hear the effect, so it engages the unit
@@ -967,7 +973,9 @@ Item {
                     model: 3
                     FxButton {
                         required property int index
-                        readonly property int divIndex: root.currentDivIndex + index - 1
+                        readonly property int neighbor: root.currentDivIndex + index - 1
+                        readonly property int divIndex: root.wrapDivisions
+                            ? (neighbor + root.divisions.length) % root.divisions.length : neighbor
                         readonly property bool available: divIndex >= 0 && divIndex < root.divisions.length
                         text: available ? root.divisions[divIndex].label : ""
                         checked: index === 1
@@ -1113,10 +1121,13 @@ Item {
                     FxButton {
                         required property int index
                         required property string modelData
+                        objectName: "beatFxBand" + index
                         text: modelData
                         checked: (root.bandMask & (1 << index)) !== 0
                         enabled: !!root.fx
-                        onClicked: root.fx.setBandMask(1, root.bandMask ^ (1 << index))
+                        Accessible.checkable: true
+                        Accessible.checked: checked
+                        onClicked: root.fx.toggleBand(1, index)
                     }
                 }
                 FxButton {

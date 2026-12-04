@@ -2987,6 +2987,8 @@ bool qmlMergeRuntimeTests()
             property bool syncEnabled2: false
             property bool quantizeEnabled1: false
             property bool quantizeEnabled2: false
+            property int bandMask1: 7
+            function toggleBand(unit, band) { if (unit === 1) bandMask1 ^= (1 << band) }
             property real beatDiv1: 0.25
             property real beatDiv2: 0.25
             property real displayBpm1: 120
@@ -3324,6 +3326,14 @@ bool qmlMergeRuntimeTests()
         QMetaObject::invokeMethod(beatFxPanel, "setDivisionIndex", Q_ARG(QVariant, QVariant(2)));
         ok &= require(fxManager->property("beatDiv1").toDouble() == 0.25,
                       "timed effects retain beat-division selection");
+        auto* panelItem = qobject_cast<QQuickItem*>(beatFxPanel);
+        for (int band = 0; band < 3; ++band) {
+            auto* control = findVisualItem(panelItem, QStringLiteral("beatFxBand%1").arg(band));
+            ok &= clickItem(performanceWindow, control, "each Beat FX band is independently clickable");
+            ok &= require(control && !control->property("checked").toBool()
+                              && fxManager->property("bandMask1").toInt() == (7 & ~((1 << (band + 1)) - 1)),
+                          "each band button reflects the updated FX mask");
+        }
     }
     for (const bool open : {false, true}) {
         performance->setProperty("rightPanelOpen", open);
@@ -4362,7 +4372,11 @@ QtObject {
     auto* quantize1 = unit1 ? unit1->findChild<QQuickItem*>("fxQuantizeButton") : nullptr;
     auto* quantize2 = unit2 ? unit2->findChild<QQuickItem*>("fxQuantizeButton") : nullptr;
     auto* effectSelector = unit1 ? unit1->findChild<QObject*>("fxEffectCombo") : nullptr;
-    if (effectSelector) effectSelector->setProperty("currentIndex", 1); // Echo
+    ok &= require(effectSelector && QMetaObject::invokeMethod(effectSelector, "activated", Q_ARG(int, 1)),
+                  "the FX selector can activate Echo");
+    ok &= require(effectSelector && effectSelector->property("currentIndex").toInt() == 1
+                      && fxManager->property("effectType1") == QStringLiteral("Echo"),
+                  "the effect combo follows the authoritative selection");
     QCoreApplication::processEvents();
     QTest::qWait(30); // Let the row layout place the newly visible timing controls before clicking.
     ok &= clickItem(fxWindow, quantize1, "FX Quantize is clickable for a rhythmic effect");
@@ -4375,7 +4389,7 @@ QtObject {
     ok &= require(!fxManager->property("quantizeEnabled1").toBool()
                       && fxManager->property("syncEnabled1").toBool(),
                   "disabling quantize retains tempo sync");
-    if (effectSelector) effectSelector->setProperty("currentIndex", 0);
+    if (effectSelector) QMetaObject::invokeMethod(effectSelector, "activated", Q_ARG(int, 0));
     QCoreApplication::processEvents();
     ok &= require(quantize1 && quantize1->isVisible() && quantize1->isEnabled()
                       && quantize2 && quantize2->isVisible()

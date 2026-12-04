@@ -452,19 +452,58 @@ bool testLiveDeckFeatures(QString& error)
             deck.setTempoPercent(priorTempo);
             FxManager colorRouting;
             midi.connectFxManager(&colorRouting);
-            const auto partButton = [&](int note) {
-                sendMidi(juce::MidiMessage::noteOn(7, note, static_cast<juce::uint8>(127)));
-                sendMidi(juce::MidiMessage::noteOff(7, note));
+            const auto reportPart = [&](int note, juce::uint8 state) {
+                sendMidi(juce::MidiMessage::noteOn(7, note, state));
+                sendMidi(juce::MidiMessage::noteOn(7, note, state));
             };
             const auto beforePart = deck.stemGains();
-            partButton(0x1d);
-            require(colorRouting.soundColorStemMask() == 0x09 && deck.stemGains() == beforePart,
-                    "FX PART INST controls only the Melody/Bass send");
-            partButton(0x20);
-            require(colorRouting.soundColorStemMask() == 0x09,
+            require(colorRouting.soundColorStemMask() == 0x0f, "FX PART defaults to the full mix");
+            reportPart(0x1c, 0);
+            require(colorRouting.soundColorStemMask() == 0x07, "FX PART DRUMS OFF clears only Drums");
+            reportPart(0x1d, 0);
+            require(colorRouting.soundColorStemMask() == 0x01 && deck.stemGains() == beforePart,
+                    "FX PART INST OFF clears Melody and Bass while preserving ACTIVE PART");
+            reportPart(0x20, 127);
+            require(colorRouting.soundColorStemMask() == 0x01,
                     "unverified shifted FX PART binding leaves the send unchanged");
-            partButton(0x1d);
-            require(colorRouting.soundColorStemMask() == 0x0f, "FX PART INST restores the full color route");
+            reportPart(0x1c, 127);
+            require(colorRouting.soundColorStemMask() == 0x09, "FX PART DRUMS ON restores the drum send");
+            reportPart(0x1d, 127);
+            require(colorRouting.soundColorStemMask() == 0x0f && deck.stemGains() == beforePart,
+                    "FX PART INST ON restores full mix without changing ACTIVE PART");
+
+            const auto stepFx = [&](int note) {
+                sendMidi(juce::MidiMessage::noteOn(5, note, juce::uint8(127)));
+                sendMidi(juce::MidiMessage::noteOff(5, note));
+            };
+            colorRouting.setEffectType(1, QStringLiteral("Echo"));
+            colorRouting.setBeatDivision(1, 4.0f);
+            stepFx(0x4b);
+            require(colorRouting.beatDiv1() == 8.0f
+                        && midi.flx10BeatFxDiagnostics().value("parameter").toString() == QStringLiteral("8"),
+                    "Beat FX hardware and the LCD advance Echo past four beats");
+            stepFx(0x4b);
+            stepFx(0x4b);
+            require(colorRouting.beatDiv1() == 16.0f, "Echo stops at sixteen beats");
+            colorRouting.setEffectType(1, QStringLiteral("Mobius Tri"));
+            colorRouting.setBeatDivision(1, 32.0f);
+            stepFx(0x4b);
+            require(midi.flx10BeatFxDiagnostics().value("parameter").toString() == QStringLiteral("+64"),
+                    "Mobius Tri shows signed values above 32 beats");
+            stepFx(0x4b);
+            require(midi.flx10BeatFxDiagnostics().value("parameter").toString() == QStringLiteral("-64"),
+                    "Mobius Tri wraps from the positive to the negative endpoint");
+            colorRouting.setBeatDivision(1, -0.0625f);
+            stepFx(0x4b);
+            require(midi.flx10BeatFxDiagnostics().value("parameter").toString() == QStringLiteral("+1/16"),
+                    "Mobius Tri skips zero between signed minimum steps");
+            stepFx(0x4a);
+            require(midi.flx10BeatFxDiagnostics().value("parameter").toString() == QStringLiteral("-1/16"),
+                    "Mobius Tri signed minimum steps can be traversed in both directions");
+            colorRouting.toggleBand(1, 0);
+            colorRouting.toggleBand(1, 2);
+            require(colorRouting.bandMask1() == 2 && colorRouting.bandMask2() == 7,
+                    "Beat FX band buttons toggle the selected unit only");
 
             const auto noteDown = [](int note) { return juce::MidiMessage::noteOn(1, note, juce::uint8(127)); };
             const auto noteUp = [](int note) { return juce::MidiMessage::noteOff(1, note); };

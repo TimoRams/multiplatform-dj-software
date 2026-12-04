@@ -209,7 +209,7 @@ void MixerFilterBank::clearState() noexcept
     color.clearState();
 }
 
-float MixerFilterBank::process(int channel, float input) noexcept
+float MixerFilterBank::process(int channel, float input, bool useColor) noexcept
 {
     float output = input;
     if (!bypassEq) {
@@ -217,7 +217,7 @@ float MixerFilterBank::process(int channel, float input) noexcept
         output = midBell.process(channel, output);
         output = highShelf.process(channel, output);
     }
-    return bypassColor ? output : color.process(channel, output);
+    return bypassColor || !useColor ? output : color.process(channel, output);
 }
 
 DeckChannelProcessor::DeckChannelProcessor(juce::AudioSource* inSource) : source(inSource) {}
@@ -246,9 +246,9 @@ void DeckChannelProcessor::setFxSCParam(float param)
 
 void DeckChannelProcessor::setSoundColorStemMask(unsigned mask) noexcept
 {
-    m_stemColorSource.setMask(mask);
-    m_stemColorReadAhead.setMask(mask);
-    m_soundColorStemMask.store(mask & SelectiveColorFx::allParts, std::memory_order_relaxed);
+    mask &= SelectiveColorFx::allParts;
+    if (m_soundColorStemMask.exchange(mask, std::memory_order_acq_rel) != mask)
+        armClickFreeTransition();
 }
 
 void DeckChannelProcessor::prepareStemColorSource(double sampleRate)
@@ -263,7 +263,7 @@ void DeckChannelProcessor::setFxPrimaryParam(float v) { m_colorFx.setPrimaryPara
 
 void DeckChannelProcessor::setFxSlotEffectType(int slot, EffectType type) { if (auto* fx = fxChainSlot(slot)) fx->setEffectType(type); }
 void DeckChannelProcessor::setFxSlotAmount(int slot, float amount) { if (auto* fx = fxChainSlot(slot)) fx->setAmount(amount); }
-void DeckChannelProcessor::setFxSlotExternalDelayTime(int slot, float seconds) { if (auto* fx = fxChainSlot(slot)) fx->setExternalDelayTime(seconds); }
+void DeckChannelProcessor::setFxSlotExternalDelayTime(int slot, float seconds, bool falling) { if (auto* fx = fxChainSlot(slot)) fx->setExternalDelayTime(seconds, falling); }
 void DeckChannelProcessor::setFxSlotBandMask(int slot, int mask)
 {
     if (auto* fx = fxChainSlot(slot)) {
@@ -316,11 +316,11 @@ void DeckChannelProcessor::prepareToPlay(int samplesPerBlockExpected, double sam
         m_postFaderTailReturn.setSize(2, std::max(64, samplesPerBlockExpected), false, true, true);
         m_tailScratch.setSize(2, std::max(64, samplesPerBlockExpected), false, true, true);
 
-        m_colorFx.prepare(sampleRate, samplesPerBlockExpected, 2);
+        m_colorFx.prepare(sampleRate, samplesPerBlockExpected, 2, 4.0);
         m_stemColorReadAhead.prepare(sampleRate, samplesPerBlockExpected);
         for (auto& fx : m_fxChain)
             fx.prepare(sampleRate, samplesPerBlockExpected, 2);
-        m_padFx.prepare(sampleRate, samplesPerBlockExpected, 2);
+        m_padFx.prepare(sampleRate, samplesPerBlockExpected, 2, 4.0);
         
         m_sampleRate = sampleRate;
         m_filterSampleRate.store(sampleRate,std::memory_order_release);
@@ -390,6 +390,9 @@ void DeckChannelProcessor::releaseResources() {
 void DeckChannelProcessor::getNextAudioBlock(const juce::AudioSourceChannelInfo& bufferToFill) {
         struct Scope{Scope(){g_inMixerCallback=true;}~Scope(){g_inMixerCallback=false;}} scope;
         const Parameters parameters = m_parameters.snapshot();
+        const auto colorMask = m_soundColorStemMask.load(std::memory_order_acquire);
+        m_stemColorSource.setMask(colorMask);
+        m_stemColorReadAhead.setMask(colorMask);
         m_colorFx.applyPendingCommandAtBlockBoundary();
         for (auto& fx : m_fxChain)
             fx.applyPendingCommandAtBlockBoundary();
@@ -440,13 +443,13 @@ void DeckChannelProcessor::getNextAudioBlock(const juce::AudioSourceChannelInfo&
         }
 
         // ── Color FX (pre-EQ: timbre-shaping effects that act on raw source color) ─
-        if (m_soundColorStemMask.load(std::memory_order_relaxed) == SelectiveColorFx::allParts
+        if (colorMask == SelectiveColorFx::allParts
             && FxProcessor::isColorFxType(m_colorFx.getEffectType()))
             m_colorFx.process(*bufferToFill.buffer,
                               bufferToFill.startSample,
                               bufferToFill.numSamples);
 
-        processPreparedFilters(bufferToFill);
+        processPreparedFilters(bufferToFill, colorMask == SelectiveColorFx::allParts);
 
         // ── Circular buffer: always records; vinyl brake + backspin read from it ──
         {
@@ -878,11 +881,25 @@ void DeckChannelProcessor::activateFilterSnapshot() noexcept
     }
 }
 
-void DeckChannelProcessor::processPreparedFilters(const juce::AudioSourceChannelInfo& info) noexcept
+void DeckChannelProcessor::processPreparedFilters(const juce::AudioSourceChannelInfo& info, bool useColor) noexcept
 {
-    const int channels=std::min(2,info.buffer->getNumChannels());
-    for(int ch=0;ch<channels;++ch){float*w=info.buffer->getWritePointer(ch,info.startSample);for(int i=0;i<info.numSamples;++i){const float input=w[i];const float current=m_filterBanks[m_activeFilterBank].process(ch,input);if(i<m_filterFadeRemaining){const int old=1-m_activeFilterBank;const float previous=m_filterBanks[old].process(ch,input);const float t=static_cast<float>(kFilterFadeSamples-m_filterFadeRemaining+i+1)/kFilterFadeSamples;w[i]=previous+(current-previous)*t;}else w[i]=current;}}
-    m_filterFadeRemaining=std::max(0,m_filterFadeRemaining-info.numSamples);
+    const int channels = std::min(2, info.buffer->getNumChannels());
+    for (int ch = 0; ch < channels; ++ch) {
+        float* output = info.buffer->getWritePointer(ch, info.startSample);
+        for (int i = 0; i < info.numSamples; ++i) {
+            const float input = output[i];
+            const float current = m_filterBanks[m_activeFilterBank].process(ch, input, useColor);
+            if (i < m_filterFadeRemaining) {
+                const float previous = m_filterBanks[1 - m_activeFilterBank].process(ch, input, useColor);
+                const float t = static_cast<float>(kFilterFadeSamples - m_filterFadeRemaining + i + 1)
+                    / kFilterFadeSamples;
+                output[i] = previous + (current - previous) * t;
+            } else {
+                output[i] = current;
+            }
+        }
+    }
+    m_filterFadeRemaining = std::max(0, m_filterFadeRemaining - info.numSamples);
 }
 
 DeckChannelProcessor::RealtimeStats DeckChannelProcessor::realtimeStats() const noexcept{return{m_coeffBuildRt.load(),m_prepareRt.load(),m_growthRt.load(),m_lockRt.load(),m_constructRt.load(),m_snapshotSwitches.load(),m_staleSnapshots.load(),m_invalidSets.load()};}
