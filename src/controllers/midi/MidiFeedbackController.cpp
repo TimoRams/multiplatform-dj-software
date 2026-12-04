@@ -198,7 +198,7 @@ void MidiFeedbackController::refreshDeckLeds(int deck)
                 engine->syncEnabled() || engine->isSyncMaster());
     sendDeckLed(deck, m_mapping.keySyncNote, engine->keylock());
     sendDeckLed(deck, m_mapping.quantizeNote, engine->quantizeEnabled());
-    sendDeckLed(deck, m_mapping.slipReverseNote, engine->isReverse());
+    sendDeckLed(deck, m_mapping.slipReverseNote, engine->slipReverseActive() || engine->isReverse());
 }
 
 void MidiFeedbackController::refreshHotcuePads(int deck)

@@ -77,7 +77,8 @@ public:
                       double trackSampleRate,
                       double trackLengthSeconds,
                       bool wasPlayingBeforeScratch,
-                      double normalPlaybackSpeed);
+                      double normalPlaybackSpeed,
+                      bool usePlaybackBoundary = false);
     [[nodiscard]] engine::scratch::ScratchReleaseDisposition endScratch(bool allowInertia);
     [[nodiscard]] std::uint64_t requestScratchRelease(double normalizedReleaseSpeed,
                                                       bool allowInertia,
@@ -149,6 +150,7 @@ public:
 
     void setTrackCacheSource(AudioPageCache* cache, AudioCacheHandle handle);
     void setStemMixState(brockdj::stems::StemMixState* state) noexcept;
+    void setFrameCuePosition(double seconds) noexcept { m_frameCuePosition.store(seconds, std::memory_order_release); }
     void setStemColorSend(brockdj::stems::StemFxSend* send) noexcept { m_stemColorSend = send; }
     void setRealtimeScratchInput(
         std::shared_ptr<engine::scratch::RealtimeScratchInput> input) noexcept;
@@ -182,6 +184,7 @@ private:
     void applyScratchExitTail(const juce::AudioSourceChannelInfo& info) noexcept;
     void captureNormalTail(const juce::AudioSourceChannelInfo& info) noexcept;
     void applyNormalStopTail(const juce::AudioSourceChannelInfo& info) noexcept;
+    void renderFrameCue(double seconds, const juce::AudioSourceChannelInfo& info) noexcept;
     void applyNormalStartFade(const juce::AudioSourceChannelInfo& info) noexcept;
     void applyNormalSeekDeclick(const juce::AudioSourceChannelInfo& info) noexcept;
     void publishScratchCursor(double readPositionSamples, double trackSampleRate) noexcept;
@@ -193,8 +196,6 @@ private:
     [[nodiscard]] double signedDeckTempoRatio() const noexcept;
     [[nodiscard]] bool readRealtimeScratchInput(
         engine::scratch::RealtimeScratchSnapshot& snapshot) noexcept;
-    [[nodiscard]] double decayedRealtimeVelocity(
-        const engine::scratch::RealtimeScratchSnapshot& snapshot) const noexcept;
 
     juce::OptionalScopedPointer<juce::AudioSource> m_transport;
     juce::PositionableAudioSource* m_positionableTransportSource = nullptr;
@@ -218,6 +219,7 @@ private:
     std::shared_ptr<engine::scratch::RealtimeScratchInput> m_realtimeScratchInputOwner;
     std::atomic<engine::scratch::RealtimeScratchInput*> m_realtimeScratchInput { nullptr };
     std::atomic<std::uint64_t> m_startScratchInputGeneration { 0 };
+    std::atomic<bool> m_startAtPlaybackBoundary { false };
     std::uint64_t m_audioScratchInputGeneration = 0;
     std::uint64_t m_appliedRealtimeReleaseMotionSequence = 0;
     double m_audioScratchInputAnchorSamples = 0.0;
@@ -240,11 +242,15 @@ private:
 
     double m_outputSampleRate = 44100.0;
     AudioPageCache* m_readAheadCache = nullptr;
+    std::atomic<double> m_frameCuePosition {-1.0};
+    double m_renderedFrameCuePosition = -1.0;
+    int m_frameCueSample = 0;
     AudioCacheHandle m_readAheadHandle;
     TempoTimeline m_tempoTimeline;
     std::array<double, 8192> m_normalRates {};
     bool m_timelineReady = false;
     double m_readAheadDirection = 1.0;
+    double m_playbackBlockPositionSeconds = 0.0;
     std::atomic<bool> m_readAheadEnabled { true };
     std::atomic<std::uint64_t> m_readerHandoffGeneration { 0 };
     int m_blockSize = 512;

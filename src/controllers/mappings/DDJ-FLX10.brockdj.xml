@@ -28,6 +28,10 @@
     <Entry paramId="deckB_slip" status="0x91" control="0x40" type="toggle"/>
     <Entry paramId="deckA_slip_reverse" status="0x90" control="0x15" type="momentary"/>
     <Entry paramId="deckB_slip_reverse" status="0x91" control="0x15" type="momentary"/>
+    <Entry paramId="deckC_slip" status="0x92" control="0x40" type="toggle"/>
+    <Entry paramId="deckD_slip" status="0x93" control="0x40" type="toggle"/>
+    <Entry paramId="deckC_slip_reverse" status="0x92" control="0x15" type="momentary"/>
+    <Entry paramId="deckD_slip_reverse" status="0x93" control="0x15" type="momentary"/>
     <!-- SHIFT + SLIP REVERSE has a dedicated reverse-toggle note. -->
     <Entry paramId="deckA_reverse" status="0x90" control="0x38" type="toggle"/>
     <Entry paramId="deckB_reverse" status="0x91" control="0x38" type="toggle"/>
@@ -49,6 +53,24 @@
     <Entry paramId="deckB_jog_nudge" status="0xB1" control="0x21" type="encoder-relative"/>
     <Entry paramId="deckA_jog_scratch" status="0xB0" control="0x22" type="encoder-relative"/>
     <Entry paramId="deckB_jog_scratch" status="0xB1" control="0x22" type="encoder-relative"/>
+    <Entry paramId="deckA_vinyl" status="0x90" control="0x17" type="momentary"/>
+    <Entry paramId="deckA_jog_cdj" status="0xB0" control="0x23" type="encoder-relative"/>
+    <Entry paramId="deckA_jog_touch" status="0x90" control="0x67" type="momentary"/>
+    <Entry paramId="deckB_vinyl" status="0x91" control="0x17" type="momentary"/>
+    <Entry paramId="deckB_jog_cdj" status="0xB1" control="0x23" type="encoder-relative"/>
+    <Entry paramId="deckB_jog_touch" status="0x91" control="0x67" type="momentary"/>
+    <Entry paramId="deckC_vinyl" status="0x92" control="0x17" type="momentary"/>
+    <Entry paramId="deckC_jog_cdj" status="0xB2" control="0x23" type="encoder-relative"/>
+    <Entry paramId="deckC_jog_touch" status="0x92" control="0x67" type="momentary"/>
+    <Entry paramId="deckC_jog_touch" status="0x92" control="0x36" type="momentary"/>
+    <Entry paramId="deckC_jog_scratch" status="0xB2" control="0x22" type="encoder-relative"/>
+    <Entry paramId="deckC_jog_nudge" status="0xB2" control="0x21" type="encoder-relative"/>
+    <Entry paramId="deckD_vinyl" status="0x93" control="0x17" type="momentary"/>
+    <Entry paramId="deckD_jog_cdj" status="0xB3" control="0x23" type="encoder-relative"/>
+    <Entry paramId="deckD_jog_touch" status="0x93" control="0x67" type="momentary"/>
+    <Entry paramId="deckD_jog_touch" status="0x93" control="0x36" type="momentary"/>
+    <Entry paramId="deckD_jog_scratch" status="0xB3" control="0x22" type="encoder-relative"/>
+    <Entry paramId="deckD_jog_nudge" status="0xB3" control="0x21" type="encoder-relative"/>
     <!-- The top platter switches to its own relative stream while either
          4 BEAT JUMP arrow is held. It does not reuse scratch CC 0x22. -->
     <Entry paramId="deckA_jog_fast_search" status="0xB0" control="0x29" type="encoder-relative"/>

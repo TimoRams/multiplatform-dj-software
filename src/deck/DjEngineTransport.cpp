@@ -325,6 +325,7 @@ void DjEngine::play()
 {
     if (inputExternal() || (m_usbCacheInterrupted && m_cacheRecoveryStopped))
         return;
+    stopFrameCue();
     if (m_audioPipeline->cacheRecoveryState() == DeckAudioPipeline::CacheRecoveryState::Stopped) {
         if (m_usbCacheInterrupted)
             return;
@@ -463,6 +464,7 @@ void DjEngine::setPositionInternal(double progress, bool resetSlipPosition,
 {
     if (m_usbCacheInterrupted)
         return;
+    stopFrameCue();
     cancelQuantizedCueJump();
     double len = m_transport->trackLengthSeconds();
     if (len > 0.0) {
@@ -608,6 +610,7 @@ DeckAudioPipeline& DjEngine::audioEndpoint() const noexcept
 
 bool DjEngine::isReverse() const { return m_transport->reverse(); }
 bool DjEngine::slipActive() const { return m_transport->slipEnabled(); }
+bool DjEngine::slipReverseActive() const { return m_transport->slipReverseActive(); }
 bool DjEngine::isSlipDiverted() const
 {
     return m_transport->slipDiverted(
@@ -755,6 +758,8 @@ void DjEngine::setReverse(bool on)
 {
     if (on && m_usbCacheInterrupted)
         return;
+    if (m_transport->slipReverseActive())
+        setSlipReverseHeld(false);
     if (m_transport->reverse() == on)
         return;
     const bool wasSlipDiverted = isSlipDiverted();
@@ -769,12 +774,30 @@ void DjEngine::setReverse(bool on)
 
 void DjEngine::setSlip(bool on)
 {
+    if (m_transport->slipReverseActive())
+        setSlipReverseHeld(false);
     if (!on && m_slipHotCuePad >= 0) endSlipHotCue(m_slipHotCuePad);
     const bool wasSlipDiverted = isSlipDiverted();
     if (!m_transport->setSlipEnabled(on))
         return;
     if (!on && wasSlipDiverted && !isSlipDiverted())
         returnToSlipPosition();
+    emit slipChanged();
+}
+
+void DjEngine::setSlipReverseHeld(bool held)
+{
+    const auto& loop = m_cueLoopController.activeLoop();
+    const bool changed = held
+        ? !m_usbCacheInterrupted && m_transport->beginSlipReverse(
+            isSlipDiverted(), {loop.active, loop.inSec, loop.outSec})
+        : m_transport->endSlipReverse();
+    if (!changed)
+        return;
+    if (m_cueLoopController.activeLoop().active)
+        applyLoopRangeToAudioSource();
+    updateSpeedAndPitch();
+    emit reverseChanged();
     emit slipChanged();
 }
 
@@ -1050,6 +1073,7 @@ void DjEngine::beginTrackLoad(
         emit trackLoadErrorChanged();
         return;
     }
+    stopFrameCue();
     m_trackLoader.setAutoCueOptions(SettingsManager::getInstance().autoCueEnabled(),
                                     SettingsManager::getInstance().autoCueThresholdDb());
     QPointer<DjEngine> safeThis(this);

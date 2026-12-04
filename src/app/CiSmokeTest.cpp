@@ -466,6 +466,21 @@ bool testLiveDeckFeatures(QString& error)
             partButton(0x1d);
             require(colorRouting.soundColorStemMask() == 0x0f, "FX PART INST restores the full color route");
 
+            const auto noteDown = [](int note) { return juce::MidiMessage::noteOn(1, note, juce::uint8(127)); };
+            const auto noteUp = [](int note) { return juce::MidiMessage::noteOff(1, note); };
+            deck.pause();
+            sendMidi(noteDown(0x17));
+            sendMidi(noteUp(0x17));
+            require(!deck.vinylJogEnabled(), "SHIFT + SLIP uses the dedicated CDJ mode note");
+            sendMidi(noteDown(0x36));
+            sendMidi(juce::MidiMessage::controllerEvent(1, 0x22, 65));
+            sendMidi(juce::MidiMessage::controllerEvent(1, 0x23, 80));
+            sendMidi(noteUp(0x36));
+            require(!deck.isScrubbing() && !deck.isPlaying(), "CDJ touch and both top streams skip scratch and stay paused");
+            sendMidi(noteDown(0x17));
+            sendMidi(noteUp(0x17));
+            require(deck.vinylJogEnabled(), "a second dedicated Vinyl press restores scratch mode");
+
             deck.storeCuePad(7);
             require(midi.flx10JogCues(1).cues[7].present && !midi.flx10JogCues(2).cues[7].present,
                     "a new native cue is isolated to its own deck");

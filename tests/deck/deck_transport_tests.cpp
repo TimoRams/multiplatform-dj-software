@@ -3,6 +3,7 @@
 #include "app/ControlClock.h"
 #include "audio/cache/AudioPageCache.h"
 #include "audio/DeckAudioPipeline.h"
+#include "audio/RenderModeRouter.h"
 #include "audio/TimeStretchProcessor.h"
 #include "deck/sync/DeckSync.h"
 
@@ -401,6 +402,56 @@ int main(int argc, char** argv)
     ok &= require(std::abs(transport.snapshot().backgroundPositionSeconds - 0.75) < 1.0e-9,
                   "confirmed overview seek resets the slip return position");
     transport.setPlaying(false);
+
+    for (const bool initiallyReversed : {false, true}) {
+        transport.setSlipEnabled(initiallyReversed);
+        transport.setReverse(initiallyReversed);
+        transport.setPlaybackRate(1.0);
+        transport.seekToSeconds(0.5, true);
+        transport.setPlaying(true);
+        ok &= require(transport.beginSlipReverse(false, {}) && !transport.beginSlipReverse(false, {})
+                      && transport.reverse() != initiallyReversed && transport.slipEnabled(),
+                      "Slip Reverse flips the current direction once");
+        render(deck.graph);
+        std::this_thread::sleep_for(std::chrono::milliseconds(15));
+        transport.updateControlState({}, false, false);
+        const auto background = transport.snapshot().backgroundPositionSeconds;
+        ok &= require(initiallyReversed ? background < 0.5 : background > 0.5,
+                      "hidden Slip Reverse timeline continues in the original direction");
+        transport.setPlaying(false);
+        ok &= require(transport.endSlipReverse() && !transport.endSlipReverse()
+                      && transport.reverse() == initiallyReversed
+                      && transport.slipEnabled() == initiallyReversed
+                      && std::abs(transport.snapshot().audiblePositionSeconds - background) < 0.01,
+                      "release restores direction, slip state and hidden cursor without resuming");
+    }
+
+    transport.seekToSeconds(0.4, true);
+    auto& router = deck.graph.renderModeRouter();
+    router.setFrameCuePosition(0.4);
+    juce::AudioBuffer<float> cueBlock(2, 1280);
+    for (int offset = 0; offset < 1280; offset += 256)
+        deck.graph.getNextAudioBlock({&cueBlock, offset, 256});
+    ok &= require(cueBlock.getRMSLevel(0, 0, 1280) > 0.01
+                  && cueBlock.getSample(0, 640) == 0.0f
+                  && !transport.playRequested()
+                  && std::abs(transport.snapshot().audiblePositionSeconds - 0.4) < 1e-9,
+                  "CDJ monitor repeats an independent 75 Hz frame without advancing playback");
+    juce::AudioBuffer<float> movedCue(2, 768);
+    deck.graph.getNextAudioBlock({&movedCue, 0, 256});
+    router.setFrameCuePosition(46.0 / 75.0);
+    deck.graph.getNextAudioBlock({&movedCue, 256, 256});
+    deck.graph.getNextAudioBlock({&movedCue, 512, 256});
+    ok &= require(std::abs(movedCue.getSample(0, 256) - cueBlock.getSample(0, 256)) < 0.001f
+                  && movedCue.getSample(0, 639) == 0.0f
+                  && movedCue.getSample(0, 640) == 0.0f
+                  && std::abs(movedCue.getSample(0, 670) - cueBlock.getSample(0, 30)) > 0.01f,
+                  "moving the CDJ cue changes source frames at a tapered boundary");
+    router.setFrameCuePosition(-1.0);
+    for (int offset = 0; offset < 1280; offset += 256)
+        deck.graph.getNextAudioBlock({&cueBlock, offset, 256});
+    ok &= require(cueBlock.getRMSLevel(0, 0, 1280) == 0.0f,
+                  "clearing the frame cue silences a paused deck");
 
     auto trackB = cache.openTrack({paths[1]});
     ok &= require(waitForPage(cache, trackB), "track B cached");

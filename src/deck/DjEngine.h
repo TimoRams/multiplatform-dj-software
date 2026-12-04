@@ -53,6 +53,7 @@ class DjEngine : public QObject
     Q_PROPERTY(float progress READ getProgress NOTIFY progressChanged)
     Q_PROPERTY(bool isPlaying READ isPlaying NOTIFY playingChanged)
     Q_PROPERTY(bool scrubbing READ isScrubbing NOTIFY scrubbingChanged)
+    Q_PROPERTY(bool vinylJogEnabled READ vinylJogEnabled WRITE setVinylJogEnabled NOTIFY vinylJogEnabledChanged)
     Q_PROPERTY(bool scratchVisualActive READ isScratchVisualActive NOTIFY scrubbingChanged)
     Q_PROPERTY(bool isReverse READ isReverse NOTIFY reverseChanged)
     Q_PROPERTY(bool keylock READ keylock WRITE setKeylock NOTIFY keylockChanged)
@@ -221,6 +222,11 @@ public:
     Q_INVOKABLE void resumeAfterScrub();
     Q_INVOKABLE void applyScratchReleaseJog(double deltaSeconds);
     Q_INVOKABLE void finishScrubWithoutInertia();
+    [[nodiscard]] bool vinylJogEnabled() const noexcept { return m_vinylJogEnabled; }
+    void setVinylJogEnabled(bool enabled);
+    Q_INVOKABLE void jogFrameBySeconds(double deltaSeconds);
+    [[nodiscard]] bool jogFrameCueActive() const noexcept { return m_frameCueCursor >= 0.0; }
+    void stopFrameCue();
     // Hardware release path: signed normalized speed, where 1.0 is track speed.
     void requestScratchRelease(double normalizedReleaseSpeed, bool allowInertia = true);
     void submitScratchReleaseSpeed(double normalizedReleaseSpeed);
@@ -580,6 +586,8 @@ public slots:
 
     [[nodiscard]] bool slipActive() const;
     Q_INVOKABLE void setSlip(bool on);
+    [[nodiscard]] bool slipReverseActive() const;
+    void setSlipReverseHeld(bool held);
 
     // Keep the engine's pixel-scale in sync with the waveform renderer.
     void setPixelsPerSecond(double pps) {
@@ -660,6 +668,7 @@ signals:
     // was enumerable at the moment it happened to be opened.
     void audioDeviceConfigurationChanged();
     void vinylBrakeChanged();
+    void vinylJogEnabledChanged();
     void echoOutChanged();
     void backspinChanged();
     void rollOutChanged();
@@ -814,6 +823,8 @@ private:
     // Jog outer-rim nudge: temporary speed offset from rim turning (no touch press).
     double m_jogNudgePercent = 0.0;
     double m_jogNudgeCommandPercent = 0.0;
+    bool m_vinylJogEnabled = true;
+    double m_frameCueCursor = -1.0;
     QElapsedTimer m_lastJogNudgeClock;
     double m_lastJogNudgeEventSeconds = 0.0;
     double m_quantizeBeats = 1.0;

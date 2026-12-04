@@ -1253,7 +1253,8 @@ Item {
                 // delta, see the "_lastAngleValid" handling below.
                 root._lastAngleValid      = root.radiusForPoint(mouse.x, mouse.y) >= root.minRadiusPx
                 root._lastCursorAngle     = root.angleForPoint(mouse.x, mouse.y)
-                root.engine.pauseForScrub(root._pressPlayheadSec)
+                if (root.engine.vinylJogEnabled !== false)
+                    root.engine.pauseForScrub(root._pressPlayheadSec)
             }
 
             onPositionChanged: (mouse) => {
@@ -1292,7 +1293,12 @@ Item {
 
                 root._totalScratchedAngle += delta
                 var deltaSec = delta / root.degreesPerSecond
-                root.engine.scratchBySeconds(deltaSec)
+                if (root.engine.vinylJogEnabled !== false)
+                    root.engine.scratchBySeconds(deltaSec)
+                else if (root.engine.isPlaying)
+                    root.engine.applyJogNudge(deltaSec * 12750 / 1.8)
+                else
+                    root.engine.jogFrameBySeconds(deltaSec)
             }
 
             onReleased: {
@@ -1301,7 +1307,8 @@ Item {
                 root._scratchEngaged      = false
                 root._accumDragAngle      = 0.0
                 root._totalScratchedAngle = 0.0
-                root.engine.resumeAfterScrub()
+                if (root.engine.vinylJogEnabled !== false)
+                    root.engine.resumeAfterScrub()
             }
 
             onCanceled: {
@@ -1309,7 +1316,8 @@ Item {
                 root._scratchEngaged      = false
                 root._accumDragAngle      = 0.0
                 root._totalScratchedAngle = 0.0
-                if (root.engine) root.engine.resumeAfterScrub()
+                if (root.engine && root.engine.vinylJogEnabled !== false)
+                    root.engine.resumeAfterScrub()
             }
         }
 

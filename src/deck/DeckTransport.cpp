@@ -35,6 +35,7 @@ bool DeckTransport::installPreparedTrack(AudioCacheHandle cacheHandle,
         || !std::isfinite(configuration.sampleRate)
         || !std::isfinite(configuration.lengthSeconds))
         return false;
+    endSlipReverse(false);
     m_audioPipeline.installPreparedTrack({cacheHandle, configuration.sampleRate,
                                        configuration.trackGeneration});
     const auto installed = m_audioPipeline.transportSnapshot();
@@ -62,6 +63,7 @@ bool DeckTransport::installPreparedTrack(AudioCacheHandle cacheHandle,
 void DeckTransport::clearTrack(std::uint64_t invalidThroughGeneration,
                                AudioCacheReleaseMode releaseMode) noexcept
 {
+    endSlipReverse(false);
     m_audioPipeline.clearTrack(invalidThroughGeneration, releaseMode);
     m_trackGeneration = std::max(m_trackGeneration, invalidThroughGeneration);
     m_hasTrack = false;
@@ -81,6 +83,7 @@ bool DeckTransport::setPlaying(bool playing) noexcept
     if (m_playRequested == playing)
         return false;
 
+    advanceSlipReverseTimeline();
     m_playRequested = playing;
     if (!playing) {
         m_preRollActive = false;
@@ -99,6 +102,7 @@ bool DeckTransport::setPlayingDuringScratch(bool playing) noexcept
     if (m_playRequested == playing)
         return false;
 
+    advanceSlipReverseTimeline();
     m_playRequested = playing;
     m_preRollActive = false;
 
@@ -131,6 +135,59 @@ bool DeckTransport::setSlipEnabled(bool enabled) noexcept
     return true;
 }
 
+bool DeckTransport::beginSlipReverse(bool alreadyDiverted, const LoopRegion& loop) noexcept
+{
+    if (!m_hasTrack || m_slipReverseActive)
+        return false;
+    m_reverseBeforeSlipReverse = m_reverse;
+    m_slipBeforeSlipReverse = m_slipEnabled;
+    if (!alreadyDiverted)
+        m_backgroundPositionSeconds = positionSeconds();
+    m_slipReverseBackgroundLoop = !alreadyDiverted && loop.active
+        && loop.startSeconds >= 0.0 && loop.endSeconds > loop.startSeconds
+        && m_backgroundPositionSeconds >= loop.startSeconds
+        && m_backgroundPositionSeconds < loop.endSeconds ? loop : LoopRegion{};
+    m_slipReverseActive = true;
+    m_slipEnabled = true;
+    m_slipReverseClock.start();
+    setReverse(!m_reverseBeforeSlipReverse);
+    return true;
+}
+
+bool DeckTransport::endSlipReverse(bool restorePosition) noexcept
+{
+    if (!m_slipReverseActive)
+        return false;
+    advanceSlipReverseTimeline();
+    m_slipReverseActive = false;
+    setReverse(m_reverseBeforeSlipReverse);
+    m_slipEnabled = m_slipBeforeSlipReverse;
+    if (restorePosition)
+        returnToSlipPosition();
+    publishSnapshot();
+    return true;
+}
+
+void DeckTransport::advanceSlipReverseTimeline() noexcept
+{
+    if (!m_slipReverseActive)
+        return;
+    const double elapsed = static_cast<double>(m_slipReverseClock.nsecsElapsed()) * 1.0e-9;
+    m_slipReverseClock.restart();
+    if (m_playRequested) {
+        const double direction = m_reverseBeforeSlipReverse ? -1.0 : 1.0;
+        const double next = m_backgroundPositionSeconds + direction * elapsed * m_playbackRate;
+        const auto& loop = m_slipReverseBackgroundLoop;
+        if (loop.active) {
+            const double length = loop.endSeconds - loop.startSeconds;
+            const double offset = std::fmod(next - loop.startSeconds, length);
+            m_backgroundPositionSeconds = loop.startSeconds + (offset < 0.0 ? offset + length : offset);
+        } else {
+            m_backgroundPositionSeconds = std::clamp(next, 0.0, m_trackLengthSeconds);
+        }
+    }
+}
+
 void DeckTransport::returnToSlipPosition() noexcept
 {
     if (!m_hasTrack)
@@ -145,6 +202,7 @@ bool DeckTransport::setPlaybackRate(double rate) noexcept
     rate = std::clamp(rate, 0.01, 8.0);
     if (std::abs(m_playbackRate - rate) < 1.0e-12)
         return false;
+    advanceSlipReverseTimeline();
     m_playbackRate = rate;
     m_audioPipeline.setPlaybackRate(rate);
     publishSnapshot();
@@ -178,7 +236,13 @@ bool DeckTransport::seekToSeconds(double seconds, bool resetSlipPosition,
     m_atTrackEnd = clamped >= m_trackLengthSeconds - kEndEpsilonSeconds;
     m_audiblePositionSeconds = clamped;
     m_heldPositionSeconds = clamped;
-    if (resetSlipPosition || !m_slipEnabled)
+    if (m_slipReverseActive) {
+        advanceSlipReverseTimeline();
+        if (clamped < m_slipReverseBackgroundLoop.startSeconds
+            || clamped >= m_slipReverseBackgroundLoop.endSeconds)
+            m_slipReverseBackgroundLoop = {};
+    }
+    if (resetSlipPosition || !m_slipEnabled || m_slipReverseActive)
         m_backgroundPositionSeconds = clamped;
 
     if (clamped < 0.0) {
@@ -271,6 +335,7 @@ DeckTransport::ControlUpdate DeckTransport::updateControlState(
     const LoopRegion& loop, bool scratchActive, bool cuePreviewActive, bool slipCueActive) noexcept
 {
     ControlUpdate result;
+    advanceSlipReverseTimeline();
     auto graph = m_audioPipeline.transportSnapshot();
     if (scratchActive) {
         m_audiblePositionSeconds = m_audioPlayhead.load(std::memory_order_acquire);
@@ -296,11 +361,13 @@ DeckTransport::ControlUpdate DeckTransport::updateControlState(
         m_audiblePositionSeconds = graph.positionSeconds;
         m_heldPositionSeconds = graph.positionSeconds;
         m_audioPlayhead.store(m_audiblePositionSeconds, std::memory_order_release);
-        if (slipDiverted(loop.active || slipCueActive))
-            m_backgroundPositionSeconds = std::min(
-                m_backgroundPositionSeconds + elapsed * m_playbackRate, m_trackLengthSeconds);
-        else
-            m_backgroundPositionSeconds = graph.positionSeconds;
+        if (!m_slipReverseActive) {
+            if (slipDiverted(loop.active || slipCueActive))
+                m_backgroundPositionSeconds = std::min(
+                    m_backgroundPositionSeconds + elapsed * m_playbackRate, m_trackLengthSeconds);
+            else
+                m_backgroundPositionSeconds = graph.positionSeconds;
+        }
 
         if (loop.active && loop.endSeconds > loop.startSeconds) {
             if (m_reverse && m_audiblePositionSeconds <= loop.startSeconds) {
@@ -351,7 +418,7 @@ DeckTransport::ControlUpdate DeckTransport::updateControlState(
     }
 
     const bool wasAtTrackEnd = m_atTrackEnd;
-    m_atTrackEnd = m_hasTrack && !m_reverse && !loop.active
+    m_atTrackEnd = m_hasTrack && !m_slipReverseActive && !m_reverse && !loop.active
         && m_trackLengthSeconds > 0.0
         && m_audiblePositionSeconds >= m_trackLengthSeconds - kEndEpsilonSeconds;
     result.reachedTrackEnd = m_atTrackEnd && !wasAtTrackEnd;
@@ -532,7 +599,7 @@ int DeckTransport::keylockLatencySamples() const noexcept
 
 bool DeckTransport::slipDiverted(bool loopActive, bool scratchActive) const noexcept
 {
-    return m_slipEnabled && (loopActive || m_reverse || scratchActive);
+    return m_slipEnabled && (m_slipReverseActive || loopActive || m_reverse || scratchActive);
 }
 
 void DeckTransport::publishScratchPosition(double seconds) noexcept
@@ -551,7 +618,7 @@ void DeckTransport::adoptScratchRenderedPosition(double seconds, double elapsedS
         return;
     m_audiblePositionSeconds = seconds;
     m_heldPositionSeconds = seconds;
-    if (m_slipEnabled && m_playRequested && std::isfinite(elapsedSeconds)
+    if (!m_slipReverseActive && m_slipEnabled && m_playRequested && std::isfinite(elapsedSeconds)
         && elapsedSeconds > 0.0) {
         m_backgroundPositionSeconds = std::min(
             m_backgroundPositionSeconds + elapsedSeconds * m_playbackRate,

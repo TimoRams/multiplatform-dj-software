@@ -229,6 +229,7 @@ void DjEngine::pauseForScrub(double anchorPositionSec)
 {
     if (m_usbCacheInterrupted)
         return;
+    stopFrameCue();
     // Capture before scratch / pre-roll flags change (negative pre-roll is valid).
     const double visualAtGrab = getVisualPosition();
     const double len          = m_transport->trackLengthSeconds();
@@ -242,6 +243,9 @@ void DjEngine::pauseForScrub(double anchorPositionSec)
     // previous grab. Pause followed by a rapid re-grab must not resurrect the
     // pre-pause Playing state.
     const bool wasPlayingBeforeGrab = m_transport->playRequested();
+    const bool grabAtPlaybackBoundary = anchorPositionSec == -1.0
+        && wasPlayingBeforeGrab && visualAtGrab >= 0.0
+        && !regrabActiveScratch && !m_transport->preRollActive();
     m_scratch.setReleaseGlide(false);
     m_scratch.setWasPlaying(wasPlayingBeforeGrab);
     m_scratch.setScrubbing(true);
@@ -250,9 +254,6 @@ void DjEngine::pauseForScrub(double anchorPositionSec)
     m_scratchSnapReadPending = false;
 
     m_transport->cancelPreRoll();
-
-    if (m_transport->audioRunning())
-        m_transport->stopAudio();
 
     const auto clampVirtual = [len](double sec) {
         return std::clamp(sec, -SCRATCH_PRE_ROLL_SECONDS, len > 0.0 ? len : sec);
@@ -263,6 +264,8 @@ void DjEngine::pauseForScrub(double anchorPositionSec)
         grabSec = clampVirtual(anchorPositionSec);
     } else if (regrabActiveScratch) {
         grabSec = m_transport->playheadPositionAtomic();
+    } else if (grabAtPlaybackBoundary) {
+        grabSec = m_transport->audioPositionSeconds();
     } else if (wasPlayingBeforeGrab || visualAtGrab < 0.0 || grabSec < 0.0) {
         grabSec = visualAtGrab;
     } else if (grabSec >= 0.0) {
@@ -290,7 +293,8 @@ void DjEngine::pauseForScrub(double anchorPositionSec)
                                     m_transport->sourceSampleRate(),
                                     std::max(0.0, len),
                                     wasPlayingBeforeGrab,
-                                    getTempoRatio());
+                                    getTempoRatio(),
+                                    grabAtPlaybackBoundary);
         const bool scratchLoopActive = m_cueLoopController.activeLoop().active
             && m_cueLoopController.activeLoop().outSec > m_cueLoopController.activeLoop().inSec
             && m_cueLoopController.activeLoop().inSec >= 0.0
@@ -301,13 +305,15 @@ void DjEngine::pauseForScrub(double anchorPositionSec)
                                            m_transport->sourceSampleRate());
         m_audioPipeline->renderModeRouter().setReverse(m_transport->reverse());
         m_audioPipeline->renderModeRouter().setKeylockEnabled(false);
-        m_audioPipeline->renderModeRouter().syncScratchReadPosition(
-            grabSec, m_transport->sourceSampleRate());
+        if (!grabAtPlaybackBoundary)
+            m_audioPipeline->renderModeRouter().syncScratchReadPosition(
+                grabSec, m_transport->sourceSampleRate());
     }
 
-    emit scrubbingChanged();
-
     applyScratchNeutralRouting();
+    if (m_transport->audioRunning())
+        m_transport->stopAudio();
+    emit scrubbingChanged();
 }
 
 
@@ -458,6 +464,42 @@ void DjEngine::finishScrubWithoutInertia()
 
     completeScratchRelease(false);
     emit playingChanged();
+    emit progressChanged();
+}
+
+void DjEngine::setVinylJogEnabled(bool enabled)
+{
+    if (m_vinylJogEnabled == enabled)
+        return;
+    m_vinylJogEnabled = enabled;
+    stopFrameCue();
+    finishScrubWithoutInertia();
+    emit vinylJogEnabledChanged();
+}
+
+void DjEngine::stopFrameCue()
+{
+    if (m_frameCueCursor < 0.0)
+        return;
+    m_frameCueCursor = -1.0;
+    m_audioPipeline->renderModeRouter().setFrameCuePosition(-1.0);
+}
+
+void DjEngine::jogFrameBySeconds(double deltaSeconds)
+{
+    if (m_vinylJogEnabled || !m_hasTrack || m_transport->playRequested()
+        || m_usbCacheInterrupted || !std::isfinite(deltaSeconds) || deltaSeconds == 0.0
+        || m_scratch.scrubbing() || m_scratch.releaseGlide())
+        return;
+    constexpr double framesPerSecond = 75.0;
+    const double duration = m_transport->trackLengthSeconds();
+    const double lastFrame = std::max(0.0, std::floor(duration * framesPerSecond - 1.0) / framesPerSecond);
+    const double current = m_frameCueCursor >= 0.0 ? m_frameCueCursor : getVisualPosition();
+    m_frameCueCursor = std::clamp(current + deltaSeconds, 0.0, lastFrame);
+    const double frame = std::floor(m_frameCueCursor * framesPerSecond) / framesPerSecond;
+    m_transport->seekToSeconds(frame, true);
+    m_audioPipeline->renderModeRouter().setFrameCuePosition(frame);
+    m_trackLoader.setWaveformSeekHint(frame);
     emit progressChanged();
 }
 

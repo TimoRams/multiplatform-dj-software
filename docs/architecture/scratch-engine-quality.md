@@ -17,7 +17,7 @@ FLX10 MIDI packet timestamp + relative platter ticks
        -> cumulative tick travel (absolute hand position)
     -> RealtimeScratchInput coherent atomic snapshot
     -> RenderModeRouter in the audio callback
-       -> event-age compensation and short stale-velocity decay
+       -> event-age compensation and held-platter detection
        -> ScratchResampler position tracker
           -> C2 quintic hand trajectory
           -> critically damped position/velocity servo
@@ -138,6 +138,40 @@ hard clip:
 The 10x value is not a second controller sensitivity. It is internal headroom:
 without it, any finite acceleration from rest leaves a permanent position gap
 when an 8x hand command is already equal to the renderer's hard maximum.
+
+### Physical grab and platter stop
+
+A native grab during playback starts at the source position of the next
+audio block. The waveform cursor subtracts audio device latency for visual
+alignment. Using that cursor for the grab replayed part of the track that
+had already been queued for output. An explicit on-screen grab still uses
+its supplied waveform position.
+
+While the FLX10 is touched, the engine treats a pause in reports as a stop
+once it exceeds the observed cadence, with an 8 ms floor and 36 ms ceiling.
+The target returns to the exact last accumulated tick. Audio fades during
+that correction, so the servo can settle without playing a backward chirp.
+The reader also tapers output smoothly below 2% of normal speed. The
+band-limited reader retains full gain above that speed. All four FLX10
+logical decks use the timestamped input path.
+
+A physical Deck 1 recording supplied a 1,786-event take with slow motion,
+a held stop and quick reversals. Replaying it at 48 kHz and 256 samples
+reduced the peak during the held stop from 0.5 to 0 on a 0.5-peak sine
+fixture. The running peak remained 0.5 and both versions reported zero
+cache starvation. The largest measured rate step and acceleration edge
+were 0.0189x and 0.000368x per output sample. The test suite also checks
+stop, restart and final tick position at 64, 128, 256 and 512 samples.
+
+To replay another held scratch, provide a two-column text file with
+elapsed seconds since touch-down and signed relative jog ticks. The
+optional export records the synthetic source driven by that trajectory.
+
+```bash
+BROCKDJ_FLX10_SCRATCH_TRACE=/path/to/jog-motion.tsv \
+BROCKDJ_FLX10_SCRATCH_WAV=/path/to/replay.wav \
+./build-tests/BrockDJ_scratch_motion_tests
+```
 
 ## Band-limited reader and cache window
 

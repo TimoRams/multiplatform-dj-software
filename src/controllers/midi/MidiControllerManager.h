@@ -232,10 +232,9 @@ private:
     QPointer<FxManager> m_fxManager;
     bool m_cueAHeld = false;
     bool m_cueBHeld = false;
-    bool m_jogATouched = false;
-    bool m_jogBTouched = false;
-    flx10::Flx10JogRouter m_jogARouter;
-    flx10::Flx10JogRouter m_jogBRouter;
+    std::array<bool, 4> m_jogTouched {};
+    std::array<flx10::Flx10JogRouter, 4> m_jogRouters;
+    std::array<std::atomic_bool, 4> m_vinylJogEnabled {true, true, true, true};
     struct BeatJumpHoldState {
         QString paramId;
         bool held = false;
@@ -261,10 +260,10 @@ private:
     // Producer-thread gate for the native lock-free scratch ingress. The owner
     // thread keeps the richer hold state above; this atomic only prevents the
     // same platter frames from reaching the audio scratch path.
-    std::array<std::atomic<bool>, 2> m_beatJumpModifierHeld {};
+    std::array<std::atomic<bool>, 4> m_beatJumpModifierHeld {};
     // Native FLX10 motion is mirrored into these streams on the MIDI/ALSA
     // producer thread. The audio callback reads them without waiting for Qt.
-    std::array<flx10::Flx10RealtimeScratchIngress, 2> m_realtimeScratchIngress;
+    std::array<flx10::Flx10RealtimeScratchIngress, 4> m_realtimeScratchIngress;
     std::atomic<bool> m_nativeFlx10ScratchEnabled { false };
     QTimer m_startupRefreshTimer;
     QTimer m_14BitFallbackTimer;
@@ -272,12 +271,6 @@ private:
     bool m_deckBShiftHeld = false;
     std::array<bool, 2> m_tempoRawInputSeen { false, false };
     std::array<bool, 2> m_tempoInputSeen { false, false };
-    bool m_deckASlipReverseHeld = false;
-    bool m_deckBSlipReverseHeld = false;
-    bool m_deckAReverseBeforeSlip = false;
-    bool m_deckBReverseBeforeSlip = false;
-    bool m_deckASlipBeforeReverse = false;
-    bool m_deckBSlipBeforeReverse = false;
     MidiPadMode m_deckAPadMode = MidiPadMode::HotCue;
     MidiPadMode m_deckBPadMode = MidiPadMode::HotCue;
     MidiPadMode m_deckCPadMode = MidiPadMode::HotCue;

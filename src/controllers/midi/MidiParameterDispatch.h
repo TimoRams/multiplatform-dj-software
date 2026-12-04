@@ -44,6 +44,7 @@ inline bool isFlx10JogRelativeParam(const QString& paramId)
     return paramId.endsWith(QStringLiteral("_jog_move"))
         || paramId.endsWith(QStringLiteral("_jog_nudge"))
         || paramId.endsWith(QStringLiteral("_jog_scratch"))
+        || paramId.endsWith(QStringLiteral("_jog_cdj"))
         || paramId.endsWith(QStringLiteral("_jog_fast_search"));
 }
 

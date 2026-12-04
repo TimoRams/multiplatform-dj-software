@@ -652,7 +652,8 @@ void TimeStretchProcessor::getNextAudioBlock(const juce::AudioSourceChannelInfo&
         && m_inputPlaybackActive.load(std::memory_order_acquire)
         && (!m_readAheadSource || m_activeBackend.load(std::memory_order_acquire) != TimeStretchBackend::Signalsmith
             || m_readAheadSource->readAheadPlaybackActive())
-        && !m_scratchBypass.load(std::memory_order_acquire);
+        && !m_scratchBypass.load(std::memory_order_acquire)
+        && (!m_readAheadSource || !m_readAheadSource->readAheadScratchActive());
 
     const auto renderDirect = [&](bool silenceInput = false) {
         m_reportedLatencySamples.store(0, std::memory_order_relaxed);
@@ -667,6 +668,7 @@ void TimeStretchProcessor::getNextAudioBlock(const juce::AudioSourceChannelInfo&
         if (m_keylockRenderActive && active >= 0 && m_pipelines[active].signalsmith
             && m_readAheadSource && m_inputPlaybackActive.load(std::memory_order_acquire)
             && m_readAheadSource->readAheadPlaybackActive()
+            && !m_readAheadSource->readAheadScratchActive()
             && !m_scratchBypass.load(std::memory_order_acquire)
             && !m_keylockSeedPending.load(std::memory_order_acquire)) {
             m_fadingToDirect = true;

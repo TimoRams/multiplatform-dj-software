@@ -30,6 +30,31 @@ struct RealtimeScratchSnapshot {
     }
 };
 
+struct RealtimeScratchTrackingInput {
+    double positionSeconds = 0.0;
+    double velocity = 0.0;
+    double inputAgeSeconds = 0.0;
+    bool moving = false;
+};
+
+[[nodiscard]] inline RealtimeScratchTrackingInput realtimeScratchTrackingInput(
+    const RealtimeScratchSnapshot& snapshot, double nowSeconds) noexcept
+{
+    const double age = std::clamp(nowSeconds - snapshot.lastEventTimestampSeconds, 0.0, 0.120);
+    const double interval = std::clamp(snapshot.eventIntervalSeconds, 0.0, 0.120);
+    // One gap in the stream may be a late USB frame, especially when a slow
+    // platter emits just one tick at a time. Once the gap exceeds the normal
+    // cadence, park on the last physical tick with no further extrapolation.
+    const double movingWindow = std::clamp(2.5 * interval, 0.008, 0.036);
+    const bool moving = age <= movingWindow || snapshot.phase == RealtimeScratchPhase::Released;
+    return {
+        moving ? snapshot.fittedCumulativeDeltaSeconds : snapshot.cumulativeDeltaSeconds,
+        moving ? snapshot.velocity : 0.0,
+        std::min(age, 0.030),
+        moving
+    };
+}
+
 // A controller-thread producer publishes the physical platter trajectory here;
 // the audio callback reads one coherent snapshot without taking a lock or
 // spinning. All fields are atomic because a failed seqlock read must still be a

@@ -219,9 +219,9 @@ void MidiControllerManager::processDecodedMidiEvent(int msgId, float value, bool
         const bool pairedDeckB = pairedParamId == QStringLiteral("deckB_jog_move")
             || pairedParamId == QStringLiteral("deckB_jog_nudge");
         const bool deckATouched = pairedDeckA
-            && (m_jogATouched || midiMomentaryHeld(QStringLiteral("deckA_jog_touch")));
+            && (m_jogTouched[0] || midiMomentaryHeld(QStringLiteral("deckA_jog_touch")));
         const bool deckBTouched = pairedDeckB
-            && (m_jogBTouched || midiMomentaryHeld(QStringLiteral("deckB_jog_touch")));
+            && (m_jogTouched[1] || midiMomentaryHeld(QStringLiteral("deckB_jog_touch")));
         if (!deckATouched && !deckBTouched)
             return false;
 

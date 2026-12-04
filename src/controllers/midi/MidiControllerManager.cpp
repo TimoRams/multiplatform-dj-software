@@ -274,7 +274,7 @@ flx10::RealtimeIngressResult MidiControllerManager::ingestNativeFlx10ScratchMess
     const bool beatJumpButton = messageType == 0x90 || messageType == 0x80;
     const bool beatJumpNote = data1 == 0x5e || data1 == 0x5f
         || data1 == 0x70 || data1 == 0x71;
-    if (beatJumpButton && beatJumpNote) {
+    if (channel < 2 && beatJumpButton && beatJumpNote) {
         const bool pressed = messageType == 0x90 && data2 != 0;
         // Only the press sets the gate here; the owner thread may keep a
         // search session (and this gate) alive past the release until the
@@ -292,7 +292,10 @@ flx10::RealtimeIngressResult MidiControllerManager::ingestNativeFlx10ScratchMess
         return flx10::RealtimeIngressResult::Ignored;
     }
 
-    if ((messageType == 0x90 || messageType == 0x80) && data1 == 0x36) {
+    if (!m_vinylJogEnabled[static_cast<std::size_t>(channel)].load(std::memory_order_acquire))
+        return flx10::RealtimeIngressResult::Ignored;
+
+    if ((messageType == 0x90 || messageType == 0x80) && (data1 == 0x36 || data1 == 0x67)) {
         const bool pressed = messageType == 0x90 && data2 != 0;
         return pressed ? ingress.touchDown(timestamp, sourceId)
                        : ingress.touchUp(timestamp, sourceId);

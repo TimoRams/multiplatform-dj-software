@@ -20,6 +20,7 @@
 
 #include <chrono>
 #include <cmath>
+#include <fstream>
 #include <functional>
 #include <iostream>
 #include <limits>
@@ -574,6 +575,131 @@ MotionResult runFlx10JitterMotion(AudioPageCache& cache,
     return result;
 }
 
+struct PlatterEvent {
+    double timeSeconds;
+    double ticks;
+};
+
+struct PlatterReplay {
+    double parkedPeak = 0.0;
+    double parkedPositionError = 0.0;
+    double activePeak = 0.0;
+    double peakRateStep = 0.0;
+    double peakRateStepDelta = 0.0;
+    std::uint64_t starvationBlocks = 0;
+};
+
+PlatterReplay replayPlatter(AudioPageCache& cache, const AudioCacheHandle& handle,
+                            const std::vector<PlatterEvent>& events, int blockSize,
+                            const QString& recording = {})
+{
+    ScratchResampler scratch;
+    scratch.prepare(2, blockSize, kSampleRate);
+    scratch.setTrackLengthSamples(static_cast<double>(handle.lengthInSamples()));
+    scratch.setTrackCacheSource(&cache, handle);
+    const double origin = 4.0 * kSampleRate;
+    scratch.reset(origin);
+    scratch.prefetchAround(origin);
+
+    flx10::Flx10RealtimeScratchIngress ingress;
+    constexpr double clockOrigin = 20.0;
+    ingress.touchDown(clockOrigin);
+    const auto stream = ingress.stream();
+    auto snapshot = stream->readForControlThread();
+    juce::AudioBuffer<float> output(2, blockSize);
+    std::unique_ptr<juce::AudioFormatWriter> writer;
+    if (!recording.isEmpty()) {
+        auto file = std::make_unique<juce::FileOutputStream>(juce::File(recording.toStdString()));
+        if (require(file->openedOk() && file->setPosition(0) && file->truncate().wasOk(),
+                    "scratch replay recording opened and truncated")) {
+            juce::WavAudioFormat format;
+            std::unique_ptr<juce::OutputStream> fileStream = std::move(file);
+            writer = format.createWriterFor(fileStream, juce::AudioFormatWriterOptions{}
+                .withSampleRate(kSampleRate).withNumChannels(2).withBitsPerSample(24));
+        }
+    }
+
+    PlatterReplay result;
+    std::size_t next = 0;
+    const auto frames = static_cast<int>((events.back().timeSeconds + 0.12) * kSampleRate);
+    for (int frame = 0; frame < frames; frame += blockSize) {
+        const double time = frame / kSampleRate;
+        while (next < events.size() && events[next].timeSeconds <= time) {
+            ingress.platter(events[next].ticks, clockOrigin + events[next].timeSeconds);
+            ++next;
+        }
+        (void) stream->tryRead(snapshot);
+        const auto motion = engine::scratch::realtimeScratchTrackingInput(snapshot, clockOrigin + time);
+        scratch.processScratchTracking(origin + motion.positionSeconds * kSampleRate,
+            motion.velocity, ScratchResampler::kMaximumTrackingRate, {&output, 0, blockSize},
+            motion.inputAgeSeconds, std::numeric_limits<double>::quiet_NaN(),
+            std::numeric_limits<double>::infinity(), 0.015, motion.moving);
+
+        const double eventAge = clockOrigin + time - snapshot.lastEventTimestampSeconds;
+        const double peak = output.getMagnitude(0, 0, blockSize);
+        if (eventAge >= 0.025 && next < events.size())
+            result.parkedPeak = std::max(result.parkedPeak, peak);
+        if (eventAge >= 0.070)
+            result.parkedPositionError = std::max(result.parkedPositionError,
+                std::abs(scratch.readPosition() - origin - snapshot.cumulativeDeltaSeconds * kSampleRate));
+        if (eventAge < 0.002 && time > 0.04)
+            result.activePeak = std::max(result.activePeak, peak);
+        const auto stats = scratch.motionStats();
+        result.peakRateStep = std::max(result.peakRateStep, stats.maxRateStep);
+        result.peakRateStepDelta = std::max(result.peakRateStepDelta, stats.maxRateStepDelta);
+        if (writer)
+            writer->writeFromAudioSampleBuffer(output, 0, blockSize);
+    }
+    result.starvationBlocks = scratch.cacheStats().starvationBlocks;
+    return result;
+}
+
+void checkPlatterStopAndRestart(AudioPageCache& cache, const AudioCacheHandle& handle)
+{
+    std::vector<PlatterEvent> events;
+    for (int frame = 1; frame <= 500; ++frame) {
+        if (frame > 200 && frame <= 320)
+            continue;
+        const double jitter = (frame & 1) ? 0.00026 : 0.0;
+        events.push_back({frame * 0.001 + jitter, frame <= 200 ? 4.0 : -5.0});
+    }
+    for (const int blockSize : {64, 128, 256, 512}) {
+        const auto result = replayPlatter(cache, handle, events, blockSize);
+        if (g_verbose)
+            std::cout << "FLX10 held stop [" << blockSize << "] peak=" << result.parkedPeak
+                      << " positionError=" << result.parkedPositionError
+                      << " activePeak=" << result.activePeak
+                      << " rateStep=" << result.peakRateStep
+                      << " accelerationEdge=" << result.peakRateStepDelta
+                      << " starvation=" << result.starvationBlocks << '\n';
+        require(result.parkedPeak < 1.0e-5, "a held FLX10 platter renders silence during its stop");
+        require(result.parkedPositionError < 0.1, "an FLX10 stop parks on the exact encoder tick");
+        require(result.activePeak > 0.4, "reverse motion after a held stop regains full scratch level");
+        require(result.peakRateStep < 0.032 && result.peakRateStepDelta < 0.0006,
+                "parking and reversing preserve acceleration and jerk bounds");
+        require(result.starvationBlocks == 0, "stopping and restarting do not starve scratch audio");
+    }
+
+    const auto tracePath = qEnvironmentVariable("BROCKDJ_FLX10_SCRATCH_TRACE");
+    if (tracePath.isEmpty())
+        return;
+    std::ifstream trace(tracePath.toStdString());
+    std::vector<PlatterEvent> capturedEvents;
+    PlatterEvent event {};
+    while (trace >> event.timeSeconds >> event.ticks)
+        capturedEvents.push_back(event);
+    if (!require(!capturedEvents.empty(), "scratch trace contains timestamped movement"))
+        return;
+    const auto captured = replayPlatter(cache, handle, capturedEvents, 256,
+        qEnvironmentVariable("BROCKDJ_FLX10_SCRATCH_WAV"));
+    std::cout << "FLX10 capture replay: events=" << capturedEvents.size()
+              << " parkedPeak=" << captured.parkedPeak << " activePeak=" << captured.activePeak
+              << " positionError=" << captured.parkedPositionError
+              << " rateStep=" << captured.peakRateStep
+              << " accelerationEdge=" << captured.peakRateStepDelta
+              << " starvation=" << captured.starvationBlocks << '\n';
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -593,6 +719,8 @@ int main(int argc, char** argv)
         return 1;
     if (!require(waitResident(cache, handle), "whole fixture resident in cache"))
         return 1;
+
+    checkPlatterStopAndRestart(cache, handle);
 
     // A 10 kHz source played at 4x would fold back into the audible band with
     // polynomial interpolation. The scratch reader must reject it before it is

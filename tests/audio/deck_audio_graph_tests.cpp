@@ -12,6 +12,7 @@
 #include "StemAudioFixtures.h"
 
 #include <QCoreApplication>
+#include <QDir>
 #include <QTemporaryDir>
 #include <juce_audio_devices/juce_audio_devices.h>
 #include <juce_audio_formats/juce_audio_formats.h>
@@ -527,11 +528,15 @@ bool testSpinHandoffs(const QString& path)
         graph.timeStretch().enterScratchBypass();
         auto& router = graph.renderModeRouter();
         router.configureTrack(48'000.0, 12.0);
+        const float lastPlayingSample = output.getSample(0, blockSize - 1);
         router.beginScratch(spin < 0.0 ? 4.0 : 2.0, 48'000.0, 12.0, true, tempo);
         for (int block = 0; block < 8; ++block) {
             router.submitHandDeltaSeconds(spin * blockSize / 48'000.0,
                                            blockSize / 48'000.0, spin);
             graph.getNextAudioBlock({&output, 0, blockSize});
+            if (block == 0)
+                ok &= require(std::abs(output.getSample(0, 0) - lastPlayingSample) < 0.035f,
+                              "scratch entry keeps the audible sample boundary continuous");
         }
         const auto generation = router.requestScratchRelease(spin, true, true);
         double lateCoastAcceleration = 0.0;
@@ -800,7 +805,8 @@ UiScratchMetrics runUiPointerScratch(DeckAudioPipeline& graph,
                                      double steadyTo,
                                      int expectedReversals,
                                      double eventRateHz,
-                                     unsigned seed)
+                                     unsigned seed,
+                                     juce::AudioFormatWriter* recording = nullptr)
 {
     constexpr double kSampleRate = 48'000.0;
     constexpr int kBlock = 128;
@@ -850,6 +856,8 @@ UiScratchMetrics runUiPointerScratch(DeckAudioPipeline& graph,
             ++next;
         }
         graph.getNextAudioBlock({&output, 0, kBlock});
+        if (recording)
+            (void)recording->writeFromAudioSampleBuffer(output, 0, kBlock);
         positions.push_back(router.readPositionSeconds(kSampleRate) - kAnchor);
     }
 
@@ -956,10 +964,23 @@ bool testUiPointerScratch(const QString& path)
     };
     for (const auto& scenario : scenarios) {
         UiScratchMetrics worst;
+        std::unique_ptr<juce::AudioFormatWriter> recording;
+        const auto recordingDir = qEnvironmentVariable("BROCKDJ_SCRATCH_REFERENCE_DIR");
+        if (!recordingDir.isEmpty()) {
+            const auto directory = juce::File(QDir(recordingDir).absolutePath().toStdString());
+            const auto path = directory.getNonexistentChildFile(scenario.name, ".wav", false);
+            std::unique_ptr<juce::OutputStream> stream = path.createOutputStream();
+            juce::WavAudioFormat format;
+            if (stream)
+                recording = format.createWriterFor(stream, juce::AudioFormatWriterOptions{}
+                    .withSampleRate(48000).withNumChannels(2).withBitsPerSample(24));
+            ok &= require(recording != nullptr, "scratch reference WAV opens for writing");
+        }
         for (unsigned seed = 1; seed <= 3; ++seed) {
             const auto m = runUiPointerScratch(graph, scenario.hand, scenario.duration,
                                                scenario.steadyFrom, scenario.steadyTo,
-                                               scenario.reversals, scenario.eventRate, seed);
+                                               scenario.reversals, scenario.eventRate, seed,
+                                               seed == 1 ? recording.get() : nullptr);
             worst.ripple = std::max(worst.ripple, m.ripple);
             worst.maxRateStep = std::max(worst.maxRateStep, m.maxRateStep);
             worst.rmsErrorMs = std::max(worst.rmsErrorMs, m.rmsErrorMs);
@@ -1355,13 +1376,18 @@ int main(int argc, char** argv)
     graph.setReverse(false);
     graph.setTransportRunning(true);
     graph.renderModeRouter().configureTrack(44'100.0, 1.0);
+    graph.seekToSeconds(0.30);
+    graph.getNextAudioBlock({&output, 0, 512});
+    const double normalBlockEnd = graph.transportSnapshot().positionSeconds;
     const double realtimeStart =
         engine::scratch::RealtimeScratchInput::clockSeconds() - 0.010;
     (void) realtimeIngress.touchDown(realtimeStart, 1);
-    graph.renderModeRouter().beginScratch(0.30, 44'100.0, 1.0, true, 1.0);
+    graph.renderModeRouter().beginScratch(normalBlockEnd - 0.025, 44'100.0, 1.0, true, 1.0, true);
     graph.getNextAudioBlock({&output, 0, 512});
     const double realtimeAnchor =
         graph.renderModeRouter().readPositionSeconds(44'100.0);
+    ok &= require(std::abs(realtimeAnchor - normalBlockEnd) < 1.0 / 44'100.0,
+                  "an FLX10 grab starts at the playback block boundary instead of the latency-shifted display");
     for (int packet = 1; packet <= 6; ++packet) {
         (void) realtimeIngress.platter(
             7.0, realtimeStart + 0.001 * packet, 1);

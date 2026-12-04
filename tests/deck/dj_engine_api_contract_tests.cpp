@@ -1,5 +1,6 @@
 #include <QCoreApplication>
 #include <QFile>
+#include <QRegularExpression>
 #include <QString>
 
 #include <array>
@@ -55,7 +56,8 @@ int main(int argc, char** argv)
         pauseForScrubBegin, scratchBySecondsBegin - pauseForScrubBegin);
     ok &= require(pauseForScrubBegin >= 0 && scratchBySecondsBegin > pauseForScrubBegin
                       && pauseForScrub.contains(QStringLiteral("beginScratch(grabSec,"))
-                      && pauseForScrub.contains(QStringLiteral("syncScratchReadPosition(\n            grabSec,"))
+                      && pauseForScrub.contains(QRegularExpression(
+                          QStringLiteral(R"(syncScratchReadPosition\(\s*grabSec,)")))
                       && !pauseForScrub.contains(QStringLiteral("beginScratch(m_transport->heldPosition()")),
                   "UI scratch starts the audio reader at the exact pointer-down anchor");
     for (const QChar deck : {QLatin1Char('A'), QLatin1Char('B'), QLatin1Char('C'), QLatin1Char('D')}) {

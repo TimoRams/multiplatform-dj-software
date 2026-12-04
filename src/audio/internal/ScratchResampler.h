@@ -100,7 +100,8 @@ public:
                                       std::numeric_limits<double>::quiet_NaN(),
                                   double maxReferenceCorrectionRate =
                                       std::numeric_limits<double>::infinity(),
-                                  double tickCorrectionTimeSeconds = 0.0) noexcept;
+                                  double tickCorrectionTimeSeconds = 0.0,
+                                  bool audibleMotion = true) noexcept;
 
     [[nodiscard]] double readPosition() const noexcept { return wrapPosition(m_readPos); }
     [[nodiscard]] int deviceBufferSize() const noexcept { return m_deviceBufferSize; }
@@ -117,7 +118,7 @@ private:
     [[nodiscard]] bool positionInWindow(double position, double origin, int size) const noexcept;
     void prepareSincTable();
     void writeScratchOutput(float* out0, float* out1, int index, bool ready,
-                            double rate) noexcept;
+                            double rate, double normalRate, bool audibleMotion) noexcept;
     void readBandlimitedStereo(double position, double rate,
                                float& left, float& right) const noexcept;
     double wrapPosition(double pos) const noexcept;
@@ -168,6 +169,7 @@ private:
     // passes through zero at every direction change.
     double m_leadSpeedEnvelope = 0.0;
     float m_starvationGain = 0.0f;
+    float m_motionGain = 1.0f;
     float m_lastOutputL = 0.0f;
     float m_lastOutputR = 0.0f;
 

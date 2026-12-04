@@ -90,7 +90,8 @@ void RenderModeRouter::beginScratch(double anchorSeconds,
                                      double trackSampleRate,
                                      double trackLengthSeconds,
                                      bool wasPlayingBeforeScratch,
-                                     double normalPlaybackSpeed)
+                                     double normalPlaybackSpeed,
+                                     bool usePlaybackBoundary)
 {
     m_readerHandoffGeneration.fetch_add(1, std::memory_order_acq_rel);
     // A re-grab supersedes any release that the callback has not consumed yet.
@@ -121,6 +122,8 @@ void RenderModeRouter::beginScratch(double anchorSeconds,
     }
     m_startScratchInputGeneration.store(realtimeGeneration,
                                         std::memory_order_relaxed);
+    m_startAtPlaybackBoundary.store(usePlaybackBoundary && realtimeGeneration != 0,
+                                    std::memory_order_relaxed);
 
     const double audioAnchorSec = std::max(0.0, anchorSeconds);
     const double audioAnchorSamples = audioAnchorSec * trackSampleRate;
@@ -411,6 +414,8 @@ void RenderModeRouter::setLoopRangeSeconds(double loopInSec, double loopOutSec, 
 
 void RenderModeRouter::setTrackCacheSource(AudioPageCache* cache, AudioCacheHandle handle)
 {
+    setFrameCuePosition(-1.0);
+    m_renderedFrameCuePosition = -1.0;
     m_readAheadCache = cache;
     m_readAheadHandle = handle;
     m_timelineReady = false;
@@ -429,6 +434,7 @@ void RenderModeRouter::setStemMixState(brockdj::stems::StemMixState* state) noex
 
 void RenderModeRouter::setReadAheadPosition(double seconds, double rate, int frames, int horizon) noexcept
 {
+    m_playbackBlockPositionSeconds = seconds;
     if (!m_timelineReady || std::signbit(rate) != std::signbit(m_readAheadDirection)) {
         m_tempoTimeline.reset(seconds * m_outputSampleRate, rate);
         m_timelineReady = true;
@@ -936,9 +942,18 @@ void RenderModeRouter::consumePendingAudioCommands() noexcept
     const auto startGeneration = m_startCommandGeneration.load(std::memory_order_acquire);
     if (startGeneration != m_appliedStartCommandGeneration) {
         const double sr = std::max(1.0, m_startSampleRate.load(std::memory_order_relaxed));
-        const double position = std::max(0.0, m_startPositionSeconds.load(std::memory_order_relaxed));
-        m_scratchResampler.setTrackLengthSamples(
-            std::max(0.0, m_startLengthSeconds.load(std::memory_order_relaxed)) * sr);
+        // A hardware grab replaces the next output block. The preceding
+        // block is already queued to the device, so the visual cursor's
+        // output-latency offset would rewind the audio at the transition.
+        const bool startAtPlaybackBoundary =
+            m_startAtPlaybackBoundary.load(std::memory_order_relaxed) && m_timelineReady;
+        const double length = m_startLengthSeconds.load(std::memory_order_relaxed);
+        const double position = std::clamp(startAtPlaybackBoundary
+            ? m_playbackBlockPositionSeconds : m_startPositionSeconds.load(std::memory_order_relaxed),
+            0.0, length);
+        if (startAtPlaybackBoundary)
+            m_scratchDisplayFollowsAudio.store(true, std::memory_order_release);
+        m_scratchResampler.setTrackLengthSamples(length * sr);
         m_scratchResampler.reset(position * sr);
         m_deckLandingStarted = false;
         m_scratchResampler.snapSmoothedRate(0.0);
@@ -1080,27 +1095,6 @@ bool RenderModeRouter::readRealtimeScratchInput(
 
     snapshot = m_lastRealtimeScratchSnapshot;
     return true;
-}
-
-double RenderModeRouter::decayedRealtimeVelocity(
-    const engine::scratch::RealtimeScratchSnapshot& snapshot) const noexcept
-{
-    const double velocity = std::clamp(
-        std::isfinite(snapshot.velocity) ? snapshot.velocity : 0.0, -8.0, 8.0);
-    const double now = engine::scratch::RealtimeScratchInput::clockSeconds();
-    const double age = std::clamp(now - snapshot.lastEventTimestampSeconds,
-                                  0.0, 0.120);
-    const double interval = std::clamp(
-        std::isfinite(snapshot.eventIntervalSeconds)
-            ? snapshot.eventIntervalSeconds : 0.0,
-        0.0, 0.120);
-    const double hold = std::max(0.008, interval * 1.25);
-    if (age <= hold)
-        return velocity;
-
-    const double tau = std::max(0.007, interval * 0.5);
-    const double decayed = velocity * std::exp(-(age - hold) / tau);
-    return std::abs(decayed) < 0.00005 ? 0.0 : decayed;
 }
 
 double RenderModeRouter::activePlaybackRate(double trackSampleRate, int bufferSize) noexcept
@@ -1277,6 +1271,55 @@ void RenderModeRouter::applyNormalStopTail(const juce::AudioSourceChannelInfo& i
     m_lastNormalOutputValid = false;
 }
 
+void RenderModeRouter::renderFrameCue(double seconds, const juce::AudioSourceChannelInfo& info) noexcept
+{
+    if (!m_readAheadCache || !m_readAheadHandle.isValid())
+        return;
+    if (m_renderedFrameCuePosition < 0.0) {
+        m_renderedFrameCuePosition = seconds;
+        m_frameCueSample = 0;
+    }
+
+    constexpr double framesPerSecond = 75.0;
+    const double sourceRate = m_readAheadHandle.sampleRate();
+    const double step = sourceRate / m_outputSampleRate;
+    const int frameSamples = std::max(1, static_cast<int>(m_outputSampleRate / framesPerSecond));
+    auto firstSample = static_cast<std::int64_t>(std::llround(m_renderedFrameCuePosition * sourceRate));
+    const int edge = std::max(1, std::min(frameSamples / 4, static_cast<int>(m_outputSampleRate / 2000.0)));
+    std::int64_t pinnedIndex = -1;
+    AudioPageReadGuard page;
+    for (int i = 0; i < info.numSamples; ++i) {
+        // End the current tapered frame before applying another jog position.
+        // Jog updates arrive between callback boundaries and may cut a frame mid-sample.
+        if (m_frameCueSample == 0 && m_renderedFrameCuePosition != seconds) {
+            m_renderedFrameCuePosition = seconds;
+            firstSample = static_cast<std::int64_t>(std::llround(seconds * sourceRate));
+        }
+        const auto sample = firstSample + static_cast<std::int64_t>(m_frameCueSample * step);
+        const float envelope = static_cast<float>(std::min({edge, m_frameCueSample,
+                                                           frameSamples - 1 - m_frameCueSample})) / edge;
+        if (++m_frameCueSample == frameSamples)
+            m_frameCueSample = 0;
+        if (sample < 0 || sample >= m_readAheadHandle.lengthInSamples())
+            continue;
+        const auto pageIndex = AudioPage::pageIndexForSample(sample);
+        if (pageIndex != pinnedIndex) {
+            pinnedIndex = pageIndex;
+            page = m_readAheadCache->tryGetPage(m_readAheadHandle, pageIndex);
+            if (!page)
+                (void)m_readAheadCache->requestPage(m_readAheadHandle, pageIndex,
+                                                    AudioCachePriority::PlaybackReadAhead);
+        }
+        if (!page || !page->channelCount || sample - page->firstSample >= page->validSampleCount)
+            continue;
+        for (int ch = 0; ch < std::min(2, info.buffer->getNumChannels()); ++ch) {
+            const auto sourceChannel = std::min<unsigned>(ch, page->channelCount - 1);
+            info.buffer->addSample(ch, info.startSample + i,
+                                   envelope * page->channelData(sourceChannel)[sample - page->firstSample]);
+        }
+    }
+}
+
 void RenderModeRouter::publishScratchCursor(double readPositionSamples,
                                              double trackSampleRate) noexcept
 {
@@ -1326,6 +1369,8 @@ void RenderModeRouter::getNextAudioBlock(const juce::AudioSourceChannelInfo& buf
     // blockwise handoff command may expose the normal transport: its reader can
     // still point at the pre-scratch position until that command seeks it.
     const bool scratching = isScratchPathActive();
+    const bool enteringScratchFromPlayback = scratching && !m_prevScratchPath && m_normalPlaybackWasEnabled
+        && m_activeRenderMode.load(std::memory_order_relaxed) == RenderMode::Direct;
     m_prevScratchPath = scratching;
     m_activeRenderMode.store(
         scratching ? RenderMode::Scratch
@@ -1345,9 +1390,15 @@ void RenderModeRouter::getNextAudioBlock(const juce::AudioSourceChannelInfo& buf
             m_normalPlaybackWasEnabled = false;
             m_normalSeekTailPending = false;
             applyScratchExitTail(bufferToFill);
+            const double frameCuePosition = m_frameCuePosition.load(std::memory_order_acquire);
+            if (frameCuePosition >= 0.0)
+                renderFrameCue(frameCuePosition, bufferToFill);
+            else
+                m_renderedFrameCuePosition = -1.0;
             return;
         }
 
+        m_renderedFrameCuePosition = -1.0;
         // Hermite always owns tempo and jog-rate movement. With keylock active,
         // the selected downstream time-stretch backend keeps its time ratio at
         // 1 and applies the inverse pitch scale, preserving pitch without
@@ -1386,6 +1437,7 @@ void RenderModeRouter::getNextAudioBlock(const juce::AudioSourceChannelInfo& buf
         return;
     }
 
+    m_renderedFrameCuePosition = -1.0;
     const double sr = m_trackSampleRate.load(std::memory_order_relaxed);
     const double oneX = sr / std::max(1.0, m_outputSampleRate);
 
@@ -1405,18 +1457,18 @@ void RenderModeRouter::getNextAudioBlock(const juce::AudioSourceChannelInfo& buf
             maxReferenceCorrectionRate =
                 (0.05 + 0.5 * uiSpeed + uiSpeed * uiSpeed) * oneX;
         }
+        bool audibleMotion = true;
         engine::scratch::RealtimeScratchSnapshot realtimeSnapshot;
         if (readRealtimeScratchInput(realtimeSnapshot)) {
-            target = m_audioScratchInputAnchorSamples
-                + realtimeSnapshot.fittedCumulativeDeltaSeconds * sr;
-            commandedRate = decayedRealtimeVelocity(realtimeSnapshot) * oneX;
-            inputLead = std::clamp(
-                engine::scratch::RealtimeScratchInput::clockSeconds()
-                    - realtimeSnapshot.lastEventTimestampSeconds,
-                0.0, 0.030);
+            const auto motion = engine::scratch::realtimeScratchTrackingInput(
+                realtimeSnapshot, engine::scratch::RealtimeScratchInput::clockSeconds());
+            target = m_audioScratchInputAnchorSamples + motion.positionSeconds * sr;
+            commandedRate = motion.velocity * oneX;
+            inputLead = motion.inputAgeSeconds;
             accumulatedLeadSamples = std::numeric_limits<double>::quiet_NaN();
             maxReferenceCorrectionRate = std::numeric_limits<double>::infinity();
             tickCorrectionTimeSeconds = 0.015;
+            audibleMotion = motion.moving;
         } else if (engine::scratch::PointerScratchTrajectory::Estimate pointer;
                    m_pointerTrajectory.evaluate(
                        m_pointerScratchClock(), pointer)) {
@@ -1438,7 +1490,7 @@ void RenderModeRouter::getNextAudioBlock(const juce::AudioSourceChannelInfo& buf
         const double usedRate = m_scratchResampler.processScratchTracking(
             target, commandedRate, maxAbsRate, bufferToFill, inputLead,
             accumulatedLeadSamples, maxReferenceCorrectionRate,
-            tickCorrectionTimeSeconds);
+            tickCorrectionTimeSeconds, audibleMotion);
         const double readPositionSamples = m_scratchResampler.readPosition();
         const bool staleReleaseBlock = m_audioReleaseCommand.generation != 0
             && m_audioReleaseCommand.generation
@@ -1446,6 +1498,10 @@ void RenderModeRouter::getNextAudioBlock(const juce::AudioSourceChannelInfo& buf
         if (!staleReleaseBlock) {
             m_controller.setMeasuredNormalizedSpeed(
                 usedRate / std::max(1e-9, oneX));
+        }
+        if (enteringScratchFromPlayback) {
+            applyNormalSeekDeclick(bufferToFill);
+            m_lastNormalOutputValid = false;
         }
         captureScratchTail(bufferToFill);
         publishScratchCursor(readPositionSamples, sr);
@@ -1475,6 +1531,10 @@ void RenderModeRouter::getNextAudioBlock(const juce::AudioSourceChannelInfo& buf
         m_deckLandingStarted = false;
     }
     m_scratchResampler.processBlock(rate, bufferToFill);
+    if (enteringScratchFromPlayback) {
+        applyNormalSeekDeclick(bufferToFill);
+        m_lastNormalOutputValid = false;
+    }
     const double readPositionSamples = m_scratchResampler.readPosition();
     captureScratchTail(bufferToFill);
     publishScratchCursor(readPositionSamples, sr);

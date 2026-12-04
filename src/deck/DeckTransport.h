@@ -67,6 +67,9 @@ public:
     bool setPlayingDuringScratch(bool playing) noexcept;
     bool setReverse(bool enabled) noexcept;
     bool setSlipEnabled(bool enabled) noexcept;
+    bool beginSlipReverse(bool alreadyDiverted, const LoopRegion& loop) noexcept;
+    bool endSlipReverse(bool restorePosition = true) noexcept;
+    [[nodiscard]] bool slipReverseActive() const noexcept { return m_slipReverseActive; }
     void returnToSlipPosition() noexcept;
     bool setPlaybackRate(double rate) noexcept;
     bool setJogNudgeRatio(double ratio) noexcept;
@@ -124,12 +127,18 @@ private:
     void publishSnapshot() noexcept;
     void setSnapAnchor(double seconds, bool valid) noexcept;
     void startPreRoll(double seconds) noexcept;
+    void advanceSlipReverseTimeline() noexcept;
 
     DeckAudioPipeline& m_audioPipeline;
     bool m_hasTrack = false;
     bool m_playRequested = false;
     bool m_reverse = false;
     bool m_slipEnabled = false;
+    bool m_slipReverseActive = false;
+    bool m_reverseBeforeSlipReverse = false;
+    bool m_slipBeforeSlipReverse = false;
+    LoopRegion m_slipReverseBackgroundLoop;
+    QElapsedTimer m_slipReverseClock;
     bool m_preRollActive = false;
     bool m_atTrackEnd = false;
     double m_audiblePositionSeconds = 0.0;

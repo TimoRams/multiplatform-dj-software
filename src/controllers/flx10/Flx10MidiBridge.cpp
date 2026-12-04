@@ -24,6 +24,7 @@ using namespace midi;
 #include <exception>
 #include <array>
 #include <ranges>
+#include <utility>
 
 namespace {
 
@@ -835,7 +836,8 @@ void MidiControllerManager::refreshTransportAndLoopLeds(QChar deck, DjEngine* en
     sendMappedNoteLed(prefix + QStringLiteral("keylock"), engine->keylock());
     sendMappedNoteLed(prefix + QStringLiteral("quantize"), engine->quantizeEnabled());
     sendMappedNoteLed(prefix + QStringLiteral("slip"), engine->slipActive());
-    sendMappedNoteLed(prefix + QStringLiteral("slip_reverse"), engine->isReverse());
+    sendMappedNoteLed(prefix + QStringLiteral("slip_reverse"),
+                      engine->slipReverseActive() || engine->isReverse());
     sendMappedNoteLed(prefix + QStringLiteral("tempo_reset"),
                       flx10::tempoNearZero(engine->getTempoPercent()));
 }
@@ -966,6 +968,8 @@ void MidiControllerManager::refreshPerformancePadLeds(QChar deck, DjEngine* engi
 
 void MidiControllerManager::refreshDeckLeds(QChar deck, DjEngine* engine)
 {
+    if (engine)
+        sendMappedNoteLed(QStringLiteral("deck%1_vinyl").arg(deck), engine->vinylJogEnabled());
     if (shouldUseFlx10Feedback()) {
         m_midiFeedback.refreshDeckLeds(
             std::clamp(deck.toUpper().toLatin1() - 'A' + 1, 1, 4));
@@ -1910,10 +1914,15 @@ bool MidiControllerManager::dispatchFlx10JogAction(const QString& paramId,
                                                    float value,
                                                    double eventTimestampSeconds)
 {
-    const bool deckA = paramId.startsWith(QStringLiteral("deckA_"));
-    const bool deckB = paramId.startsWith(QStringLiteral("deckB_"));
-    if (!deckA && !deckB)
+    if (!paramId.startsWith(QLatin1String("deck")) || paramId.size() < 7)
         return false;
+    const auto index = paramId.at(4).toLatin1() - 'A';
+    if (index < 0 || index >= 4)
+        return false;
+    const auto deckIndex = static_cast<std::size_t>(index);
+    const bool deckA = deckIndex == 0;
+    const bool hasFastSearch = deckIndex < 2;
+    const bool cdjStream = paramId.endsWith(QLatin1String("_jog_cdj"));
 
     flx10::JogEventType eventType;
     if (paramId.endsWith(QStringLiteral("_jog_touch"))) {
@@ -1923,7 +1932,7 @@ bool MidiControllerManager::dispatchFlx10JogAction(const QString& paramId,
         eventType = flx10::JogEventType::Platter;
     } else if (paramId.endsWith(QStringLiteral("_jog_nudge"))) {
         eventType = flx10::JogEventType::Rim;
-    } else if (paramId.endsWith(QStringLiteral("_jog_move"))) {
+    } else if (cdjStream || paramId.endsWith(QStringLiteral("_jog_move"))) {
         eventType = flx10::JogEventType::Generic;
     } else if (paramId.endsWith(QStringLiteral("_jog_fast_search"))) {
         eventType = flx10::JogEventType::Generic;
@@ -1931,14 +1940,12 @@ bool MidiControllerManager::dispatchFlx10JogAction(const QString& paramId,
         return false;
     }
 
-    DjEngine* const engine = deckA ? m_deckA : m_deckB;
-    auto& router = deckA ? m_jogARouter : m_jogBRouter;
-    bool& touched = deckA ? m_jogATouched : m_jogBTouched;
+    DjEngine* const engine = engineForDeck(QChar('A' + index));
+    auto& router = m_jogRouters[deckIndex];
+    bool& touched = m_jogTouched[deckIndex];
     auto& beatJumpHold = deckA ? m_deckABeatJumpHold : m_deckBBeatJumpHold;
-    const bool dedicatedFastSearch =
-        paramId.endsWith(QStringLiteral("_jog_fast_search"));
-
-    const std::size_t deckIndex = deckA ? 0U : 1U;
+    const bool dedicatedFastSearch = hasFastSearch
+        && paramId.endsWith(QStringLiteral("_jog_fast_search"));
 
     // CC 0x29 already proves that the hardware has combined the top platter
     // with a held 4 BEAT JUMP arrow. Recover safely even if another MIDI port's
@@ -1976,7 +1983,7 @@ bool MidiControllerManager::dispatchFlx10JogAction(const QString& paramId,
         m_beatJumpModifierHeld[deckIndex].store(true, std::memory_order_release);
     }
 
-    if (beatJumpHold.held || beatJumpHold.searchUsed) {
+    if (hasFastSearch && (beatJumpHold.held || beatJumpHold.searchUsed)) {
         // Touch and both platter streams belong exclusively to transport
         // search while a session is held or coasting in its post-release
         // grace period. Resetting the normal router prevents the eventual
@@ -2018,6 +2025,18 @@ bool MidiControllerManager::dispatchFlx10JogAction(const QString& paramId,
         }
         return true;
     }
+    if (engine && !engine->vinylJogEnabled()) {
+        if (eventType != flx10::JogEventType::TouchDown && eventType != flx10::JogEventType::TouchUp) {
+            if (engine->isPlaying())
+                engine->applyJogNudge(value, eventTimestampSeconds);
+            else
+                engine->jogFrameBySeconds(flx10::scratchDeltaSeconds(value));
+        }
+        return true;
+    }
+    if (cdjStream)
+        return true;
+
     const double timestamp = std::isfinite(eventTimestampSeconds)
             && eventTimestampSeconds > 0.0
         ? eventTimestampSeconds
@@ -2035,7 +2054,7 @@ bool MidiControllerManager::dispatchFlx10JogAction(const QString& paramId,
 
     if (m_midiTraceEnabled) {
         qDebug().nospace()
-            << "[FLX10 JOG] deck=" << (deckA ? 'A' : 'B')
+            << "[FLX10 JOG] deck=" << char('A' + index)
             << " stream=" << jogEventName(eventType)
             << " ticks=" << route.ticks
             << " dtMs=" << route.eventIntervalSeconds * 1000.0
@@ -2098,8 +2117,8 @@ bool MidiControllerManager::handleBeatJumpButton(const QString& paramId, float v
 
     DjEngine* const engine = deckA ? m_deckA : m_deckB;
     auto& state = deckA ? m_deckABeatJumpHold : m_deckBBeatJumpHold;
-    auto& router = deckA ? m_jogARouter : m_jogBRouter;
-    bool& touched = deckA ? m_jogATouched : m_jogBTouched;
+    auto& router = deckA ? m_jogRouters[0] : m_jogRouters[1];
+    bool& touched = deckA ? m_jogTouched[0] : m_jogTouched[1];
     const std::size_t deckIndex = deckA ? 0U : 1U;
     const bool pressed = value >= 0.5f;
     const bool rangeDown = paramId.endsWith(QStringLiteral("_range_down"));
@@ -2260,8 +2279,8 @@ void MidiControllerManager::endBeatJumpGraceSearch(std::size_t deckIndex)
     qDebug().nospace() << "[BEATJUMP] deck=" << deckIndex << " endBeatJumpGraceSearch firing";
 
     DjEngine* const engine = deckIndex == 0U ? m_deckA : m_deckB;
-    auto& router = deckIndex == 0U ? m_jogARouter : m_jogBRouter;
-    bool& touched = deckIndex == 0U ? m_jogATouched : m_jogBTouched;
+    auto& router = deckIndex == 0U ? m_jogRouters[0] : m_jogRouters[1];
+    bool& touched = deckIndex == 0U ? m_jogTouched[0] : m_jogTouched[1];
 
     if (engine)
         engine->endFastSearch();
@@ -2290,17 +2309,20 @@ void MidiControllerManager::cancelBeatJumpSearch()
         m_beatJumpModifierHeld[index].store(false, std::memory_order_release);
         m_realtimeScratchIngress[index].reset(now);
     }
-    m_jogARouter.reset();
-    m_jogBRouter.reset();
-    m_jogATouched = false;
-    m_jogBTouched = false;
+    for (auto& router : m_jogRouters)
+        router.reset();
+    m_jogTouched.fill(false);
     m_scratchAbsoluteLastByMsgId.clear();
 }
 
 void MidiControllerManager::releaseMomentaryControllerActions()
 {
     for (auto* deck : {m_deckA, m_deckB, m_deckC, m_deckD})
-        if (deck) deck->releaseGateCuePad(-1);
+        if (deck) {
+            deck->releaseGateCuePad(-1);
+            deck->setSlipReverseHeld(false);
+            deck->stopFrameCue();
+        }
     cancelBeatJumpSearch();
     for (const QChar deck : {QLatin1Char('A'), QLatin1Char('B')}) {
         const bool left = deck == QLatin1Char('A');
@@ -2308,20 +2330,14 @@ void MidiControllerManager::releaseMomentaryControllerActions()
         auto& cueHeld = left ? m_cueAHeld : m_cueBHeld;
         auto& loopPad = left ? m_deckASlipLoopPad : m_deckBSlipLoopPad;
         auto& fxPad = left ? m_deckAPadFxMomentary : m_deckBPadFxMomentary;
-        auto& reverseHeld = left ? m_deckASlipReverseHeld : m_deckBSlipReverseHeld;
         if (engine) {
             if (cueHeld) engine->cueButtonRelease();
             if (loopPad >= 0) engine->endSlipLoop();
             if (fxPad >= 0) engine->clearPadFx();
-            if (reverseHeld) {
-                engine->setReverse(left ? m_deckAReverseBeforeSlip : m_deckBReverseBeforeSlip);
-                engine->setSlip(left ? m_deckASlipBeforeReverse : m_deckBSlipBeforeReverse);
-            }
         }
         cueHeld = false;
         loopPad = -1;
         fxPad = -1;
-        reverseHeld = false;
         releaseHeldHotCue(deck, engine);
         emit performancePadStateChanged(performanceDeckId(deck));
     }
@@ -2332,7 +2348,7 @@ void MidiControllerManager::releaseMomentaryControllerActions()
 void MidiControllerManager::connectDecks(DjEngine* deckA, DjEngine* deckB,
                                          DjEngine* deckC, DjEngine* deckD)
 {
-    cancelBeatJumpSearch();
+    releaseMomentaryControllerActions();
     if (m_deckA)
         QObject::disconnect(m_deckA, nullptr, this, nullptr);
     if (m_deckB && m_deckB != m_deckA)
@@ -2346,26 +2362,20 @@ void MidiControllerManager::connectDecks(DjEngine* deckA, DjEngine* deckB,
     m_deckB = deckB;
     m_deckC = deckC;
     m_deckD = deckD;
-    if (m_deckA)
-        m_deckA->setRealtimeScratchInput(m_realtimeScratchIngress[0].stream());
-    if (m_deckB)
-        m_deckB->setRealtimeScratchInput(m_realtimeScratchIngress[1].stream());
+    const std::array decks {m_deckA, m_deckB, m_deckC, m_deckD};
+    for (std::size_t deck = 0; deck < decks.size(); ++deck) {
+        if (decks[deck])
+            decks[deck]->setRealtimeScratchInput(m_realtimeScratchIngress[deck].stream());
+    }
     m_cueAHeld = false;
     m_cueBHeld = false;
-    m_jogATouched = false;
-    m_jogBTouched = false;
-    m_jogARouter.reset();
-    m_jogBRouter.reset();
+    m_jogTouched.fill(false);
+    for (auto& router : m_jogRouters)
+        router.reset();
     m_deckAShiftHeld = false;
     m_deckBShiftHeld = false;
     m_tempoRawInputSeen = { false, false };
     m_tempoInputSeen = { false, false };
-    m_deckASlipReverseHeld = false;
-    m_deckBSlipReverseHeld = false;
-    m_deckAReverseBeforeSlip = false;
-    m_deckBReverseBeforeSlip = false;
-    m_deckASlipBeforeReverse = false;
-    m_deckBSlipBeforeReverse = false;
     const bool deckAPadModeWasChanged = m_deckAPadMode != MidiPadMode::HotCue;
     const bool deckBPadModeWasChanged = m_deckBPadMode != MidiPadMode::HotCue;
     const bool deckAKeyShiftRangeWasChanged =
@@ -2407,6 +2417,16 @@ void MidiControllerManager::connectDecks(DjEngine* deckA, DjEngine* deckB,
     {
         if (!engine)
             return;
+
+        const auto index = static_cast<std::size_t>(deck.toLatin1() - 'A');
+        m_vinylJogEnabled[index].store(engine->vinylJogEnabled(), std::memory_order_release);
+        QObject::connect(engine, &DjEngine::vinylJogEnabledChanged, this, [this, engine, deck, index] {
+            m_vinylJogEnabled[index].store(engine->vinylJogEnabled(), std::memory_order_release);
+            m_jogRouters[index].reset();
+            m_jogTouched[index] = false;
+            m_realtimeScratchIngress[index].reset(engine::scratch::RealtimeScratchInput::clockSeconds());
+            refreshDeckLeds(deck, engine);
+        });
 
         QObject::connect(engine, &DjEngine::trackLoaded,
                          this, [this, deck] {
@@ -2890,6 +2910,12 @@ void MidiControllerManager::connectDecks(DjEngine* deckA, DjEngine* deckB,
             }
             return;
         }
+        if (parseDeckButtonParam(id, QStringLiteral("vinyl"), directDeck)) {
+            if (value >= 0.5f)
+                if (auto* engine = engineForDeck(directDeck))
+                    engine->setVinylJogEnabled(!engine->vinylJogEnabled());
+            return;
+        }
         if (parseDeckButtonParam(id, QStringLiteral("slip"), directDeck)) {
             if (value >= 0.5f) {
                 if (DjEngine* const engine = engineForDeck(directDeck))
@@ -2915,42 +2941,8 @@ void MidiControllerManager::connectDecks(DjEngine* deckA, DjEngine* deckB,
         }
         if (parseDeckButtonParam(id, QStringLiteral("slip_reverse"), directDeck)) {
             DjEngine* const engine = engineForDeck(directDeck);
-            bool& held = directDeck == QLatin1Char('A')
-                ? m_deckASlipReverseHeld
-                : m_deckBSlipReverseHeld;
-            bool& previousReverse = directDeck == QLatin1Char('A')
-                ? m_deckAReverseBeforeSlip
-                : m_deckBReverseBeforeSlip;
-            bool& previousSlip = directDeck == QLatin1Char('A')
-                ? m_deckASlipBeforeReverse
-                : m_deckBSlipBeforeReverse;
-            const bool pressed = value >= 0.5f;
-            const bool shiftHeld = directDeck == QLatin1Char('A')
-                ? m_deckAShiftHeld : m_deckBShiftHeld;
-            if (pressed && !held && shiftHeld) {
-                if (engine) {
-                    engine->setSlip(false);
-                    engine->setReverse(!engine->isReverse());
-                }
-                return;
-            }
-            if (pressed && !held) {
-                previousReverse = engine && engine->isReverse();
-                previousSlip = engine && engine->slipActive();
-                held = true;
-                if (engine) {
-                    if (!previousSlip)
-                        engine->setSlip(true);
-                    engine->setReverse(true);
-                }
-            } else if (!pressed && held) {
-                held = false;
-                if (engine) {
-                    engine->setReverse(previousReverse);
-                    if (!previousSlip)
-                        engine->setSlip(false);
-                }
-            }
+            if (engine)
+                engine->setSlipReverseHeld(value >= 0.5f);
             return;
         }
         if (parseDeckButtonParam(id, QStringLiteral("tempo_range_cycle"), directDeck)) {

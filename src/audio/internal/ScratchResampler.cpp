@@ -56,6 +56,7 @@ void ScratchResampler::prepare(int numChannels, int maxBlockSize, double outputS
     m_trackingTargetOffset = 0.0;
     m_leadSpeedEnvelope = 0.0;
     m_starvationGain = 0.0f;
+    m_motionGain = 1.0f;
     m_lastOutputL = 0.0f;
     m_lastOutputR = 0.0f;
     prepareSincTable();
@@ -238,6 +239,7 @@ void ScratchResampler::beginContinuation(const ScratchResampler& source) noexcep
     m_previousSourceSize = 0;
     m_stemFadeRemaining = 0;
     m_starvationGain = source.m_starvationGain;
+    m_motionGain = source.m_motionGain;
     m_lastOutputL = source.m_lastOutputL;
     m_lastOutputR = source.m_lastOutputR;
     m_trackLengthSamples = source.m_trackLengthSamples;
@@ -322,6 +324,7 @@ void ScratchResampler::setTrackCacheSource(AudioPageCache* cache, AudioCacheHand
     m_stemFadeRemaining = 0;
     m_bufferOriginSample = m_readPos;
     m_starvationGain = 0.0f;
+    m_motionGain = 1.0f;
 }
 
 ScratchMotionStats ScratchResampler::motionStats() const noexcept
@@ -741,7 +744,8 @@ void ScratchResampler::readBandlimitedStereo(double position, double rate,
 }
 
 void ScratchResampler::writeScratchOutput(float* out0, float* out1, int index,
-                                          bool ready, double rate) noexcept
+                                          bool ready, double rate,
+                                          double normalRate, bool audibleMotion) noexcept
 {
     const float step = 1.0f / static_cast<float>(kStarvationFadeSamples);
     if (ready) {
@@ -756,8 +760,20 @@ void ScratchResampler::writeScratchOutput(float* out0, float* out1, int index,
     } else {
         m_starvationGain = std::max(0.0f, m_starvationGain - step);
     }
-    if (out0) out0[index] = m_lastOutputL * m_starvationGain;
-    if (out1) out1[index] = m_lastOutputR * m_starvationGain;
+
+    // Keep the encoder correction silent while the platter is parked.
+    // Taper the last 2% of speed, but limit the gain change across samples:
+    // a fast reversal can cross that range in one sample.
+    float motionTarget = audibleMotion ? 1.0f : 0.0f;
+    const double taperRate = 0.02 * normalRate;
+    if (audibleMotion && ready && std::abs(rate) < taperRate) {
+        const auto motion = static_cast<float>(std::abs(rate) / taperRate);
+        motionTarget = motion * motion * (3.0f - 2.0f * motion);
+    }
+    m_motionGain += std::clamp(motionTarget - m_motionGain, -step, step);
+    const float gain = m_starvationGain * m_motionGain;
+    if (out0) out0[index] = m_lastOutputL * gain;
+    if (out1) out1[index] = m_lastOutputR * gain;
 }
 
 void ScratchResampler::processBlock(double rate,
@@ -837,9 +853,8 @@ void ScratchResampler::processBlock(double rate,
         m_previousRateStep = actualRateStep;
 
         if (std::abs(m_smoothedRate) < 1e-7) {
-            writeScratchOutput(out0, out1, i, false, m_smoothedRate);
-            if (std::abs(m_smoothedRate) < 1e-7)
-                continue;
+            writeScratchOutput(out0, out1, i, false, m_smoothedRate, normalizedRateScale, true);
+            continue;
         }
 
         if (!m_loopActive)
@@ -848,7 +863,7 @@ void ScratchResampler::processBlock(double rate,
         // this block is still resident. Render those samples and fade only
         // when the read head actually reaches unavailable audio.
         writeScratchOutput(out0, out1, i,
-                           positionInWindow(m_readPos), m_smoothedRate);
+                           positionInWindow(m_readPos), m_smoothedRate, normalizedRateScale, true);
 
         m_readPos += m_smoothedRate;
     }
@@ -867,7 +882,8 @@ double ScratchResampler::processScratchTracking(double targetPosSamples,
                                                 double inputLeadSeconds,
                                                 double accumulatedLeadSamples,
                                                 double maxReferenceCorrectionRate,
-                                                double tickCorrectionTimeSeconds) noexcept
+                                                double tickCorrectionTimeSeconds,
+                                                bool audibleMotion) noexcept
 {
     if (!output.buffer || output.numSamples <= 0) {
         if (output.buffer)
@@ -1140,7 +1156,7 @@ double ScratchResampler::processScratchTracking(double targetPosSamples,
             m_readPos = wrapPosition(m_readPos);
         writeScratchOutput(out0, out1, i,
                            std::abs(rate) >= 1.0e-7 && positionInWindow(m_readPos),
-                           rate);
+                           rate, normalizedRateScale, audibleMotion);
         m_readPos += rate;
 
         if (!m_loopActive) {
