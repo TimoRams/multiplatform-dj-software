@@ -71,7 +71,23 @@ Window {
                             text: qsTr("FLX10 Beat FX")
                             onClicked: {
                                 galleryLoader.active = false
+                                beatAnalysisLoader.active = false
                                 flx10Loader.active = !flx10Loader.active
+                                controlFlickable.contentY = 0
+                            }
+                        }
+                        Button {
+                            objectName: "openBeatAnalysisDiagnostics"
+                            height: 26
+                            variant: "ghost"
+                            visible: typeof settingsManager !== "undefined" && settingsManager
+                                && settingsManager.beatThisAvailable === true
+                            checked: beatAnalysisLoader.active
+                            text: qsTr("Neural Beat Analysis")
+                            onClicked: {
+                                galleryLoader.active = false
+                                flx10Loader.active = false
+                                beatAnalysisLoader.active = !beatAnalysisLoader.active
                                 controlFlickable.contentY = 0
                             }
                         }
@@ -82,6 +98,7 @@ Window {
                             text: galleryLoader.active ? qsTr("Back to controls") : qsTr("Component gallery")
                             onClicked: {
                                 flx10Loader.active = false
+                                beatAnalysisLoader.active = false
                                 galleryLoader.active = !galleryLoader.active
                             }
                         }
@@ -135,6 +152,50 @@ Window {
                             Layout.fillWidth: true
                             Layout.margins: UiTheme.space4
                             sourceComponent: Flx10BeatFxDiagnostics {}
+                        }
+
+                        Loader {
+                            id: beatAnalysisLoader
+                            active: false
+                            visible: active
+                            Layout.fillWidth: true
+                            Layout.margins: UiTheme.space4
+                            sourceComponent: ColumnLayout {
+                                spacing: UiTheme.space2
+                                property string report: ""
+                                function refresh() { report = settingsManager.beatAnalysisDiagnostics() }
+                                Component.onCompleted: refresh()
+                                Timer {
+                                    interval: 1000
+                                    repeat: true
+                                    running: root.visible
+                                    onTriggered: parent.refresh()
+                                }
+                                Label {
+                                    text: report.length ? qsTr("Latest neural analysis") : qsTr("No neural analysis recorded yet")
+                                    color: UiTheme.textPrimary
+                                    font.bold: true
+                                }
+                                TextArea {
+                                    id: diagnosticJson
+                                    Layout.fillWidth: true
+                                    visible: report.length > 0
+                                    readOnly: true
+                                    selectByMouse: true
+                                    text: report
+                                    color: UiTheme.textSecondary
+                                    font.family: UiTheme.uiFontFamily
+                                }
+                                Button {
+                                    text: qsTr("Copy diagnostic JSON")
+                                    enabled: report.length > 0
+                                    onClicked: {
+                                        diagnosticJson.selectAll()
+                                        diagnosticJson.copy()
+                                        diagnosticJson.deselect()
+                                    }
+                                }
+                            }
                         }
 
                         RowLayout {

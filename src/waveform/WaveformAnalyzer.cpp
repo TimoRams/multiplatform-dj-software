@@ -3,6 +3,7 @@
 #include "analysis/internal/AnalysisOrchestrator.h"
 #include "WaveformCache.h"
 #include "analysis/internal/AnalysisWorkingData.h"
+#include <QCoreApplication>
 #include <QFileInfo>
 #include <QDebug>
 #include <algorithm>
@@ -149,11 +150,62 @@ WaveformAnalyzer::AnalysisGeneration WaveformAnalyzer::startAnalysis(const QStri
     ProgressCallback progress;
     { std::lock_guard<std::mutex> lock(m_callbackMutex); progress = m_progressCallback; }
     if (progress) progress(0.0, true, newGeneration);
-    if (!startThread(juce::Thread::Priority::background)) {
+    if (!launchWorker()) {
         qWarning() << "[WaveformAnalyzer] Could not launch analysis worker for" << m_filePath;
         notifyCompletion(false, newGeneration, m_filePath, {});
     }
     return newGeneration;
+}
+
+bool WaveformAnalyzer::launchWorker()
+{
+    if (startThread(juce::Thread::Priority::background)) return true;
+#if defined(__linux__)
+    // JUCE can fail to create the worker when explicit scheduler attributes
+    // are denied. Inherit the normal policy and lower priority inside run().
+    m_fallbackRunning.store(true, std::memory_order_release);
+    try {
+        m_fallbackWorker = std::thread([this] {
+            try {
+                juce::Thread::setCurrentThreadName(getThreadName());
+                run();
+            } catch (const std::exception& error) {
+                qWarning() << "[WaveformAnalyzer] Analysis worker failed:" << error.what();
+            } catch (...) {
+                qWarning() << "[WaveformAnalyzer] Analysis worker failed with an unknown exception";
+            }
+            m_fallbackRunning.store(false, std::memory_order_release);
+        });
+        return true;
+    } catch (const std::system_error& error) {
+        m_fallbackRunning.store(false, std::memory_order_release);
+        qWarning() << "[WaveformAnalyzer] Inherited-scheduler thread failed:" << error.what();
+    }
+#endif
+    return false;
+}
+
+bool WaveformAnalyzer::isThreadRunning() const noexcept
+{
+#if defined(__linux__)
+    if (m_fallbackRunning.load(std::memory_order_acquire)) return true;
+#endif
+    return juce::Thread::isThreadRunning();
+}
+
+bool WaveformAnalyzer::waitForThreadToExit(int timeoutMs) const
+{
+#if defined(__linux__)
+    if (m_fallbackWorker.joinable()) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
+        while (m_fallbackRunning.load(std::memory_order_acquire)) {
+            if (timeoutMs >= 0 && std::chrono::steady_clock::now() >= deadline) return false;
+            juce::Thread::sleep(2);
+        }
+        return true;
+    }
+#endif
+    return juce::Thread::waitForThreadToExit(timeoutMs);
 }
 
 void WaveformAnalyzer::setSeekHint(double positionSec)
@@ -213,7 +265,15 @@ void WaveformAnalyzer::requestCancel() noexcept
 
 void WaveformAnalyzer::shutdownAndJoin()
 {
-    if (!isThreadRunning())
+#if defined(__linux__)
+    if (m_fallbackWorker.joinable()) {
+        if (m_fallbackRunning.load(std::memory_order_acquire))
+            requestCancel();
+        m_fallbackWorker.join();
+        return;
+    }
+#endif
+    if (!juce::Thread::isThreadRunning())
         return;
 
     requestCancel();
@@ -232,6 +292,12 @@ void WaveformAnalyzer::setProgressCallback(ProgressCallback callback)
 {
     std::lock_guard<std::mutex> lock(m_callbackMutex);
     m_progressCallback = std::move(callback);
+}
+
+void WaveformAnalyzer::setStatusCallback(StatusCallback callback)
+{
+    std::lock_guard<std::mutex> lock(m_callbackMutex);
+    m_statusCallback = std::move(callback);
 }
 
 void WaveformAnalyzer::setChunkCallback(ChunkCallback callback)
@@ -283,17 +349,22 @@ void WaveformAnalyzer::run()
     AnalysisCompletionNotifier completion(*this, runGeneration, runFilePath);
 
     ProgressCallback progress;
+    StatusCallback status;
     ChunkCallback chunks;
     OverviewCallback overview;
     {
         std::lock_guard<std::mutex> lock(m_callbackMutex);
         progress = m_progressCallback;
+        status = m_statusCallback;
         chunks = m_chunkCallback;
         overview = m_overviewCallback;
     }
     analysis::AnalysisWorkingData working([progress, runGeneration](double value, bool active) {
         if (progress) progress(value, active, runGeneration);
+    }, [status, runGeneration](const analysis::AnalysisStatus& update) {
+        if (status) status(update, runGeneration);
     });
+    working.reportStage(QCoreApplication::translate("TrackAnalysis", "Waveform-Cache prüfen"));
     auto seed = m_seed;
     if (!seed.preparedWaveformLines && (!seed.spectralWaveform || seed.spectralWaveform->isEmpty())) {
         WaveformCache::Payload cached;
@@ -309,6 +380,7 @@ void WaveformAnalyzer::run()
     }
     working.seed(seed);
 
+    working.reportStage(QCoreApplication::translate("TrackAnalysis", "Audiodatei öffnen"));
     const juce::File file(runFilePath.toStdString());
     if (!file.existsAsFile()) return;
 
@@ -343,6 +415,7 @@ void WaveformAnalyzer::run()
             && existingRgb >= static_cast<int>(spectralPoints * 0.95));
 
     if (!haveFullWaveform) {
+        working.reportStage(QCoreApplication::translate("TrackAnalysis", "Waveform berechnen"));
         // Instant full-track preview so the deck overview never starts blank.
         if (working.getOverviewWaveformData().isEmpty()) {
             auto preview = buildInstantOverview(reader.get(), TrackData::kOverviewBins);
@@ -435,6 +508,7 @@ void WaveformAnalyzer::run()
     // the background gate yet. Cached visual readiness remains immediate;
     // only BPM/key/phrase work below waits for capacity.
     if (!backgroundSlot) {
+        working.reportStage(QCoreApplication::translate("TrackAnalysis", "Auf Analyseplatz warten"));
         backgroundSlot = std::make_unique<AnalysisSlot>(*this);
         if (!backgroundSlot->acquired())
             return;
@@ -462,6 +536,7 @@ void WaveformAnalyzer::run()
     }
 
     if (!threadShouldExit()) {
+        working.reportStage(QCoreApplication::translate("TrackAnalysis", "Ergebnisse prüfen"));
         auto completedResult = std::move(working).finish(m_identity);
         if (!completedResult.preparedWaveformLines
             && completedResult.spectralWaveform

@@ -100,7 +100,13 @@ NuGet package, verifies its SHA-256 and stages the native SDK under
 `<build>/onnxruntime`. For an offline configure, pass
 `-DBROCKDJ_ONNXRUNTIME_ARCHIVE=/path/to/package.nupkg`; CMake verifies the same
 hash. See [Dependencies](dependencies.md) for platform versions.
-Use `-DBROCKDJ_ENABLE_STEMS=OFF` to omit stems.
+Use `-DBROCKDJ_ENABLE_STEMS=OFF` to omit stems and
+`-DBROCKDJ_ENABLE_BEAT_THIS=OFF` to omit neural beat analysis independently.
+A build with both off uses Classic DSP and needs no ONNX Runtime.
+`-DBROCKDJ_REQUIRE_BEAT_THIS=ON` makes a missing runtime or invalid Small
+model a configure error. For offline builds, pass
+`-DBROCKDJ_BEAT_THIS_SMALL_MODEL=/path/to/beat_this_small0.onnx` along with the
+existing ONNX Runtime archive override. CMake verifies the pinned SHA-256.
 Install the model separately in **Settings → Stems → Install model**.
 
 Build and run with plain CMake. Without `CMAKE_BUILD_TYPE` the project uses

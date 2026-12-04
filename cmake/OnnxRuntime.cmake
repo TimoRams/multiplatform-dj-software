@@ -136,4 +136,4 @@ endif()
 
 _rdbj_define_imported_binary_target(ThirdPartyOnnxRuntime "${ONNXRUNTIME_INCLUDE_DIR}" "${ONNXRUNTIME_LIBRARY}")
 set(BROCKDJ_HAS_ONNXRUNTIME 1)
-message(STATUS "Stems: Microsoft ONNX Runtime ${_ort_version} (${_ort_rid})")
+message(STATUS "Microsoft ONNX Runtime ${_ort_version} (${_ort_rid})")

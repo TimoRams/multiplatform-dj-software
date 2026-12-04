@@ -87,6 +87,7 @@ analysis::AnalysisResult TrackData::createAnalysisSeed() const
     seed.sampleRate = m_sampleRate;
     seed.confidence = m_confidence;
     seed.beatGrid = m_beatGridInfo;
+    seed.beatGridEditRevision = m_beatGridEditRevision;
     seed.beats = m_beatGrid;
     seed.phrases = m_segments;
     seed.detectedKey = m_detectedKey;
@@ -125,10 +126,13 @@ bool TrackData::applyAnalysisResult(const analysis::AnalysisResult& result)
         m_progressiveNormalizationStates.clear();
         m_progressiveDirtyLineChunks.clear();
         m_progressivePendingLineChunks.clear();
-        const bool protectedGrid = m_beatGridInfo.lockedByUser || m_beatGridInfo.userModified;
+        const bool protectedGrid = m_beatGridInfo.protectedFromAnalysis()
+            || (result.beatGridEditRevision && *result.beatGridEditRevision != m_beatGridEditRevision);
         const bool matchingGrid = !protectedGrid
-            || std::ranges::equal(m_beatGrid, result.beats, {},
-                                  &BeatMarker::positionSec, &BeatMarker::positionSec);
+            || std::ranges::equal(m_beatGrid, result.beats, [](const BeatMarker& a, const BeatMarker& b) {
+                return a.positionSec == b.positionSec && a.isDownbeat == b.isDownbeat
+                    && a.beatInBar == b.beatInBar;
+            });
         if (m_segmentOrigin == SegmentOrigin::Local && matchingGrid && !result.phrases.empty()) {
             m_segments = result.phrases;
             m_phraseAnalysisVersion = result.sections.phrase;
@@ -588,6 +592,7 @@ void TrackData::setBeatgridLocked(bool locked)
     assertOwnerThread();
     {
         QMutexLocker locker(&m_mutex);
+        if (m_beatGridInfo.lockedByUser != locked) ++m_beatGridEditRevision;
         m_beatGridInfo.lockedByUser = locked;
         for (auto& marker : m_beatGrid)
             marker.lockedByUser = locked;
@@ -604,6 +609,7 @@ void TrackData::setBpm(double bpm)
     {
         QMutexLocker locker(&m_mutex);
         if (m_bpm != bpm) {
+            ++m_beatGridEditRevision;
             if (m_beatGridInfo.type == BeatGridType::DynamicTempo
                 && !m_beatGrid.empty() && m_bpm > 0.0 && std::isfinite(bpm) && bpm > 0.0) {
                 const double anchor = static_cast<double>(m_firstBeatSample) / m_sampleRate;

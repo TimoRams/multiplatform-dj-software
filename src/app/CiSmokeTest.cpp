@@ -14,6 +14,7 @@
 #include "app/ControlClock.h"
 #include "app/SettingsManager.h"
 #include "library/LibraryDatabase.h"
+#include "library/LibraryAnalysisManager.h"
 #include "library/LibraryPreviewPlayer.h"
 #include "stems/StemTrackData.h"
 #include "stems/StemSeparationService.h"
@@ -1372,6 +1373,74 @@ bool testAnalysisSettingsAndPersistence(QString& error)
             && database.getTrackMeta("analysis-track").value("rating").toInt() == 5
             && database.cuePointsForTrack("analysis-track").size() == 1,
             "rekordbox import overwrote the locked grid or missed metadata")) return false;
+#if BROCKDJ_HAS_BEAT_THIS
+        const auto trackPath = directory.filePath(QStringLiteral("neural-reanalysis.wav"));
+        const auto writeRhythm = [&] {
+            constexpr int rate = 22050;
+            juce::WavAudioFormat format;
+            std::unique_ptr<juce::OutputStream> file = juce::File(trackPath.toStdString()).createOutputStream();
+            if (!file) return false;
+            auto writer = format.createWriterFor(file, juce::AudioFormatWriterOptions{}
+                .withSampleRate(rate).withNumChannels(1).withBitsPerSample(16));
+            if (!writer) return false;
+            juce::AudioBuffer<float> samples(1, rate * 8);
+            for (int i = 0; i < samples.getNumSamples(); ++i) {
+                const double time = double(i) / rate;
+                const double beat = std::fmod(time, 0.5);
+                const double accent = std::fmod(time, 2.0) < .5 ? 1.0 : .65;
+                samples.setSample(0, i, static_cast<float>(accent
+                    * std::sin(juce::MathConstants<double>::twoPi * 80 * beat) * std::exp(-beat * 65)));
+            }
+            return writer->writeFromAudioSampleBuffer(samples, 0, samples.getNumSamples());
+        };
+        const auto trackId = QStringLiteral("neural-reanalysis");
+        if (!require(writeRhythm() && database.addTrack(trackId, "Reanalysis", "Fixture", 8, trackPath),
+                     "cannot create neural reanalysis fixture")) return false;
+        auto seeded = automatic;
+        seeded.beatFingerprint = analysis::AnalysisOptions{}.dspFingerprint();
+        const auto nextWrite = writes + 1;
+        if (!require(database.requestAnalysisPersistence(trackId, seeded) && wait(nextWrite),
+                     "cannot seed a Classic grid for reanalysis")) return false;
+
+        auto runLibraryAnalysis = [&](const QString& selection) {
+            LibraryAnalysisManager manager;
+            manager.setLibraryDatabase(&database);
+            bool sawInference = false, sawSaving = false;
+            QObject::connect(&manager, &LibraryAnalysisManager::progressChanged, &manager, [&] {
+                const auto stage = manager.currentStage();
+                sawInference |= stage.contains(QStringLiteral("Beat This! Small"))
+                    && stage.contains(QStringLiteral("Beats und Downbeats erkennen"))
+                    && stage.contains(QStringLiteral("Fenster 1/1"));
+                if (stage == QStringLiteral("Analyse in der Library speichern"))
+                    sawSaving |= manager.running() && manager.currentProgress() < 1.0;
+            });
+            manager.analyzeTrack(trackId, trackPath, QStringLiteral("Reanalysis"), selection);
+            QElapsedTimer timer;
+            timer.start();
+            while (manager.running() && timer.elapsed() < 20000) {
+                QCoreApplication::processEvents();
+                QThread::msleep(1);
+            }
+            LibraryDatabase::AnalysisSnapshot stored;
+            return !manager.running() && manager.completed() == 1 && manager.failed() == 0
+                && sawInference && sawSaving && manager.lastResult().contains(QStringLiteral("Beat This! Small"))
+                && database.tryGetAnalysisData(trackId, &stored)
+                && stored.beatFingerprint.contains(QLatin1String(":beat-this-small0-"))
+                && std::abs(stored.bpm - 120.0) < 1.0;
+        };
+        const auto previousCacheDir = qgetenv("XDG_CONFIG_HOME");
+        qputenv("XDG_CONFIG_HOME", directory.path().toUtf8());
+        settings.setBeatAnalysisEngine(QStringLiteral("classic"));
+        const bool overrideWorks = runLibraryAnalysis(QStringLiteral("small"))
+            && settings.beatAnalysisEngine() == QLatin1String("classic");
+        settings.setBeatAnalysisEngine(QStringLiteral("small"));
+        const bool preferenceWorks = runLibraryAnalysis({});
+        if (previousCacheDir.isNull()) qunsetenv("XDG_CONFIG_HOME");
+        else qputenv("XDG_CONFIG_HOME", previousCacheDir);
+        if (!require(overrideWorks, "one-track AI override did not run and store Small independently of Settings")
+            || !require(preferenceWorks, "reanalysis did not rerun Small and report inference and database completion"))
+            return false;
+#endif
     }
     properties.closeFiles();
     return true;

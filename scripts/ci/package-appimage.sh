@@ -280,6 +280,14 @@ if grep -q 'libonnxruntime\.so' <<< "$binary_dependencies"; then
         "$appdir/usr/share/doc/BrockDJ/onnxruntime/"
 fi
 
+beat_model="$(dirname "$binary")/models/beat_this"
+for artifact in beat_this_small0.onnx manifest.json LICENSE; do
+    [[ -s "$beat_model/$artifact" ]] || { echo "Missing required Beat This resource: $artifact" >&2; exit 1; }
+done
+mkdir -p "$appdir/usr/share/brockdj/models/beat_this"
+cp "$beat_model/beat_this_small0.onnx" "$beat_model/manifest.json" "$beat_model/LICENSE" \
+    "$appdir/usr/share/brockdj/models/beat_this/"
+
 mkdir -p "$appdir/usr/share/doc/BrockDJ"
 cp "$repo_root/NOTICE" "$appdir/usr/share/doc/BrockDJ/NOTICE"
 ffmpeg_distribution="${BROCKDJ_FFMPEG_DISTRIBUTION_DIR:?Set BROCKDJ_FFMPEG_DISTRIBUTION_DIR to the share/brockdj-ffmpeg directory from install-ffmpeg-audio.sh}"
@@ -321,3 +329,5 @@ env -u LD_LIBRARY_PATH -u LD_PRELOAD -u QTDIR -u QT_ROOT_DIR \
     -u QML2_IMPORT_PATH QT_QPA_PLATFORM=offscreen BROCKDJ_RHI_BACKEND=auto \
     BROCKDJ_CI_M4A_FIXTURES="$repo_root/tests/audio/fixtures/m4a" \
     "$extract_root/squashfs-root/AppRun" --ci-smoke-test
+env -u LD_LIBRARY_PATH -u LD_PRELOAD -u QT_PLUGIN_PATH -u QML_IMPORT_PATH \
+    -u BROCKDJ_BEAT_THIS_SMALL_PATH "$extract_root/squashfs-root/AppRun" --beat-this-smoke

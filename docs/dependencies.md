@@ -58,7 +58,7 @@ after the configure check succeeds.
 | ALSA | Linux only, required | native audio/MIDI backend |
 | JACK | Linux only, optional when discovered | JACK audio backend |
 | libusb | Linux only, optional when discovered | direct FLX10 HID support |
-| ONNX Runtime | SHA-256-pinned Microsoft NuGet package: 1.31.1 for Linux x64/ARM64, Apple Silicon and Windows x64; 1.23.2 for Intel macOS | background stem separation (`docs/architecture/stems.md`); MIT |
+| ONNX Runtime | SHA-256-pinned Microsoft NuGet package: 1.31.1 for Linux x64/ARM64, Apple Silicon and Windows x64; 1.23.2 for Intel macOS | Beat This! and background stem separation; MIT |
 | OpenVINO execution-provider plugin 1.8.1 | optional per-user SHA-256-pinned wheel via `scripts/fetch-stems-openvino.py`; Linux/Windows x64, ORT 1.23+ | experimental Intel GPU stems; plugin MIT, OpenVINO/TBB Apache-2.0 and bundled third-party notices |
 
 The repository records the JUCE, Link and Signalsmith commits in Git. CI always
@@ -116,3 +116,7 @@ When updating Qt, ONNX Runtime, a submodule or the vcpkg baseline:
 3. Run the deployed package smoke test, not only the build-tree executable.
 4. Inspect packaged runtime dependencies (`ldd`/AppDir, `otool -L`, or
    `dumpbin /dependents`) and reject host-specific absolute paths.
+
+Beat This! and HTDemucs share the pinned runtime. The bundled Small and
+optional Full beat-tracking models are MIT-licensed. See
+[Beat This! model provenance and CPU scheduling](architecture/beat-this.md).

@@ -1,5 +1,11 @@
 #pragma once
 
+#include "analysis/AnalysisStatus.h"
+#include <utility>
+#if defined(__linux__)
+#include <thread>
+#endif
+
 #include <juce_core/juce_core.h>
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <QString>
@@ -34,6 +40,7 @@ public:
                                                    AnalysisGeneration generation,
                                                    const QString& filePath,
                                                    ResultPtr result)>;
+    using StatusCallback = std::function<void(analysis::AnalysisStatus, AnalysisGeneration)>;
     using ProgressCallback = std::function<void(double progress, bool active,
                                                  AnalysisGeneration generation)>;
     using ChunkCallback = std::function<void(AnalysisGeneration generation, int firstBin,
@@ -76,8 +83,12 @@ public:
     void setBackgroundWorkPaused(bool paused) noexcept {
         m_backgroundWorkPaused.store(paused, std::memory_order_release);
     }
+    [[nodiscard]] bool isThreadRunning() const noexcept;
+    bool waitForThreadToExit(int timeoutMs) const;
+
     void setCompletionCallback(CompletionCallback callback);
     void setProgressCallback(ProgressCallback callback);
+    void setStatusCallback(StatusCallback callback);
     void setChunkCallback(ChunkCallback callback);
     void setOverviewCallback(OverviewCallback callback);
     void notifyCompletion(bool completed, AnalysisGeneration generation, const QString& filePath,
@@ -90,6 +101,11 @@ public:
     }
 
 private:
+   bool launchWorker();
+#if defined(__linux__)
+   std::thread m_fallbackWorker;
+   std::atomic<bool> m_fallbackRunning{false};
+#endif
    [[nodiscard]] waveform::WaveformDemand waveformDemandSnapshot() const;
    // Pressure pauses are bounded: after a continuous pause a short work window
    // is granted so sustained load throttles analysis instead of stalling it
@@ -114,6 +130,7 @@ private:
    std::mutex m_callbackMutex;
    CompletionCallback m_completionCallback;
     ProgressCallback m_progressCallback;
+    StatusCallback m_statusCallback;
     ChunkCallback m_chunkCallback;
     OverviewCallback m_overviewCallback;
    analysis::AnalysisResult m_seed;
@@ -152,10 +169,9 @@ public:
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         if (m_completion) ++m_replaced;
-        // The validated final result contains the complete waveform. Pending
-        // progressive chunks are then obsolete and must not delay or overwrite
-        // that immutable result on later control ticks.
-        if (value.completed && value.result) {
+        // A playing deck can defer a new neural grid until the transport
+        // stops. Keep its final progressive waveform chunks available meanwhile.
+        if (value.completed && value.result && !canDefer(value)) {
             m_replaced += m_chunks.size();
             m_chunks.clear();
             if (m_overview) {
@@ -179,12 +195,25 @@ public:
         m_overview.reset();
         return value;
     }
-    std::optional<Completion> take()
+    std::optional<Completion> take(WaveformAnalyzer::AnalysisGeneration playingGeneration = 0)
     {
         std::lock_guard<std::mutex> lock(m_mutex);
+        if (m_completion && canDefer(*m_completion)) {
+            if (playingGeneration != 0 && m_completion->generation == playingGeneration)
+                return {};
+            if (m_completion->completed) {
+                m_replaced += m_chunks.size();
+                m_chunks.clear();
+                m_overview.reset();
+            }
+        }
         auto value = std::move(m_completion);
         m_completion.reset();
         return value;
+    }
+    static bool canDefer(const Completion& value)
+    {
+        return value.result && value.result->beatFingerprint.contains(QLatin1String(":beat-this-"));
     }
     void publishProgress(double value, bool active,
                          WaveformAnalyzer::AnalysisGeneration generation)
@@ -200,6 +229,20 @@ public:
         value = m_progress; active = m_active; generation = m_progressGeneration;
         m_progressDirty = false;
         return true;
+    }
+    struct Status {
+        analysis::AnalysisStatus analysis;
+        WaveformAnalyzer::AnalysisGeneration generation;
+    };
+    void publishStatus(Status value)
+    {
+        std::lock_guard lock(m_mutex);
+        m_status = std::move(value);
+    }
+    std::optional<Status> takeStatus()
+    {
+        std::lock_guard lock(m_mutex);
+        return std::exchange(m_status, std::nullopt);
     }
     void publishChunk(Chunk value)
     {
@@ -310,6 +353,7 @@ private:
     using ChunkKey = std::pair<WaveformAnalyzer::AnalysisGeneration, int>;
     mutable std::mutex m_mutex;
     std::optional<Completion> m_completion;
+    std::optional<Status> m_status;
     std::optional<Overview> m_overview;
     std::map<ChunkKey, Chunk> m_chunks;
     double m_progress = 0.0;

@@ -30,7 +30,16 @@ configuration. Linux uses `librsvg` and ImageMagick, macOS uses Homebrew
 Every upload uses `if-no-files-found: error`, and each packaging script rejects
 a missing or empty output before upload.
 
-## Stems in CI and packages
+## Beat This! and Stems in CI and packages
+
+The five release jobs also require `-DBROCKDJ_REQUIRE_BEAT_THIS=ON`. The stage
+contains the pinned Small model, manifest and MIT license at
+`models/beat_this` beside the Windows executable,
+`usr/share/brockdj/models/beat_this` in the AppImage, and
+`Contents/Resources/models/beat_this` in the signed macOS application.
+Each packaging script runs `--beat-this-smoke` from the extracted artifact.
+This executes the bundled CPU model without downloading anything. Full stays
+an optional installation in Settings. [Model provenance](architecture/beat-this.md)
 
 All native builds, including the Linux sanitizer build, verify and extract
 the pinned Microsoft ONNX Runtime package during configuration with
@@ -73,9 +82,8 @@ also covers full bridge slots and stale transport generations under ASan/UBSan.
 It synchronizes with the worker outside the audio callback; the native
 `time_stretch` suite separately retains its full timing and audio-quality checks.
 
-Packages contain ONNX Runtime and its license/third-party notices. The model
-is only a CI test input, not part of the uploaded package: users install it
-once through **Settings -> Stems -> Install model**. The experimental
+Packages contain ONNX Runtime and its license/third-party notices. The HTDemucs
+model is a CI test input. Users can install it through **Settings -> Stems -> Install model**. The experimental
 OpenVINO GPU plugin remains optional and is not bundled.
 
 ## Linux AppImage

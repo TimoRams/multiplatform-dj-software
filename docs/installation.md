@@ -8,8 +8,6 @@ CMake. You need:
 
 - a C++23 compiler (GCC 13+, or Clang from a recent Xcode)
 - CMake 3.28+ and, optionally, Ninja
-- `patch` (used to prepare ONNX Runtime dependencies; a fallback executable is included with ONNX Runtime on Windows)
-- Python 3.10+ (used by the ONNX Runtime source build)
 - Qt 6.4+ including Qt Shader Tools
 
 Clone the repository with its submodules:
@@ -90,7 +88,7 @@ open build/bin/BrockDJ.app
 
 With stems enabled, Apple Silicon builds require macOS 14 or newer, and Intel
 builds require macOS 13.4 or newer. Builds with
-`-DBROCKDJ_ENABLE_STEMS=OFF` can target macOS 13.0.
+`-DBROCKDJ_ENABLE_STEMS=OFF -DBROCKDJ_ENABLE_BEAT_THIS=OFF` can target macOS 13.0.
 
 ### Updating
 
@@ -111,6 +109,8 @@ cmake --build build
 | `-DBUILD_TESTING=ON` | Also build the test suite |
 | `-DBROCKDJ_REQUIRE_STEMS=ON` | Require stems support |
 | `-DBROCKDJ_ENABLE_STEMS=OFF` | Build without stems |
+| `-DBROCKDJ_ENABLE_BEAT_THIS=OFF` | Build without neural beat analysis |
+| `-DBROCKDJ_REQUIRE_BEAT_THIS=ON` | Require the runtime and bundled Small model |
 
 Run the tests in a separate build directory:
 
@@ -122,3 +122,10 @@ ctest --test-dir build-tests --output-on-failure
 
 More details, including the FLX10 setup and the CI presets, are in the
 [build guide](building.md).
+
+## Beat detection
+
+Release packages include the Small Beat This! model for offline CPU analysis.
+Select **Hybrid AI – Small** in **Settings → Track Analysis** for new analyses.
+Install **Full** from the same settings page if desired. See
+[Beat This! analysis, model selection and fallback](architecture/beat-this.md).

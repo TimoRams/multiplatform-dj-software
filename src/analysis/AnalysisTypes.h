@@ -5,6 +5,7 @@
 #include <QVector>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <cmath>
 #include <limits>
 #include <vector>
@@ -205,6 +206,7 @@ struct AnalysisResult {
     std::vector<BeatMarker> beats;
     std::vector<TrackSegment> phrases;
     QString detectedKey;
+    std::optional<std::uint64_t> beatGridEditRevision;
     QString beatFingerprint;
     QString keyFingerprint;
 };

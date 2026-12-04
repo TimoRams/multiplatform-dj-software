@@ -1763,6 +1763,67 @@ QQuickItem* findVisualItem(QQuickItem* parent, const QString& name)
     return nullptr;
 }
 
+bool trackAnalysisStatusUiTests(const std::string& library)
+{
+    const auto begin = library.find("            Rectangle {\n                id: analysisStatus");
+    const auto end = library.find("            // ── Filter panel", begin);
+    if (!require(begin != std::string::npos && end != std::string::npos, "track analysis status exists"))
+        return false;
+
+    QQmlEngine engine;
+    auto host = createQmlObject(engine, QStringLiteral(R"(
+        import QtQuick
+        import QtQuick.Controls.Basic
+        import QtQuick.Layouts
+        import DJSoftware as Design
+        Item {
+            id: libraryRoot
+            width: 400
+            height: 100
+            property string selectedBeatEngineLabel: "Classic DSP"
+            property color textPrimary: "white"
+            property color textSecond: "silver"
+            property QtObject window: QtObject { function sp(value) { return value } }
+            property QtObject analysisJob: QtObject {
+                property bool running: false
+                property int completed: 0
+                property int total: 1
+                property real progress: 0.9
+                property string currentTitle: "Verification track"
+                property string currentEngine: "Beat This! Small"
+                property string currentStage: ""
+                property string beatResult: ""
+                property string lastResult: ""
+                function clearLastResult() { lastResult = "" }
+            }
+            ColumnLayout {
+                anchors.fill: parent
+    )") + QString::fromStdString(library.substr(begin, end - begin))
+        + QStringLiteral("}\n}"), "production track analysis status instantiates");
+    if (!host) return false;
+    auto* item = qobject_cast<QQuickItem*>(host.get());
+    auto* status = findVisualItem(item, "libraryAnalysisStatus");
+    auto* stage = findVisualItem(item, "libraryAnalysisStage");
+    auto* detail = findVisualItem(item, "libraryAnalysisDetail");
+    auto* job = host->property("analysisJob").value<QObject*>();
+    if (!require(status && stage && detail && job, "analysis phase and result labels exist")) return false;
+    bool ok = require(!status->isVisible(), "idle analysis leaves room for the track table");
+    job->setProperty("running", true);
+    job->setProperty("currentStage", "Beat This! Small · Beats und Downbeats erkennen · Fenster 2/5");
+    ok &= require(status->isVisible() && stage->property("text").toString().contains("2/5")
+                  && detail->property("text").toString().contains("Verification track"),
+                  "a running analysis shows the model window and current track");
+    job->setProperty("beatResult", "Bestehendes Beatgrid beibehalten");
+    ok &= require(detail->property("text").toString().contains("Beatgrid beibehalten"),
+                  "the analysis detail explains a retained grid");
+    job->setProperty("lastResult", "Beat This! Small · Analyse gespeichert");
+    job->setProperty("running", false);
+    ok &= require(status->isVisible() && stage->property("text").toString().contains("gespeichert"),
+                  "the completed analysis leaves a readable result");
+    QMetaObject::invokeMethod(job, "clearLastResult");
+    return require(!status->isVisible(), "dismissing the result restores the table space") && ok;
+}
+
 bool stemPreanalysisUiTests(const std::string& library)
 {
     QString actions;
@@ -1774,7 +1835,7 @@ bool stemPreanalysisUiTests(const std::string& library)
     const auto progressBegin = header.find("    Rectangle {\n        objectName: \"stemPreanalysisTopProgress\"");
     const auto progressEnd = header.find("Sizing helpers", progressBegin);
     const auto progressBlockEnd = header.rfind('\n', progressEnd);
-    const auto menuBegin = library.find("        MenuItem {\n            text: \"Track analysieren / erneut analysieren\"");
+    const auto menuBegin = library.find("        MenuItem {\n            id: ctxStemsAction");
     const auto menuEnd = library.find("        Design.UiMenuSeparator {", menuBegin);
     if (!require(!button.empty() && !badge.empty() && progressBegin != std::string::npos
                      && progressEnd != std::string::npos && menuBegin != std::string::npos
@@ -1897,7 +1958,7 @@ bool stemPreanalysisUiTests(const std::string& library)
     ok &= require(!cacheBadge->isVisible(), "cache deletion or pruning removes the ready badge");
     auto* menu = host->findChild<QObject*>("stemContextMenuFixture");
     auto* action = host->findChild<QObject*>("stemPreanalysisTrackAction");
-    ok &= require(menu && action && menu->property("count").toInt() == 2
+    ok &= require(menu && action && menu->property("count").toInt() == 1
                       && action->property("enabled").toBool()
                       && QMetaObject::invokeMethod(action, "triggered")
                       && controller->property("requestedTracks").toList().first().toMap()
@@ -4692,6 +4753,15 @@ bool stemsSettingsRuntimeTests()
             property bool stemsGpuAcceleration: false
             property bool usbLibraryReadEnabled: true
             property bool usbLibraryWriteEnabled: false
+            property bool beatThisAvailable: true
+            property bool beatThisFullInstalled: false
+            property bool beatModelDownloading: false
+            property real beatModelProgress: 0.0
+            property string beatModelError: ""
+            property string beatAnalysisEngine: "classic"
+            function installBeatThisFull() { beatModelDownloading = true }
+            function cancelBeatThisFullDownload() { beatModelDownloading = false }
+            function removeBeatThisFull() { beatThisFullInstalled = false }
             property string startupWorkspace: "ask"
             function getUiState(key, fallback) { return key === "startupWorkspace" ? startupWorkspace : fallback }
             function setUiState(key, value) { if (key === "startupWorkspace") startupWorkspace = value }
@@ -4772,6 +4842,28 @@ bool stemsSettingsRuntimeTests()
     controller->setProperty("supported", false);
     QCoreApplication::processEvents();
     ok &= require(!install->isVisible(), "builds without stems cannot start model installation");
+    panel->setProperty("selectedCategory", 3);
+    QCoreApplication::processEvents();
+    auto* beatSelector = findVisualItem(root, "beatAnalysisEngineCombo");
+    auto* beatInstall = findVisualItem(root, "beatThisFullModelAction");
+    auto* beatProgress = findVisualItem(root, "beatThisFullModelProgress");
+    if (!require(beatSelector && beatInstall && beatProgress, "beat analysis settings exist")) return false;
+    ok &= require(beatSelector->isVisible() && beatSelector->property("count").toInt() == 3
+                      && QMetaObject::invokeMethod(beatSelector, "activated", Q_ARG(int, 2))
+                      && settings->property("beatAnalysisEngine").toString() == "full"
+                      && !settings->property("beatModelDownloading").toBool(),
+                  "selecting Full retains the separate download action");
+    QMetaObject::invokeMethod(beatInstall, "clicked");
+    settings->setProperty("beatModelProgress", 0.51);
+    QCoreApplication::processEvents();
+    ok &= require(beatProgress->isVisible()
+                      && std::abs(beatProgress->property("value").toDouble() - .51) < .001,
+                  "Full model download displays transfer progress");
+    QMetaObject::invokeMethod(beatInstall, "clicked");
+    ok &= require(!settings->property("beatModelDownloading").toBool(), "Full download can be cancelled");
+    settings->setProperty("beatThisAvailable", false);
+    QCoreApplication::processEvents();
+    ok &= require(!beatSelector->isVisible(), "Classic-only builds hide unavailable beat engines");
     panel->setProperty("selectedCategory", 8);
     QCoreApplication::processEvents();
     auto* usbRead = findVisualItem(root, "usbLibraryReadSwitch");
@@ -5601,6 +5693,7 @@ int main(int argc, char** argv)
     const auto library = read("src/qml/library/Library.qml");
     ok &= libraryActionTests(library);
     ok &= stemPreanalysisUiTests(library);
+    ok &= trackAnalysisStatusUiTests(library);
     ok &= libraryControllerPaneTests(library);
     ok &= librarySwipeTests(library);
     ok &= require(library.find("hasLocalSwipeActions: rowSourceTab !== \"usb\"") != std::string::npos

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "analysis/AnalysisTypes.h"
+#include "analysis/AnalysisStatus.h"
 
 #include <QVector>
 #include <algorithm>
@@ -16,8 +17,23 @@ class AnalysisWorkingData final
 public:
     using ProgressCallback = std::function<void(double, bool)>;
 
-    explicit AnalysisWorkingData(ProgressCallback progress = {})
-        : m_progress(std::move(progress)) {}
+    using StatusCallback = std::function<void(const AnalysisStatus&)>;
+
+    explicit AnalysisWorkingData(ProgressCallback progress = {}, StatusCallback status = {})
+        : m_progress(std::move(progress)), m_statusCallback(std::move(status)) {}
+
+    void reportStage(QString stage)
+    {
+        if (m_status.stage == stage) return;
+        m_status.stage = std::move(stage);
+        if (m_statusCallback) m_statusCallback(m_status);
+    }
+
+    void reportBeatResult(QString result)
+    {
+        m_status.beatResult = std::move(result);
+        if (m_statusCallback) m_statusCallback(m_status);
+    }
 
     void seed(const AnalysisResult& value)
     {
@@ -37,6 +53,7 @@ public:
         m_segments = value.phrases;
         m_detectedKey = value.detectedKey;
         m_sections = value.sections;
+        m_beatGridEditRevision = value.beatGridEditRevision;
         m_beatFingerprint = value.beatFingerprint;
         m_keyFingerprint = value.keyFingerprint;
     }
@@ -48,6 +65,7 @@ public:
         out.analysisVersion = out.identity.analysisVersion;
         out.sections = m_sections;
         out.identity.sections = m_sections;
+        out.beatGridEditRevision = m_beatGridEditRevision;
         out.beatFingerprint = m_beatFingerprint;
         out.keyFingerprint = m_keyFingerprint;
         out.totalExpected = m_totalExpected;
@@ -79,7 +97,7 @@ public:
     }
     void markKeyAnalysis(const AnalysisOptions& options) {
         m_sections.key = options.profile == AnalysisProfile::Electronic ? 2 : 1;
-        m_keyFingerprint = options.fingerprint();
+        m_keyFingerprint = options.dspFingerprint();
     }
     int getTotalExpected() const { return m_totalExpected; }
     void setGlobalMaxPeak(float v) { m_globalMaxPeak = v; }
@@ -256,6 +274,7 @@ public:
     double getBpm() const { return m_bpm; }
     bool isBpmAnalyzed() const { return m_bpm > 0.0; }
     qint64 getFirstBeatSample() const { return m_firstBeatSample; }
+    bool hasBeatGrid() const { return !m_beatGrid.empty(); }
     std::vector<TrackData::BeatMarker> getBeatGrid() const { return m_beatGrid; }
     TrackData::BeatGridInfo getBeatGridInfo() const { return m_beatGridInfo; }
     bool beatgridLockedByUser() const { return m_beatGridInfo.lockedByUser; }
@@ -268,6 +287,8 @@ public:
 
 private:
     ProgressCallback m_progress;
+    StatusCallback m_statusCallback;
+    AnalysisStatus m_status;
     double m_lastProgress = 0.0;
     int m_lastProgressPct = -1;
     std::chrono::steady_clock::time_point m_lastProgressPublished{};
@@ -292,6 +313,7 @@ private:
     std::vector<TrackSegment> m_segments;
     QString m_detectedKey;
     AnalysisSectionVersions m_sections;
+    std::optional<std::uint64_t> m_beatGridEditRevision;
     QString m_beatFingerprint, m_keyFingerprint;
 };
 

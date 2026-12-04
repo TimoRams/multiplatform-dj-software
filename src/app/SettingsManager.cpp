@@ -10,6 +10,15 @@
 #include <QDir>
 #include <QFile>
 #include <QSaveFile>
+#include <QNetworkReply>
+#if BROCKDJ_HAS_BEAT_THIS
+#include "analysis/neural/BeatThis.h"
+#include <QCryptographicHash>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QNetworkAccessManager>
+#include <QNetworkRequest>
+#endif
 #include <QString>
 #include <QStringList>
 #include <QXmlStreamReader>
@@ -175,6 +184,129 @@ void SettingsManager::init()
              << QString::fromUtf8(userSettings->getFile().getFullPathName().toRawUTF8());
 }
 
+QString SettingsManager::beatAnalysisEngine() const
+{
+    const auto selected = getUiState(QStringLiteral("beatAnalysisEngine"), QStringLiteral("classic"));
+    if (selected == QLatin1String("small") || selected == QLatin1String("full")) return selected;
+    return QStringLiteral("classic");
+}
+
+void SettingsManager::setBeatAnalysisEngine(const QString& value)
+{
+    if (value != QLatin1String("classic") && value != QLatin1String("small") && value != QLatin1String("full")) return;
+    if (value == beatAnalysisEngine()) return;
+    setUiState(QStringLiteral("beatAnalysisEngine"), value);
+    emit analysisSettingsChanged();
+}
+
+bool SettingsManager::beatThisAvailable() const
+{
+#if BROCKDJ_HAS_BEAT_THIS
+    return analysis::beat_this::available();
+#else
+    return false;
+#endif
+}
+
+bool SettingsManager::beatThisFullInstalled() const
+{
+#if BROCKDJ_HAS_BEAT_THIS
+    return analysis::beat_this::fullInstalled();
+#else
+    return false;
+#endif
+}
+
+bool SettingsManager::beatModelDownloading() const { return !m_beatModelReply.isNull(); }
+
+QString SettingsManager::beatAnalysisDiagnostics() const
+{
+#if BROCKDJ_HAS_BEAT_THIS
+    const auto diagnostics = analysis::beat_this::lastDiagnostics();
+    if (!diagnostics.isEmpty()) return QString::fromUtf8(QJsonDocument::fromVariant(diagnostics).toJson());
+#endif
+    return {};
+}
+
+void SettingsManager::installBeatThisFull()
+{
+#if BROCKDJ_HAS_BEAT_THIS
+    using namespace analysis::beat_this;
+    if (beatModelDownloading()) return;
+    m_beatModelError.clear();
+    m_beatModelProgress = 0.0;
+    const auto path = installedFullPath();
+    auto file = std::make_shared<QSaveFile>(path);
+    if (!QDir().mkpath(QFileInfo(path).absolutePath()) || !file->open(QIODevice::WriteOnly)) {
+        m_beatModelError = tr("Das Modellverzeichnis ist nicht beschreibbar.");
+        emit beatModelChanged();
+        return;
+    }
+    auto hash = std::make_shared<QCryptographicHash>(QCryptographicHash::Sha256);
+    auto* network = new QNetworkAccessManager(this);
+    QNetworkRequest request{QUrl(QString::fromLatin1(fullUrl()))};
+    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+    request.setTransferTimeout(60'000);
+    auto* reply = network->get(request);
+    reply->setReadBufferSize(256 * 1024);
+    m_beatModelReply = reply;
+    const auto consume = [this, reply, file, hash] {
+        const auto bytes = reply->readAll();
+        if (bytes.isEmpty()) return;
+        if (file->size() + bytes.size() > fullBytes || file->write(bytes) != bytes.size()) {
+            m_beatModelError = tr("Das Modell konnte nicht gespeichert werden.");
+            reply->abort();
+            return;
+        }
+        hash->addData(bytes);
+        const auto progress = static_cast<double>(file->size()) / fullBytes;
+        if (progress - m_beatModelProgress >= 0.01) {
+            m_beatModelProgress = progress;
+            emit beatModelChanged();
+        }
+    };
+    connect(reply, &QNetworkReply::readyRead, this, consume);
+    connect(reply, &QNetworkReply::finished, this, [this, network, reply, file, hash, consume] {
+        if (reply->error() == QNetworkReply::NoError) consume();
+        if (m_beatModelError.isEmpty()) {
+            if (reply->error() != QNetworkReply::NoError) {
+                if (reply->error() != QNetworkReply::OperationCanceledError)
+                    m_beatModelError = reply->errorString();
+            } else if (file->size() != fullBytes || hash->result().toHex() != fullHash()) {
+                m_beatModelError = tr("Die Modellgröße oder Prüfsumme stimmt nicht.");
+            } else if (!file->commit()) {
+                m_beatModelError = file->errorString();
+            }
+        }
+        m_beatModelReply.clear();
+        m_beatModelProgress = 0.0;
+        network->deleteLater();
+        emit beatModelChanged();
+    });
+    emit beatModelChanged();
+#endif
+}
+
+void SettingsManager::cancelBeatThisFullDownload()
+{
+    if (m_beatModelReply) m_beatModelReply->abort();
+}
+
+void SettingsManager::removeBeatThisFull()
+{
+#if BROCKDJ_HAS_BEAT_THIS
+    if (beatModelDownloading()) return;
+    const auto path = analysis::beat_this::installedFullPath();
+    m_beatModelError.clear();
+    if (QFileInfo::exists(path) && !QFile::remove(path)) {
+        m_beatModelError = tr("Das Modell konnte nicht entfernt werden.");
+    } else if (beatAnalysisEngine() == QLatin1String("full")) {
+        setBeatAnalysisEngine(beatThisAvailable() ? QStringLiteral("small") : QStringLiteral("classic"));
+    }
+    emit beatModelChanged();
+#endif
+}
+
 QString SettingsManager::analysisProfile() const
 {
     return getUiState(QStringLiteral("analysisProfile"), QStringLiteral("electronic")) == QLatin1String("legacy")
@@ -217,12 +349,16 @@ void SettingsManager::setAnalysisMaxBpm(int value)
 }
 analysis::AnalysisOptions SettingsManager::analysisOptions() const
 {
+    const auto selected = beatAnalysisEngine();
+    const auto engine = selected == QLatin1String("full") ? analysis::BeatEngine::Full
+        : selected == QLatin1String("small") ? analysis::BeatEngine::Small : analysis::BeatEngine::Classic;
     return {analysisProfile() == QLatin1String("legacy") ? analysis::AnalysisProfile::Legacy : analysis::AnalysisProfile::Electronic,
-            static_cast<double>(analysisMinBpm()), static_cast<double>(analysisMaxBpm())};
+            static_cast<double>(analysisMinBpm()), static_cast<double>(analysisMaxBpm()), engine};
 }
 
 void SettingsManager::shutdown()
 {
+    cancelBeatThisFullDownload();
     flushToDisk();
     appProperties.closeFiles();
 }

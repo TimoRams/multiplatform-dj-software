@@ -45,7 +45,16 @@ LibraryAnalysisManager::~LibraryAnalysisManager()
 
 void LibraryAnalysisManager::setLibraryDatabase(LibraryDatabase* db)
 {
+    if (m_db == db) return;
+    if (m_db) {
+        cancel();
+        disconnect(m_db, nullptr, this, nullptr);
+    }
     m_db = db;
+    if (m_db) {
+        connect(m_db, &LibraryDatabase::libraryAnalysisPersistenceFinished,
+                this, &LibraryAnalysisManager::persistenceFinished);
+    }
 }
 
 double LibraryAnalysisManager::progress() const
@@ -73,7 +82,7 @@ void LibraryAnalysisManager::analyzePlaylist(const QString& playlistId, bool inc
 
 void LibraryAnalysisManager::analyzeTrack(const QString& trackId,
                                           const QString& filePath,
-                                          const QString& title)
+                                          const QString& title, const QString& engine)
 {
     if (trackId.isEmpty() || filePath.isEmpty())
         return;
@@ -82,14 +91,21 @@ void LibraryAnalysisManager::analyzeTrack(const QString& trackId,
     item.insert(QStringLiteral("trackId"), trackId);
     item.insert(QStringLiteral("filePath"), filePath);
     item.insert(QStringLiteral("title"), title);
-    enqueue({item}, analysis::AnalysisPriority::UserSelected);
+    enqueue({item}, analysis::AnalysisPriority::UserSelected, engine);
+}
+
+void LibraryAnalysisManager::clearLastResult()
+{
+    if (m_lastResult.isEmpty()) return;
+    m_lastResult.clear();
+    emit progressChanged();
 }
 
 void LibraryAnalysisManager::cancel()
 {
     const bool wasRunning = m_running;
     const bool hadProgress = m_total != 0 || m_completed != 0 || m_failed != 0
-        || m_currentProgress != 0.0 || !m_currentTitle.isEmpty();
+        || m_currentProgress != 0.0 || !m_currentTitle.isEmpty() || !m_lastResult.isEmpty();
     ++m_jobGeneration;
     m_cancelRequested = true;
     m_queue.clear();
@@ -111,23 +127,32 @@ void LibraryAnalysisManager::cancel()
     m_failed = 0;
     m_currentProgress = 0.0;
     m_currentTitle.clear();
+    m_status = {};
+    m_pendingWrite = 0;
+    m_submittedBeatFingerprint.clear();
+    m_lastResult.clear();
     if (wasRunning)
         emit stateChanged();
     if (hadProgress)
         emit progressChanged();
 }
 
-void LibraryAnalysisManager::enqueue(const QVariantList& items, analysis::AnalysisPriority priority)
+void LibraryAnalysisManager::enqueue(const QVariantList& items, analysis::AnalysisPriority priority,
+                                     const QString& engine)
 {
     cancel();
 
     m_cancelRequested = false;
     m_queue.clear();
+    auto options = SettingsManager::getInstance().analysisOptions();
+    if (engine == QLatin1String("small")) options.beatEngine = analysis::BeatEngine::Small;
+    else if (engine == QLatin1String("full")) options.beatEngine = analysis::BeatEngine::Full;
+    else if (engine == QLatin1String("classic")) options.beatEngine = analysis::BeatEngine::Classic;
     for (const QVariant& item : items) {
         const QueueItem q = queueItemFromMap(item.toMap());
         if (!q.trackId.isEmpty() && !q.filePath.isEmpty()) {
             auto queued = q;
-            queued.options = SettingsManager::getInstance().analysisOptions();
+            queued.options = options;
             queued.priority = priority;
             const QFileInfo info(queued.filePath);
             queued.key = info.canonicalFilePath() + QLatin1Char('|')
@@ -158,6 +183,7 @@ void LibraryAnalysisManager::startNext()
     if (m_queue.empty()) {
         m_running = false;
         m_currentTitle.clear();
+        m_status = {};
         m_analyzer.reset();
         m_trackData.reset();
         m_resultDrainTimer.stop();
@@ -174,6 +200,7 @@ void LibraryAnalysisManager::startNext()
     m_currentTitle = !m_current.title.isEmpty()
         ? m_current.title
         : QFileInfo(m_current.filePath).completeBaseName();
+    m_status = {tr("Analyse vorbereiten"), {}};
     emit progressChanged();
 
     m_trackData = std::make_unique<TrackData>();
@@ -197,6 +224,9 @@ void LibraryAnalysisManager::startNext()
                                                   WaveformAnalyzer::AnalysisGeneration generation) {
         mailbox->publishProgress(progress, active, generation);
     });
+    m_analyzer->setStatusCallback([mailbox](analysis::AnalysisStatus status, auto generation) {
+        mailbox->publishStatus({std::move(status), generation});
+    });
     m_analyzer->setCompletionCallback([mailbox](bool completed,
                                                   WaveformAnalyzer::AnalysisGeneration generation,
                                                   const QString& filePath,
@@ -210,21 +240,29 @@ void LibraryAnalysisManager::startNext()
 
 void LibraryAnalysisManager::drainAnalysisMailbox()
 {
-    if (!m_analysisMailbox) return;
+    if (!m_analysisMailbox || m_pendingWrite != 0) return;
 
+    const bool workerStopped = m_analyzer && !m_analyzer->isThreadRunning();
+    const auto completion = m_analysisMailbox->take();
+    bool changed = false;
+    if (auto publication = m_analysisMailbox->takeStatus();
+        publication && publication->generation == m_currentGeneration && publication->analysis != m_status) {
+        m_status = std::move(publication->analysis);
+        changed = true;
+    }
     double currentProgress = 0.0;
     bool active = false;
     WaveformAnalyzer::AnalysisGeneration progressGeneration = 0;
     if (m_analysisMailbox->takeProgress(currentProgress, active, progressGeneration)
         && progressGeneration == m_currentGeneration) {
-        const double nextProgress = std::clamp(currentProgress, 0.0, 1.0);
+        const double nextProgress = std::clamp(currentProgress, m_currentProgress, 0.99);
         if (!qFuzzyCompare(m_currentProgress + 1.0, nextProgress + 1.0)) {
             m_currentProgress = nextProgress;
-            emit progressChanged();
+            changed = true;
         }
     }
+    if (changed) emit progressChanged();
 
-    const auto completion = m_analysisMailbox->take();
     if (completion) {
         if (completion->generation != m_currentGeneration
             || completion->filePath != m_current.filePath)
@@ -235,18 +273,47 @@ void LibraryAnalysisManager::drainAnalysisMailbox()
             && static_cast<std::uint64_t>(file.size()) == result->identity.fileSize
             && file.lastModified().toMSecsSinceEpoch() == result->identity.fileModifiedMs
             && m_db->requestAnalysisPersistence(m_current.trackId, *result,
-                                                LibraryDatabase::AnalysisWriter::Library);
-        finishCurrent(queued);
+                                                LibraryDatabase::AnalysisWriter::Library, &m_pendingWrite);
+        if (!queued) {
+            finishCurrent(false, completion->completed ? tr("Ergebnis konnte nicht gespeichert werden")
+                                                       : tr("Audiodatei konnte nicht vollständig analysiert werden"));
+            return;
+        }
+        m_submittedBeatFingerprint = result->beatFingerprint;
+        m_status.stage = tr("Analyse in der Library speichern");
+        m_currentProgress = 0.99;
+        emit progressChanged();
         return;
     }
 
     // A failed reader/validator normally publishes a negative completion. If a
     // callback is ever lost, still advance the queue once the worker stopped.
-    if (m_analyzer && !m_analyzer->isThreadRunning())
+    if (workerStopped)
         finishCurrent(false);
 }
 
-void LibraryAnalysisManager::finishCurrent(bool completed)
+void LibraryAnalysisManager::persistenceFinished(quint64 requestId, bool success, const QString& error)
+{
+    if (m_pendingWrite == 0 || requestId != m_pendingWrite) return;
+    m_pendingWrite = 0;
+    auto failure = error;
+    if (success && !m_submittedBeatFingerprint.isEmpty()) {
+        LibraryDatabase::AnalysisSnapshot stored;
+        if (!m_db->tryGetAnalysisData(m_current.trackId, &stored)) {
+            success = false;
+            failure = tr("Track-Ergebnis ist nicht mehr in der Library vorhanden");
+        } else if (stored.beatGridInfo.protectedFromAnalysis()) {
+            m_status.beatResult = tr("Geschütztes Beatgrid beibehalten");
+        } else if (stored.beatFingerprint != m_submittedBeatFingerprint) {
+            success = false;
+            failure = tr("Beatgrid-Herkunft konnte nicht bestätigt werden");
+        }
+    }
+    m_submittedBeatFingerprint.clear();
+    finishCurrent(success, success ? QString{} : tr("Speichern fehlgeschlagen · %1").arg(failure));
+}
+
+void LibraryAnalysisManager::finishCurrent(bool completed, const QString& error)
 {
     if (m_cancelRequested)
         return;
@@ -256,9 +323,13 @@ void LibraryAnalysisManager::finishCurrent(bool completed)
         qWarning() << "[LibraryAnalysisManager] Analysis did not finish:" << m_current.filePath;
     }
 
+    const auto result = completed
+        ? (m_status.beatResult.isEmpty() ? tr("Analyse gespeichert")
+            : tr("%1 · Analyse gespeichert").arg(m_status.beatResult))
+        : (error.isEmpty() ? tr("Analyse fehlgeschlagen") : error);
+    m_lastResult = QStringLiteral("%1 · %2").arg(result, m_currentTitle);
     m_currentProgress = 1.0;
     ++m_completed;
-    emit progressChanged();
 
     if (m_analyzer)
         m_analyzer->setCompletionCallback({});

@@ -87,3 +87,16 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+Beat This! (beat and downbeat tracking) is by Francesco Foscarin, Jan
+Schlüter and Gerhard Widmer, Institute of Computational Perception,
+Johannes Kepler University Linz. The source and published weights are
+MIT-licensed. The pinned small0 and optional final0 ONNX conversions
+are distributed under MIT. The Beat This license and model manifest
+are included alongside the model in the application's resources.
+
+https://github.com/CPJKU/beat_this/tree/ad7974846029835307ba19a3d5cefbf40b243041
+https://huggingface.co/nilsbc/beat-this-onnx/tree/0d66b58ee1b3b42ec5e82334949626295f3ed82b
+
+The upstream authors state that their training data includes copyrighted
+music and recordings under limited Creative Commons terms.

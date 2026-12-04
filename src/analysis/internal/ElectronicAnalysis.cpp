@@ -437,6 +437,41 @@ ElectronicKey detectElectronicKey(const ElectronicFeatures& features)
             static_cast<float>(std::clamp((best - runnerUp) / .25, 0.0, 1.0))};
 }
 
+ElectronicBarPhase scoreElectronicBarPhase(const ElectronicFeatures& features,
+                                           const std::vector<BeatMarker>& beats)
+{
+    std::vector<std::array<double, 12>> prefix(features.bands.size() + 1);
+    for (std::size_t i = 0; i < features.bands.size(); ++i)
+        for (int band = 0; band < 12; ++band) prefix[i + 1][band] = prefix[i][band] + features.bands[i][band];
+    std::array<double, 8> phaseScores{};
+    for (const int bars : {1, 2, 4, 8}) {
+        std::vector<double> novelty(beats.size() * 2);
+        for (std::size_t beat = 0; beat + 1 < beats.size(); ++beat) {
+            const double period = beats[beat + 1].positionSec - beats[beat].positionSec;
+            for (int half = 0; half < 2; ++half) {
+                const double time = beats[beat].positionSec + half * period * .5;
+                const auto at = features.rhythm.secondsToFrame(time);
+                const auto width = static_cast<std::size_t>(std::max(1.0, bars * 4 * period * sr / hop));
+                if (at < width || at + width >= prefix.size()) continue;
+                for (int band = 0; band < 12; ++band)
+                    novelty[beat * 2 + half] += std::abs(prefix[at + width][band] - 2 * prefix[at][band] + prefix[at - width][band]) / width;
+            }
+        }
+        double total = 0;
+        for (std::size_t i = 1; i + 1 < novelty.size(); ++i)
+            if (novelty[i] >= novelty[i - 1] && novelty[i] > novelty[i + 1]) total += novelty[i];
+        if (total <= 0) continue;
+        for (std::size_t i = 1; i + 1 < novelty.size(); ++i)
+            if (novelty[i] >= novelty[i - 1] && novelty[i] > novelty[i + 1]) phaseScores[i % 8] += novelty[i] / total;
+    }
+    int phase = static_cast<int>(std::max_element(phaseScores.begin(), phaseScores.end()) - phaseScores.begin());
+    double alternative = 0;
+    for (int i = 0; i < 8; ++i) if (i != phase) alternative = std::max(alternative, phaseScores[i]);
+    const auto confidence = phaseScores[phase] > 0
+        ? static_cast<float>(std::clamp((phaseScores[phase] - alternative) / phaseScores[phase], 0.0, 1.0)) : 0.0f;
+    return {phase, confidence};
+}
+
 BeatGridFitResult fitElectronicGrid(const ElectronicFeatures& features, AnalysisOptions options,
                                    const AnalysisCooperate& cooperate)
 {
@@ -574,35 +609,9 @@ BeatGridFitResult fitElectronicGrid(const ElectronicFeatures& features, Analysis
         }
     }
     if (result.beats.empty()) return {};
-    std::vector<std::array<double, 12>> prefix(features.bands.size() + 1);
-    for (std::size_t i = 0; i < features.bands.size(); ++i)
-        for (int band = 0; band < 12; ++band) prefix[i + 1][band] = prefix[i][band] + features.bands[i][band];
-    std::array<double, 8> phaseScores{};
-    for (const int bars : {1, 2, 4, 8}) {
-        std::vector<double> novelty(result.beats.size() * 2);
-        for (std::size_t beat = 0; beat + 1 < result.beats.size(); ++beat) {
-            const double period = result.beats[beat + 1].positionSec - result.beats[beat].positionSec;
-            for (int half = 0; half < 2; ++half) {
-                const double time = result.beats[beat].positionSec + half * period * .5;
-                const auto at = features.rhythm.secondsToFrame(time);
-                const auto width = static_cast<std::size_t>(std::max(1.0, bars * 4 * period * sr / hop));
-                if (at < width || at + width >= prefix.size()) continue;
-                for (int band = 0; band < 12; ++band)
-                    novelty[beat * 2 + half] += std::abs(prefix[at + width][band] - 2 * prefix[at][band] + prefix[at - width][band]) / width;
-            }
-        }
-        double total = 0;
-        for (std::size_t i = 1; i + 1 < novelty.size(); ++i)
-            if (novelty[i] >= novelty[i - 1] && novelty[i] > novelty[i + 1]) total += novelty[i];
-        if (total <= 0) continue;
-        for (std::size_t i = 1; i + 1 < novelty.size(); ++i)
-            if (novelty[i] >= novelty[i - 1] && novelty[i] > novelty[i + 1]) phaseScores[i % 8] += novelty[i] / total;
-    }
-    int phase = static_cast<int>(std::max_element(phaseScores.begin(), phaseScores.end()) - phaseScores.begin());
-    double alternative = 0;
-    for (int i = 0; i < 8; ++i) if (i != phase) alternative = std::max(alternative, phaseScores[i]);
-    result.downbeatConfidence = phaseScores[phase] > 0
-        ? static_cast<float>(std::clamp((phaseScores[phase] - alternative) / phaseScores[phase], 0.0, 1.0)) : 0.0f;
+    const auto barPhase = scoreElectronicBarPhase(features, result.beats);
+    int phase = barPhase.halfBeatIndex;
+    result.downbeatConfidence = barPhase.confidence;
     if (phase % 2 != 0) {
         double currentSupport = 0, halfSupport = 0;
         for (std::size_t i = 0; i + 1 < result.beats.size(); ++i) {

@@ -11,6 +11,19 @@ Rectangle {
     focus: true
     readonly property var stemsController: typeof stems !== "undefined" ? stems : null
 
+    readonly property var analysisJob: typeof libraryAnalyzer !== "undefined" ? libraryAnalyzer : null
+    readonly property string selectedBeatEngine: typeof settingsManager !== "undefined" && settingsManager
+        ? (settingsManager.beatAnalysisEngine || "classic") : "classic"
+    readonly property string selectedBeatEngineLabel: selectedBeatEngine === "small" ? "Beat This! Small"
+        : selectedBeatEngine === "full" ? "Beat This! Full" : "Classic DSP"
+    readonly property bool offerSmallAnalysis: typeof settingsManager !== "undefined" && settingsManager
+        && settingsManager.beatThisAvailable === true && selectedBeatEngine !== "small"
+
+    function analyzeContextWith(engine) {
+        if (analysisJob && ctxTrackId && ctxFilePath)
+            analysisJob.analyzeTrack(ctxTrackId, ctxFilePath, ctxTitle, engine)
+    }
+
     // ── External API ───────────────────────────────────────────────────────
     readonly property bool workspaceMode: window && window.libraryWorkspaceActive === true
     property bool workspaceTreeVisible: true
@@ -379,6 +392,7 @@ Rectangle {
     property string ctxTrackId:   ""
     property string ctxFilePath:  ""
     property string ctxTitle:     ""
+    property bool ctxTrackAnalyzed: false
 
     // Track notes panel state
     property bool   notesPanelOpen:    false
@@ -4340,6 +4354,7 @@ Rectangle {
                     libraryRoot.ctxTrackId  = tr.rowTrackId
                     libraryRoot.ctxFilePath = tr.rowFilePath
                     libraryRoot.ctxTitle    = tr.rowTitle
+                    libraryRoot.ctxTrackAnalyzed = tr.rowIsAnalyzed
                     libraryRoot.ctxUsbNeedsRepair = !!(tr.rowLoadIssue || tr.rowUsbPathRecovery)
                     libraryRoot.ctxUsbExpectedPath = tr.rowUsbExpectedPath
                     libraryRoot.ctxUsbIssue = tr.rowLoadIssue || tr.rowUsbPathRecovery
@@ -4388,6 +4403,7 @@ Rectangle {
                     libraryRoot.ctxTrackId  = tr.rowTrackId
                     libraryRoot.ctxFilePath = tr.rowFilePath
                     libraryRoot.ctxTitle    = tr.rowTitle
+                    libraryRoot.ctxTrackAnalyzed = tr.rowIsAnalyzed
                     libraryRoot.ctxUsbNeedsRepair = !!(tr.rowLoadIssue || tr.rowUsbPathRecovery)
                     libraryRoot.ctxUsbExpectedPath = tr.rowUsbExpectedPath
                     libraryRoot.ctxUsbIssue = tr.rowLoadIssue || tr.rowUsbPathRecovery
@@ -6150,6 +6166,88 @@ Rectangle {
                         }
                     }
                 }
+            }
+
+            Rectangle {
+                id: analysisStatus
+                objectName: "libraryAnalysisStatus"
+                Layout.fillWidth: true
+                implicitHeight: analysisStatusContent.implicitHeight + 2 * Design.UiTheme.space2
+                visible: libraryRoot.analysisJob !== null
+                    && (libraryRoot.analysisJob.running || (libraryRoot.analysisJob.lastResult || "").length > 0)
+                color: Design.UiTheme.panelInset
+
+                RowLayout {
+                    id: analysisStatusContent
+                    anchors.fill: parent
+                    anchors.leftMargin: Design.UiTheme.space4
+                    anchors.rightMargin: Design.UiTheme.space4
+                    anchors.topMargin: Design.UiTheme.space2
+                    anchors.bottomMargin: Design.UiTheme.space2
+                    spacing: Design.UiTheme.space4
+
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        spacing: Design.UiTheme.space1
+
+                        Text {
+                            id: analysisStageLabel
+                            objectName: "libraryAnalysisStage"
+                            Layout.fillWidth: true
+                            readonly property var job: libraryRoot.analysisJob
+                            text: !job ? "" : job.running
+                                ? (job.currentStage || qsTr("Analyse vorbereiten")) : (job.lastResult || "")
+                            wrapMode: Text.WrapAtWordBoundaryOrAnywhere
+                            maximumLineCount: 2
+                            elide: Text.ElideRight
+                            textFormat: Text.PlainText
+                            color: libraryRoot.textPrimary
+                            font.pixelSize: window.sp(11)
+                        }
+
+                        Text {
+                            id: analysisDetailLabel
+                            objectName: "libraryAnalysisDetail"
+                            Layout.fillWidth: true
+                            readonly property var job: libraryRoot.analysisJob
+                            visible: !!job && job.running && text.length > 0
+                            text: !job || !job.running ? "" : [job.currentTitle,
+                                job.beatResult || qsTr("Gewählt · %1").arg(job.currentEngine || libraryRoot.selectedBeatEngineLabel)]
+                                .filter(value => !!value).join(" · ")
+                            elide: Text.ElideRight
+                            textFormat: Text.PlainText
+                            color: libraryRoot.textSecond
+                            font.pixelSize: window.sp(10)
+                        }
+                    }
+
+                    Text {
+                        visible: !!libraryRoot.analysisJob && libraryRoot.analysisJob.running
+                        text: visible ? qsTr("%1/%2 · %3%")
+                            .arg(Math.min(libraryRoot.analysisJob.completed + 1, libraryRoot.analysisJob.total))
+                            .arg(libraryRoot.analysisJob.total)
+                            .arg(Math.round(libraryRoot.analysisJob.progress * 100)) : ""
+                        color: libraryRoot.textSecond
+                        font.family: Design.UiTheme.numericFontFamily
+                        font.pixelSize: window.sp(10)
+                    }
+
+                    Design.Button {
+                        variant: "ghost"
+                        text: qsTr("Schließen")
+                        visible: !!libraryRoot.analysisJob && !libraryRoot.analysisJob.running
+                            && (libraryRoot.analysisJob.lastResult || "").length > 0
+                        onClicked: libraryRoot.analysisJob.clearLastResult()
+                    }
+                }
+
+                HoverHandler { id: analysisStatusHover }
+                ToolTip.visible: analysisStatusHover.hovered
+                    && (analysisStageLabel.truncated || analysisDetailLabel.truncated)
+                ToolTip.delay: 400
+                ToolTip.text: [analysisStageLabel.text, analysisDetailLabel.text]
+                    .filter(value => !!value).join("\n")
             }
 
             // ── Filter panel (library) ─────────────────────────────────────
@@ -8208,7 +8306,9 @@ Rectangle {
             if (!libraryRoot.ctxTrackId)
                 return items
             if (libraryRoot.ctxFilePath) {
-                items.push({ label: qsTr("Track analysieren"), handler: () => analyzeContextTrack.triggered() })
+                items.push({ label: analyzeContextTrack.text, handler: () => analyzeContextTrack.triggered() })
+                if (libraryRoot.offerSmallAnalysis)
+                    items.push({ label: analyzeContextSmall.text, handler: () => analyzeContextSmall.triggered() })
                 items.push({ label: qsTr("Audiodatei neu verknüpfen…"), handler: () => relinkContextTrack.triggered() })
             }
             items.push({ label: qsTr("Zu Playlist hinzufügen…"), handler: () => libraryRoot._popupMenuAt(workspacePlaylistActions) })
@@ -8318,17 +8418,23 @@ Rectangle {
             onTriggered: libraryRoot.openUsbAudioRepair()
         }
         MenuItem {
-            text: "Track analysieren / erneut analysieren"
             id: analyzeContextTrack
+            text: (libraryRoot.ctxTrackAnalyzed ? qsTr("Erneut analysieren · %1")
+                                                : qsTr("Analysieren mit %1")).arg(libraryRoot.selectedBeatEngineLabel)
             visible: !trackContextMenu.externalTrack
             contentItem: Text { text: parent.text; color: libraryRoot.textPrimary; font.pixelSize: window.sp(11); leftPadding: 12 }
             background: Rectangle { radius: Design.UiTheme.px(4); color: parent.highlighted ? Design.UiTheme.controlHover : "transparent" }
-            onTriggered: {
-                if (libraryAnalyzer && libraryRoot.ctxTrackId && libraryRoot.ctxFilePath)
-                    libraryAnalyzer.analyzeTrack(libraryRoot.ctxTrackId,
-                                                 libraryRoot.ctxFilePath,
-                                                 libraryRoot.ctxTitle)
-            }
+            onTriggered: libraryRoot.analyzeContextWith("")
+        }
+        MenuItem {
+            id: analyzeContextSmall
+            text: libraryRoot.ctxTrackAnalyzed ? qsTr("Erneut analysieren · Beat This! Small")
+                                                : qsTr("Analysieren mit Beat This! Small")
+            visible: !trackContextMenu.externalTrack && libraryRoot.offerSmallAnalysis
+                && !!libraryRoot.ctxTrackId && !!libraryRoot.ctxFilePath
+            contentItem: Text { text: parent.text; color: libraryRoot.textPrimary; font.pixelSize: window.sp(11); leftPadding: 12 }
+            background: Rectangle { radius: Design.UiTheme.px(4); color: parent.highlighted ? Design.UiTheme.controlHover : "transparent" }
+            onTriggered: libraryRoot.analyzeContextWith("small")
         }
         MenuItem {
             id: ctxStemsAction

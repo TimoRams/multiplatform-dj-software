@@ -10,6 +10,7 @@
 #include "analysis/AnalysisOptions.h"
 
 class AudioDeviceService;
+class QNetworkReply;
 
 class SettingsManager : public QObject
 {
@@ -51,6 +52,12 @@ class SettingsManager : public QObject
     Q_PROPERTY(double waveformPlayheadPosition READ waveformPlayheadPosition WRITE setWaveformPlayheadPosition
                NOTIFY waveformPlayheadPositionChanged)
     Q_PROPERTY(bool previousRunUnclean READ previousRunUnclean CONSTANT)
+    Q_PROPERTY(QString beatAnalysisEngine READ beatAnalysisEngine WRITE setBeatAnalysisEngine NOTIFY analysisSettingsChanged)
+    Q_PROPERTY(bool beatThisAvailable READ beatThisAvailable CONSTANT)
+    Q_PROPERTY(bool beatThisFullInstalled READ beatThisFullInstalled NOTIFY beatModelChanged)
+    Q_PROPERTY(bool beatModelDownloading READ beatModelDownloading NOTIFY beatModelChanged)
+    Q_PROPERTY(double beatModelProgress READ beatModelProgress NOTIFY beatModelChanged)
+    Q_PROPERTY(QString beatModelError READ beatModelError NOTIFY beatModelChanged)
     Q_PROPERTY(QString analysisProfile READ analysisProfile WRITE setAnalysisProfile NOTIFY analysisSettingsChanged)
     Q_PROPERTY(int analysisMinBpm READ analysisMinBpm WRITE setAnalysisMinBpm NOTIFY analysisSettingsChanged)
     Q_PROPERTY(int analysisMaxBpm READ analysisMaxBpm WRITE setAnalysisMaxBpm NOTIFY analysisSettingsChanged)
@@ -72,6 +79,17 @@ public:
     explicit SettingsManager(QObject* parent = nullptr);
 
     void init();
+    QString beatAnalysisEngine() const;
+    void setBeatAnalysisEngine(const QString& value);
+    bool beatThisAvailable() const;
+    bool beatThisFullInstalled() const;
+    bool beatModelDownloading() const;
+    double beatModelProgress() const { return m_beatModelProgress; }
+    QString beatModelError() const { return m_beatModelError; }
+    Q_INVOKABLE QString beatAnalysisDiagnostics() const;
+    Q_INVOKABLE void installBeatThisFull();
+    Q_INVOKABLE void cancelBeatThisFullDownload();
+    Q_INVOKABLE void removeBeatThisFull();
     QString analysisProfile() const;
     void setAnalysisProfile(const QString& profile);
     int analysisMinBpm() const;
@@ -231,6 +249,7 @@ signals:
     void usbSettingsChanged();
     void liveSettingsChanged();
     void analysisSettingsChanged();
+    void beatModelChanged();
     void audioSettingsChanged();
     void controllerSettingsChanged();
     void tightDoubleSyncChanged();
@@ -252,6 +271,9 @@ private:
     bool m_previousRunUnclean = false;
     bool m_requestManualBackupOnExit = false;
     QPointer<AudioDeviceService> m_audioDeviceService;
+    QPointer<QNetworkReply> m_beatModelReply;
+    double m_beatModelProgress = 0.0;
+    QString m_beatModelError;
 
     juce::PropertiesFile* getUserSettingsOrNull();
     void ensureMappingsDirectoryExists() const;

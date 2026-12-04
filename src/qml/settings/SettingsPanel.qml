@@ -1902,6 +1902,71 @@ Item {
                                 onActivated: if (settingsManager) settingsManager.analysisProfile = currentIndex === 1 ? "legacy" : "electronic"
                             }
                         }
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            visible: settingsManager && settingsManager.beatThisAvailable === true
+                            spacing: UiTheme.space4
+                            Label { text: qsTr("Beat-Erkennung"); color: UiTheme.textLabel }
+                            ComboBox {
+                                objectName: "beatAnalysisEngineCombo"
+                                Layout.fillWidth: true
+                                model: [qsTr("Classic DSP"), qsTr("Hybrid AI – Small"), qsTr("Hybrid AI – Full")]
+                                currentIndex: !settingsManager ? 0
+                                    : settingsManager.beatAnalysisEngine === "full" ? 2
+                                    : settingsManager.beatAnalysisEngine === "small" ? 1 : 0
+                                onActivated: index => {
+                                    if (settingsManager)
+                                        settingsManager.beatAnalysisEngine = ["classic", "small", "full"][index]
+                                }
+                            }
+                            Label {
+                                Layout.fillWidth: true
+                                text: qsTr("Small · small0 · 10,6 MB · Enthalten · MIT · CPU")
+                                wrapMode: Text.WordWrap
+                                color: UiTheme.textLabel
+                            }
+                            Label {
+                                Layout.fillWidth: true
+                                text: settingsManager && settingsManager.beatThisFullInstalled
+                                    ? qsTr("Full · final0 · 83,2 MB · Installiert · MIT · CPU")
+                                    : qsTr("Full · final0 · 83,2 MB · Optionaler Download · MIT · CPU")
+                                wrapMode: Text.WordWrap
+                                color: UiTheme.textLabel
+                            }
+                            Label {
+                                Layout.fillWidth: true
+                                visible: settingsManager && settingsManager.beatAnalysisEngine === "full"
+                                    && !settingsManager.beatThisFullInstalled
+                                text: qsTr("Bis zur Installation von Full verwendet die Analyse Classic DSP.")
+                                wrapMode: Text.WordWrap
+                                color: UiTheme.textLabel
+                            }
+                            RowLayout {
+                                Button {
+                                    objectName: "beatThisFullModelAction"
+                                    text: settingsManager && settingsManager.beatModelDownloading ? qsTr("Abbrechen")
+                                        : settingsManager && settingsManager.beatThisFullInstalled ? qsTr("Full entfernen") : qsTr("Full installieren")
+                                    onClicked: {
+                                        if (settingsManager.beatModelDownloading) settingsManager.cancelBeatThisFullDownload()
+                                        else if (settingsManager.beatThisFullInstalled) settingsManager.removeBeatThisFull()
+                                        else settingsManager.installBeatThisFull()
+                                    }
+                                }
+                                ProgressBar {
+                                    objectName: "beatThisFullModelProgress"
+                                    Layout.fillWidth: true
+                                    visible: settingsManager && settingsManager.beatModelDownloading === true
+                                    value: visible ? settingsManager.beatModelProgress : 0
+                                }
+                            }
+                            Label {
+                                Layout.fillWidth: true
+                                text: settingsManager ? (settingsManager.beatModelError || "") : ""
+                                visible: text.length > 0
+                                wrapMode: Text.WordWrap
+                                color: UiTheme.textPrimary
+                            }
+                        }
                         GridLayout {
                             Layout.fillWidth: true
                             columns: settingsWindow.compactContent ? 3 : 4

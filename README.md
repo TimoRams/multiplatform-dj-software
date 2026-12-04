@@ -23,7 +23,7 @@ sequencer and Pioneer DDJ-FLX10 support.
 
 - **Four-deck mixing** with EQ, filters, effects, key lock and sync.
 - **Performance tools:** hot cues, loops, slip mode, quantize and vinyl-style scratching.
-- **Waveforms and analysis:** GPU-rendered waveforms, BPM, key, beat grids and song parts.
+- **Waveforms and analysis:** GPU-rendered waveforms, BPM, key, beat grids and song parts. Release packages include Beat This! Small for offline beat and downbeat analysis. [Track analysis settings and models](docs/architecture/beat-this.md)
 - **Local stems:** separate vocals, melody, bass and drums, with cached preanalysis.
 - **Sampler and sequencer:** four sample banks and patterns of up to 64 steps.
 - **Library and live use:** playlists, advanced search, [USB library compatibility](docs/usb.md)

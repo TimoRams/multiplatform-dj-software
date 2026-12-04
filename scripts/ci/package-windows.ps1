@@ -22,6 +22,16 @@ New-Item -ItemType Directory -Force $stage | Out-Null
 $stagedExe = Join-Path $stage 'BrockDJ.exe'
 Copy-Item $Executable $stagedExe
 Copy-Item (Join-Path $repoRoot 'NOTICE') (Join-Path $stage 'NOTICE')
+$beatModel = Join-Path (Split-Path -Parent $Executable) 'models/beat_this'
+$beatModelStage = Join-Path $stage 'models/beat_this'
+New-Item -ItemType Directory -Force $beatModelStage | Out-Null
+foreach ($artifact in @('beat_this_small0.onnx', 'manifest.json', 'LICENSE')) {
+    $source = Join-Path $beatModel $artifact
+    if (-not (Test-Path -LiteralPath $source -PathType Leaf)) {
+        throw "Missing required Beat This resource: $artifact"
+    }
+    Copy-Item -LiteralPath $source -Destination $beatModelStage
+}
 if (Test-Path (Join-Path (Split-Path -Parent $Executable) 'onnxruntime.dll')) {
     # Stage the dynamically loaded provider DLL as well as the imported runtime.
     Copy-Item -Path (Join-Path (Split-Path -Parent $Executable) 'onnxruntime*.dll') -Destination $stage
@@ -211,3 +221,6 @@ $env:QT_QPA_PLATFORM = 'offscreen'
 $env:BROCKDJ_CI_M4A_FIXTURES = Join-Path $repoRoot 'tests/audio/fixtures/m4a'
 & $packagedExe --ci-smoke-test
 if ($LASTEXITCODE -ne 0) { throw "packaged BrockDJ smoke test failed with exit code $LASTEXITCODE" }
+$env:BROCKDJ_BEAT_THIS_SMALL_PATH = ''
+& $packagedExe --beat-this-smoke
+if ($LASTEXITCODE -ne 0) { throw "packaged Beat This CPU smoke test failed with exit code $LASTEXITCODE" }

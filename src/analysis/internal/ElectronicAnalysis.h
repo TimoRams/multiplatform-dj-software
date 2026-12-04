@@ -30,6 +30,13 @@ struct ElectronicKey {
 using AnalysisCooperate = std::function<bool()>;
 ElectronicFeatures extractElectronicFeatures(juce::AudioFormatReader& reader,
     const AnalysisCooperate& cooperate = {}, const std::function<void(double)>& progress = {});
+// Scores both beat-aligned and half-beat bar starts.
+struct ElectronicBarPhase {
+    int halfBeatIndex = 0;
+    float confidence = 0.0f;
+};
+ElectronicBarPhase scoreElectronicBarPhase(const ElectronicFeatures& features,
+                                           const std::vector<BeatMarker>& beats);
 BeatGridFitResult fitElectronicGrid(const ElectronicFeatures& features, AnalysisOptions options = {},
     const AnalysisCooperate& cooperate = {});
 ElectronicKey detectElectronicKey(const ElectronicFeatures& features);

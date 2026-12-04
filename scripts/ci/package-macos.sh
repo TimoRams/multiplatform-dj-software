@@ -106,6 +106,18 @@ if otool -L "$binary" | grep -qi 'onnxruntime'; then
     cp "$ort_prefix/notices/LICENSE" "$ort_prefix/notices/ThirdPartyNotices.txt" \
         "$app/Contents/Resources/onnxruntime/"
 fi
+beat_model="$app/Contents/MacOS/models/beat_this"
+beat_resources="$app/Contents/Resources/models/beat_this"
+mkdir -p "$beat_resources"
+for artifact in beat_this_small0.onnx manifest.json LICENSE; do
+    if [[ -s "$beat_model/$artifact" ]]; then
+        mv -f "$beat_model/$artifact" "$beat_resources/$artifact"
+    fi
+    [[ -s "$beat_resources/$artifact" ]] || { echo "Missing required Beat This resource: $artifact" >&2; exit 1; }
+done
+if [[ -d "$beat_model" ]]; then
+    rmdir "$beat_model" "$(dirname "$beat_model")"
+fi
 cp "$repo_root/NOTICE" "$app/Contents/Resources/NOTICE"
 
 load_rpaths() {
@@ -217,3 +229,5 @@ env -u DYLD_LIBRARY_PATH -u DYLD_FALLBACK_LIBRARY_PATH -u DYLD_FRAMEWORK_PATH \
     BROCKDJ_RHI_BACKEND=auto \
     BROCKDJ_CI_M4A_FIXTURES="$repo_root/tests/audio/fixtures/m4a" \
     "$packaged_binary" --ci-smoke-test
+env -u DYLD_LIBRARY_PATH -u DYLD_FALLBACK_LIBRARY_PATH -u DYLD_FRAMEWORK_PATH \
+    -u BROCKDJ_BEAT_THIS_SMALL_PATH "$packaged_binary" --beat-this-smoke

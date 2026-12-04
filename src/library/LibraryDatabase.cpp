@@ -377,7 +377,7 @@ bool LibraryDatabase::libraryAnalysisPending(const QString& trackId) const
 }
 
 bool LibraryDatabase::requestAnalysisPersistence(const QString& trackId,
-                                                 const analysis::AnalysisResult& result, AnalysisWriter writer)
+                                                 const analysis::AnalysisResult& result, AnalysisWriter writer, quint64* submittedRequestId)
 {
     if (writer == AnalysisWriter::Deck && libraryAnalysisPending(trackId)) return false;
     if (trackId.isEmpty() || !result.validated || !result.complete || !result.error.isEmpty()
@@ -476,6 +476,7 @@ bool LibraryDatabase::requestAnalysisPersistence(const QString& trackId,
     if (!m_databaseWorker->enqueue(std::move(command))) return false;
     m_pendingAnalysisWrites.insert(requestId, trackId);
     if (writer == AnalysisWriter::Library) m_pendingLibraryWrites.insert(requestId, trackId);
+    if (submittedRequestId) *submittedRequestId = requestId;
     return true;
 }
 
@@ -511,6 +512,7 @@ void LibraryDatabase::collectDatabaseWorkerResults()
                 emit analysisUpdated(trackId);
                 scheduleTableModelRefresh();
                 scheduleBackupSync();
+                if (libraryJob) emit libraryAnalysisPersistenceFinished(result.requestId, true, {});
             } else {
                 // Stale and cancelled results carry no SQL error text, so name
                 // the reason instead of logging an empty string.
@@ -520,6 +522,7 @@ void LibraryDatabase::collectDatabaseWorkerResults()
                                         : result.error);
                 qWarning() << "[LibraryDatabase] async analysis persistence failed:"
                            << reason;
+                if (libraryJob) emit libraryAnalysisPersistenceFinished(result.requestId, false, reason);
             }
         } else if (result.type == DatabaseCommandType::LoadLibraryPage) {
             emit libraryPageReady(result.generation, result.rows,

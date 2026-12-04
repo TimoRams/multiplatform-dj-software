@@ -2,9 +2,10 @@ cmake_minimum_required(VERSION 3.25)
 
 set(PROJECT_NAME "BrockDJ")
 option(BROCKDJ_ENABLE_STEMS "Build real-time stem separation" ON)
+option(BROCKDJ_ENABLE_BEAT_THIS "Build native neural beat analysis" ON)
 if(APPLE AND NOT DEFINED CMAKE_OSX_DEPLOYMENT_TARGET)
     set(_brockdj_macos_minimum "13.0")
-    if(BROCKDJ_ENABLE_STEMS)
+    if(BROCKDJ_ENABLE_STEMS OR BROCKDJ_ENABLE_BEAT_THIS)
         if(CMAKE_OSX_ARCHITECTURES STREQUAL "x86_64" OR
                 (NOT CMAKE_OSX_ARCHITECTURES AND CMAKE_HOST_SYSTEM_PROCESSOR STREQUAL "x86_64"))
             set(_brockdj_macos_minimum "13.4")
@@ -306,17 +307,17 @@ if(NOT _rubberband_found)
     message(FATAL_ERROR "RubberBand not found. Install rubberband development files for your platform.")
 endif()
 
-# ---- ONNX Runtime (pinned Microsoft packages for stems) --------------
+# ---- Shared ONNX Runtime (pinned Microsoft packages) --------------
 option(BROCKDJ_REQUIRE_STEMS "Fail configuration if stems support is disabled" OFF)
 # Clear obsolete SDK cache entries when upgrading an existing build tree.
 foreach(_obsolete BROCKDJ_BUILD_ONNXRUNTIME ONNXRUNTIME_LIBRARY ONNXRUNTIME_INCLUDE_DIR ONNXRUNTIME_RUNTIME_DLL)
     unset(${_obsolete} CACHE)
 endforeach()
 set(BROCKDJ_HAS_ONNXRUNTIME 0)
-if(BROCKDJ_ENABLE_STEMS)
+if(BROCKDJ_ENABLE_STEMS OR BROCKDJ_ENABLE_BEAT_THIS)
     include(cmake/OnnxRuntime.cmake)
 endif()
-if(BROCKDJ_REQUIRE_STEMS AND NOT BROCKDJ_HAS_ONNXRUNTIME)
+if(BROCKDJ_REQUIRE_STEMS AND (NOT BROCKDJ_ENABLE_STEMS OR NOT BROCKDJ_HAS_ONNXRUNTIME))
     message(FATAL_ERROR "Stems were required but ONNX Runtime is unavailable")
 endif()
 
@@ -558,9 +559,34 @@ if(UNIX AND NOT APPLE)
         CONTENT "${BROCKDJ_SQLCIPHER_LIBRARY}\n${_sqlcipher_soname}\n")
 endif()
 
-target_compile_definitions(${PROJECT_NAME} PRIVATE BROCKDJ_HAS_ONNXRUNTIME=${BROCKDJ_HAS_ONNXRUNTIME})
+set(BROCKDJ_HAS_BEAT_THIS 0)
+include(cmake/BeatThis.cmake)
+target_compile_definitions(${PROJECT_NAME} PRIVATE
+    BROCKDJ_HAS_ONNXRUNTIME=$<AND:$<BOOL:${BROCKDJ_ENABLE_STEMS}>,$<BOOL:${BROCKDJ_HAS_ONNXRUNTIME}>>
+    BROCKDJ_HAS_BEAT_THIS=${BROCKDJ_HAS_BEAT_THIS})
+if(BROCKDJ_HAS_BEAT_THIS)
+    target_sources(${PROJECT_NAME} PRIVATE
+        src/analysis/neural/BeatThis.cpp
+        src/analysis/neural/BeatThisGrid.cpp
+        src/analysis/neural/BeatThisTools.cpp)
+    if(APPLE)
+        set(_beat_runtime_dir "$<TARGET_BUNDLE_CONTENT_DIR:${PROJECT_NAME}>/Resources/models/beat_this")
+    else()
+        set(_beat_runtime_dir "$<TARGET_FILE_DIR:${PROJECT_NAME}>/models/beat_this")
+    endif()
+    add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${_beat_runtime_dir}"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${_beat_this_model}"
+            "${CMAKE_SOURCE_DIR}/assets/models/beat_this/manifest.json"
+            "${CMAKE_SOURCE_DIR}/assets/models/beat_this/LICENSE"
+            "${_beat_runtime_dir}"
+        VERBATIM)
+endif()
 if(BROCKDJ_HAS_ONNXRUNTIME)
     brockdj_link_onnxruntime(${PROJECT_NAME})
+endif()
+if(BROCKDJ_HAS_ONNXRUNTIME AND BROCKDJ_ENABLE_STEMS)
     # Built only on explicit request; does not affect normal application builds.
     add_executable(BrockDJ_stem_inference_benchmark EXCLUDE_FROM_ALL
         tests/stems/stem_inference_benchmark.cpp src/stems/StemInference.cpp)
@@ -685,6 +711,9 @@ option(BUILD_TESTING "Build the BrockDJ test suite" OFF)
 include(CTest)
 
 if(BUILD_TESTING)
+if(BROCKDJ_HAS_BEAT_THIS)
+    add_test(NAME beat_this_cpu COMMAND ${PROJECT_NAME} --beat-this-smoke)
+endif()
 
 if(NOT BROCKDJ_TESTS_ONLY)
     add_test(NAME ci_runtime_smoke COMMAND BrockDJ --ci-smoke-test)
@@ -1449,7 +1478,7 @@ target_link_libraries(BrockDJ_stem_core_tests PRIVATE
     juce::juce_core juce::juce_audio_basics juce::juce_audio_formats)
 target_compile_definitions(BrockDJ_stem_core_tests PRIVATE JUCE_USE_CURL=0 JUCE_WEB_BROWSER=0)
 target_compile_features(BrockDJ_stem_core_tests PRIVATE cxx_std_23)
-if(BROCKDJ_HAS_ONNXRUNTIME)
+if(BROCKDJ_HAS_ONNXRUNTIME AND BROCKDJ_ENABLE_STEMS)
     target_sources(BrockDJ_stem_core_tests PRIVATE src/stems/StemInference.cpp)
     brockdj_link_onnxruntime(BrockDJ_stem_core_tests)
     target_compile_definitions(BrockDJ_stem_core_tests PRIVATE BROCKDJ_HAS_ONNXRUNTIME=1)
@@ -1582,4 +1611,18 @@ if(APPLE)
     install(TARGETS ${PROJECT_NAME} BUNDLE DESTINATION .)
 else()
     install(TARGETS ${PROJECT_NAME} RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+endif()
+
+if(BROCKDJ_HAS_BEAT_THIS)
+    if(APPLE)
+        set(_beat_install_dir "BrockDJ.app/Contents/Resources/models/beat_this")
+    elseif(WIN32)
+        set(_beat_install_dir "${CMAKE_INSTALL_BINDIR}/models/beat_this")
+    else()
+        set(_beat_install_dir "${CMAKE_INSTALL_DATADIR}/brockdj/models/beat_this")
+    endif()
+    install(FILES "${_beat_this_model}"
+        "${CMAKE_SOURCE_DIR}/assets/models/beat_this/manifest.json"
+        "${CMAKE_SOURCE_DIR}/assets/models/beat_this/LICENSE"
+        DESTINATION "${_beat_install_dir}")
 endif()

@@ -1,4 +1,7 @@
 #include "app/ApplicationBootstrap.h"
+#if BROCKDJ_HAS_BEAT_THIS
+#include "analysis/neural/BeatThis.h"
+#endif
 
 #include <cstring>
 #include <iostream>
@@ -10,6 +13,14 @@ int main(int argc, char* argv[])
             std::cout << "BrockDJ " << BROCKDJ_VERSION
                       << " (" << BROCKDJ_BUILD_ARCH << ")\n";
             return 0;
+        }
+        if (std::strcmp(argv[index], "--beat-this-smoke") == 0
+            || std::strcmp(argv[index], "--beat-this-benchmark") == 0) {
+#if BROCKDJ_HAS_BEAT_THIS
+            return analysis::beat_this::runTool(argc, argv);
+#else
+            return 1;
+#endif
         }
         if (std::strcmp(argv[index], "--ci-smoke-test") == 0)
             return runCiSmokeTest(argc, argv);

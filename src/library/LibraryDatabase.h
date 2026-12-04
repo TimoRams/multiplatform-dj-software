@@ -61,7 +61,7 @@ public:
     bool libraryAnalysisPending(const QString& trackId) const;
     bool requestAnalysisPersistence(const QString& trackId,
                                     const analysis::AnalysisResult& result,
-                                    AnalysisWriter writer = AnalysisWriter::Deck);
+                                    AnalysisWriter writer = AnalysisWriter::Deck, quint64* requestId = nullptr);
 
     // Segment JSON helpers for DB storage and QML bridge.
     static QString trackSegmentsToJson(const std::vector<TrackSegment>& segments);
@@ -253,6 +253,7 @@ public:
 signals:
     void trackAdded(const QString& trackId);
     void libraryAnalysisStored(const QString& trackId);
+    void libraryAnalysisPersistenceFinished(quint64 requestId, bool success, const QString& error);
     void analysisUpdated(const QString& trackId);
     void mirroredDatabaseStatusChanged();
     void recoveryWarningNeededChanged();

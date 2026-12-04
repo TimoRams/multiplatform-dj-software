@@ -65,6 +65,9 @@ public:
         bool userModified = false;
         bool lockedByUser = false;
         AnalysisOrigin origin = AnalysisOrigin::BrockDJ;
+
+        [[nodiscard]] bool protectedFromAnalysis() const noexcept
+        { return lockedByUser || userModified || origin != AnalysisOrigin::BrockDJ; }
     };
 
     // Beat marker: one entry per beat in the track.
@@ -440,6 +443,7 @@ private:
     bool    m_isBpmAnalyzed;
     ConfidenceInfo m_confidence;
     BeatGridInfo m_beatGridInfo;
+    std::uint64_t m_beatGridEditRevision = 0;
     std::vector<BeatMarker> m_beatGrid;
     // Lazily rebuilt copy of m_beatGrid handed to readers as an immutable
     // shared snapshot. Invalidated (reset to null) by every m_beatGrid edit.

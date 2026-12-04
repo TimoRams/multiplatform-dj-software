@@ -4,6 +4,7 @@
 #include <vector>
 
 #if BROCKDJ_HAS_ONNXRUNTIME
+#include "inference/OnnxRuntimeContext.h"
 #include <onnxruntime_cxx_api.h>
 
 #include <array>
@@ -37,24 +38,6 @@ namespace brockdj::stems {
 
 #if BROCKDJ_HAS_ONNXRUNTIME
 namespace {
-
-Ort::Env createLocalOrtEnvironment()
-{
-    // The Microsoft packages enable telemetry unless disabled before initialization.
-    static std::once_flag telemetryDisabled;
-    std::call_once(telemetryDisabled, [] {
-#if defined(_WIN32)
-        const int result = _putenv_s("ORT_DISABLE_TELEMETRY", "1");
-#else
-        const int result = setenv("ORT_DISABLE_TELEMETRY", "1", 1);
-#endif
-        if (result != 0)
-            throw std::runtime_error("Cannot disable ONNX Runtime telemetry");
-    });
-    Ort::Env environment(ORT_LOGGING_LEVEL_ERROR, "BrockDJ-stems");
-    environment.DisableTelemetryEvents();
-    return environment;
-}
 
 // Lower background priority to reduce contention with the audio callback and UI.
 void lowerCurrentThreadPriority() noexcept
@@ -96,7 +79,7 @@ class OnnxStemInference final : public StemInference
 {
 public:
     OnnxStemInference(std::vector<std::string> modelPaths, int threads, const StemInferenceOptions& config)
-        : m_env(createLocalOrtEnvironment())
+        : m_env(brockdj::inference::environment())
         , m_modelPaths(std::move(modelPaths))
         , m_threads(threads)
         , m_specialistOutput(m_modelPaths.size() > 1 ? kModelStems * 2 * kWindow : 0)
@@ -247,6 +230,16 @@ public:
         }
         bool cancelled = false;
         try {
+            brockdj::inference::InferenceSlot slot(true, [this] {
+                std::lock_guard lock(m_runMutex);
+                return m_abortRequested;
+            });
+            if (!slot) {
+                std::lock_guard lock(m_runMutex);
+                m_abortRequested = false;
+                error = "aborted";
+                return false;
+            }
             std::copy_n(left, kWindow, m_input.begin());
             std::copy_n(right, kWindow, m_input.begin() + kWindow);
             const std::array<std::int64_t, 3> inputShape { 1, 2, kWindow };
@@ -323,7 +316,7 @@ public:
     }
 
 private:
-    Ort::Env m_env;
+    Ort::Env& m_env;
     std::vector<std::string> m_modelPaths;
     int m_threads;
     std::string m_backend = "CPU";
