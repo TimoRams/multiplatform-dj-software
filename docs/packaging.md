@@ -105,6 +105,13 @@ The allowlist includes the exact `libgmp.so.10` base-system ABI, which
 linuxdeploy deliberately excludes to avoid GnuTLS/GMP symbol conflicts.
 GnuTLS and its other non-allowlisted dependencies still have to be bundled.
 
+Linux release builds link the pinned FFmpeg 8.1.1 libraries built by
+`scripts/ci/install-ffmpeg-audio.sh`. This build includes the MOV/MP4 demuxer,
+AAC and ALAC decoding. The AppImage includes its corresponding source and
+build script under `usr/share/doc/BrockDJ/ffmpeg`. Windows ships the vcpkg
+runtime alongside its source, port patches and notices. macOS uses Core Audio.
+Packaged startup checks open and seek in real AAC and ALAC fixtures.
+
 SQLCipher is deliberately loaded privately with `dlopen`, not linked into
 BrockDJ: linking its SQLite symbols alongside Qt's system SQLite causes symbol
 collisions. CMake writes the selected shared-library path and SONAME to
@@ -195,6 +202,11 @@ mkdir -p dist
 ```
 
 ```bash
+ffmpeg_prefix="$(mktemp -d)"
+./scripts/ci/install-ffmpeg-audio.sh "$ffmpeg_prefix"
+export PKG_CONFIG_PATH="$ffmpeg_prefix/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+export BROCKDJ_FFMPEG_DISTRIBUTION_DIR="$ffmpeg_prefix/share/brockdj-ffmpeg"
+# Configure and build build-release with this PKG_CONFIG_PATH before packaging.
 ./scripts/ci/package-appimage.sh build-release/bin/BrockDJ dist/BrockDJ-Linux-x64.AppImage
 ```
 

@@ -1,3 +1,4 @@
+#include "audio/formats/AudioFormats.h"
 #include "LibraryPreviewPlayer.h"
 
 #include "audio/cache/AudioPageCache.h"
@@ -91,7 +92,7 @@ LoadedPreview loadPreviewFile(const QString& filePath)
     result.path = filePath;
 
     juce::AudioFormatManager formatManager;
-    formatManager.registerBasicFormats();
+    brockdj::audio::registerAudioFormats(formatManager);
 
     juce::File file(filePath.toStdString());
     if (!file.existsAsFile())

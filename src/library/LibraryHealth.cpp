@@ -1,3 +1,4 @@
+#include "audio/formats/AudioFormats.h"
 #include "CollectionHealth.h"
 #include "LibraryDatabase.h"
 #include "LibrarySearchQuery.h"
@@ -320,7 +321,7 @@ bool LibraryDatabase::relinkTrackFile(const QString& trackId, const QString& old
         if (canonical.isEmpty() || !file.isFile() || !file.isReadable())
             return QString{};
         juce::AudioFormatManager formats;
-        formats.registerBasicFormats();
+        brockdj::audio::registerAudioFormats(formats);
         const juce::File audioFile(juce::String::fromUTF8(canonical.toUtf8().constData()));
         std::unique_ptr<juce::AudioFormatReader> reader(formats.createReaderFor(audioFile));
         if (!reader) {

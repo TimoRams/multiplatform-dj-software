@@ -29,7 +29,6 @@ if grep -q 'not found' <<< "$binary_dependencies"; then
     echo "BrockDJ has unresolved shared-library dependencies before packaging" >&2
     exit 1
 fi
-
 tools_dir="${runner_temp}/brockdj-appimage-tools-${tool_arch}"
 appdir="${runner_temp}/BrockDJ-${tool_arch}.AppDir"
 mkdir -p "$tools_dir" "$(dirname "$output")"
@@ -283,6 +282,18 @@ fi
 
 mkdir -p "$appdir/usr/share/doc/BrockDJ"
 cp "$repo_root/NOTICE" "$appdir/usr/share/doc/BrockDJ/NOTICE"
+ffmpeg_distribution="${BROCKDJ_FFMPEG_DISTRIBUTION_DIR:?Set BROCKDJ_FFMPEG_DISTRIBUTION_DIR to the share/brockdj-ffmpeg directory from install-ffmpeg-audio.sh}"
+ffmpeg_prefix="$(realpath -e "$ffmpeg_distribution/../..")"
+for library in avformat avcodec avutil; do
+    linked_path="$(awk -v prefix="lib$library.so." 'index($1, prefix) == 1 && $2 == "=>" { print $3; exit }' <<< "$binary_dependencies")"
+    if [[ -z "$linked_path" || "$(realpath -e "$linked_path")" != "$ffmpeg_prefix"/lib/* ]]; then
+        echo "BrockDJ must link the pinned FFmpeg runtime for AppImage packaging: lib$library" >&2
+        exit 1
+    fi
+done
+mkdir -p "$appdir/usr/share/doc/BrockDJ/ffmpeg"
+cp "$ffmpeg_distribution/"{COPYING.LGPLv2.1,LICENSE.md,configure.txt,ffmpeg-source.sha256,install-ffmpeg-audio.sh,ffmpeg-*.tar.xz} \
+    "$appdir/usr/share/doc/BrockDJ/ffmpeg/"
 
 mkdir -p "$appdir/usr/share/metainfo"
 cp "$repo_root/resources/packaging/net.ramsbrock.BrockDJ.metainfo.xml" \
@@ -308,4 +319,5 @@ mkdir -p "$extract_root"
 env -u LD_LIBRARY_PATH -u LD_PRELOAD -u QTDIR -u QT_ROOT_DIR \
     -u QT_PLUGIN_PATH -u QT_QPA_PLATFORM_PLUGIN_PATH -u QML_IMPORT_PATH \
     -u QML2_IMPORT_PATH QT_QPA_PLATFORM=offscreen BROCKDJ_RHI_BACKEND=auto \
+    BROCKDJ_CI_M4A_FIXTURES="$repo_root/tests/audio/fixtures/m4a" \
     "$extract_root/squashfs-root/AppRun" --ci-smoke-test

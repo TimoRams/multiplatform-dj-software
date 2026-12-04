@@ -35,7 +35,8 @@ Fedora:
 sudo dnf install -y gcc-c++ python3 patch cmake ninja-build pkgconf-pkg-config curl \
   qt6-qtbase-devel qt6-qtdeclarative-devel qt6-qtshadertools-devel \
   alsa-lib-devel jack-audio-connection-kit-devel libusb1-devel \
-  taglib-devel rubberband-devel sqlcipher-devel fftw-devel
+  taglib-devel rubberband-devel sqlcipher-devel fftw-devel \
+  'pkgconfig(libavformat)' 'pkgconfig(libavcodec)' 'pkgconfig(libavutil)'
 ```
 
 Ubuntu 24.04:
@@ -48,6 +49,7 @@ sudo apt install -y build-essential python3 patch cmake ninja-build pkg-config c
   qml6-module-qtquick-templates qml6-module-qtquick-window \
   libasound2-dev libjack-jackd2-dev libusb-1.0-0-dev \
   libtag1-dev librubberband-dev libsqlcipher-dev libfftw3-dev \
+  libavformat-dev libavcodec-dev libavutil-dev \
   libfontconfig1-dev libfreetype6-dev libgl1-mesa-dev libxkbcommon-x11-dev \
   libx11-dev libxcomposite-dev libxcursor-dev libxext-dev \
   libxinerama-dev libxrandr-dev libxrender-dev

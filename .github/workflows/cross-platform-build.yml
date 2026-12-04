@@ -101,7 +101,7 @@ jobs:
             librubberband-dev librsvg2-bin libusb-1.0-0-dev \
             libx11-dev libxcomposite-dev libxcursor-dev libxext-dev \
             libxinerama-dev libxkbcommon-x11-dev libxrandr-dev libxrender-dev \
-            ninja-build pkg-config patchelf \
+            make ninja-build pkg-config patchelf \
             xvfb xauth libgl1-mesa-dri libxcb-cursor0
           if [[ "${{ matrix.cache_arch }}" == arm64 ]]; then
             sudo apt-get install -y --no-install-recommends \
@@ -115,6 +115,14 @@ jobs:
       - name: Build pinned libkeyfinder with FFTW3
         shell: bash
         run: ./scripts/ci/install-libkeyfinder.sh /usr/local
+
+      - name: Build pinned M4A decoder
+        shell: bash
+        run: |
+          prefix="$RUNNER_TEMP/brockdj-ffmpeg-audio"
+          ./scripts/ci/install-ffmpeg-audio.sh "$prefix"
+          printf '%s\n' "PKG_CONFIG_PATH=$prefix/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}" \
+            "BROCKDJ_FFMPEG_DISTRIBUTION_DIR=$prefix/share/brockdj-ffmpeg" >> "$GITHUB_ENV"
 
       - name: Download verified stems test model
         shell: bash
@@ -507,6 +515,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             ccache patch imagemagick libasound2-dev libfftw3-dev libfontconfig1-dev \
+            libavformat-dev libavcodec-dev libavutil-dev \
             libfreetype6-dev libgl1-mesa-dev libjack-jackd2-dev librsvg2-bin \
             libsqlcipher-dev libtag1-dev librubberband-dev libusb-1.0-0-dev \
             libx11-dev libxcomposite-dev libxcursor-dev libxext-dev \

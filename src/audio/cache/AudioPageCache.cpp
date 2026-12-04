@@ -1,3 +1,4 @@
+#include "audio/formats/AudioFormats.h"
 #include "AudioPageCache.h"
 
 #include <QFileInfo>
@@ -289,7 +290,7 @@ void AudioPageReadGuard::reset() noexcept
 AudioPageCache::AudioPageCache(std::uint64_t budgetBytes)
     : m_impl(std::make_unique<Impl>()), m_budgetBytes(std::max<std::uint64_t>(budgetBytes, 1))
 {
-    m_impl->formats.registerBasicFormats();
+    brockdj::audio::registerAudioFormats(m_impl->formats);
     m_worker = std::make_unique<AudioCacheWorker>(*this);
 }
 AudioPageCache::~AudioPageCache() { shutdownAndJoin(); }

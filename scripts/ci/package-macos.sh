@@ -215,4 +215,5 @@ env -u DYLD_LIBRARY_PATH -u DYLD_FALLBACK_LIBRARY_PATH -u DYLD_FRAMEWORK_PATH \
     -u QTDIR -u QT_ROOT_DIR -u QT_PLUGIN_PATH -u QT_QPA_PLATFORM_PLUGIN_PATH \
     -u QML_IMPORT_PATH -u QML2_IMPORT_PATH QT_QPA_PLATFORM=offscreen \
     BROCKDJ_RHI_BACKEND=auto \
+    BROCKDJ_CI_M4A_FIXTURES="$repo_root/tests/audio/fixtures/m4a" \
     "$packaged_binary" --ci-smoke-test

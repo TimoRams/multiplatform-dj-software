@@ -1,3 +1,4 @@
+#include "audio/formats/AudioFormats.h"
 #include "LibraryAnalysisManager.h"
 
 #include "LibraryDatabase.h"
@@ -31,7 +32,7 @@ double aggregateProgress(int completed, int total, double currentProgress)
 LibraryAnalysisManager::LibraryAnalysisManager(QObject* parent)
     : QObject(parent)
 {
-    m_formatManager.registerBasicFormats();
+    brockdj::audio::registerAudioFormats(m_formatManager);
     m_resultDrainTimer.setInterval(33);
     connect(&m_resultDrainTimer, &QTimer::timeout,
             this, &LibraryAnalysisManager::drainAnalysisMailbox);

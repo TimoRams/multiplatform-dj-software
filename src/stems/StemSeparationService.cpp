@@ -1,3 +1,4 @@
+#include "audio/formats/AudioFormats.h"
 #include "stems/StemSeparationService.h"
 
 #include "stems/StemChunkPlan.h"
@@ -432,7 +433,7 @@ bool StemSeparationService::startJob(Job& job)
 {
     if (job.background) {
         juce::AudioFormatManager formats;
-        formats.registerBasicFormats();
+        brockdj::audio::registerAudioFormats(formats);
         job.reader.reset(formats.createReaderFor(
             juce::File(juce::String::fromUTF8(job.request.filePath.c_str()))));
         if (!job.reader || job.reader->numChannels == 0) {
@@ -458,7 +459,7 @@ bool StemSeparationService::startJob(Job& job)
     }
 
     juce::AudioFormatManager formats;
-    formats.registerBasicFormats();
+    brockdj::audio::registerAudioFormats(formats);
     if (!job.reader)
         job.reader.reset(formats.createReaderFor(juce::File(juce::String::fromUTF8(request.filePath.c_str()))));
     if (!job.reader || job.reader->numChannels == 0) {

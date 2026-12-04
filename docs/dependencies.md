@@ -51,6 +51,7 @@ after the configure check succeeds.
 | Signalsmith Linear 0.5.0 | submodule commit `0dd6b823783f1fe8768e2700e0937903f4270698` | Stretch's local FFT/linear dependency; MIT |
 | Signalsmith Stretch | submodule commit `57b93f4e9206a089a45387eaa39bdc9f310d3308` | default key-lock time stretching; MIT |
 | TagLib | distro/Homebrew/vcpkg | metadata and cover extraction |
+| FFmpeg 5.1+ (libavformat, libavcodec, libavutil) | distro or pinned 8.1.1 on Linux, pinned vcpkg on Windows | read-only M4A (AAC and Apple Lossless); macOS uses JUCE/Core Audio |
 | libkeyfinder 2.2.8 | pinned source build on Linux; Homebrew on macOS; vcpkg on Windows | musical-key analysis |
 | RubberBand | distro/Homebrew/vcpkg | selectable compatibility key-lock backend |
 | SQLCipher | distro/Homebrew | read-only Rekordbox USB nickname and colour access |
@@ -85,7 +86,7 @@ baseline is:
 d015e31e90838a4c9dfa3eed45979bc70d9357fc  (vcpkg 2026.05.25)
 ```
 
-It resolves only `libkeyfinder`, `rubberband` and `taglib`; their transitive
+It resolves `libkeyfinder`, `rubberband`, `taglib` and `ffmpeg`; their transitive
 runtime DLLs are handled by vcpkg. Qt is deliberately supplied by the matching
 official MSVC Qt package, not by vcpkg, so one Qt ABI is used throughout.
 ONNX Runtime comes from the Microsoft `Microsoft.ML.OnnxRuntime` package on

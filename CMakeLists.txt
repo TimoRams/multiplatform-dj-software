@@ -413,6 +413,25 @@ add_library(ThirdParty::SignalsmithStretch ALIAS signalsmith-stretch)
 
 add_subdirectory(libs/JUCE)
 
+# Native AAC and Apple Lossless decoding for the shared JUCE format registry.
+# macOS already supplies both codecs through JUCE's Core Audio reader.
+add_library(brockdj_audio_formats INTERFACE)
+if(NOT APPLE)
+    target_sources(brockdj_audio_formats INTERFACE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/audio/formats/M4aAudioFormat.cpp")
+    if(WIN32)
+        find_package(FFMPEG REQUIRED)
+        target_include_directories(brockdj_audio_formats SYSTEM INTERFACE ${FFMPEG_INCLUDE_DIRS})
+        target_link_directories(brockdj_audio_formats INTERFACE ${FFMPEG_LIBRARY_DIRS})
+        target_link_libraries(brockdj_audio_formats INTERFACE ${FFMPEG_LIBRARIES})
+    else()
+        find_package(PkgConfig REQUIRED)
+        pkg_check_modules(BROCKDJ_FFMPEG REQUIRED IMPORTED_TARGET
+            libavformat>=59.27.100 libavcodec>=59.37.100 libavutil>=57.28.100)
+        target_link_libraries(brockdj_audio_formats INTERFACE PkgConfig::BROCKDJ_FFMPEG)
+    endif()
+endif()
+
 # Ableton Link — header-only library for tempo/beat sync
 # Disable tests and examples; we only need the Ableton::Link imported target.
 set(LINK_BUILD_TESTS OFF CACHE BOOL "" FORCE)
@@ -434,6 +453,7 @@ juce_add_console_app(${PROJECT_NAME}
 )
 
 target_sources(${PROJECT_NAME} PRIVATE src/main.cpp)
+target_link_libraries(${PROJECT_NAME} PRIVATE brockdj_audio_formats)
 
 # Explicit production sources and resources, grouped by domain.
 add_subdirectory(src)
@@ -668,7 +688,8 @@ if(BUILD_TESTING)
 
 if(NOT BROCKDJ_TESTS_ONLY)
     add_test(NAME ci_runtime_smoke COMMAND BrockDJ --ci-smoke-test)
-    set_tests_properties(ci_runtime_smoke PROPERTIES TIMEOUT 70)
+    set_tests_properties(ci_runtime_smoke PROPERTIES TIMEOUT 70
+        ENVIRONMENT "BROCKDJ_CI_M4A_FIXTURES=${CMAKE_CURRENT_SOURCE_DIR}/tests/audio/fixtures/m4a")
     add_test(NAME startup_close_smoke COMMAND BrockDJ --ci-startup-smoke-test)
     set_tests_properties(startup_close_smoke PROPERTIES TIMEOUT 40)
     add_test(NAME startup_early_close_smoke COMMAND BrockDJ --ci-startup-early-close-test)
@@ -1473,6 +1494,21 @@ add_executable(BrockDJ_audio_thread_scheduling_tests
 target_include_directories(BrockDJ_audio_thread_scheduling_tests PRIVATE src)
 target_compile_features(BrockDJ_audio_thread_scheduling_tests PRIVATE cxx_std_23)
 add_test(NAME audio_thread_scheduling COMMAND BrockDJ_audio_thread_scheduling_tests)
+
+# Tests and benchmarks that compile the production reader consumers.
+foreach(_target IN ITEMS
+        BrockDJ_deck_audio_graph_tests
+        BrockDJ_deck_transport_tests
+        BrockDJ_waveform_pipeline_benchmark
+        BrockDJ_track_loader_tests
+        BrockDJ_audio_page_cache_tests
+        BrockDJ_audio_cache_stress
+        BrockDJ_scratch_cache_tests
+        BrockDJ_scratch_motion_tests
+        BrockDJ_cached_playback_tests
+        BrockDJ_stem_core_tests)
+    target_link_libraries(${_target} PRIVATE brockdj_audio_formats)
+endforeach()
 
 # Every BrockDJ executable uses the same portable language baseline and an
 # explicit native thread dependency. This avoids relying on Qt/JUCE to provide

@@ -1,3 +1,4 @@
+#include "audio/formats/AudioFormats.h"
 #include "deck/DjEngine.h"
 #include "library/devices/rekordbox/RekordboxGridEdit.h"
 #include "audio/AudioEngine.h"
@@ -270,7 +271,7 @@ DjEngine::DjEngine(AudioDeviceService& audioDeviceService, AudioPageCache& audio
     });
 
     juce::MessageManager::getInstance();
-    formatManager.registerBasicFormats();
+    brockdj::audio::registerAudioFormats(formatManager);
 
     // Audio callback is registered by AudioEngine, not per-deck.
 

@@ -1,3 +1,4 @@
+#include "audio/formats/AudioFormats.h"
 #include "SamplerController.h"
 #include "audio/AudioEngine.h"
 #include "deck/DjEngine.h"
@@ -314,7 +315,7 @@ void SamplerController::probeFile(const QString& path) {
         std::erase(m_probes, job); job->deleteLater();
     });
     job->setFuture(QtConcurrent::run([path = localPath(path)]() -> QVariantMap {
-        juce::AudioFormatManager formats; formats.registerBasicFormats();
+        juce::AudioFormatManager formats; brockdj::audio::registerAudioFormats(formats);
         std::unique_ptr<juce::AudioFormatReader> reader(formats.createReaderFor(juce::File(path.toStdString())));
         if (!reader || reader->numChannels < 1 || reader->numChannels > 2 || !std::isfinite(reader->sampleRate) || reader->sampleRate < 8000 || reader->sampleRate > 384000) return {{"error", "Select a supported mono/stereo audio file"}};
         return {{"duration", reader->lengthInSamples / reader->sampleRate}, {"name", QFileInfo(path).completeBaseName()}, {"waveform",sourceOverview(*reader)}, {"sampleRate", reader->sampleRate}};
@@ -381,7 +382,7 @@ void SamplerController::load(int index, const QString& path, double start, doubl
     });
     job->setFuture(QtConcurrent::run([path, directory, start, end, imported, budget = m_budget] {
         auto r = std::make_shared<Loaded>();
-        juce::AudioFormatManager formats; formats.registerBasicFormats();
+        juce::AudioFormatManager formats; brockdj::audio::registerAudioFormats(formats);
         std::unique_ptr<juce::AudioFormatReader> reader(formats.createReaderFor(juce::File(path.toStdString())));
         if (!reader || reader->numChannels < 1 || reader->numChannels > 2 || !std::isfinite(reader->sampleRate) || reader->sampleRate < 8000 || reader->sampleRate > 384000) { r->error = "Cannot read this mono/stereo audio file"; return r; }
         const double duration = reader->lengthInSamples / reader->sampleRate;

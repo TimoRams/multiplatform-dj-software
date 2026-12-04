@@ -1,3 +1,4 @@
+#include "audio/formats/AudioFormats.h"
 #include "DeckTrackLoader.h"
 
 #include "audio/cache/AudioPageCache.h"
@@ -297,7 +298,7 @@ DeckTrackLoader::DeckTrackLoader(AudioPageCache& audioPageCache, int waveformPoi
     : m_waveformPointsPerSecond(waveformPointsPerSecond)
     , m_audioPageCache(audioPageCache)
 {
-    m_formatManager.registerBasicFormats();
+    brockdj::audio::registerAudioFormats(m_formatManager);
     m_worker = std::thread([this] { workerLoop(); });
 }
 

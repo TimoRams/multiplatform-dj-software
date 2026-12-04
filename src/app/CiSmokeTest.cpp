@@ -1,6 +1,7 @@
 #include "deck/DjEngine.h"
 #include "deck/sync/DeckSync.h"
 #include "audio/AudioEngine.h"
+#include "audio/formats/AudioFormats.h"
 #include "audio/SamplerController.h"
 #include "app/AutomixController.h"
 #include "audio/RenderModeRouter.h"
@@ -35,6 +36,7 @@
 #include <QSqlDatabase>
 #include <QSqlError>
 #include <QSqlQuery>
+#include <QScopeGuard>
 #include <QTemporaryDir>
 #include <QUrl>
 #include <QStandardPaths>
@@ -58,6 +60,109 @@ int fail(const QString& message)
 {
     qCritical().noquote() << "[ci-smoke]" << message;
     return 1;
+}
+
+bool testM4aAudio(const QString& fixtures, QString& error)
+{
+    if (fixtures.isEmpty()) return true;
+    const auto require = [&](bool ok, const QString& message) {
+        if (!ok) error = message;
+        return ok;
+    };
+    QTemporaryDir directory;
+    if (!require(directory.isValid(), "Cannot create M4A test directory")) return false;
+    juce::AudioFormatManager formats;
+    brockdj::audio::registerAudioFormats(formats);
+    AudioPageCache cache(4 * 1024 * 1024);
+    ControlClock clock;
+    const auto routing = std::array{AudioEngine::masterFirstChannel(), AudioEngine::boothFirstChannel(),
+                                    AudioEngine::headphonesFirstChannel()};
+    const auto restoreRouting = qScopeGuard([&] { AudioEngine::setOutputRouting(routing[0], routing[1], routing[2]); });
+    AudioEngine::setOutputRouting(1, 0, 3);
+    LibraryPreviewPlayer player(clock, cache);
+    player.prepareToPlay(512, 48000);
+    constexpr int expectedSamples = 112137;
+    constexpr int rate = 48000;
+    for (const auto& fixture : {QStringLiteral("stereo-aac.m4a"), QStringLiteral("stereo-alac.m4a")}) {
+        const bool lossless = fixture.contains(QLatin1String("alac"));
+        const auto path = directory.filePath(QStringLiteral("M4A \u00dcberpr\u00fcfung ") + fixture.toUpper());
+        if (!require(QFile::copy(QDir(fixtures).filePath(fixture), path), "M4A fixture unavailable: " + fixture))
+            return false;
+        std::unique_ptr<juce::AudioFormatReader> reader(formats.createReaderFor(juce::File(path.toStdString())));
+        if (!require(reader && reader->numChannels == 2 && reader->sampleRate == rate
+                     && std::abs(reader->lengthInSamples - expectedSamples) <= (lossless ? 0 : 1024),
+                     "M4A stereo, sample rate or duration is incorrect: " + fixture)) return false;
+
+        const int length = static_cast<int>(reader->lengthInSamples);
+        juce::AudioBuffer<float> pcm(2, length);
+        for (int first = 0; first < length; first += 4093) {
+            if (!require(reader->read(&pcm, first, std::min(4093, length - first), first, true, true),
+                         "Sequential M4A read failed: " + fixture)) return false;
+        }
+        double errorSum = 0;
+        for (int i = 2048; i < 8192; ++i) {
+            const double t = double(i) / rate;
+            const double expected = 0.37 * std::sin(juce::MathConstants<double>::twoPi * (173 * t + 8 * t * t))
+                + 0.10 * std::sin(juce::MathConstants<double>::twoPi * 719 * t);
+            const double delta = pcm.getSample(0, i) - expected;
+            errorSum += delta * delta;
+        }
+        const double rmsError = std::sqrt(errorSum / (8192 - 2048));
+        if (!require(pcm.getMagnitude(1, 0, length) > 0.15f && rmsError < (lossless ? 2e-6 : 0.075),
+                     QStringLiteral("M4A PCM mismatch for %1 (RMS error %2)").arg(fixture).arg(rmsError)))
+            return false;
+
+        // Playback pages and analysis can seek in either direction and can
+        // request blocks crossing codec frame boundaries or the end of a file.
+        juce::AudioBuffer<float> page(2, 257);
+        for (const int seek : {71113, 13001, 1024, 42091, length - 125, length + 4096}) {
+            if (!require(reader->read(&page, 0, page.getNumSamples(), seek, true, true),
+                         QStringLiteral("Cannot seek M4A %1 to %2").arg(fixture).arg(seek))) return false;
+            double sum = 0;
+            for (int channel = 0; channel < 2; ++channel) {
+                for (int i = 0; i < page.getNumSamples(); ++i) {
+                    const float expected = seek + i < length ? pcm.getSample(channel, seek + i) : 0.f;
+                    const double delta = page.getSample(channel, i) - expected;
+                    sum += delta * delta;
+                }
+            }
+            if (!require(std::sqrt(sum / (2 * page.getNumSamples())) < (lossless ? 1e-7 : 0.045),
+                         QStringLiteral("M4A seek disagrees with sequential PCM for %1 at %2").arg(fixture).arg(seek)))
+                return false;
+        }
+
+        const auto track = cache.openTrack({path});
+        if (!require(track.isValid() && cache.requestPage(track, 2, AudioCachePriority::PlaybackReadAhead)
+                     && cache.waitForPageRange(track, 2, 2, std::chrono::seconds(3)), "M4A playback cache failed: " + fixture))
+            return false;
+        {
+            const auto cached = cache.tryGetPage(track, 2);
+            if (!require(cached && cached->channelCount == 2 && cached->validSampleCount > 0
+                         && std::abs(cached->channelData(0)[0] - pcm.getSample(0, int(cached->firstSample))) < 0.06f,
+                         "M4A playback cache did not receive aligned audio")) return false;
+        }
+
+        player.preview(path);
+        QElapsedTimer timer;
+        timer.start();
+        while (!player.isPlaying() && player.error().isEmpty() && timer.elapsed() < 3000) {
+            QCoreApplication::processEvents();
+            QThread::msleep(1);
+        }
+        if (!require(player.isPlaying() && player.durationSec() > 2.0,
+                     QStringLiteral("Library preview failed to load %1. %2").arg(fixture, player.error())))
+            return false;
+        player.stop();
+        cache.releaseTrack(track, AudioCacheReleaseMode::WaitForReader);
+    }
+
+    QFile damaged(directory.filePath(QStringLiteral("corrupt.m4a")));
+    if (!require(damaged.open(QIODevice::WriteOnly) && damaged.write("missing MP4 atoms") > 0,
+                 "Could not create corrupt M4A test")) return false;
+    damaged.close();
+    std::unique_ptr<juce::AudioFormatReader> badReader(
+        formats.createReaderFor(juce::File(damaged.fileName().toStdString())));
+    return require(!badReader, "Corrupt M4A file was accepted");
 }
 
 bool testLiveDeckFeatures(QString& error)
@@ -1606,6 +1711,8 @@ int runCiSmokeTest(int argc, char* argv[])
     QCoreApplication::setApplicationVersion(QStringLiteral(BROCKDJ_VERSION));
 
     QString fxManagerError;
+    if (!testM4aAudio(qEnvironmentVariable("BROCKDJ_CI_M4A_FIXTURES"), fxManagerError))
+        return fail(fxManagerError);
     if (!testLiveDeckFeatures(fxManagerError))
         return fail(fxManagerError);
     if (!testSoundColorAdjust(fxManagerError))

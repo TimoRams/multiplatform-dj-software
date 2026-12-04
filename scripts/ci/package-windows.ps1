@@ -32,6 +32,22 @@ if (Test-Path (Join-Path (Split-Path -Parent $Executable) 'onnxruntime.dll')) {
     Copy-Item (Join-Path $ortNotices 'ThirdPartyNotices.txt') $runtimeNotices
 }
 
+$ffmpegStage = Join-Path $stage 'ffmpeg'
+New-Item -ItemType Directory -Force $ffmpegStage | Out-Null
+$ffmpegPort = Join-Path $env:VCPKG_ROOT 'ports/ffmpeg'
+Copy-Item -Recurse -LiteralPath $ffmpegPort -Destination (Join-Path $ffmpegStage 'vcpkg-port')
+Copy-Item -LiteralPath (Join-Path $repoRoot 'vcpkg.json') -Destination $ffmpegStage
+$ffmpegLicense = Join-Path (Split-Path -Parent $VcpkgBin) 'share/ffmpeg/copyright'
+Copy-Item -LiteralPath $ffmpegLicense -Destination $ffmpegStage
+$ffmpegPin = Join-Path $repoRoot 'scripts/ci/ffmpeg-source.sha256'
+Copy-Item -LiteralPath $ffmpegPin -Destination $ffmpegStage
+$ffmpegHash, $ffmpegArchive = (Get-Content -LiteralPath $ffmpegPin -Raw).Trim() -split '\s+'
+$ffmpegSource = Join-Path $ffmpegStage $ffmpegArchive
+Invoke-WebRequest -Uri "https://ffmpeg.org/releases/$ffmpegArchive" -OutFile $ffmpegSource
+if ((Get-FileHash -LiteralPath $ffmpegSource -Algorithm SHA256).Hash -ne $ffmpegHash) {
+    throw "FFmpeg source archive checksum mismatch: $ffmpegArchive"
+}
+
 $windeployqt = Join-Path $env:QT_ROOT_DIR 'bin\windeployqt.exe'
 if (-not (Test-Path $windeployqt)) {
     $windeployqt = (Get-Command windeployqt.exe -ErrorAction Stop).Source
@@ -192,5 +208,6 @@ $env:QML2_IMPORT_PATH = ''
 $env:QT_ROOT_DIR = ''
 $env:QTDIR = ''
 $env:QT_QPA_PLATFORM = 'offscreen'
+$env:BROCKDJ_CI_M4A_FIXTURES = Join-Path $repoRoot 'tests/audio/fixtures/m4a'
 & $packagedExe --ci-smoke-test
 if ($LASTEXITCODE -ne 0) { throw "packaged BrockDJ smoke test failed with exit code $LASTEXITCODE" }

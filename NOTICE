@@ -38,6 +38,11 @@ Additionally, this project links against system-installed libraries
 (for example Qt, TagLib, libKeyFinder, Rubber Band, ALSA) under their
 respective upstream licenses.
 
+Linux and Windows releases use FFmpeg's libavformat, libavcodec and libavutil
+to read M4A audio. FFmpeg is available under the GNU LGPL version 2.1 or later
+in these builds. Corresponding source, build instructions and license notices
+are included with the release. https://ffmpeg.org/
+
 ## Stem separation
 
 ONNX Runtime is Copyright (c) Microsoft Corporation. The optional HT-Demucs
