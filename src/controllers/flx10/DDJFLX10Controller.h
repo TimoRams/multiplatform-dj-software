@@ -19,6 +19,7 @@
 #include <array>
 #include <atomic>
 #include <condition_variable>
+#include <chrono>
 #include <cstdint>
 #include <deque>
 #include <memory>
@@ -52,11 +53,11 @@ public:
     static QString deviceSignature();
     flx10::ConnectionFailure connectionFailure() const { return m_connectionFailure; }
     void prepareForShutdown() noexcept;
-    void setDecks(DjEngine* deckA, DjEngine* deckB);
+    void setDecks(DjEngine* deckA, DjEngine* deckB, DjEngine* deckC, DjEngine* deckD);
     void setMidiManager(MidiControllerManager* midi);
     [[nodiscard]] QVariantMap jogDiagnostics(int deck) const;
     bool replayJogReports(int deck, const QString& hex);
-    bool setJogCueTest(int deck, int flags, int state, int code);
+    bool setJogCueTest(int deck, int flags, int state, int code, const QVariantMap& options = {});
 
     bool isConnected() const { return m_connected; }
     bool keepAliveActive() const { return m_connected && m_keepAliveEnabled; }
@@ -81,7 +82,7 @@ private:
     bool initialiseUsb();
     bool sendVendorUnlock();
     bool claimScreenInterface();
-    bool writePacket(const QByteArray& packet);
+    bool writePacket(const QByteArray& packet, const QByteArray* cueBasis = nullptr);
     bool writePackets(std::span<const QByteArray> packets);
 #if defined(BROCKDJ_FLX10_HAS_HID)
     void startHidWriter();
@@ -109,7 +110,7 @@ private:
     // Display thread only. nowMs comes from that thread's own clock so the
     // rate limiter never has to read a timer the owner thread restarts.
     bool sendXx27(int deck, const flx10_protocol::DeckDisplaySnapshot& snapshot,
-                  qint64 nowMs);
+                  qint64 nowMs, const QByteArray& cueBasis);
     void resetDisplayPacketState(int deck);
     void pushDeckJogDisplay(int deck);
     bool clearDeckDisplay(int deck);
@@ -150,6 +151,16 @@ private:
     // a user action or a track load. The playhead is deliberately absent —
     // the display thread reads that straight out of the deck's atomic, so the
     // screens keep moving even while the owner thread is stalled.
+    struct CueTest {
+        int state = -1;
+        int code = 0;
+        uint8_t flags = 0x80;
+        uint8_t byte15 = 0x01;
+        std::array<uint8_t, 3> bytes32 {0xff, 0xff, 0xff};
+        int phase = -1;
+        int motion = 0;
+        std::chrono::steady_clock::time_point started;
+    };
     struct DeckStateFeed final {
         double trackDurationSec = flx10_protocol::kPreviewDurationSeconds;
         double bpm = 0.0;
@@ -160,10 +171,7 @@ private:
         bool reverse = false;
         bool hasEngine = false;
         std::uint8_t keyByte = 0x80;
-        flx10_protocol::Xx30Cues cues;
-        int cueTestState = -1;
-        int cueTestCode = 0;
-        std::uint8_t displayFlags = 0x80;
+        CueTest cueTest;
     };
     // Published by the owner thread, consumed by the display thread. The lock is
     // held only across a copy of the struct above, so neither side can be made
@@ -177,12 +185,13 @@ private:
     };
     std::array<DeckStateCell, 5> m_deckStateCells;
     QPointer<MidiControllerManager> m_midiManager;
-    std::array<flx10_protocol::Xx30Cues, 5> m_nativeCues;
     std::array<QByteArray, 5> m_lastCueReports;
+    std::array<std::shared_ptr<const void>, 5> m_queuedGrids;
+    std::array<int, 5> m_queuedGridEntries {-1, -1, -1, -1, -1};
+    std::array<std::atomic<int>, 5> m_deliveredGridEntries {-1, -1, -1, -1, -1};
     using PadReports = std::array<QByteArray, flx10_protocol::kXx39Fragments>;
     std::array<PadReports, 5> m_lastPadReports;
     std::array<std::optional<flx10_protocol::Xx39Overview>, 5> m_padOverviews;
-    struct CueTest { int state = -1; int code = 0; uint8_t flags = 0x80; };
     std::array<CueTest, 5> m_cueTests;
     qint64 m_nextJogMetadataMs = 0;
     [[nodiscard]] DeckStateFeed captureDeckStateFeed(int deck) const;
@@ -302,6 +311,8 @@ private:
     bool m_connected = false;
     QPointer<DjEngine> m_deckA;
     QPointer<DjEngine> m_deckB;
+    QPointer<DjEngine> m_deckC;
+    QPointer<DjEngine> m_deckD;
 
 #if defined(BROCKDJ_HAS_LIBUSB) && defined(Q_OS_LINUX)
     libusb_context* m_usbContext = nullptr;
@@ -313,6 +324,9 @@ private:
     mutable std::mutex m_hidWriteMutex;
     std::condition_variable m_hidWriteCondition;
     std::deque<QByteArray> m_hidWriteQueue;
+    std::array<QByteArray, 5> m_deliveredCueReports;
+    std::array<QByteArray, 5> m_deliveredLiveReports;
+    std::array<qint64, 5> m_liveReportSentMs {};
     flx10_protocol::LatestDisplayPacketSlots m_latestHidDisplayPackets;
     std::thread m_hidWriter;
     bool m_hidWriterStopping = false;

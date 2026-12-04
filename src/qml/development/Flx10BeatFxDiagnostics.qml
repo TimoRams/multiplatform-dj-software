@@ -11,6 +11,16 @@ ColumnLayout {
     readonly property var hid: typeof controllerManager !== "undefined" ? controllerManager : null
     property var status: ({})
     property var jogStatus: ({})
+    property int overrideDeck: 0
+    readonly property bool windowVisible: !!Window.window && Window.window.visible
+
+    function resetCueTest() {
+        if (hid && overrideDeck > 0)
+            hid.setFlx10JogCueTest(overrideDeck, 0x80, -1, 0)
+        overrideDeck = 0
+    }
+    onVisibleChanged: if (!visible) resetCueTest()
+    onWindowVisibleChanged: if (!windowVisible) resetCueTest()
     property string result: ""
     spacing: UiTheme.space2
 
@@ -23,13 +33,14 @@ ColumnLayout {
 
     Component.onCompleted: refresh()
     Component.onDestruction: {
+        resetCueTest()
         if (manager)
             manager.setFlx10BeatFxTrace(false)
     }
 
     Timer {
         interval: 200
-        running: root.visible && root.Window.window && root.Window.window.visible && !!root.manager
+        running: root.visible && root.windowVisible && !!root.manager
         repeat: true
         onTriggered: root.refresh()
     }
@@ -222,13 +233,16 @@ ColumnLayout {
         UiCheckBox {
             id: showJog
             text: qsTr("Jog display diagnostics")
-            onToggled: root.refresh()
+            onToggled: { if (!checked) root.resetCueTest(); root.refresh() }
         }
         ComboBox {
             id: jogDeck
             visible: showJog.checked
             model: [qsTr("Deck 1"), qsTr("Deck 2"), qsTr("Deck 3"), qsTr("Deck 4")]
-            onCurrentIndexChanged: if (showJog.checked) root.refresh()
+            onCurrentIndexChanged: {
+                root.resetCueTest()
+                if (showJog.checked) root.refresh()
+            }
         }
         DiagnosticLabel {
             visible: showJog.checked
@@ -238,6 +252,18 @@ ColumnLayout {
                 .arg(Number(root.jogStatus.cueState || 0).toString(16).toUpperCase())
                 .arg(Number(root.jogStatus.cueCode || 0).toString(16).toUpperCase())
         }
+    }
+
+    DiagnosticLabel {
+        Layout.fillWidth: true
+        visible: showJog.checked
+        wrapMode: Text.Wrap
+        text: qsTr("Native grid beats queued %1 · Delivered %2 · Cue at %3 s · Distance %4 s (≈ %5 beats)")
+            .arg(root.jogStatus.gridEntriesQueued ?? "—")
+            .arg(root.jogStatus.gridEntriesDelivered ?? "—")
+            .arg(Number(root.jogStatus.cueSeconds || 0).toFixed(3))
+            .arg(Number(root.jogStatus.cueDistanceSec || 0).toFixed(3))
+            .arg(Number(root.jogStatus.cueDistanceBeats || 0).toFixed(2))
     }
 
     DiagnosticLabel {
@@ -264,37 +290,99 @@ ColumnLayout {
         TextInputField {
             id: jogFixture
             Layout.fillWidth: true
-            placeholderText: qsTr("Paste one xx30 report or three complete xx39 fragments")
+            placeholderText: qsTr("Paste an xx27 or xx30 report, or three xx39 fragments")
         }
         Button {
             text: qsTr("Replay HID")
             enabled: !!root.jogStatus.connected && jogFixture.length > 0
-            onClicked: root.result = root.hid.replayFlx10JogReports(jogDeck.currentIndex + 1, jogFixture.text)
-                ? qsTr("HID fixture queued.") : qsTr("Check the fixture command, size and fragment order.")
+            onClicked: {
+                const deck = jogDeck.currentIndex + 1
+                const valid = root.hid.replayFlx10JogReports(deck, jogFixture.text)
+                if (valid) root.overrideDeck = deck
+                root.result = valid ? qsTr("HID fixture queued.") : qsTr("Check the fixture command, size and fragment order.")
+            }
         }
         Button {
             text: qsTr("Restore live jog")
             enabled: !!root.jogStatus.connected
-            onClicked: root.hid.setFlx10JogCueTest(jogDeck.currentIndex + 1, 0x80, -1, 0)
+            onClicked: { root.hid.setFlx10JogCueTest(jogDeck.currentIndex + 1, 0x80, -1, 0); root.overrideDeck = 0 }
         }
     }
 
-    RowLayout {
+    ColumnLayout {
         visible: showJog.checked && jogDeck.currentIndex < 2
-        ComboBox { id: jogFlags; model: ["0x80", "0x88"] }
-        ComboBox { id: jogCueState; model: [qsTr("Automatic"), "00", "04", "05"] }
-        TextInputField {
-            id: jogCueCode
-            Layout.preferredWidth: 105
-            placeholderText: qsTr("Cue code hex")
-            validator: RegularExpressionValidator { regularExpression: /[0-9a-fA-F]{0,2}/ }
+        Layout.fillWidth: true
+        DiagnosticLabel { text: qsTr("Hot Cue Indicator Test") }
+        RowLayout {
+            ComboBox { id: displayPreference; model: [qsTr("Setting Utility unknown"), qsTr("Serato Classic"), qsTr("FLX10 native")] }
+            ComboBox { id: cueMotion; model: [qsTr("Fixed / live phase"), qsTr("Sweep phase"), qsTr("Approach and depart")] }
         }
-        Button {
-            text: qsTr("Test 0x27 fields")
-            enabled: !!root.jogStatus.connected
-            onClicked: root.hid.setFlx10JogCueTest(jogDeck.currentIndex + 1, jogFlags.currentIndex === 0 ? 0x80 : 0x88,
-                [-1, 0, 4, 5][jogCueState.currentIndex], parseInt(jogCueCode.text, 16) || 0)
+        RowLayout {
+            ComboBox { id: jogCueState; model: [qsTr("Live level"), "0", "1", "2", "3", "4", "5"] }
+            TextInputField {
+                id: jogCueCode
+                Layout.preferredWidth: 105
+                placeholderText: qsTr("Cue code hex")
+                validator: RegularExpressionValidator { regularExpression: /[0-9a-fA-F]{0,2}/ }
+            }
+            TextInputField {
+                id: jogPhase
+                Layout.preferredWidth: 120
+                placeholderText: qsTr("Phase 0–3599")
+                validator: IntValidator { bottom: 0; top: 3599 }
+            }
         }
+        RowLayout {
+            ComboBox { id: jogFlags; model: [qsTr("Flags 80"), qsTr("Flags 88")] }
+            ComboBox { id: jogByte15; model: [qsTr("Byte 15 · 01"), qsTr("Byte 15 · 04")] }
+            TextInputField {
+                id: jogBytes32
+                Layout.preferredWidth: 145
+                placeholderText: qsTr("Bytes 32–34 hex")
+                validator: RegularExpressionValidator { regularExpression: /[0-9a-fA-F]{6}/ }
+            }
+            Button {
+                text: qsTr("Apply temporary test")
+                enabled: !!root.jogStatus.connected && (!jogBytes32.text || jogBytes32.acceptableInput)
+                    && (!jogPhase.text || jogPhase.acceptableInput)
+                onClicked: {
+                    if (root.hid.configureFlx10JogCueTest(jogDeck.currentIndex + 1,
+                        jogFlags.currentIndex === 0 ? 0x80 : 0x88, jogCueState.currentIndex - 1,
+                        parseInt(jogCueCode.text, 16) || 0,
+                        { phase: jogPhase.text ? Number(jogPhase.text) : -1,
+                          motion: cueMotion.currentIndex, byte15: jogByte15.currentIndex === 0 ? 1 : 4,
+                          bytes32: jogBytes32.text || "FFFFFF" }))
+                        root.overrideDeck = jogDeck.currentIndex + 1
+                }
+            }
+        }
+        DiagnosticLabel {
+            Layout.fillWidth: true
+            wrapMode: Text.Wrap
+            text: qsTr("%1 s · |Δ| %2 s · Phase %3 ticks (%4°) · Byte 15 %5 · Bytes 32–34 %6 · Sent %7")
+                .arg(Number(root.jogStatus.sourceSeconds || 0).toFixed(3))
+                .arg(Math.abs(Number(root.jogStatus.cueDistanceSec || 0)).toFixed(3))
+                .arg(root.jogStatus.phaseTicks ?? "—").arg(root.jogStatus.angle ?? "—")
+                .arg(Number(root.jogStatus.byte15 || 0).toString(16))
+                .arg(root.jogStatus.bytes32 || "—").arg(root.jogStatus.lastSent || "—")
+        }
+        DiagnosticLabel {
+            Layout.fillWidth: true
+            wrapMode: Text.Wrap
+            text: qsTr("Deck tempo %1% · Deck range ±%2% · Sent tempo %3%")
+                .arg(root.jogStatus.tempoPercent?.toFixed(2) ?? "—")
+                .arg(root.jogStatus.tempoRangePercent ?? "—")
+                .arg(root.jogStatus.sentTempoPercent?.toFixed(2) ?? "—")
+        }
+        Button { text: qsTr("Export cue snapshot"); enabled: !!root.jogStatus.xx27; onClicked: cueSnapshotDialog.open() }
+    }
+    FileDialog {
+        id: cueSnapshotDialog
+        fileMode: FileDialog.SaveFile
+        defaultSuffix: "json"
+        nameFilters: [qsTr("JSON files (*.json)")]
+        onAccepted: root.result = root.hid.exportFlx10JogSnapshot(jogDeck.currentIndex + 1, selectedFile,
+            displayPreference.currentText) ? qsTr("Cue snapshot saved.") : qsTr("Could not save the cue snapshot.")
     }
     UiCheckBox {
         id: showJogReports
@@ -304,7 +392,7 @@ ColumnLayout {
     TextEdit {
         Layout.fillWidth: true
         visible: showJog.checked && showJogReports.checked
-        text: visible ? [root.jogStatus.xx30 || "", ...(root.jogStatus.xx39 || [])].join("\n") : ""
+        text: visible ? [root.jogStatus.xx27 || "", root.jogStatus.xx30 || "", ...(root.jogStatus.xx39 || [])].join("\n") : ""
         color: UiTheme.textSecondary
         font.family: UiTheme.numericFontFamily
         font.pixelSize: UiTheme.fontBody

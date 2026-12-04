@@ -14,6 +14,9 @@
 #include <cmath>
 #include <cstdint>
 #include <optional>
+#include <limits>
+#include <span>
+#include <vector>
 
 namespace flx10_protocol {
 
@@ -44,7 +47,9 @@ constexpr int kXx36EntriesPerWindow = 19;
 constexpr int kUploadWindowsPerTick = 2;
 constexpr int kUploadTickIntervalMs = 10;
 constexpr int kKeepAliveIntervalMs = 250;
-constexpr std::size_t kHidWriteQueueCapacity = 1024;
+// A 65535-entry xx2F grid fits in 2149 fragments. Reserve room for
+// one complete maximum-length grid and the normal metadata traffic.
+constexpr std::size_t kHidWriteQueueCapacity = 2408;
 // A screen report normally completes in one USB frame. The previous 250 ms x
 // four-attempt policy let one stuck bulk packet freeze the priority platter
 // stream for over a second. Eight frames plus one retry tolerate a transient
@@ -144,24 +149,47 @@ struct CueIndicator {
     uint8_t state = 0;
     uint8_t code = 0;
     int slot = -1;
+    double cueSeconds = 0.0;
 };
 
-inline CueIndicator cueIndicator(const Xx30Cues& cues, double sourceSeconds, bool reverse) noexcept
+inline int cueProximityLevel(double deltaSeconds) noexcept
 {
-    // Provisional proximity policy consistent with the supplied excerpt.
-    // 0x05 covers the cue vicinity, 0x04 keeps the recently crossed cue visible.
-    constexpr double vicinity = 0.1;
-    constexpr double recent = 1.0;
+    const double distance = std::abs(deltaSeconds);
+    if (!std::isfinite(distance) || distance >= 8.1)
+        return 0;
+    // The tiny tolerance compensates for subtraction of two source timestamps
+    // at an exact half-revolution boundary.
+    return std::clamp(5 - static_cast<int>(std::floor((distance + 0.9 + 1e-10) / 1.8)), 0, 5);
+}
+
+inline uint16_t cueRelativePhaseTicks(double deltaSeconds) noexcept
+{
+    if (!std::isfinite(deltaSeconds))
+        return 0;
+    // Retain sub-millisecond timing until quantizing the wire ticks.
+    const double turns = std::fmod(deltaSeconds, kJogRevolutionSeconds);
+    const int ticks = static_cast<int>(std::floor(turns * kJogPhaseTicksPerSecond + 1e-9));
+    return static_cast<uint16_t>((ticks % kJogPhaseTicksPerRevolution
+        + kJogPhaseTicksPerRevolution) % kJogPhaseTicksPerRevolution);
+}
+
+inline CueIndicator cueIndicator(const Xx30Cues& cues, double sourceSeconds, int previousSlot = -1) noexcept
+{
+    if (!std::isfinite(sourceSeconds) || sourceSeconds < 0.0)
+        return {};
+    constexpr double holdMargin = 0.04;
     CueIndicator result;
-    double best = recent;
+    double best = std::numeric_limits<double>::infinity();
     for (int slot = 0; slot < static_cast<int>(cues.size()); ++slot) {
         const auto& cue = cues[slot];
-        const double age = (sourceSeconds - cue.seconds) * (reverse ? -1.0 : 1.0);
-        const double distance = std::abs(age);
-        if (!cue.present || !std::isfinite(distance) || distance >= best || age < -vicinity)
+        if (!cue.present || !std::isfinite(cue.seconds) || cue.seconds < 0.0)
             continue;
-        best = distance;
-        result = {static_cast<uint8_t>(distance <= vicinity ? 0x05 : 0x04), cue.code, slot};
+        const double delta = sourceSeconds - cue.seconds;
+        const double score = std::abs(delta) - (slot == previousSlot ? holdMargin : 0.0);
+        if (score >= best)
+            continue;
+        best = score;
+        result = {static_cast<uint8_t>(cueProximityLevel(delta)), cue.code, slot, cue.seconds};
     }
     return result;
 }
@@ -178,6 +206,9 @@ struct DeckDisplaySnapshot
     uint8_t keyByte = 0x80;
     CueIndicator hotCue;
     uint8_t displayFlags = 0x80;
+    uint8_t byte15 = 0x01;
+    std::array<uint8_t, 3> bytes32 {0xff, 0xff, 0xff};
+    int phaseOverride = -1;
 };
 
 struct Xx27TimelineEncoding
@@ -382,6 +413,46 @@ inline void putTimelineTime(QByteArray& report, int offset, double seconds)
     put8(report, offset + 3, (ms % 1000) >> 8);
 }
 
+struct Xx2fBeat {
+    uint8_t code;
+    uint32_t milliseconds;
+};
+
+inline std::vector<QByteArray> encodeXx2fPackets(int deck, std::span<const Xx2fBeat> beats)
+{
+    constexpr int payloadBytes = kHidPacketSize - 6;
+    if (beats.size() > 0xffff || !std::ranges::all_of(beats, [](const auto& beat) {
+            return beat.milliseconds <= 0xffffff;
+        }))
+        return {};
+    const int count = static_cast<int>(beats.size());
+    const int fragmentCount = (2 + 4 * count + payloadBytes - 1) / payloadBytes;
+    QByteArray payload(fragmentCount * payloadBytes, '\0');
+    put8(payload, 0, count);
+    put8(payload, 1, count >> 8);
+    for (int i = 0; i < count; ++i) {
+        const int offset = 2 + i * 4;
+        put8(payload, offset, beats[i].code);
+        for (int byte = 0; byte < 3; ++byte)
+            put8(payload, offset + 1 + byte, beats[i].milliseconds >> (8 * byte));
+    }
+
+    std::vector<QByteArray> packets;
+    packets.reserve(fragmentCount);
+    for (int i = 0; i < fragmentCount; ++i) {
+        auto report = packet();
+        put8(report, 0, deckByte(deck));
+        put8(report, 1, 0x2f);
+        put8(report, 2, i + 1);
+        put8(report, 3, (i + 1) >> 8);
+        put8(report, 4, fragmentCount);
+        put8(report, 5, fragmentCount >> 8);
+        std::copy_n(payload.constData() + i * payloadBytes, payloadBytes, report.data() + 6);
+        packets.push_back(std::move(report));
+    }
+    return packets;
+}
+
 inline QByteArray encodeXx30Packet(int deck, bool loaded, double duration, const Xx30Cues& cues)
 {
     auto report = packet();
@@ -403,6 +474,23 @@ inline QByteArray encodeXx30Packet(int deck, bool loaded, double duration, const
         putTimelineTime(report, offset + 2, cue.seconds);
     }
     return report;
+}
+
+inline Xx30Cues decodeXx30Cues(const QByteArray& report)
+{
+    Xx30Cues cues {};
+    if (report.size() != kHidPacketSize || report[1] != char(0x30))
+        return cues;
+    const auto byte = [&](int offset) { return static_cast<unsigned char>(report[offset]); };
+    for (int i = 0; i < static_cast<int>(cues.size()); ++i) {
+        const int offset = 10 + i * 6;
+        if (byte(offset) != 1)
+            continue;
+        const int ms = byte(offset + 2) * 60000 + byte(offset + 3) * 1000
+            + (byte(offset + 4) | (byte(offset + 5) << 8));
+        cues[i] = {ms / 1000.0, byte(offset + 1), true};
+    }
+    return cues;
 }
 
 inline std::array<QByteArray, kXx39Fragments> encodeXx39Packets(int deck, const Xx39Overview& records)
@@ -466,7 +554,7 @@ inline QByteArray encodeXx27Packet(int deck, const DeckDisplaySnapshot& snapshot
     put8(p, 13, bpmInteger);
     put8(p, 14,
          (static_cast<int>(std::round((bpm - bpmInteger) * 10.0)) & 0x0F) << 4);
-    put8(p, 15, 0x01);
+    put8(p, 15, snapshot.byte15);
 
     const double tempoPercent = std::isfinite(snapshot.tempoPercent)
         ? std::clamp(snapshot.tempoPercent, -100.0, 100.0) : 0.0;
@@ -479,16 +567,18 @@ inline QByteArray encodeXx27Packet(int deck, const DeckDisplaySnapshot& snapshot
     put8(p, 19, snapshot.hotCue.code);
     put8(p, 20, 0x0E);
 
-    const JogPhaseBytes phase = jogPhaseBytes(snapshot.sourcePositionSec);
-    put8(p, 21, phase.low);
-    put8(p, 22, phase.high);
+    const auto fallbackPhase = jogPhaseBytes(snapshot.sourcePositionSec);
+    const int phase = snapshot.phaseOverride >= 0 ? snapshot.phaseOverride
+        : snapshot.hotCue.slot >= 0 ? cueRelativePhaseTicks(snapshot.sourcePositionSec - snapshot.hotCue.cueSeconds)
+        : fallbackPhase.low | (fallbackPhase.high << 8);
+    put8(p, 21, phase);
+    put8(p, 22, phase >> 8);
     put8(p, 25, 0x80);
     put8(p, 29, snapshot.keyByte);
     put8(p, 30, 0x0D);
     put8(p, 31, displayDeckState(db));
-    put8(p, 32, 0xFF);
-    put8(p, 33, 0xFF);
-    put8(p, 34, 0xFF);
+    for (int i = 0; i < 3; ++i)
+        put8(p, 32 + i, snapshot.bytes32[i]);
     return p;
 }
 

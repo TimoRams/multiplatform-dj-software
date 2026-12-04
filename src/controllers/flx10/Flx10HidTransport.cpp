@@ -1,4 +1,5 @@
 #include "DDJFLX10Controller.h"
+#include <QDateTime>
 
 #if defined(BROCKDJ_HAS_LIBUSB) && defined(Q_OS_LINUX)
 #include <libusb-1.0/libusb.h>
@@ -210,7 +211,7 @@ bool DDJFLX10Controller::claimScreenInterface()
     return false;
 #endif
 }
-bool DDJFLX10Controller::writePacket(const QByteArray& packetBytes)
+bool DDJFLX10Controller::writePacket(const QByteArray& packetBytes, const QByteArray* cueBasis)
 {
 #if defined(BROCKDJ_FLX10_HAS_HID)
 #if defined(Q_OS_MACOS)
@@ -231,6 +232,9 @@ bool DDJFLX10Controller::writePacket(const QByteArray& packetBytes)
     // deck in priority slots so a new scratch cursor never waits behind cover,
     // beatgrid or full-waveform packets already in the static FIFO.
     if (packetBytes.at(1) == char(0x27)) {
+        const int deck = static_cast<unsigned char>(packetBytes[0]) >> 4;
+        if (cueBasis && (deck < 1 || deck > 4 || m_deliveredCueReports[deck] != *cueBasis))
+            return false;
         const auto sequence = m_displaySnapshotsPublished.fetch_add(
             1, std::memory_order_relaxed) + 1;
         if (m_latestHidDisplayPackets.publish(packetBytes, sequence))
@@ -253,6 +257,7 @@ bool DDJFLX10Controller::writePacket(const QByteArray& packetBytes)
     return true;
 #else
     Q_UNUSED(packetBytes)
+    Q_UNUSED(cueBasis)
     return false;
 #endif
 }
@@ -268,6 +273,11 @@ bool DDJFLX10Controller::writePackets(std::span<const QByteArray> packets)
     if (!m_hidWriterRunning || m_hidWriterStopping
         || !m_hidWriteHealthy.load(std::memory_order_acquire)
         || m_hidWriteQueue.size() + packets.size() > kHidWriteQueueCapacity)
+        return false;
+    if (packets.front()[1] == char(0x2f)
+        && std::ranges::any_of(m_hidWriteQueue, [&](const auto& queued) {
+            return queued[0] == packets.front()[0] && queued[1] == char(0x2f);
+        }))
         return false;
     m_hidWriteQueue.insert(m_hidWriteQueue.end(), packets.begin(), packets.end());
     m_hidWriteCondition.notify_one();
@@ -288,6 +298,9 @@ void DDJFLX10Controller::startHidWriter()
         m_hidWriteQueue.clear();
         m_latestHidDisplayPackets.clear();
         m_lastPadReports = {};
+        m_deliveredCueReports = {};
+        m_deliveredLiveReports = {};
+        m_liveReportSentMs = {};
         m_hidWriterStopping = false;
         m_hidWriterRunning = true;
         m_hidWriteHealthy.store(true, std::memory_order_release);
@@ -349,8 +362,9 @@ void DDJFLX10Controller::discardQueuedDeckPackets(int deck)
     const char targetDeck = static_cast<char>(deckByte(deck));
     std::lock_guard lock(m_hidWriteMutex);
     std::erase_if(m_hidWriteQueue, [targetDeck](const QByteArray& queued) {
-        // The writer may already have sent the first pad overview fragment.
-        return queued.size() == kHidPacketSize && queued.at(0) == targetDeck && queued.at(1) != char(0x39);
+        // The writer may already have started a pad or grid transaction.
+        return queued.size() == kHidPacketSize && queued.at(0) == targetDeck
+            && queued.at(1) != char(0x39) && queued.at(1) != char(0x2f);
     });
     m_latestHidDisplayPackets.clearDeck(deck);
 }
@@ -367,6 +381,7 @@ void DDJFLX10Controller::hidWriterLoop()
     int consecutiveDroppedPackets = 0;
     HidPacketFairness fairness;
     std::array<PadReports, 5> pendingPadReports;
+    std::array<int, 5> pendingGridEntries {};
     while (true) {
         QByteArray packetBytes;
         std::uint64_t displaySequence = 0;
@@ -430,6 +445,32 @@ void DDJFLX10Controller::hidWriterLoop()
 
         if (result == 0 && transferred == packetBytes.size()) {
             consecutiveDroppedPackets = 0;
+            const int reportDeck = static_cast<unsigned char>(packetBytes[0]) >> 4;
+            if (reportDeck >= 1 && reportDeck <= 4) {
+                if (packetBytes[1] == char(0x30)) {
+                    std::lock_guard lock(m_hidWriteMutex);
+                    m_deliveredCueReports[reportDeck] = packetBytes;
+                    m_latestHidDisplayPackets.clearDeck(reportDeck);
+                } else if (displaySequence != 0) {
+                    std::lock_guard lock(m_hidWriteMutex);
+                    m_deliveredLiveReports[reportDeck] = packetBytes;
+                    m_liveReportSentMs[reportDeck] = QDateTime::currentMSecsSinceEpoch();
+                }
+            }
+            if (packetBytes[1] == char(0x2f)) {
+                const int deck = static_cast<unsigned char>(packetBytes[0]) >> 4;
+                const auto le16 = [&](int offset) {
+                    return static_cast<unsigned char>(packetBytes[offset])
+                        | (static_cast<unsigned char>(packetBytes[offset + 1]) << 8);
+                };
+                if (deck >= 1 && deck <= 4) {
+                    const int fragment = le16(2);
+                    if (fragment == 1)
+                        pendingGridEntries[deck] = le16(6);
+                    if (fragment == le16(4))
+                        m_deliveredGridEntries[deck].store(pendingGridEntries[deck], std::memory_order_release);
+                }
+            }
             if (packetBytes[1] == char(0x39)) {
                 const int deck = static_cast<unsigned char>(packetBytes[0]) >> 4;
                 const int fragment = static_cast<unsigned char>(packetBytes[2]) - 1;

@@ -132,8 +132,11 @@ bool DDJFLX10Controller::start(bool quiet)
     setConnected(true);
     m_clockStartMs = QDateTime::currentMSecsSinceEpoch();
     m_hidTrafficClock.restart();
-    m_nativeCues = {};
     m_lastCueReports = {};
+    m_queuedGrids = {};
+    m_queuedGridEntries.fill(-1);
+    for (auto& entries : m_deliveredGridEntries)
+        entries.store(-1, std::memory_order_relaxed);
     m_padOverviews = {};
     m_cueTests = {};
     m_nextJogMetadataMs = 0;
@@ -198,6 +201,8 @@ void DDJFLX10Controller::prepareForShutdown() noexcept
     QCoreApplication::removePostedEvents(this);
     m_deckA = nullptr;
     m_deckB = nullptr;
+    m_deckC = nullptr;
+    m_deckD = nullptr;
 }
 
 void DDJFLX10Controller::stop(bool announceDisabled)
@@ -216,6 +221,7 @@ void DDJFLX10Controller::stop(bool announceDisabled)
     // thing on the wire rather than racing a state tick.
     m_displayFeedActive.store(false, std::memory_order_release);
     stopDisplayThread();
+    m_cueTests = {};
 #if defined(Q_OS_LINUX)
     if (m_keepAliveProcess && m_keepAliveProcess->state() != QProcess::NotRunning) {
         m_keepAliveProcess->kill();
@@ -286,11 +292,13 @@ void DDJFLX10Controller::stop(bool announceDisabled)
         setStatus(QStringLiteral("DDJ-FLX10 support disabled"));
 }
 
-void DDJFLX10Controller::setDecks(DjEngine* deckA, DjEngine* deckB)
+void DDJFLX10Controller::setDecks(DjEngine* deckA, DjEngine* deckB, DjEngine* deckC, DjEngine* deckD)
 {
     disconnectDeckSignals();
     m_deckA = deckA;
     m_deckB = deckB;
+    m_deckC = deckC;
+    m_deckD = deckD;
     captureDeckPlayheadSinks();
     if (m_connected && !m_shuttingDown.load(std::memory_order_acquire))
         connectDeckSignals();
@@ -365,6 +373,10 @@ DjEngine* DDJFLX10Controller::deckEngine(int deck) const
         return m_deckA;
     if (deck == 2)
         return m_deckB;
+    if (deck == 3)
+        return m_deckC;
+    if (deck == 4)
+        return m_deckD;
     return nullptr;
 }
 
@@ -537,8 +549,10 @@ void DDJFLX10Controller::invalidateDeckSnapshot(int deck, const QString& trackPa
     if (deck < 1 || deck > 2)
         return;
 
-    m_nativeCues[deck] = {};
+    m_cueTests[deck] = {};
     m_lastCueReports[deck].clear();
+    m_queuedGrids[deck].reset();
+    m_queuedGridEntries[deck] = -1;
     m_padOverviews[deck].reset();
     m_nextJogMetadataMs = 0;
     m_waveforms[deck].clear();
@@ -1224,7 +1238,6 @@ void DDJFLX10Controller::sendUploadChunk()
                 qInfo() << "[DDJ-FLX10] Deck" << deck
                         << "repeating waveform sweep with improved analysis data";
             } else {
-                sendXx2f(deck);
                 m_uploadActive[deck] = false;
                 qInfo() << "[DDJ-FLX10] Deck" << deck << "waveform upload finished entries" << entries;
             }

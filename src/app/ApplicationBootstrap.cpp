@@ -751,7 +751,8 @@ int runApplication(int argc, char *argv[])
 
                 runtime.controllerManager = std::make_unique<ControllerIntegrationManager>(
                     *runtime.controlClock);
-                runtime.controllerManager->setDecks(runtime.deckA.get(), runtime.deckB.get());
+                runtime.controllerManager->setDecks(runtime.deckA.get(), runtime.deckB.get(),
+                                                    runtime.deckC.get(), runtime.deckD.get());
                 runtime.controllerManager->setMidiManager(midi);
                 QObject::connect(runtime.controllerManager.get(), &ControllerIntegrationManager::flx10StatusChanged,
                                  midi, [midi, controller = runtime.controllerManager.get()] {
@@ -1403,7 +1404,35 @@ int runApplication(int argc, char *argv[])
                             app.exit(2);
                             return;
                         }
+                        const auto waitForDeliveredGrid = [&runtime](int expected) {
+                            QElapsedTimer wait;
+                            wait.start();
+                            do {
+                                const auto report = runtime.controllerManager->flx10JogDiagnostics(1);
+                                if (report.value(QStringLiteral("connected")).toBool()
+                                    && report.value(QStringLiteral("gridEntriesDelivered")).toInt() == expected)
+                                    return true;
+                                QCoreApplication::processEvents();
+                                QThread::msleep(5);
+                            } while (wait.elapsed() < 2000);
+                            return false;
+                        };
                         if (startupFlx10Smoke) {
+                            const auto installGridFixture = [&runtime](int entries, double spacing) {
+                                std::vector<TrackData::BeatMarker> fixtureGrid(entries);
+                                for (int i = 0; i < entries; ++i) {
+                                    auto& beat = fixtureGrid[i];
+                                    beat.positionSec = 0.01 + i * spacing;
+                                    beat.isDownbeat = i % 4 == 0;
+                                    beat.beatInBar = i % 4 + 1;
+                                }
+                                auto* trackData = runtime.deckA->getTrackData();
+                                auto gridInfo = trackData->getBeatGridInfo();
+                                gridInfo.lockedByUser = true;
+                                trackData->setBpmData(128.0, 480, 48000.0, std::move(fixtureGrid),
+                                                      trackData->getConfidenceInfo(), std::move(gridInfo), true);
+                            };
+                            installGridFixture(32, 0.015);
                             const auto sentPadMode = [&runtime](const QByteArray& title) {
                                 QElapsedTimer wait;
                                 wait.start();
@@ -1412,6 +1441,7 @@ int runApplication(int argc, char *argv[])
                                     const auto fragments = report.value(QStringLiteral("xx39")).toStringList();
                                     const auto cue = QByteArray::fromHex(report.value(QStringLiteral("xx30")).toByteArray());
                                     if (report.value(QStringLiteral("connected")).toBool() && cue.size() == 128
+                                        && report.value(QStringLiteral("gridEntriesDelivered")).toInt() == 32
                                         && cue[10] == 1 && fragments.size() == 3
                                         && QByteArray::fromHex(fragments.front().toLatin1()).mid(7).startsWith(title))
                                         return true;
@@ -1424,11 +1454,53 @@ int runApplication(int argc, char *argv[])
                             runtime.midiManager->selectPerformancePadMode(
                                 QStringLiteral("deckA"), static_cast<int>(MidiPadMode::PadFx));
                             if (!sentHotCue || !sentPadMode(QByteArrayLiteral("PAD FX"))) {
-                                qCritical() << "[startup-smoke] FLX10 jog delivery:" << runtime.controllerManager->flx10Status();
+                                const auto report = runtime.controllerManager->flx10JogDiagnostics(1);
+                                qCritical() << "[startup-smoke] FLX10 jog delivery:" << runtime.controllerManager->flx10Status()
+                                            << "grid queued" << report.value(QStringLiteral("gridEntriesQueued"))
+                                            << "grid delivered" << report.value(QStringLiteral("gridEntriesDelivered"))
+                                            << "pad fragments" << report.value(QStringLiteral("xx39")).toStringList().size()
+                                            << "hot cue mode delivered" << sentHotCue;
                                 app.exit(2);
                                 return;
                             }
-                            qInfo() << "[startup-smoke] FLX10 accepted HOT CUE and PAD FX fragments over HID";
+                            qInfo() << "[startup-smoke] FLX10 HID delivered HOT CUE, PAD FX and a two-fragment grid";
+                            // Fit 18 fragments into the short synthetic track to exercise the
+                            // captured transaction size. This fixture is for transport testing.
+                            installGridFixture(523, 0.001);
+                            if (!waitForDeliveredGrid(523)) {
+                                qCritical() << "[startup-smoke] FLX10 did not receive the updated 523-entry grid";
+                                app.exit(2);
+                                return;
+                            }
+                            qInfo() << "[startup-smoke] FLX10 HID delivered the updated 523-entry grid";
+                            for (int level = 0; level <= 5; ++level) {
+                                const int phase = level == 0 ? 3599 : level * 600;
+                                const QVariantMap options {{QStringLiteral("phase"), phase}};
+                                if (!runtime.controllerManager->configureFlx10JogCueTest(1, 0x80, level, 4, options)) {
+                                    app.exit(2);
+                                    return;
+                                }
+                                QElapsedTimer wait;
+                                wait.start();
+                                bool delivered = false;
+                                do {
+                                    const auto report = runtime.controllerManager->flx10JogDiagnostics(1);
+                                    delivered = report.value(QStringLiteral("cueState")).toInt() == level
+                                        && report.value(QStringLiteral("cueCode")).toInt() == 4
+                                        && report.value(QStringLiteral("phaseTicks")).toInt() == phase;
+                                    if (!delivered) {
+                                        QCoreApplication::processEvents();
+                                        QThread::msleep(5);
+                                    }
+                                } while (!delivered && wait.elapsed() < 1500);
+                                if (!delivered) {
+                                    qCritical() << "[startup-smoke] FLX10 did not receive cue level" << level;
+                                    app.exit(2);
+                                    return;
+                                }
+                            }
+                            runtime.controllerManager->setFlx10JogCueTest(1, 0x80, -1, 0);
+                            qInfo() << "[startup-smoke] FLX10 HID delivered all six Hot Cue levels and phase overrides";
                         }
                         const auto* sourceRail = window->findChild<QQuickItem*>(QStringLiteral("librarySourceRail"));
                         const auto* headerSource = window->findChild<QQuickItem*>(QStringLiteral("sourceSelectorButton"));
@@ -1512,6 +1584,13 @@ int runApplication(int argc, char *argv[])
                             if (!row || row->width() < 640)
                                 return false;
                             target.ejectTrack();
+                            if (startupFlx10Smoke && &target == runtime.deckA.get()) {
+                                if (!waitForDeliveredGrid(0)) {
+                                    qCritical() << "[startup-smoke] FLX10 did not receive the empty grid after eject";
+                                    return false;
+                                }
+                                qInfo() << "[startup-smoke] FLX10 HID delivered an empty grid after eject";
+                            }
                             const qreal menuWidth = row->property(direction > 0 ? "deckActionW" : "miscActionW").toDouble();
                             const qreal detent = row->property("swipeDetent").toDouble();
                             const qreal loadDistance = row->property("swipeLoadDistance").toDouble();

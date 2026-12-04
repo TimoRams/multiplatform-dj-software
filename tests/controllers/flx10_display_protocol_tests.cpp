@@ -342,11 +342,11 @@ void nativeCueAndPadReports()
     assert(changed[1][0] == char(0x30));
     assert(changed[1][12] == char(0x3f)); // Slot 4 starts at 128; fragment 2 starts at 122.
 
-    const auto checkIndicator = [&](double position, int state, int code, bool reverse = false) {
+    const auto checkIndicator = [&](double position, int state, int code) {
         DeckDisplaySnapshot frame;
         frame.sourcePositionSec = position;
         frame.trackDurationSec = 183.589;
-        frame.hotCue = cueIndicator(cues, position, reverse);
+        frame.hotCue = cueIndicator(cues, position);
         const auto packet = encodeXx27Packet(1, frame);
         assert(packet[3] == char(0x80));
         assert(packet[18] == char(state) && packet[19] == char(code));
@@ -354,14 +354,101 @@ void nativeCueAndPadReports()
         const auto experimental = encodeXx27Packet(1, frame);
         assert(experimental[3] == char(0x88) && experimental.mid(4) == packet.mid(4));
     };
-    checkIndicator(15.063, 0, 0);
+    checkIndicator(2.0, 0, 1);
+    checkIndicator(13.941, 4, 1);
+    checkIndicator(15.063, 4, 1);
     checkIndicator(16.148, 5, 1);
-    checkIndicator(17.042, 4, 1);
+    checkIndicator(17.042, 5, 0x0a);
     checkIndicator(17.274, 5, 0x0a);
     checkIndicator(19.963, 5, 4);
     checkIndicator(16.08, 5, 1);
-    checkIndicator(17.05, 4, 0x0a, true);
-    assert(cueIndicator({}, 16.148, false).slot == -1);
+    checkIndicator(21.940, 4, 4);
+    assert(cueIndicator({}, 16.148).slot == -1);
+}
+
+void nativeCueProgress()
+{
+    using namespace flx10_protocol;
+    for (const int sign : {-1, 1}) {
+        for (int step = 0; step < 5; ++step) {
+            const int boundaryMs = 900 + step * 1800;
+            assert(cueProximityLevel(sign * (boundaryMs - 1) / 1000.0) == 5 - step);
+            assert(cueProximityLevel(sign * boundaryMs / 1000.0) == 4 - step);
+        }
+    }
+    for (const auto& [ms, ticks] : std::array<std::pair<int, int>, 9> {{
+             {-1800, 0}, {-900, 1800}, {-100, 3400}, {-1, 3598}, {0, 0},
+             {1, 2}, {100, 200}, {900, 1800}, {1800, 0}
+         }})
+        assert(cueRelativePhaseTicks(ms / 1000.0) == ticks);
+    assert(cueRelativePhaseTicks(-0.0004) == 3599 && cueRelativePhaseTicks(0.0006) == 1);
+    const auto nan = std::numeric_limits<double>::quiet_NaN();
+    assert(cueProximityLevel(nan) == 0 && cueRelativePhaseTicks(nan) == 0);
+
+    Xx30Cues cues {};
+    cues[3] = {19.952, 4, true};
+    assert(decodeXx30Cues(encodeXx30Packet(2, true, 183.589, cues)) == cues);
+    for (const auto& [seconds, level, phase] : std::array<std::tuple<double, int, int>, 8> {{
+             {19.952, 5, 0}, {19.963, 5, 22}, {20.871, 4, 1838}, {22.661, 3, 1821},
+             {24.468, 2, 1833}, {26.261, 1, 1819}, {28.066, 0, 1828}, {30.544, 0, 3184}
+         }}) {
+        DeckDisplaySnapshot frame;
+        frame.sourcePositionSec = seconds;
+        frame.trackDurationSec = 183.589;
+        frame.hotCue = cueIndicator(cues, seconds);
+        const auto report = encodeXx27Packet(2, frame);
+        const int angle = static_cast<unsigned char>(report[21]) | (static_cast<unsigned char>(report[22]) << 8);
+        const int difference = std::abs(angle - phase);
+        assert(std::min(difference, 3600 - difference) <= 4);
+        assert(report[18] == char(level) && report[19] == 4);
+        assert(report[3] == char(0x80) && report[15] == 1 && report.mid(32, 3) == QByteArray::fromHex("ffffff"));
+    }
+    cues[0] = {nan, 2, true};
+    cues[2] = {18.0, 3, true};
+    cues[5] = cues[2];
+    cues[3].seconds = 20.0;
+    assert(cueIndicator(cues, 19.0).slot == 2);
+    assert(cueIndicator(cues, 19.0, 3).slot == 3);
+    assert(cueIndicator(cues, nan).slot == -1);
+    cues[3] = {};
+    assert(cueIndicator(cues, 20.0).slot == 2);
+}
+
+void nativeGridReports()
+{
+    using namespace flx10_protocol;
+    std::vector<Xx2fBeat> beats {
+        {0, 189}, {2, 784}, {3, 1378}, {4, 1973},
+        {0, 2568}, {2, 3163}, {3, 3757}, {4, 4352}
+    };
+    // Capture prefix followed by synthetic variable-length intervals to
+    // exercise record reassembly at both aligned and unaligned boundaries.
+    while (beats.size() < 523)
+        beats.push_back({2, beats.back().milliseconds + (beats.size() % 3 == 0 ? 501u : 692u)});
+    const auto reports = encodeXx2fPackets(2, beats);
+    assert(reports.size() == 18);
+    QByteArray payload;
+    for (int i = 0; i < 18; ++i) {
+        assert(reports[i].size() == 128);
+        assert(reports[i][0] == char(0x20) && reports[i][1] == char(0x2f));
+        assert(reports[i][2] == char(i + 1) && reports[i][3] == 0);
+        assert(reports[i][4] == 18 && reports[i][5] == 0);
+        payload += reports[i].mid(6);
+    }
+    assert(payload.left(34) == QByteArray::fromHex(
+        "0b0200bd0000021003000362050004b5070000080a00025b0c0003ad0e0004001100"));
+    for (std::size_t i = 0; i < beats.size(); ++i) {
+        const auto offset = static_cast<qsizetype>(2 + 4 * i);
+        const auto* record = reinterpret_cast<const unsigned char*>(payload.constData() + offset);
+        assert(record[0] == beats[i].code);
+        assert((record[1] | (record[2] << 8) | (record[3] << 16))
+            == static_cast<int>(beats[i].milliseconds));
+    }
+    assert(payload.mid(2 + 523 * 4) == QByteArray(18 * 122 - 2 - 523 * 4, '\0'));
+    const auto empty = encodeXx2fPackets(4, {});
+    assert(empty.size() == 1 && empty[0].left(8) == QByteArray::fromHex("402f010001000000"));
+    beats[0].milliseconds = 0x1000000;
+    assert(encodeXx2fPackets(4, beats).empty());
 }
 
 void waveformSweepKeepsItsOriginAndCoversEveryWindow()
@@ -440,6 +527,8 @@ int main(int argc, char** argv)
     longPositionDoesNotOverflow();
     tempoDoesNotMoveAbsoluteProgress();
     nativeCueAndPadReports();
+    nativeCueProgress();
+    nativeGridReports();
     latestDisplayStateWinsWithoutBacklog();
     waveformSweepKeepsItsOriginAndCoversEveryWindow();
     beatgridTintsWithoutInventingTransients();

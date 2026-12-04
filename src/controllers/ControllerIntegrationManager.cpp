@@ -1,6 +1,24 @@
 #include "ControllerIntegrationManager.h"
 
 #include <QDebug>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QSaveFile>
+
+bool ControllerIntegrationManager::exportFlx10JogSnapshot(int deck, const QUrl& file,
+                                                        const QString& preference) const
+{
+    if (!file.isLocalFile() || deck < 1 || deck > 4)
+        return false;
+    auto snapshot = m_flx10.jogDiagnostics(deck);
+    if (snapshot.value(QStringLiteral("xx27")).toString().isEmpty())
+        return false;
+    snapshot.insert(QStringLiteral("deck"), deck);
+    snapshot.insert(QStringLiteral("observedPreference"), preference);
+    const auto json = QJsonDocument(QJsonObject::fromVariantMap(snapshot)).toJson();
+    QSaveFile output(file.toLocalFile());
+    return output.open(QIODevice::WriteOnly) && output.write(json) == json.size() && output.commit();
+}
 
 ControllerIntegrationManager::ControllerIntegrationManager(ControlClock& controlClock, QObject* parent)
     : QObject(parent)
@@ -23,11 +41,11 @@ ControllerIntegrationManager::~ControllerIntegrationManager()
     m_flx10.stop();
 }
 
-void ControllerIntegrationManager::setDecks(DjEngine* deckA, DjEngine* deckB)
+void ControllerIntegrationManager::setDecks(DjEngine* deckA, DjEngine* deckB, DjEngine* deckC, DjEngine* deckD)
 {
     m_deckA = deckA;
     m_deckB = deckB;
-    m_flx10.setDecks(m_deckA, m_deckB);
+    m_flx10.setDecks(m_deckA, m_deckB, deckC, deckD);
 }
 
 void ControllerIntegrationManager::prepareForShutdown() noexcept
