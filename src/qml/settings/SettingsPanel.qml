@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Layouts
 import QtQuick.Window
 import QtQuick.Controls
+import QtQuick.Dialogs as Dialogs
 import DJSoftware
 import "../components" as Kit
 
@@ -243,7 +244,7 @@ Item {
         { page: 6, label: "Recording", icon: "audio" },
         { page: 2, label: "Library", icon: "library" },
         { page: 10, label: "Workspace", icon: "library" },
-        { page: 8, label: "USB Libraries", icon: "library" },
+        { page: 8, label: "Library Sources", icon: "library" },
         { page: 3, label: "Track Analysis", icon: "analysis" },
         { page: 7, label: "Stems", icon: "analysis" },
         { page: 5, label: "About & License", icon: "legal" }
@@ -2800,6 +2801,104 @@ Item {
                         Layout.fillWidth: true
                         Layout.margins: 24
                         spacing: 14
+                        ClockLabel { text: qsTr("Local RB Library") }
+                        RowLayout {
+                            ClockLabel { text: qsTr("Enable automatic discovery") }
+                            ClockSwitch {
+                                checked: settingsManager.getUiState("localRbEnabled", "1") === "1"
+                                onToggled: settingsManager.setUiState("localRbEnabled", checked ? "1" : "0")
+                            }
+                            ClockLabel { text: qsTr("Automatically refresh") }
+                            ClockSwitch {
+                                checked: settingsManager.getUiState("localRbAutoRefresh", "1") === "1"
+                                onToggled: settingsManager.setUiState("localRbAutoRefresh", checked ? "1" : "0")
+                            }
+                        }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            TextField {
+                                id: localRbPath
+                                Layout.fillWidth: true
+                                text: settingsManager.getUiState("localRbPath", "")
+                                placeholderText: "~/Library/Pioneer/rekordbox/master.db"
+                                onEditingFinished: settingsManager.setUiState("localRbPath", text)
+                            }
+                            Button { text: qsTr("Browse"); onClicked: localRbPicker.open() }
+                            Button {
+                                text: qsTr("Rescan")
+                                onClicked: if (typeof deviceLibraryManager !== "undefined" && deviceLibraryManager)
+                                    deviceLibraryManager.refreshLocalRb()
+                            }
+                            Dialogs.FileDialog {
+                                id: localRbPicker
+                                title: qsTr("Select local library database")
+                                nameFilters: [qsTr("Database files (*.db)"), qsTr("All files (*)")]
+                                onAccepted: {
+                                    if (typeof deviceLibraryManager !== "undefined" && deviceLibraryManager) {
+                                        localRbPath.text = deviceLibraryManager.localRbFilePath(selectedFile)
+                                        settingsManager.setUiState("localRbPath", localRbPath.text)
+                                    }
+                                }
+                            }
+                        }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            TextField {
+                                id: localRbSecret
+                                Layout.fillWidth: true
+                                echoMode: TextInput.Password
+                                placeholderText: qsTr("SQLCipher passphrase")
+                            }
+                            Button {
+                                text: qsTr("Unlock")
+                                enabled: localRbSecret.length > 0
+                                onClicked: {
+                                    if (typeof deviceLibraryManager !== "undefined" && deviceLibraryManager)
+                                        deviceLibraryManager.unlockLocalRb(localRbSecret.text,
+                                            localRbRememberSetting.visible && localRbRememberSetting.checked)
+                                    localRbSecret.clear()
+                                }
+                            }
+                        }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            CheckBox {
+                                id: localRbRememberSetting
+                                visible: typeof deviceLibraryManager !== "undefined" && deviceLibraryManager
+                                    && deviceLibraryManager.localRbCanRemember
+                                text: qsTr("Remember on this computer")
+                            }
+                            Button {
+                                visible: typeof deviceLibraryManager !== "undefined" && deviceLibraryManager
+                                    && deviceLibraryManager.localRbRemembered
+                                text: qsTr("Forget saved key")
+                                onClicked: deviceLibraryManager.forgetLocalRbKey()
+                            }
+                        }
+                        ClockStatus {
+                            text: typeof deviceLibraryManager !== "undefined" && deviceLibraryManager
+                                ? deviceLibraryManager.localRbStorageError : ""
+                            visible: text.length > 0
+                        }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            TextField {
+                                Layout.fillWidth: true
+                                text: settingsManager.getUiState("localRbFrom", "")
+                                placeholderText: qsTr("External audio path prefix")
+                                onEditingFinished: settingsManager.setUiState("localRbFrom", text)
+                            }
+                            TextField {
+                                Layout.fillWidth: true
+                                text: settingsManager.getUiState("localRbTo", "")
+                                placeholderText: qsTr("Local audio directory")
+                                onEditingFinished: settingsManager.setUiState("localRbTo", text)
+                            }
+                        }
+                        ClockStatus {
+                            text: typeof deviceLibraryManager !== "undefined" && deviceLibraryManager
+                                ? deviceLibraryManager.localRbStatus : ""
+                        }
                         RowLayout {
                             Layout.fillWidth: true
                             ClockLabel { text: "Read USB libraries exported by rekordbox™" }

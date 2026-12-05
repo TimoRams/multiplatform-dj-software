@@ -11,7 +11,8 @@ namespace rekordbox {
 enum class DeviceLibraryKind {
     GenericUsb = 0,
     LegacyPdb,
-    DeviceLibraryPlus
+    DeviceLibraryPlus,
+    LocalRb
 };
 
 struct Beat {
@@ -42,6 +43,26 @@ struct Phrase {
     QString color;
 };
 
+struct WaveformDetail {
+    // Ordering expresses the preferred representation when sidecars coexist.
+    enum class Format { None, Monochrome, Rgb, ThreeBand };
+    static constexpr int columnsPerSecond = 150;
+    static constexpr int maxColumns = 2'000'000;
+
+    Format format = Format::None;
+    QByteArray columns;
+
+    [[nodiscard]] int bytesPerColumn() const noexcept {
+        switch (format) {
+        case Format::Monochrome: return 1;
+        case Format::Rgb: return 2;
+        case Format::ThreeBand: return 3;
+        case Format::None: return 0;
+        }
+        return 0;
+    }
+};
+
 struct Analysis {
     QVector<Beat> beats;
     QVector<Cue> hotCues;
@@ -49,10 +70,12 @@ struct Analysis {
     QVector<Cue> loops;
     // PWAV overview columns (0..31), not PCM or a scrolling waveform.
     QByteArray waveformPreview;
+    WaveformDetail waveformDetail;
     QVector<Phrase> phrases;
 };
 
 struct Track {
+    bool operator==(const Track&) const = default;
     quint32 id = 0;
     QString sourceAwareId;
     QString title;
@@ -61,6 +84,14 @@ struct Track {
     QString genre;
     QString key;
     QString comment;
+    QString albumArtist;
+    QString label;
+    qint64 dateAdded = 0;
+    QString fileFormat;
+    int trackNumber = 0;
+    int releaseYear = 0;
+    int playCount = 0;
+    int sampleRate = 0;
     double bpm = 0.0;
     double durationSec = 0.0;
     int bitrateKbps = 0;
@@ -80,17 +111,22 @@ struct Track {
 };
 
 struct Playlist {
-    quint32 id = 0;
-    quint32 parentId = 0;
+    bool operator==(const Playlist&) const = default;
+    quint64 id = 0;
+    quint64 parentId = 0;
     quint32 sortOrder = 0;
     bool folder = false;
     QString name;
     QVector<quint32> trackIds;
+    QString localMembershipId;
+    qsizetype localTrackCount = 0;
+    bool localHistorySession = false;
 };
 
 struct DeviceIndex {
     QString deviceId;
     QString mountPath;
+    DeviceLibraryKind kind = DeviceLibraryKind::GenericUsb;
     QString warning;
     // Reading remains possible when a database carries authoritative cues or
     // coexisting exports disagree about the analysis files.

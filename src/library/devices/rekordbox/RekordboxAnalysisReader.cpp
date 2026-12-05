@@ -384,6 +384,10 @@ void mergeAnalysis(Analysis* target, const Analysis& incoming)
     mergeCueList(&target->loops, incoming.loops);
     if (incoming.waveformPreview.size() > target->waveformPreview.size())
         target->waveformPreview = incoming.waveformPreview;
+    if (incoming.waveformDetail.format > target->waveformDetail.format
+        || (incoming.waveformDetail.format == target->waveformDetail.format
+            && incoming.waveformDetail.columns.size() > target->waveformDetail.columns.size()))
+        target->waveformDetail = incoming.waveformDetail;
 }
 
 QStringList relatedPaths(const QString& path)
@@ -508,12 +512,18 @@ AnalysisReader::Result AnalysisReader::readReadOnly(const QString& path) const
             result.error = QStringLiteral("Invalid ANLZ section length");
             return result;
         }
-        if (tag != "PSSI" && (sectionHeader < 12 || sectionLength < sectionHeader)) {
+        using Detail = WaveformDetail::Format;
+        const auto detailFormat = tag == "PWV7" ? Detail::ThreeBand : tag == "PWV5" ? Detail::Rgb
+            : tag == "PWV3" ? Detail::Monochrome : Detail::None;
+        if (tag != "PSSI" && tag != "PWAV" && detailFormat == Detail::None
+            && (sectionHeader < 12 || sectionLength < sectionHeader)) {
             result.error = QStringLiteral("Invalid ANLZ section length");
             return result;
         }
         const bool supported = tag == "PQTZ" || tag == "PCOB" || tag == "PCO2"
             || (tag == "PWAV" && sectionLength <= 20 + 4096)
+            || (detailFormat != Detail::None && detailFormat >= result.analysis.waveformDetail.format
+                && sectionHeader == 24 && sectionLength <= 24 + 3 * WaveformDetail::maxColumns)
             || (tag == "PSSI" && sectionLength <= kMaxPhraseSectionBytes
                 && result.analysis.phrases.isEmpty());
         if (!supported) {
@@ -537,7 +547,20 @@ AnalysisReader::Result AnalysisReader::readReadOnly(const QString& path) const
             parsed = parseExtendedCueList(sectionData, body, sectionEnd, &result.analysis, &parseError);
         else if (tag == "PSSI")
             result.analysis.phrases = parsePhrases(std::move(sectionData), sectionHeader);
-        else if (tag == "PWAV") {
+        else if (detailFormat != Detail::None) {
+            WaveformDetail detail;
+            detail.format = detailFormat;
+            quint32 stride = 0, columns = 0;
+            if (readBe32(sectionData, 12, &stride) && readBe32(sectionData, 16, &columns)
+                && stride == quint32(detail.bytesPerColumn()) && columns > 0
+                && columns <= WaveformDetail::maxColumns
+                && sectionEnd == sectionHeader + columns * stride) {
+                detail.columns = sectionData.mid(sectionHeader);
+                auto& current = result.analysis.waveformDetail;
+                if (detail.format > current.format || detail.columns.size() > current.columns.size())
+                    current = std::move(detail);
+            }
+        } else if (tag == "PWAV") {
             quint32 columns = 0;
             // Documented PWAV header is 20 bytes; low five bits are height,
             // upper three are display intensity, not frequency information.
@@ -628,7 +651,7 @@ AnalysisReader::Result AnalysisCache::readReadOnly(
     if (result.ok && !before.isEmpty() && before == sourceFingerprint(path)) {
         const auto& a = result.analysis;
         qint64 cost = sizeof(Entry) + 128 + before.size() + key.size() * 2
-            + a.beats.size() * sizeof(Beat) + a.waveformPreview.size();
+            + a.beats.size() * sizeof(Beat) + a.waveformPreview.size() + a.waveformDetail.columns.size();
         for (const auto* cues : {&a.hotCues, &a.memoryCues, &a.loops}) {
             cost += cues->size() * sizeof(Cue);
             for (const auto& cue : *cues)

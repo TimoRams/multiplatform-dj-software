@@ -193,6 +193,7 @@ Rectangle {
     property string workspaceLocalTab: "library"
     property var workspaceUsbExpanded: ({})
     property int workspaceCollectionRevision: 0
+    property int workspaceExternalRevision: 0
     readonly property var workspaceTrack: {
         if (!workspaceMode)
             return ({})
@@ -203,8 +204,8 @@ Rectangle {
         if (!browserCursorActive || browserCursorIndex < 0)
             return ({})
         if (activeTab === "usb") {
-            const rows = deviceLibraryManager ? deviceLibraryManager.currentTracks : []
-            return usbTrackViewVisible ? rows[browserCursorIndex] || ({}) : ({})
+            return (usbTrackViewVisible && deviceLibraryManager && workspaceExternalRevision >= 0)
+                ? deviceLibraryManager.trackAt(browserCursorIndex) : ({})
         }
         if (activeTab === "library" && libraryModel && libraryModel.trackDetailsAtRow
                 && workspaceCollectionRevision >= 0) {
@@ -581,8 +582,12 @@ Rectangle {
         return trackViewMode === "normal" ? rowHNormal : rowH
     }
 
+    function isExternalTrack(trackId) {
+        return !!trackId && (trackId.startsWith("rekordbox:") || trackId.startsWith("local-rb:"))
+    }
+
     function loadTrackToDeck(deckLetter, filePath, trackId) {
-        const usbTrack = trackId && trackId.indexOf("rekordbox:") === 0
+        const usbTrack = isExternalTrack(trackId)
         if (!filePath && !usbTrack) return
         if (typeof libraryPreview !== "undefined" && libraryPreview)
             libraryPreview.stop()
@@ -1866,7 +1871,7 @@ Rectangle {
                              title: filteredFileTracks[i]})
             stemsController.preanalyzeTracks(tracks)
         } else if (activeTab === "usb")
-            stemsController.preanalyzeTracks(deviceLibraryManager ? deviceLibraryManager.currentTracks : [])
+            stemsController.preanalyzeTracks(deviceLibraryManager ? deviceLibraryManager.currentTracks() : [])
         else
             stemsController.preanalyzeTracks(currentListTracks)
     }
@@ -2059,8 +2064,8 @@ Rectangle {
             return
         }
         if (activeTab === "usb") {
-            var usbTracks = deviceLibraryManager ? deviceLibraryManager.currentTracks : []
-            var usbTrack = usbTracks[browserCursorIndex]
+            var usbTrack = (deviceLibraryManager && browserCursorIndex < deviceLibraryManager.trackCount)
+                ? deviceLibraryManager.trackAt(browserCursorIndex) : null
             if (usbTrack)
                 _applyActiveTrack(browserCursorIndex, usbTrack.trackId || "",
                                   usbTrack.filePath || "", "usb")
@@ -2099,13 +2104,7 @@ Rectangle {
             if (activeTab === "library") {
                 idx = libraryModel ? libraryModel.indexOfTrackId(activeTrackId) : -1
             } else if (activeTab === "usb") {
-                var usbRows = deviceLibraryManager ? deviceLibraryManager.currentTracks : []
-                for (var usbIndex = 0; usbIndex < usbRows.length; ++usbIndex) {
-                    if (usbRows[usbIndex].trackId === activeTrackId) {
-                        idx = usbIndex
-                        break
-                    }
-                }
+                idx = deviceLibraryManager ? deviceLibraryManager.indexOfTrack(activeTrackId) : -1
             } else {
                 var arr = (activeTab === "playlist") ? sortedPlaylistTracks : currentListTracks
                 for (var i = 0; i < arr.length; i++) {
@@ -2411,6 +2410,7 @@ Rectangle {
             }
         }
         function onCurrentTracksChanged() {
+            ++libraryRoot.workspaceExternalRevision
             if (libraryRoot.activeTab === "usb") {
                 Qt.callLater(function() {
                     if (libraryRoot.activeTab === "usb")
@@ -3152,7 +3152,7 @@ Rectangle {
         property bool fullTrackView: true
         readonly property string sourcePath: libraryRoot.aioLoadBarFilePath()
         readonly property string sourceTrackId: libraryRoot.activeTab === "files" ? "" : libraryRoot.activeTrackId
-        readonly property bool usbEntry: sourceTrackId.indexOf("rekordbox:") === 0
+        readonly property bool usbEntry: libraryRoot.isExternalTrack(sourceTrackId)
         visible: libraryRoot.touchMode && fullTrackView
                  && (sourcePath.length > 0 || usbEntry)
         height: visible ? 52 : 0
@@ -3620,7 +3620,7 @@ Rectangle {
         property bool pressedWhileOpen: false
         readonly property real swipeDetent: Design.UiTheme.px(24)
         readonly property real swipeLoadDistance: Design.UiTheme.px(56)
-        readonly property bool canQuickLoad: !!rowFilePath || rowTrackId.startsWith("rekordbox:")
+        readonly property bool canQuickLoad: !!rowFilePath || libraryRoot.isExternalTrack(rowTrackId)
 
         function displayColumn(key) {
             switch (key) {
@@ -4817,7 +4817,7 @@ Rectangle {
                     textRole: "name"
                     currentIndex: deviceLibraryManager && model
                         ? model.findIndex(device => device.id === deviceLibraryManager.selectedDeviceId) : -1
-                    displayText: currentIndex >= 0 ? currentText : qsTr("USB-Gerät wählen")
+                    displayText: currentIndex >= 0 ? currentText : qsTr("Select library source")
                     onActivated: index => {
                         const device = model[index]
                         libraryRoot.resetUsbNavigation()
@@ -4826,11 +4826,45 @@ Rectangle {
                     }
                 }
                 Design.UsbDeviceAction {
+                    id: workspaceDeviceAction
                     Layout.fillWidth: true
                     device: deviceLibraryManager
                         ? deviceLibraryManager.devices.find(entry => entry.id === deviceLibraryManager.selectedDeviceId) || ({}) : ({})
                     onMountRequested: deviceLibraryManager.mountDevice(deviceId)
                     onEjectRequested: deviceLibraryManager.ejectDevice(deviceId)
+                }
+                ColumnLayout {
+                    visible: !!(workspaceDeviceAction.device && workspaceDeviceAction.device.locked)
+                    Layout.fillWidth: true
+                    Label {
+                        Layout.fillWidth: true
+                        text: workspaceDeviceAction.device.status || ""
+                        wrapMode: Text.WordWrap
+                    }
+                    TextField {
+                        id: workspaceRbPassphrase
+                        Layout.fillWidth: true
+                        placeholderText: qsTr("SQLCipher passphrase")
+                        echoMode: TextInput.Password
+                        onAccepted: if (workspaceRbUnlock.enabled) workspaceRbUnlock.clicked()
+                    }
+                    CheckBox {
+                        id: workspaceRbRemember
+                        visible: deviceLibraryManager && deviceLibraryManager.localRbCanRemember
+                        text: qsTr("Remember on this computer")
+                    }
+                    Design.Button {
+                        id: workspaceRbUnlock
+                        Layout.fillWidth: true
+                        text: qsTr("Unlock library")
+                        enabled: workspaceRbPassphrase.length > 0
+                        onClicked: {
+                            deviceLibraryManager.unlockLocalRb(workspaceRbPassphrase.text,
+                                workspaceRbRemember.visible && workspaceRbRemember.checked)
+                            workspaceRbPassphrase.clear()
+                        }
+                    }
+                    onVisibleChanged: if (!visible) workspaceRbPassphrase.clear()
                 }
                 Design.Button {
                     Layout.fillWidth: true
@@ -5633,7 +5667,7 @@ Rectangle {
                         iconKind: "list"
                         text: qsTr("All Tracks")
                         tileBadge: deviceLibraryManager
-                                   ? deviceLibraryManager.currentTracks.length : -1
+                                   ? deviceLibraryManager.trackCount : -1
                         checked: libraryRoot.usbBrowseMode === "tracks"
                         cursorHighlighted: libraryRoot.usbFocusArea === "source"
                                     && libraryRoot.usbSourceCursorIndex === 0
@@ -7399,7 +7433,8 @@ Rectangle {
                                         anchors.verticalCenter: parent.verticalCenter
                                         spacing: 3
                                         Text {
-                                            text: "USB LIBRARY"
+                                            text: deviceLibraryManager && deviceLibraryManager.selectedDeviceId === "local-rb"
+                                                  ? qsTr("Local RB Library") : "USB LIBRARY"
                                             color: libraryRoot.textSecond
                                             font.pixelSize: window.sp(9); font.bold: true
                                         }
@@ -7612,7 +7647,7 @@ Rectangle {
                                 Layout.fillWidth: true
                                 Layout.preferredHeight: libraryRoot.touchMode ? 40 : 32
                                 visible: libraryRoot.usbTrackViewVisible
-                                placeholderText: "Search USB tracks"
+                                placeholderText: qsTr("Search source tracks")
                                 text: libraryRoot.searchText
                                 selectByMouse: true
                                 onTextEdited: libraryRoot.searchText = text
@@ -7691,9 +7726,10 @@ Rectangle {
                                 Layout.fillWidth: true; Layout.fillHeight: true
                                 visible: libraryRoot.usbTrackViewVisible
                                 clip: true
-                                model: deviceLibraryManager ? deviceLibraryManager.currentTracks : []
+                                model: deviceLibraryManager ? deviceLibraryManager.trackModel : null
                                 delegate: TrackRow {
-                                    required property var modelData
+                                    required property var trackRow
+                                    readonly property var modelData: trackRow
                                     required property int index
                                     rowIndex: index
                                     rowTrackId: modelData.trackId || ""
@@ -7724,12 +7760,12 @@ Rectangle {
                                     visible: usbTrackList.count === 0
                                     Text {
                                         anchors.horizontalCenter: parent.horizontalCenter
-                                        text: deviceLibraryManager && deviceLibraryManager.busy ? "Scanning library…"
-                                            : libraryRoot.searchText.trim().length ? "No matching USB tracks"
+                                        text: deviceLibraryManager && (deviceLibraryManager.busy || deviceLibraryManager.trackRowsLoading) ? qsTr("Loading tracks…")
+                                            : libraryRoot.searchText.trim().length ? qsTr("No matching tracks")
                                             : (deviceLibraryManager ? deviceLibraryManager.statusMessage : "No device")
                                         color: libraryRoot.textDim; font.pixelSize: window.sp(12)
                                     }
-                                    BusyIndicator { anchors.horizontalCenter: parent.horizontalCenter; running: deviceLibraryManager ? deviceLibraryManager.busy : false; visible: running; width: 28; height: 28 }
+                                    BusyIndicator { anchors.horizontalCenter: parent.horizontalCenter; running: deviceLibraryManager ? deviceLibraryManager.busy || deviceLibraryManager.trackRowsLoading : false; visible: running; width: 28; height: 28 }
                                 }
                             }
 
@@ -7875,7 +7911,7 @@ Rectangle {
                                                       ? libraryRoot.usbPreviewFolderEntries.length + " entries"
                                                       : (libraryRoot.usbPreviewPlaylist
                                                          ? (deviceLibraryManager
-                                                           ? deviceLibraryManager.currentTracks.length + " tracks"
+                                                           ? deviceLibraryManager.trackCount + " tracks"
                                                            : "")
                                                          : "")
                                                 color: libraryRoot.textDim
@@ -7924,9 +7960,10 @@ Rectangle {
                                             Layout.fillWidth: true; Layout.fillHeight: true
                                             visible: libraryRoot.usbPreviewPlaylist !== null
                                             clip: true
-                                            model: deviceLibraryManager ? deviceLibraryManager.currentTracks : []
+                                            model: deviceLibraryManager ? deviceLibraryManager.trackModel : null
                                             delegate: Rectangle {
-                                                required property var modelData
+                                                required property var trackRow
+                                                readonly property var modelData: trackRow
                                                 required property int index
                                                 width: ListView.view.width; height: 34
                                                 color: index % 2 === 0
@@ -8178,7 +8215,7 @@ Rectangle {
                             Layout.minimumWidth: 0
                             text: qsTr("Laden")
                             labelSize: 11
-                            enabled: !!workspaceInspector.trackPath || workspaceInspector.trackId.startsWith("rekordbox:")
+                            enabled: !!workspaceInspector.trackPath || libraryRoot.isExternalTrack(workspaceInspector.trackId)
                             onClicked: libraryRoot.loadWorkspaceTrack(workspaceInspector.trackPath, workspaceInspector.trackId)
                         }
                         Design.Button {
@@ -8288,13 +8325,13 @@ Rectangle {
     WorkspaceActionMenu {
         id: workspaceTrackMenu
         objectName: "workspaceTrackContextMenu"
-        readonly property bool usb: libraryRoot.ctxTrackId.startsWith("rekordbox:")
+        readonly property bool usb: libraryRoot.isExternalTrack(libraryRoot.ctxTrackId)
         actions: {
             const items = []
             if (libraryRoot.ctxFilePath || usb)
                 items.push({ label: qsTr("In Deck 1 laden"), handler: () => loadContextTrack.triggered() })
             if (usb) {
-                if (libraryRoot.ctxUsbNeedsRepair)
+                if (libraryRoot.ctxTrackId.startsWith("rekordbox:") && libraryRoot.ctxUsbNeedsRepair)
                     items.push({ label: qsTr("USB-Track reparieren…"), handler: () => libraryRoot.openUsbAudioRepair() })
                 items.push({ label: qsTr("Dateipfade und Status…"), handler: () => libraryRoot.showUsbTrackPaths() })
                 if (libraryRoot.ctxFilePath)
@@ -8349,7 +8386,7 @@ Rectangle {
 
     LibraryMenu {
         id: trackContextMenu
-        readonly property bool externalTrack: libraryRoot.ctxTrackId.indexOf("rekordbox:") === 0
+        readonly property bool externalTrack: libraryRoot.isExternalTrack(libraryRoot.ctxTrackId)
         background: Design.PopupFrame { implicitWidth: 260; color: Design.UiTheme.popupSurface; border.color: Design.UiTheme.borderStrong; border.width: 1 }
 
         MenuItem {
@@ -8414,7 +8451,7 @@ Rectangle {
         }
         MenuItem {
             text: qsTr("USB-Track reparieren…")
-            visible: trackContextMenu.externalTrack && libraryRoot.ctxUsbNeedsRepair
+            visible: libraryRoot.ctxTrackId.startsWith("rekordbox:") && libraryRoot.ctxUsbNeedsRepair
             onTriggered: libraryRoot.openUsbAudioRepair()
         }
         MenuItem {

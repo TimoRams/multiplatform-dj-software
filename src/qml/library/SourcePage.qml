@@ -91,8 +91,50 @@ Rectangle {
             sourcePane = "services"
             serviceCursorIndex = 0
         }
+        else if (device.localRb && device.locked)
+            localRbUnlock.open()
         else if (device.canMount && !device.operationPending)
             deviceLibraryManager.mountDevice(device.id)
+    }
+
+    Dialog {
+        id: localRbUnlock
+        anchors.centerIn: parent
+        width: Math.min(root.width - 32, 420)
+        title: qsTr("Unlock Local RB Library")
+        modal: true
+        standardButtons: Dialog.Cancel
+        onOpened: localRbPassphrase.forceActiveFocus()
+        onClosed: localRbPassphrase.clear()
+
+        contentItem: ColumnLayout {
+            Label {
+                Layout.fillWidth: true
+                text: deviceLibraryManager ? deviceLibraryManager.localRbStatus : ""
+                wrapMode: Text.WordWrap
+            }
+            TextField {
+                id: localRbPassphrase
+                Layout.fillWidth: true
+                placeholderText: qsTr("SQLCipher passphrase")
+                echoMode: TextInput.Password
+                onAccepted: if (localRbUnlockButton.enabled) localRbUnlockButton.clicked()
+            }
+            CheckBox {
+                id: localRbRemember
+                visible: deviceLibraryManager && deviceLibraryManager.localRbCanRemember
+                text: qsTr("Remember on this computer")
+            }
+            Button {
+                id: localRbUnlockButton
+                text: qsTr("Unlock")
+                enabled: localRbPassphrase.length > 0
+                onClicked: {
+                    deviceLibraryManager.unlockLocalRb(localRbPassphrase.text, localRbRemember.visible && localRbRemember.checked)
+                    localRbUnlock.close()
+                }
+            }
+        }
     }
 
     function activateServiceCursor() {
@@ -333,7 +375,7 @@ Rectangle {
                             color: focused ? root.selectionSurface : UiTheme.inspectorInset
                             border.color: focused ? root.selectionAccent : "transparent"
                             MediaIcon {
-                                kind: "usb"; width: 24; height: 24
+                                kind: modelData.localRb ? "library" : "usb"; width: 24; height: 24
                                 anchors.left: parent.left; anchors.leftMargin: 13
                                 anchors.verticalCenter: parent.verticalCenter
                                 ink: parent.focused ? root.selectionAccent : UiTheme.textSecondary
@@ -350,7 +392,8 @@ Rectangle {
                                 }
                                 Text {
                                     width: parent.width
-                                    text: modelData.operationPending ? modelData.status
+                                    text: modelData.localRb ? modelData.status
+                                          : modelData.operationPending ? modelData.status
                                           : modelData.scanning ? "Scanning library…"
                                           : modelData.ready ? ((modelData.trackCount || 0) + " tracks · USB " + (index + 1))
                                           : (modelData.status || "Not mounted")
@@ -373,7 +416,28 @@ Rectangle {
                                 anchors.left: parent.left; anchors.top: parent.top; anchors.bottom: parent.bottom
                                 anchors.right: deviceAction.left
                                 cursorShape: Qt.PointingHandCursor
-                                onClicked: root.selectSourceItem(index + 1)
+                                acceptedButtons: Qt.LeftButton | Qt.RightButton
+                                onClicked: mouse => {
+                                    if (mouse.button === Qt.RightButton) {
+                                        if (modelData.localRb) localRbMenu.popup()
+                                    } else if (modelData.localRb && modelData.locked) {
+                                        root.selectSourceItem(index + 1)
+                                        localRbUnlock.open()
+                                    } else root.selectSourceItem(index + 1)
+                                }
+                                Menu {
+                                    id: localRbMenu
+                                    MenuItem {
+                                        visible: modelData.locked
+                                        height: visible ? implicitHeight : 0
+                                        text: qsTr("Unlock library")
+                                        onTriggered: localRbUnlock.open()
+                                    }
+                                    MenuItem {
+                                        text: qsTr("Refresh library")
+                                        onTriggered: deviceLibraryManager.refreshLocalRb()
+                                    }
+                                }
                             }
                         }
                         Text {
@@ -410,6 +474,8 @@ Rectangle {
                     Text {
                         width: parent.width
                         text: servicePanel.ready ? "Tracks and playlists, ready to browse."
+                                                 : servicePanel.device && servicePanel.device.localRb
+                                                 ? servicePanel.device.status
                                                  : "Mount this device to browse its library."
                         color: UiTheme.textSecondary; font.pixelSize: 12
                         wrapMode: Text.WordWrap

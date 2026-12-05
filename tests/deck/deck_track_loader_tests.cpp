@@ -188,6 +188,22 @@ int main(int argc, char** argv)
                           && waiter.value().waveformCache.waveform.isEmpty(),
                       "low-resolution imported preview must not impersonate full waveform cache");
         cache.releaseTrack(waiter.value().cacheHandle);
+        external.analysis.waveformDetail.format = rekordbox::WaveformDetail::Format::Rgb;
+        external.analysis.waveformDetail.columns = QByteArray::fromHex("e440").repeated(30);
+        ResultWaiter withDetail;
+        loader.loadExternalTrack(monoPath, external, withDetail.callback());
+        if (!require(withDetail.wait() && withDetail.value().succeeded(), "USB detail loads with the audio"))
+            return 1;
+        const auto& detailed = withDetail.value();
+        ok &= require(detailed.waveformRenderLinesPerSecond == 150
+                          && detailed.waveformRenderTotalLines == 30
+                          && detailed.importedWaveform.size() == 1
+                          && detailed.importedWaveform[0].lines->front().maximum > 16'000
+                          && detailed.importedWaveform[0].lines->front().bass
+                             > detailed.importedWaveform[0].lines->front().treble
+                          && !detailed.instantOverview.isEmpty() && !detailed.waveformCacheLoaded,
+                      "external RGB detail publishes aligned render lines without writing a PCM waveform cache");
+        cache.releaseTrack(detailed.cacheHandle);
     }
     {
         WaveformCache::Payload payload;

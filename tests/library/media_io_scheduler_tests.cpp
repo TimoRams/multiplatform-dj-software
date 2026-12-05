@@ -3,6 +3,7 @@
 
 #include <QBuffer>
 #include <QCoreApplication>
+#include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QImage>
@@ -142,6 +143,23 @@ int main(int argc, char** argv)
             &requested, QSize(32, 32));
         require(deckImage.size() == QSize(32, 16) && requested == deckImage.size(),
                 "provider strips revision and scales with aspect ratio");
+        QTemporaryDir external;
+        const auto databasePath = external.filePath("master.db");
+        QFile databaseMarker(databasePath);
+        require(databaseMarker.open(QIODevice::WriteOnly), "create external database path marker");
+        databaseMarker.close();
+        require(QDir(external.path()).mkdir("share")
+            && QFile::copy(imagePath, external.filePath("share/cover.png"))
+            && QFile::copy(imagePath, external.filePath("outside.png")), "prepare external artwork fixtures");
+        const auto encode = [](const QString& path) {
+            return QString::fromLatin1(path.toUtf8().toBase64(QByteArray::Base64UrlEncoding
+                                                            | QByteArray::OmitTrailingEquals));
+        };
+        const auto coverPrefix = QStringLiteral("local-rb-file/") + encode(databasePath) + u'/';
+        const auto externalCover = provider->requestImage(coverPrefix + encode("/cover.png"), nullptr, QSize(32, 32));
+        require(externalCover.size() == QSize(32, 16), "external cover is decoded at thumbnail size");
+        require(provider->requestImage(coverPrefix + encode("../outside.png"), nullptr, {}).isNull(),
+                "external artwork cannot escape the share directory");
         bool libraryReady = false;
         QObject::connect(&covers, &LibraryCoverService::coverReady, &covers,
                          [&](const QString& path, const QString& id, const QString& url) {

@@ -454,6 +454,8 @@ int runApplication(int argc, char *argv[])
     runtime.libraryAnalysisManager = std::make_unique<LibraryAnalysisManager>();
     runtime.deviceLibraryManager = std::make_unique<DeviceLibraryManager>(
         !startupCloseSmoke, nullptr);
+    runtime.deviceLibraryManager->setLocalRbKeyDirectory(
+        QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation));
     const auto applyUsbSettings = [&settingsManager, manager = runtime.deviceLibraryManager.get()] {
         manager->setUsbLibraryAccess(settingsManager.usbLibraryReadEnabled(),
                                      settingsManager.usbLibraryWriteEnabled());
@@ -461,6 +463,15 @@ int runApplication(int argc, char *argv[])
     applyUsbSettings();
     QObject::connect(&settingsManager, &SettingsManager::usbSettingsChanged,
                      runtime.deviceLibraryManager.get(), applyUsbSettings);
+    const auto applyLocalRbSettings = [&settingsManager, manager = runtime.deviceLibraryManager.get()] {
+        manager->configureLocalRb(settingsManager.getUiState("localRbEnabled", "1") == "1",
+            settingsManager.getUiState("localRbAutoRefresh", "1") == "1",
+            settingsManager.getUiState("localRbPath"), settingsManager.getUiState("localRbFrom"),
+            settingsManager.getUiState("localRbTo"));
+    };
+    QObject::connect(&settingsManager, &SettingsManager::localRbSettingsChanged,
+                     runtime.deviceLibraryManager.get(), applyLocalRbSettings);
+    if (!startupCloseSmoke) applyLocalRbSettings();
     runtime.fxManager = std::make_unique<FxManager>();
     runtime.fxManager->setSoundColorAdjustEnabled(settingsManager.soundColorAdjustEnabled());
     QObject::connect(&settingsManager, &SettingsManager::soundColorAdjustEnabledChanged,

@@ -1956,7 +1956,7 @@ bool stemPreanalysisUiTests(const std::string& library)
             property var filteredFileTracks: ["one.wav", "two.wav"]
             property QtObject libraryManager: QtObject { property string currentFolder: "/music" }
             property QtObject deviceLibraryManager: QtObject {
-                property var currentTracks: [{filePath: "/usb/track.wav"}]
+                function currentTracks() { return [{filePath: "/usb/track.wav"}] }
             }
             property color accentGreen: "#48bb78"
             property color borderSub: "#222222"

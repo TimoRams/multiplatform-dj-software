@@ -237,6 +237,33 @@ constexpr double kImmediateWaveformCacheMaxDurationSeconds = 15.0 * 60.0;
 // path bounded for oversized recordings and leave artwork empty in that case.
 constexpr qint64 kInlineCoverExtractionMaxFileBytes = 256ll * 1024ll * 1024ll;
 
+TrackData::RgbWaveformFrame importedWaveformColumn(const char* bytes, rekordbox::WaveformDetail::Format format)
+{
+    const auto byte = [bytes](int index) { return static_cast<unsigned char>(bytes[index]); };
+    using Format = rekordbox::WaveformDetail::Format;
+    TrackData::RgbWaveformFrame column {};
+    if (format == Format::ThreeBand) {
+        // PWV7 stores mid, high and low display heights on different scales.
+        column.mid = std::min(1.0f, byte(0) * (0.30f / 31.0f));
+        column.treble = std::min(1.0f, byte(1) * (0.06f / 31.0f));
+        column.bass = std::min(1.0f, byte(2) * (0.40f / 31.0f));
+        column.peak = std::max({column.bass, column.mid, column.treble});
+    } else if (format == Format::Rgb) {
+        const unsigned value = (byte(0) << 8) | byte(1);
+        column.peak = ((value >> 2) & 31u) / 31.0f;
+        column.bass = ((value >> 13) & 7u) / 7.0f;
+        column.mid = ((value >> 7) & 7u) / 7.0f;
+        column.treble = ((value >> 10) & 7u) / 7.0f;
+    } else {
+        column.peak = (byte(0) & 31u) / 31.0f;
+        column.bass = column.mid = column.treble = column.peak;
+    }
+    // The exported values describe the display envelope. Keep them out of
+    // the PCM analysis cache and use height as the rendering energy.
+    column.rms = column.peak;
+    return column;
+}
+
 TrackMetadataSnapshot readMetadata(const juce::AudioFormatReader& reader,
                                    const QString& path,
                                    const juce::File& file)
@@ -469,6 +496,7 @@ void DeckTrackLoader::workerLoop()
             result.waveformRenderCacheDeferred = visuals.waveformRenderCacheDeferred;
             result.waveformRenderLinesPerSecond = visuals.waveformRenderLinesPerSecond;
             result.waveformRenderTotalLines = visuals.waveformRenderTotalLines;
+            result.importedWaveform = std::move(visuals.importedWaveform);
             result.coverBytes = std::move(visuals.coverBytes);
             result.coverImage = std::move(visuals.coverImage);
         }
@@ -685,6 +713,43 @@ TrackVisualResult DeckTrackLoader::prepareVisuals(
     }
     if (!isCurrent(request.generation))
         return result;
+
+    if (request.external) {
+        const auto& detail = request.external->analysis.waveformDetail;
+        const auto stride = detail.bytesPerColumn();
+        const auto count = stride > 0 ? detail.columns.size() / stride : 0;
+        constexpr int linesPerSecond = rekordbox::WaveformDetail::columnsPerSecond;
+        if (count > 0 && count <= rekordbox::WaveformDetail::maxColumns
+            && detail.columns.size() == count * stride
+            && std::abs(count / double(linesPerSecond) - metadata.durationSec) <= 1.0) {
+            WaveformLineBatch batches;
+            QVector<TrackData::RgbWaveformFrame> columns;
+            columns.reserve(count);
+            constexpr int chunkSize = WaveformLineStore::kChunkSize;
+            for (int first = 0; first < count; first += chunkSize) {
+                if (!isCurrent(request.generation))
+                    return result;
+                const int size = std::min<int>(chunkSize, count - first);
+                auto lines = std::make_shared<std::vector<WaveformLine>>();
+                lines->reserve(size);
+                for (int i = first; i < first + size; ++i) {
+                    const auto column = importedWaveformColumn(detail.columns.constData() + i * stride, detail.format);
+                    TrackData::WaveformBin envelope {};
+                    envelope.minimum = -column.peak;
+                    envelope.maximum = column.peak;
+                    envelope.rms = column.rms;
+                    lines->push_back(waveform::makeCanonicalLine(envelope, column));
+                    columns.push_back(column);
+                }
+                batches.push_back({first, std::move(lines)});
+            }
+            result.waveformRenderLinesPerSecond = linesPerSecond;
+            result.waveformRenderTotalLines = static_cast<int>(count);
+            result.instantOverview = TrackData::downsampleOverview(columns);
+            result.importedWaveform = std::move(batches);
+            return result;
+        }
+    }
 
     // Small immutable waveforms are restored before visual publication. Large
     // caches use the progressive path and never gate audio readiness.

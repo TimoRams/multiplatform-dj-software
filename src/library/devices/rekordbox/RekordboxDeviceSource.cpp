@@ -1,4 +1,5 @@
 #include "library/devices/rekordbox/RekordboxDeviceSource.h"
+#include "library/devices/ContainedMediaPath.h"
 #include "library/devices/rekordbox/RekordboxSqlCipher.h"
 
 #include <QCoreApplication>
@@ -226,12 +227,14 @@ PdbReader::Result readModernIndex(const QString& path)
     QHash<quint32, qsizetype> playlistById;
     while ((status = api.sqlite3_step(playlists.get())) == SQLITE_ROW) {
         Playlist playlist;
-        quint32 attribute = 0;
-        if (!id(playlists.get(), 0, playlist.id)
-            || !id(playlists.get(), 1, playlist.parentId, true)
+        quint32 playlistId = 0, parentId = 0, attribute = 0;
+        if (!id(playlists.get(), 0, playlistId)
+            || !id(playlists.get(), 1, parentId, true)
             || !id(playlists.get(), 2, playlist.sortOrder, true)
             || !id(playlists.get(), 3, attribute, true))
             return result;
+        playlist.id = playlistId;
+        playlist.parentId = parentId;
         // Smart playlists have their exported membership materialized too.
         if (attribute != 0 && attribute != 1 && attribute != 4) {
             result.error = QStringLiteral("Unsupported OneLibrary playlist attribute %1")
@@ -307,37 +310,7 @@ QString DeviceSource::resolveContainedPath(const QString& mountPath,
                                            const QString& devicePath,
                                            bool requireFile)
 {
-    const QFileInfo rootInfo(mountPath);
-    const QString canonicalRoot = rootInfo.canonicalFilePath();
-    if (canonicalRoot.isEmpty() || !rootInfo.isDir())
-        return {};
-
-    QString relative = QDir::fromNativeSeparators(devicePath);
-    relative.replace(QLatin1Char('\\'), QLatin1Char('/'));
-    while (relative.startsWith(QLatin1Char('/')))
-        relative = relative.mid(1);
-    relative = QDir::cleanPath(relative);
-    if (relative.isEmpty() || relative == QStringLiteral(".")
-        || relative == QStringLiteral("..")
-        || relative.startsWith(QStringLiteral("../"))
-        || QDir::isAbsolutePath(relative)) {
-        return {};
-    }
-
-    const QFileInfo candidateInfo(QDir(canonicalRoot).filePath(relative));
-    QString candidate = candidateInfo.canonicalFilePath();
-    if (candidate.isEmpty()) {
-        if (requireFile)
-            return {};
-        candidate = QDir::cleanPath(candidateInfo.absoluteFilePath());
-    }
-    const QString rootPrefix = canonicalRoot.endsWith(QLatin1Char('/'))
-        ? canonicalRoot : canonicalRoot + QLatin1Char('/');
-    if (candidate != canonicalRoot && !candidate.startsWith(rootPrefix))
-        return {};
-    if (requireFile && (!candidateInfo.isFile() || !candidateInfo.isReadable()))
-        return {};
-    return candidate;
+    return brockdj::library::resolveContainedMediaPath(mountPath, devicePath, requireFile);
 }
 
 namespace {
@@ -686,7 +659,8 @@ void DeviceSource::resolveTrackMedia(const QString& mountPath, Track& track)
 }
 
 DeviceSource::Result DeviceSource::readIndexReadOnly(const QString& mountPath,
-                                                      const QString& deviceId) const
+                                                      const QString& deviceId,
+                                                      bool validateCoexistingExport) const
 {
     Result result;
     const QString modernPath = resolveContainedPath(
@@ -707,7 +681,8 @@ DeviceSource::Result DeviceSource::readIndexReadOnly(const QString& mountPath,
     }
     const QString databasePath = resolveContainedPath(
         mountPath, QStringLiteral("PIONEER/rekordbox/export.pdb"));
-    if (!parsed.ok && !databasePath.isEmpty()) {
+    const bool usingOneLibrary = parsed.ok;
+    if (!usingOneLibrary && !databasePath.isEmpty()) {
         parsed = PdbReader{}.readReadOnly(databasePath);
         if (parsed.ok && !modernError.isEmpty())
             result.index.warning = modernError + QStringLiteral("; using legacy export.pdb");
@@ -724,7 +699,7 @@ DeviceSource::Result DeviceSource::readIndexReadOnly(const QString& mountPath,
     result.index.metadataWriteRestriction = parsed.metadataWriteRestriction;
     if (!modernError.isEmpty())
         result.index.metadataWriteRestriction = QStringLiteral("Cannot validate the OneLibrary database on this USB; metadata editing is disabled");
-    if (!modernPath.isEmpty() && modernError.isEmpty() && !databasePath.isEmpty()) {
+    if (validateCoexistingExport && usingOneLibrary && !databasePath.isEmpty()) {
         const auto legacy = PdbReader{}.readReadOnly(databasePath);
         if (!legacy.ok) {
             result.index.metadataWriteRestriction = QStringLiteral("Cannot validate the coexisting legacy USB export; metadata editing is disabled");
@@ -744,9 +719,10 @@ DeviceSource::Result DeviceSource::readIndexReadOnly(const QString& mountPath,
         }
     }
     result.index.deviceId = deviceId;
+    result.index.kind = usingOneLibrary ? DeviceLibraryKind::DeviceLibraryPlus : DeviceLibraryKind::LegacyPdb;
     result.index.mountPath = QFileInfo(mountPath).canonicalFilePath();
-    result.index.tracks = parsed.tracks;
-    result.index.playlists = parsed.playlists;
+    result.index.tracks = std::move(parsed.tracks);
+    result.index.playlists = std::move(parsed.playlists);
     result.index.trackById.reserve(result.index.tracks.size());
     result.index.trackBySourceAwareId.reserve(result.index.tracks.size());
     AudioFilenameLookup files(result.index.mountPath);

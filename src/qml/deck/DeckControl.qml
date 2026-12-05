@@ -534,6 +534,13 @@ Item {
         onExited:  ()      => { deck.dropHovered = false }
         onDropped: (drop)  => {
             deck.dropHovered = false
+            const trackId = drop.getDataAsString("application/x-brockdj-track-id")
+            if (trackId.startsWith("local-rb:") && typeof deviceLibraryManager !== "undefined"
+                    && deviceLibraryManager) {
+                deviceLibraryManager.requestDeckLoad(trackId, deck.deckName)
+                drop.acceptProposedAction()
+                return
+            }
             var path = ""
             if (drop.hasUrls && drop.urls.length > 0) path = drop.urls[0].toString()
             else if (drop.hasText)                    path = drop.text

@@ -354,7 +354,7 @@ Rectangle {
                                 : (header.deck.isPlaying ? qsTr("Ⅱ  Pause") : qsTr("▶  Play"))
                             enabled: header.deck && (header.hasTrack || (header.browser
                                 && (!!header.browser.activeTrackFilePath
-                                    || header.browser.activeTrackId.indexOf("rekordbox:") === 0
+                                    || header.browser.isExternalTrack(header.browser.activeTrackId)
                                     || !!header.browser.fileCursorName)))
                             Accessible.name: !header.hasTrack ? qsTr("Ausgewählten Track laden")
                                 : (header.deck.isPlaying ? qsTr("Pause") : qsTr("Abspielen"))
@@ -896,7 +896,7 @@ Rectangle {
             const trackId = drop.formats.indexOf(idFormat) >= 0 ? drop.getDataAsString(idFormat) : ""
             if (!path && drop.hasUrls && drop.urls.length === 1)
                 path = header.deck.localPathForDrop(drop.urls[0])
-            if (path || (trackId && trackId.indexOf("rekordbox:") === 0)) {
+            if (path || header.browser.isExternalTrack(trackId)) {
                 header.browser.loadWorkspaceTrack(path || "", trackId || "")
                 drop.accept(Qt.CopyAction)
             }

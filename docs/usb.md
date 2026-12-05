@@ -21,7 +21,15 @@ In read-only mode, performance edits remain local to BrockDJ. Enabling USB
 updates and reloading makes the device's cues authoritative; old local cue
 overrides are not copied to the USB automatically.
 
-## Exported phrases
+## Preferred USB format
+
+When both USB indexes are present, BrockDJ browses playlists and tracks from
+OneLibrary first. Device Library is used when OneLibrary is missing or
+unreadable. The device status identifies the index that was opened.
+With rekordbox 7.3.0, rekordbox synchronizes the two indexes on the stick.
+[AlphaTheta's rekordbox 7.3.0 USB release note](https://rekordbox.com/en/2026/12/important-notice-rekordbox-ver-7-3-0-automatically-sync-the-libraries-on-your-usb-storage-devices/)
+
+## Exported analysis
 
 Both Device Library and OneLibrary can reference tracks with phrase data in
 their optional extended analysis files (`ANLZ*.EXT`). BrockDJ uses the exported
@@ -29,6 +37,14 @@ beatgrid to show the original section boundaries and labels below the overview
 waveform. Select a section to seek to its start. USB tracks without usable
 exported phrases have an empty phrase display. Phrase import only reads the
 exported files.
+
+The deck can also read scrolling waveforms from the exported analysis.
+BrockDJ prefers three-band PWV7, then RGB PWV5, then monochrome PWV3,
+using the export's 150 columns per second. It derives the overview from
+that detail and sends it through the same waveform path as local tracks.
+If the detail is missing, malformed or does not match the audio duration,
+the deck uses the available PWAV overview and its standard waveform fallback.
+[ANLZ waveform formats](https://djl-analysis.deepsymmetry.org/rekordbox-export-analysis/anlz.html)
 
 ## Restore a missing audio file
 

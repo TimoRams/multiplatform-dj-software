@@ -1,4 +1,6 @@
 #include "library/devices/DeviceLibraryManager.h"
+#include <QAbstractListModel>
+#include "library/devices/rekordbox/LocalRbDatabase.h"
 #include "library/PlainTrackSearch.h"
 #include "library/devices/rekordbox/RekordboxAnalysisWriter.h"
 #include <QUuid>
@@ -11,10 +13,14 @@
 #include <QFileInfo>
 #include <QMetaObject>
 #include <QPointer>
+#include <QSaveFile>
 #include <QStorageInfo>
 #include <QUrl>
 #include <QDeadlineTimer>
 #include <QProcess>
+#ifdef Q_OS_UNIX
+#include <unistd.h>
+#endif
 #if defined(Q_OS_WIN)
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -334,6 +340,7 @@ struct DeviceLibraryManager::DeviceState {
     QString systemObjectPath;
     QString driveObjectPath;
     bool ready = false;
+    bool localRbLocked = false;
     bool volumeReadOnly = false;
     bool scanning = false;
     bool systemManaged = false;
@@ -370,6 +377,87 @@ struct DeviceLibraryManager::EjectOperation {
     QDeadlineTimer deadline{60'000};
 };
 
+class DeviceLibraryManager::TrackModel final : public QAbstractListModel
+{
+public:
+    int rowCount(const QModelIndex& parent = {}) const override
+    {
+        return parent.isValid() ? 0 : (m_index ? m_rows.size() : m_usbRows.size());
+    }
+
+    QHash<int, QByteArray> roleNames() const override
+    {
+        return {{Qt::UserRole, "trackRow"}};
+    }
+
+    QVariant data(const QModelIndex& index, int role) const override
+    {
+        return index.isValid() && role == Qt::UserRole ? row(index.row()) : QVariant{};
+    }
+
+    QVariantMap row(int i) const
+    {
+        if (i < 0 || i >= rowCount())
+            return {};
+        return m_index ? trackMap(*m_rows.at(i), QStringLiteral("local-rb"), m_index->mountPath)
+                       : m_usbRows.at(i).toMap();
+    }
+
+    int indexOf(const QString& id) const
+    {
+        for (int i = 0; i < rowCount(); ++i) {
+            const auto candidate = m_index ? m_rows.at(i)->sourceAwareId
+                                           : m_usbRows.at(i).toMap().value(QStringLiteral("trackId")).toString();
+            if (candidate == id)
+                return i;
+        }
+        return -1;
+    }
+
+    QVariantList rows() const
+    {
+        if (!m_index)
+            return m_usbRows;
+        QVariantList result;
+        result.reserve(m_rows.size());
+        for (int i = 0; i < rowCount(); ++i)
+            result.append(row(i));
+        return result;
+    }
+
+    void captureLocalRows(WorkerTask& task) const
+    {
+        task.previousRowIndex = m_index;
+        task.previousRows = m_rows;
+    }
+
+    void updateLocalRows(std::shared_ptr<const rekordbox::DeviceIndex> index,
+                         QVector<const rekordbox::Track*> rows, int firstChanged, int lastChanged)
+    {
+        m_rows = std::move(rows);
+        m_index = std::move(index);
+        if (firstChanged <= lastChanged)
+            emit dataChanged(this->index(firstChanged), this->index(lastChanged), {Qt::UserRole});
+    }
+
+    void replace(QVariantList usbRows, std::shared_ptr<const rekordbox::DeviceIndex> index = {},
+                 QVector<const rekordbox::Track*> rows = {})
+    {
+        if (m_index == index && m_rows == rows && m_usbRows == usbRows)
+            return;
+        beginResetModel();
+        m_usbRows = std::move(usbRows);
+        m_rows = std::move(rows);
+        m_index = std::move(index);
+        endResetModel();
+    }
+
+private:
+    QVariantList m_usbRows;
+    std::shared_ptr<const rekordbox::DeviceIndex> m_index;
+    QVector<const rekordbox::Track*> m_rows;
+};
+
 DeviceLibraryManager::DeviceLibraryManager(QObject* parent)
     : DeviceLibraryManager(true, parent)
 {
@@ -377,12 +465,13 @@ DeviceLibraryManager::DeviceLibraryManager(QObject* parent)
 
 DeviceLibraryManager::DeviceLibraryManager(bool automaticDiscovery, QObject* parent)
     : QObject(parent)
+    , m_trackModel(std::make_unique<TrackModel>())
 {
 #if defined(BROCKDJ_HAS_QT_DBUS)
     qDBusRegisterMetaType<UDisksInterfaceMap>();
     qDBusRegisterMetaType<UDisksManagedObjects>();
 #endif
-    m_worker = std::thread([this] { workerLoop(); });
+    m_worker = std::thread([this] { workerLoop(false); });
     m_pollTimer.setInterval(2000);
     m_pollTimer.setTimerType(Qt::VeryCoarseTimer);
     connect(&m_pollTimer, &QTimer::timeout, this, &DeviceLibraryManager::rescanNow);
@@ -405,6 +494,26 @@ DeviceLibraryManager::DeviceLibraryManager(bool automaticDiscovery, QObject* par
     }
 }
 
+QAbstractItemModel* DeviceLibraryManager::trackModel() const { return m_trackModel.get(); }
+int DeviceLibraryManager::trackCount() const { return m_trackModel->rowCount(); }
+QVariantMap DeviceLibraryManager::trackAt(int row) const { return m_trackModel->row(row); }
+int DeviceLibraryManager::indexOfTrack(const QString& id) const { return m_trackModel->indexOf(id); }
+QVariantList DeviceLibraryManager::currentTracks() const { return m_trackModel->rows(); }
+
+void DeviceLibraryManager::clearTrackRows()
+{
+    m_trackModel->replace({});
+    setTrackRowsLoading(false);
+}
+
+void DeviceLibraryManager::setTrackRowsLoading(bool loading)
+{
+    if (m_trackRowsLoading == loading)
+        return;
+    m_trackRowsLoading = loading;
+    emit trackRowsLoadingChanged();
+}
+
 DeviceLibraryManager::~DeviceLibraryManager()
 {
     m_pollTimer.stop();
@@ -414,8 +523,12 @@ DeviceLibraryManager::~DeviceLibraryManager()
         std::erase_if(m_tasks, [](const WorkerTask& task) {
             return task.kind != WorkerTask::Kind::Edit && task.kind != WorkerTask::Kind::Recover;
         });
+        m_localBrowserTasks.clear();
     }
     m_workerCondition.notify_all();
+    m_localBrowserCondition.notify_all();
+    if (m_localBrowserWorker.joinable())
+        m_localBrowserWorker.join();
     if (m_worker.joinable())
         m_worker.join();
     m_usbWriteAllowed->store(false);
@@ -636,7 +749,7 @@ void DeviceLibraryManager::applySystemVolumes(QVector<SystemVolume> volumes)
         if (wasMounted && !mounted && m_selectedDeviceId == id) {
             m_selectedView = View::Device;
             m_viewTrackIds.clear();
-            m_currentTracks.clear();
+            clearTrackRows();
             m_selectedViewName = state.name;
             setStatusMessage(state.status);
             emit currentNavigationChanged();
@@ -661,7 +774,7 @@ void DeviceLibraryManager::applySystemVolumes(QVector<SystemVolume> volumes)
             m_selectedDeviceId.clear();
             m_selectedView = View::Device;
             m_viewTrackIds.clear();
-            m_currentTracks.clear();
+            clearTrackRows();
             m_selectedViewName = QStringLiteral("Devices");
             setStatusMessage(QStringLiteral("Device removed"));
             emit selectedDeviceChanged();
@@ -763,7 +876,7 @@ void DeviceLibraryManager::inspectStorageVolumes(const QList<QStorageInfo>& volu
     }
     QStringList removed;
     for (const QString& id : std::as_const(m_deviceOrder)) {
-        if (!present.contains(id))
+        if (!present.contains(id) && id != QStringLiteral("local-rb"))
             removed.append(id);
     }
     for (const QString& id : removed) {
@@ -776,7 +889,7 @@ void DeviceLibraryManager::inspectStorageVolumes(const QList<QStorageInfo>& volu
             m_selectedDeviceId.clear();
             m_selectedView = View::Device;
             m_viewTrackIds.clear();
-            m_currentTracks.clear();
+            clearTrackRows();
             m_selectedViewName = QStringLiteral("Devices");
             setStatusMessage(QStringLiteral("Device removed"));
             emit selectedDeviceChanged();
@@ -837,7 +950,7 @@ void DeviceLibraryManager::inspectMountPaths(const QStringList& paths)
 
     QStringList removed;
     for (const QString& id : std::as_const(m_deviceOrder)) {
-        if (!present.contains(id))
+        if (!present.contains(id) && id != QStringLiteral("local-rb"))
             removed.append(id);
     }
     for (const QString& id : removed) {
@@ -850,7 +963,7 @@ void DeviceLibraryManager::inspectMountPaths(const QStringList& paths)
             m_selectedDeviceId.clear();
             m_selectedView = View::Device;
             m_viewTrackIds.clear();
-            m_currentTracks.clear();
+            clearTrackRows();
             m_selectedViewName = QStringLiteral("Devices");
             setStatusMessage(QStringLiteral("Device removed"));
             emit selectedDeviceChanged();
@@ -1106,7 +1219,10 @@ void DeviceLibraryManager::publishDevices()
         if (found == m_devices.cend())
             continue;
         const DeviceState& state = found.value();
+        const bool localRb = state.kind == rekordbox::DeviceLibraryKind::LocalRb;
         QVariantMap item;
+        item.insert(QStringLiteral("localRb"), localRb);
+        item.insert(QStringLiteral("locked"), localRb && state.localRbLocked);
         item.insert(QStringLiteral("id"), state.id);
         item.insert(QStringLiteral("name"), state.name);
         item.insert(QStringLiteral("volumeLabel"), state.volumeLabel);
@@ -1118,8 +1234,8 @@ void DeviceLibraryManager::publishDevices()
         item.insert(QStringLiteral("mounted"), state.ready);
         item.insert(QStringLiteral("readOnly"), !m_usbWriteAllowed->load() || state.volumeReadOnly
                     || state.kind == rekordbox::DeviceLibraryKind::GenericUsb);
-        item.insert(QStringLiteral("recoveryRequired"), rekordbox::AnalysisWriter::hasPendingTransaction(state.mountPath));
-        item.insert(QStringLiteral("readEnabled"), m_usbReadEnabled);
+        item.insert(QStringLiteral("recoveryRequired"), !localRb && rekordbox::AnalysisWriter::hasPendingTransaction(state.mountPath));
+        item.insert(QStringLiteral("readEnabled"), localRb || m_usbReadEnabled);
         item.insert(QStringLiteral("volumeReadOnly"), state.volumeReadOnly);
         item.insert(QStringLiteral("scanning"), state.scanning);
         item.insert(QStringLiteral("operationPending"), state.operationPending);
@@ -1129,10 +1245,11 @@ void DeviceLibraryManager::publishDevices()
                                                    && !state.operationPending);
         item.insert(QStringLiteral("actionLabel"), state.ready ? QStringLiteral("EJECT")
                                                                  : QStringLiteral("MOUNT"));
+        const auto libraryKind = state.index ? state.index->kind : state.kind;
         item.insert(QStringLiteral("libraryType"),
-                    state.kind == rekordbox::DeviceLibraryKind::LegacyPdb
+                    localRb ? QStringLiteral("localRb") : libraryKind == rekordbox::DeviceLibraryKind::LegacyPdb
                         ? QStringLiteral("rekordboxLegacy")
-                        : (state.kind == rekordbox::DeviceLibraryKind::DeviceLibraryPlus
+                        : (libraryKind == rekordbox::DeviceLibraryKind::DeviceLibraryPlus
                                ? QStringLiteral("rekordboxDeviceLibraryPlus")
                                : QStringLiteral("genericUsb")));
         item.insert(QStringLiteral("badge"),
@@ -1154,7 +1271,8 @@ void DeviceLibraryManager::queueIndex(const QString& deviceId)
 {
     if (!m_usbReadEnabled) return;
     auto found = m_devices.find(deviceId);
-    if (found == m_devices.end() || found->kind == rekordbox::DeviceLibraryKind::GenericUsb)
+    if (found == m_devices.end() || found->kind == rekordbox::DeviceLibraryKind::GenericUsb
+        || found->kind == rekordbox::DeviceLibraryKind::LocalRb)
         return;
     found->scanning = true;
     found->status = QStringLiteral("Scanning library…");
@@ -1172,21 +1290,29 @@ void DeviceLibraryManager::queueIndex(const QString& deviceId)
     setBusy(true);
 }
 
-void DeviceLibraryManager::workerLoop()
+void DeviceLibraryManager::workerLoop(bool localBrowser)
 {
     lowerDeviceWorkerPriority();
+    auto& tasks = localBrowser ? m_localBrowserTasks : m_tasks;
+    auto& condition = localBrowser ? m_localBrowserCondition : m_workerCondition;
     rekordbox::AnalysisCache analysisCache;
+    struct MembershipCache {
+        quint64 revision;
+        quint64 playlistId;
+        QVector<quint32> members;
+    };
+    std::optional<MembershipCache> membershipCache;
     for (;;) {
         WorkerTask task;
         {
             std::unique_lock lock(m_workerMutex);
-            m_workerCondition.wait(lock, [this] {
-                return m_workerStopping || !m_tasks.empty();
+            condition.wait(lock, [this, &tasks] {
+                return m_workerStopping || !tasks.empty();
             });
-            if (m_workerStopping && m_tasks.empty())
+            if (m_workerStopping && tasks.empty())
                 return;
-            task = std::move(m_tasks.front());
-            m_tasks.pop_front();
+            task = std::move(tasks.front());
+            tasks.pop_front();
         }
 
         QPointer<DeviceLibraryManager> safeThis(this);
@@ -1291,10 +1417,158 @@ void DeviceLibraryManager::workerLoop()
             }, Qt::QueuedConnection);
             continue;
         }
+        if (task.kind == WorkerTask::Kind::LocalRbRows) {
+            if (task.localPlaylist) {
+                if (!membershipCache || membershipCache->revision != task.localRevision
+                    || membershipCache->playlistId != task.localPlaylist->id) {
+                    auto membership = rekordbox::LocalRbDatabase{}.readPlaylist(
+                        task.index->mountPath, task.passphrase, *task.localPlaylist);
+                    if (!membership.ok) {
+                        QMetaObject::invokeMethod(this, [safeThis, generation = task.generation,
+                                                index = task.index, status = membership.status,
+                                                error = std::move(membership.error)] {
+                            if (!safeThis || safeThis->m_selectedDeviceId != QStringLiteral("local-rb")
+                                || generation != safeThis->m_localRbRowsGeneration
+                                || safeThis->selectedIndex() != index)
+                                return;
+                            safeThis->m_localRbRetryPending =
+                                status == rekordbox::LocalRbDatabase::Status::Busy
+                                || status == rekordbox::LocalRbDatabase::Status::Inaccessible;
+                            safeThis->setStatusMessage(error);
+                            safeThis->setTrackRowsLoading(false);
+                        }, Qt::QueuedConnection);
+                        continue;
+                    }
+                    membershipCache = MembershipCache{task.localRevision, task.localPlaylist->id,
+                                                      std::move(membership.members)};
+                }
+                task.viewTrackIds = membershipCache->members;
+            }
+            auto rows = selectTrackRows(task);
+            bool sameOrder = task.previousRowIndex && rows.size() == task.previousRows.size();
+            int firstChanged = rows.size();
+            int lastChanged = -1;
+            if (sameOrder) {
+                for (int i = 0; i < rows.size(); ++i) {
+                    if (rows.at(i)->sourceAwareId != task.previousRows.at(i)->sourceAwareId) {
+                        sameOrder = false;
+                        break;
+                    }
+                    if (rows.at(i) != task.previousRows.at(i) && *rows.at(i) != *task.previousRows.at(i)) {
+                        firstChanged = std::min(firstChanged, i);
+                        lastChanged = i;
+                    }
+                }
+            }
+            QMetaObject::invokeMethod(this, [safeThis, generation = task.generation,
+                                              index = std::move(task.index), rows = std::move(rows),
+                                              sameOrder, firstChanged, lastChanged]() mutable {
+                if (!safeThis || safeThis->m_selectedDeviceId != QStringLiteral("local-rb")
+                    || generation != safeThis->m_localRbRowsGeneration
+                    || safeThis->selectedIndex() != index)
+                    return;
+                if (sameOrder)
+                    safeThis->m_trackModel->updateLocalRows(std::move(index), std::move(rows),
+                                                          firstChanged, lastChanged);
+                else
+                    safeThis->m_trackModel->replace({}, std::move(index), std::move(rows));
+                safeThis->setStatusMessage(tr("%1 tracks").arg(safeThis->trackCount()));
+                safeThis->setTrackRowsLoading(false);
+                emit safeThis->currentTracksChanged();
+            }, Qt::QueuedConnection);
+            continue;
+        }
+        if (task.kind == WorkerTask::Kind::LocalRb) {
+            membershipCache.reset();
+            auto result = rekordbox::LocalRbDatabase{}.readOnly(task.mountPath, task.passphrase,
+                                                                task.pathFrom, task.pathTo);
+            const bool unchanged = result.ok && task.index
+                && task.index->tracks == result.index.tracks && task.index->playlists == result.index.playlists;
+            QMetaObject::invokeMethod(this, [safeThis, generation = task.generation,
+                                              unchanged, path = task.mountPath,
+                                              result = std::move(result)]() mutable {
+                if (!safeThis || generation != safeThis->m_localRbGeneration) return;
+                const auto id = QStringLiteral("local-rb");
+                safeThis->m_localRbStatus = result.ok
+                    ? tr("%1 · %2 tracks").arg(result.format).arg(result.index.tracks.size())
+                    : result.error;
+                const bool keepSnapshot = result.status == rekordbox::LocalRbDatabase::Status::Busy
+                    || result.status == rekordbox::LocalRbDatabase::Status::Inaccessible;
+                safeThis->m_localRbRetryPending = keepSnapshot;
+                if (!keepSnapshot && safeThis->m_localRbRememberPending) {
+                    safeThis->m_localRbRememberPending = false;
+                    if (result.ok && result.format == QStringLiteral("SQLCipher 4"))
+                        safeThis->rememberLocalRbKey();
+                }
+                if (result.ok) {
+                    auto& state = safeThis->m_devices[id];
+                    state.id = id;
+                    state.name = tr("Local RB Library");
+                    state.mountPath = result.index.mountPath;
+                    state.kind = rekordbox::DeviceLibraryKind::LocalRb;
+                    const bool wasReady = state.ready;
+                    state.volumeReadOnly = state.ready = true;
+                    state.localRbLocked = false;
+                    state.status = safeThis->m_localRbStatus;
+                    if (!unchanged)
+                        state.index = std::make_shared<const rekordbox::DeviceIndex>(std::move(result.index));
+                    if (!safeThis->m_deviceOrder.contains(id)) safeThis->m_deviceOrder.prepend(id);
+                    if (safeThis->m_selectedDeviceId == id) {
+                        if (!wasReady)
+                            emit safeThis->selectedDeviceChanged();
+                        if (!unchanged)
+                            safeThis->refreshSelectedView(state, true);
+                        else if (safeThis->m_selectedView == View::Playlist)
+                            safeThis->rebuildCurrentTracks();
+                    }
+                } else if (result.status == rekordbox::LocalRbDatabase::Status::KeyRequired
+                           || (result.status == rekordbox::LocalRbDatabase::Status::Invalid
+                               && result.format == QStringLiteral("SQLCipher 4"))) {
+                    auto& state = safeThis->m_devices[id];
+                    const bool wasReady = state.ready;
+                    state.id = id;
+                    state.name = tr("Local RB Library");
+                    state.mountPath = path;
+                    state.kind = rekordbox::DeviceLibraryKind::LocalRb;
+                    state.ready = false;
+                    state.volumeReadOnly = state.localRbLocked = true;
+                    state.index.reset();
+                    state.status = safeThis->m_localRbStatus;
+                    if (!safeThis->m_deviceOrder.contains(id)) safeThis->m_deviceOrder.prepend(id);
+                    if (safeThis->m_selectedDeviceId == id) {
+                        if (wasReady) {
+                            safeThis->m_selectedView = View::Device;
+                            safeThis->m_viewTrackIds.clear();
+                            safeThis->clearTrackRows();
+                            emit safeThis->selectedDeviceChanged();
+                            emit safeThis->currentTracksChanged();
+                            emit safeThis->currentNavigationChanged();
+                        }
+                        safeThis->setStatusMessage(state.status);
+                    }
+                } else if (!keepSnapshot) {
+                    safeThis->m_devices.remove(id);
+                    safeThis->m_deviceOrder.removeAll(id);
+                    if (safeThis->m_selectedDeviceId == id) {
+                        safeThis->m_selectedDeviceId.clear();
+                        safeThis->m_viewTrackIds.clear();
+                        safeThis->clearTrackRows();
+                        safeThis->setStatusMessage(safeThis->m_localRbStatus);
+                        emit safeThis->selectedDeviceChanged();
+                        emit safeThis->currentTracksChanged();
+                        emit safeThis->currentNavigationChanged();
+                    }
+                }
+                safeThis->publishDevices();
+                safeThis->updateLocalRbWatch();
+                emit safeThis->localRbChanged();
+            }, Qt::QueuedConnection);
+            continue;
+        }
         if (task.kind == WorkerTask::Kind::Index) {
             rekordbox::DeviceSource::Result result;
             if (m_usbReadAllowed.load())
-                result = rekordbox::DeviceSource{}.readIndexReadOnly(task.mountPath, task.deviceId);
+                result = rekordbox::DeviceSource{}.readIndexReadOnly(task.mountPath, task.deviceId, false);
             else
                 result.error = QStringLiteral("USB library reading is disabled");
             QMetaObject::invokeMethod(this,
@@ -1312,38 +1586,48 @@ void DeviceLibraryManager::workerLoop()
         QString editRestriction;
         bool editIdentityValid = true;
         rekordbox::AnalysisReader::Result result;
-        if (task.index && m_usbReadAllowed.load()) {
+        if (task.index && (task.index->kind == rekordbox::DeviceLibraryKind::LocalRb
+                           || m_usbReadAllowed.load())) {
             const auto found = task.index->trackBySourceAwareId.constFind(task.trackId);
             if (found != task.index->trackBySourceAwareId.cend()) {
                 track = task.index->tracks.at(*found);
-                rekordbox::DeviceSource::resolveTrackMedia(task.index->mountPath, track);
-                if (track.audioPathRecovered && task.index->conflictingFatAudioPaths.contains(track.audioPath)) {
-                    track.audioPath.clear();
-                    track.audioPathError = QStringLiteral("Several Rekordbox paths match the same FAT short-name MP3: %1")
-                                               .arg(track.relativeAudioPath);
-                }
-                if (!track.analysisPath.isEmpty()) {
-                    if (!track.audioPathRecovered && m_usbWriteAllowed->load()) {
-                        editRevisionBefore = rekordbox::AnalysisWriter::revision(task.index->mountPath, track);
-                        const auto fresh = rekordbox::DeviceSource{}.readIndexReadOnly(task.index->mountPath, task.deviceId);
-                        if (!fresh.ok) {
-                            editIdentityValid = false;
-                        } else {
-                            const auto current = fresh.index.trackBySourceAwareId.constFind(task.trackId);
-                            editIdentityValid = current != fresh.index.trackBySourceAwareId.cend()
-                                && fresh.index.tracks.at(*current).audioPath == track.audioPath
-                                && fresh.index.tracks.at(*current).analysisPath == track.analysisPath;
-                            editRestriction = fresh.index.metadataWriteRestriction;
-                            if (editIdentityValid) track = fresh.index.tracks.at(*current);
-                        }
-                        // Writable sessions must not use an mtime-only cache:
-                        // FAT timestamps can alias two different cue revisions.
-                        result = rekordbox::DeviceSource{}.readAnalysisReadOnly(*task.index, task.trackId);
-                    } else {
-                        result = analysisCache.readReadOnly(task.index, task.trackId);
+                if (task.index->kind == rekordbox::DeviceLibraryKind::LocalRb) {
+                    rekordbox::LocalRbDatabase::resolveMedia(task.index->mountPath, track);
+                    if (track.analysisPath.isEmpty())
+                        result.ok = true;
+                    else
+                        result = rekordbox::AnalysisReader{}.readRelatedReadOnly(
+                            track.analysisPath, QFileInfo(task.index->mountPath).absoluteDir().filePath("share"));
+                } else {
+                    rekordbox::DeviceSource::resolveTrackMedia(task.index->mountPath, track);
+                    if (track.audioPathRecovered && task.index->conflictingFatAudioPaths.contains(track.audioPath)) {
+                        track.audioPath.clear();
+                        track.audioPathError = QStringLiteral("Several Rekordbox paths match the same FAT short-name MP3: %1")
+                                                   .arg(track.relativeAudioPath);
                     }
-                } else
-                    result.ok = true;
+                    if (!track.analysisPath.isEmpty()) {
+                        if (!track.audioPathRecovered && m_usbWriteAllowed->load()) {
+                            editRevisionBefore = rekordbox::AnalysisWriter::revision(task.index->mountPath, track);
+                            const auto fresh = rekordbox::DeviceSource{}.readIndexReadOnly(task.index->mountPath, task.deviceId);
+                            if (!fresh.ok) {
+                                editIdentityValid = false;
+                            } else {
+                                const auto current = fresh.index.trackBySourceAwareId.constFind(task.trackId);
+                                editIdentityValid = current != fresh.index.trackBySourceAwareId.cend()
+                                    && fresh.index.tracks.at(*current).audioPath == track.audioPath
+                                    && fresh.index.tracks.at(*current).analysisPath == track.analysisPath;
+                                editRestriction = fresh.index.metadataWriteRestriction;
+                                if (editIdentityValid) track = fresh.index.tracks.at(*current);
+                            }
+                            // Writable sessions must not use an mtime-only cache:
+                            // FAT timestamps can alias two different cue revisions.
+                            result = rekordbox::DeviceSource{}.readAnalysisReadOnly(*task.index, task.trackId);
+                        } else {
+                            result = analysisCache.readReadOnly(task.index, task.trackId);
+                        }
+                    } else
+                        result.ok = true;
+                }
             } else {
                 result.error = QStringLiteral("Rekordbox track disappeared from the device index");
             }
@@ -1404,7 +1688,9 @@ void DeviceLibraryManager::applyIndexResult(QString deviceId, quint64 generation
             setStatusMessage(result.error);
     } else {
         found->index = std::make_shared<const rekordbox::DeviceIndex>(std::move(result.index));
-        found->status = QStringLiteral("%1 tracks · %2 playlists")
+        found->status = tr("%1 · %2 tracks · %3 playlists")
+                            .arg(found->index->kind == rekordbox::DeviceLibraryKind::DeviceLibraryPlus
+                                 ? tr("OneLibrary") : tr("Device Library"))
                             .arg(found->index->tracks.size())
                             .arg(found->index->playlists.size());
         if (!found->index->warning.isEmpty())
@@ -1426,11 +1712,12 @@ void DeviceLibraryManager::chooseDevice(const QString& deviceId)
         setStatusMessage(QStringLiteral("Device is no longer available"));
         return;
     }
+    ++m_localRbRowsGeneration;
     m_selectedDeviceId = deviceId;
     m_selectedView = View::Device;
     m_selectedViewName = found->name;
     m_viewTrackIds.clear();
-    m_currentTracks.clear();
+    clearTrackRows();
     m_preservePlaylistOrder = false;
     emit selectedDeviceChanged();
     emit currentNavigationChanged();
@@ -1473,7 +1760,7 @@ void DeviceLibraryManager::choosePlaylist(const QString& playlistId)
 {
     const auto device = m_devices.constFind(m_selectedDeviceId);
     bool ok = false;
-    const quint32 id = playlistId.toUInt(&ok);
+    const quint64 id = playlistId.toULongLong(&ok);
     if (device == m_devices.cend() || !device->index || !ok)
         return;
     const auto& playlists = device->index->playlists;
@@ -1501,9 +1788,10 @@ void DeviceLibraryManager::chooseCategory(const QString& category, const QString
     refreshSelectedView(*device);
 }
 
-void DeviceLibraryManager::refreshSelectedView(const DeviceState& device)
+void DeviceLibraryManager::refreshSelectedView(const DeviceState& device, bool retainRows)
 {
     const auto index = device.index;
+    const bool localRb = index->kind == rekordbox::DeviceLibraryKind::LocalRb;
     const auto& playlists = index->playlists;
     m_viewTrackIds.clear();
     QString status;
@@ -1518,6 +1806,8 @@ void DeviceLibraryManager::refreshSelectedView(const DeviceState& device)
         break;
     case View::Tracks:
         m_selectedViewName = QStringLiteral("All Tracks");
+        if (localRb)
+            break;
         m_viewTrackIds.reserve(index->tracks.size());
         for (const auto& track : index->tracks)
             m_viewTrackIds.append(track.id);
@@ -1525,7 +1815,7 @@ void DeviceLibraryManager::refreshSelectedView(const DeviceState& device)
     case View::Playlist: {
         const auto playlist = std::ranges::find(playlists, m_selectedPlaylistId, &rekordbox::Playlist::id);
         if (playlist == playlists.cend() || playlist->folder) {
-            status = QStringLiteral("The selected playlist is no longer on this USB");
+            status = tr("The selected playlist is no longer available");
         } else {
             m_selectedViewName = playlist->name;
             m_viewTrackIds = playlist->trackIds;
@@ -1554,9 +1844,14 @@ void DeviceLibraryManager::refreshSelectedView(const DeviceState& device)
     }
     emit currentNavigationChanged();
     if (status.isEmpty()) {
+        if (localRb && !retainRows && trackCount()) {
+            clearTrackRows();
+            emit currentTracksChanged();
+        }
         rebuildCurrentTracks();
     } else {
-        m_currentTracks.clear();
+        ++m_localRbRowsGeneration;
+        clearTrackRows();
         setStatusMessage(status);
         emit currentTracksChanged();
     }
@@ -1588,12 +1883,14 @@ void DeviceLibraryManager::toggleSort(const QString& field)
     setSort(field, m_sortField == field ? !m_sortAscending : true);
 }
 
-QVariantMap DeviceLibraryManager::trackMap(const rekordbox::Track& track) const
+QVariantMap DeviceLibraryManager::trackMap(const rekordbox::Track& track,
+                                           const QString& sourceId, const QString& mountPath)
 {
     QVariantMap row;
+    const bool localRb = track.sourceAwareId.startsWith(QLatin1String("local-rb:"));
     row.insert(QStringLiteral("trackId"), track.sourceAwareId);
-    row.insert(QStringLiteral("sourceType"), QStringLiteral("rekordboxDevice"));
-    row.insert(QStringLiteral("sourceId"), m_selectedDeviceId);
+    row.insert(QStringLiteral("sourceType"), localRb ? QStringLiteral("localRb") : QStringLiteral("rekordboxDevice"));
+    row.insert(QStringLiteral("sourceId"), sourceId);
     row.insert(QStringLiteral("title"), track.title);
     row.insert(QStringLiteral("artist"), track.artist);
     row.insert(QStringLiteral("album"), track.album);
@@ -1604,17 +1901,37 @@ QVariantMap DeviceLibraryManager::trackMap(const rekordbox::Track& track) const
     row.insert(QStringLiteral("key"), track.key);
     row.insert(QStringLiteral("bitrateKbps"), track.bitrateKbps);
     row.insert(QStringLiteral("rating"), track.rating);
+    if (localRb) {
+        row.insert(QStringLiteral("albumArtist"), track.albumArtist);
+        row.insert(QStringLiteral("label"), track.label);
+        row.insert(QStringLiteral("dateAdded"), track.dateAdded);
+        row.insert(QStringLiteral("fileFormat"), track.fileFormat);
+        row.insert(QStringLiteral("trackNumber"), track.trackNumber);
+        row.insert(QStringLiteral("releaseYear"), track.releaseYear);
+        row.insert(QStringLiteral("playCount"), track.playCount);
+        row.insert(QStringLiteral("sampleRate"), track.sampleRate);
+    }
     row.insert(QStringLiteral("trackColor"), track.color);
     row.insert(QStringLiteral("filePath"), track.audioPath);
     row.insert(QStringLiteral("artworkPath"), track.artworkPath);
-    row.insert(QStringLiteral("artworkUrl"), track.artworkPath.isEmpty() ? QString{}
-        : QUrl::fromLocalFile(track.artworkPath).toString(QUrl::FullyEncoded));
+    QString artworkUrl;
+    if (!track.artworkPath.isEmpty()) {
+        artworkUrl = QUrl::fromLocalFile(track.artworkPath).toString(QUrl::FullyEncoded);
+    } else if (localRb && !mountPath.isEmpty() && !track.relativeArtworkPath.isEmpty()) {
+        const auto encode = [](const QString& path) {
+            return QString::fromLatin1(path.toUtf8().toBase64(QByteArray::Base64UrlEncoding
+                                                            | QByteArray::OmitTrailingEquals));
+        };
+        artworkUrl = QStringLiteral("image://coverart/local-rb-file/")
+            + encode(mountPath) + u'/' + encode(track.relativeArtworkPath);
+    }
+    row.insert(QStringLiteral("artworkUrl"), artworkUrl);
     row.insert(QStringLiteral("loadIssue"), track.audioPathError);
-    const auto device = m_devices.constFind(m_selectedDeviceId);
-    const QString repairPath = device == m_devices.cend() ? QString{}
-        : rekordbox::DeviceSource::repairAudioRelativePath(device->mountPath, track.relativeAudioPath);
-    row.insert(QStringLiteral("expectedAudioPath"),
-               repairPath.isEmpty() ? track.relativeAudioPath : u'/' + repairPath);
+    const QString repairPath = localRb || mountPath.isEmpty() ? QString{}
+        : rekordbox::DeviceSource::repairAudioRelativePath(mountPath, track.relativeAudioPath);
+    if (!localRb)
+        row.insert(QStringLiteral("expectedAudioPath"),
+                   repairPath.isEmpty() ? track.relativeAudioPath : u'/' + repairPath);
     if (track.audioPathRecovered && !track.audioPath.isEmpty()) {
         auto exportedPath = track.relativeAudioPath;
         exportedPath.replace(QLatin1Char('\\'), QLatin1Char('/'));
@@ -1633,30 +1950,100 @@ void DeviceLibraryManager::rebuildCurrentTracks()
 {
     const auto index = selectedIndex();
     if (!index) {
-        if (!m_currentTracks.isEmpty()) {
-            m_currentTracks.clear();
+        if (trackCount() || trackRowsLoading()) {
+            clearTrackRows();
             emit currentTracksChanged();
         }
         return;
     }
+    if (m_selectedView == View::Device || m_selectedView == View::Playlists)
+        return;
+    WorkerTask task;
+    task.index = index;
+    task.deviceId = m_selectedDeviceId;
+    task.mountPath = index->mountPath;
+    task.viewTrackIds = m_viewTrackIds;
+    task.allTracks = m_selectedView == View::Tracks
+        && index->kind == rekordbox::DeviceLibraryKind::LocalRb;
+    task.filter = m_filterText;
+    task.sortField = m_sortField;
+    task.sortAscending = m_sortAscending;
+    task.preserveOrder = m_preservePlaylistOrder;
+    if (index->kind == rekordbox::DeviceLibraryKind::LocalRb) {
+        if (m_selectedView == View::Playlist) {
+            const auto playlist = std::ranges::find(index->playlists, m_selectedPlaylistId,
+                                                     &rekordbox::Playlist::id);
+            if (playlist == index->playlists.end() || playlist->folder)
+                return;
+            task.localPlaylist = *playlist;
+            task.passphrase = m_localRbPassphrase;
+            task.localRevision = m_localRbGeneration;
+        }
+        task.kind = WorkerTask::Kind::LocalRbRows;
+        task.generation = ++m_localRbRowsGeneration;
+        m_trackModel->captureLocalRows(task);
+        setTrackRowsLoading(true);
+        {
+            std::lock_guard lock(m_workerMutex);
+            std::erase_if(m_localBrowserTasks, [](const WorkerTask& pending) {
+                return pending.kind == WorkerTask::Kind::LocalRbRows;
+            });
+            m_localBrowserTasks.push_back(std::move(task));
+        }
+        m_localBrowserCondition.notify_one();
+        return;
+    }
+    QVariantList rows;
+    for (const auto* track : selectTrackRows(task))
+        rows.append(trackMap(*track, task.deviceId, task.mountPath));
+    m_trackModel->replace(std::move(rows));
+    setStatusMessage(tr("%1 tracks").arg(trackCount()));
+    emit currentTracksChanged();
+}
+
+QVector<const rekordbox::Track*> DeviceLibraryManager::selectTrackRows(const WorkerTask& task)
+{
+    const auto& index = task.index;
     QVector<const rekordbox::Track*> rows;
-    rows.reserve(m_viewTrackIds.size());
-    const auto terms = brockdj::library::trackSearchTerms(m_filterText);
-    for (quint32 id : std::as_const(m_viewTrackIds)) {
-        const auto found = index->trackById.constFind(id);
-        if (found == index->trackById.cend())
-            continue;
-        const auto& track = index->tracks.at(*found);
-        if (!terms.isEmpty() && !brockdj::library::matchesTrackSearch(
-                {track.title, track.artist, track.album, track.genre, track.key, track.comment,
-                 QFileInfo(track.relativeAudioPath).fileName()}, terms))
-            continue;
+    rows.reserve(task.allTracks ? index->tracks.size() : task.viewTrackIds.size());
+    const auto terms = brockdj::library::trackSearchTerms(task.filter);
+    const auto appendIfMatching = [&](const rekordbox::Track& track) {
+        if (!terms.isEmpty()) {
+            const auto fileName = [&] {
+                auto path = QStringView(track.relativeAudioPath);
+                return path.sliced(std::max(path.lastIndexOf(u'/'), path.lastIndexOf(u'\\')) + 1).toString();
+            };
+            if (terms.size() == 1) {
+                const auto& term = terms.front();
+                const auto matches = [&](const QString& field) {
+                    return !field.isEmpty() && brockdj::library::normalizeTrackSearch(field).contains(term);
+                };
+                if (!matches(track.title) && !matches(track.artist)
+                    && !matches(track.album) && !matches(track.genre) && !matches(track.key)
+                    && !matches(track.comment) && !matches(fileName()))
+                    return;
+            } else if (!brockdj::library::matchesTrackSearch(
+                           {track.title, track.artist, track.album, track.genre, track.key,
+                            track.comment, fileName()}, terms)) {
+                return;
+            }
+        }
         rows.append(&track);
+    };
+    if (task.allTracks) {
+        for (const auto& track : index->tracks)
+            appendIfMatching(track);
+    } else {
+        for (quint32 id : task.viewTrackIds) {
+            const auto found = index->trackById.constFind(id);
+            if (found != index->trackById.cend())
+                appendIfMatching(index->tracks.at(*found));
+        }
     }
 
-    if (!m_preservePlaylistOrder) {
-        const QString field = m_sortField;
-        const bool ascending = m_sortAscending;
+    if (!task.preserveOrder) {
+        const QString field = task.sortField;
+        const bool ascending = task.sortAscending;
         std::stable_sort(rows.begin(), rows.end(), [field, ascending](const auto* a, const auto* b) {
             int comparison = 0;
             if (field == QStringLiteral("bpm"))
@@ -1688,13 +2075,7 @@ void DeviceLibraryManager::rebuildCurrentTracks()
             return ascending ? comparison < 0 : comparison > 0;
         });
     }
-    QVariantList next;
-    next.reserve(rows.size());
-    for (const auto* track : rows)
-        next.append(trackMap(*track));
-    m_currentTracks = std::move(next);
-    setStatusMessage(QStringLiteral("%1 tracks").arg(m_currentTracks.size()));
-    emit currentTracksChanged();
+    return rows;
 }
 
 QVariantList DeviceLibraryManager::currentPlaylists() const
@@ -1703,14 +2084,14 @@ QVariantList DeviceLibraryManager::currentPlaylists() const
     const auto index = selectedIndex();
     if (!index)
         return result;
-    QHash<quint32, quint32> parents;
+    QHash<quint64, quint64> parents;
     for (const auto& playlist : index->playlists)
         parents.insert(playlist.id, playlist.parentId);
     result.reserve(index->playlists.size());
     for (const auto& playlist : index->playlists) {
         int depth = 0;
-        quint32 parent = playlist.parentId;
-        QSet<quint32> visited;
+        quint64 parent = playlist.parentId;
+        QSet<quint64> visited;
         while (parent != 0 && parents.contains(parent) && depth < 32
                && !visited.contains(parent)) {
             visited.insert(parent);
@@ -1725,7 +2106,8 @@ QVariantList DeviceLibraryManager::currentPlaylists() const
         item.insert(QStringLiteral("name"), playlist.name);
         item.insert(QStringLiteral("folder"), playlist.folder);
         item.insert(QStringLiteral("depth"), depth);
-        item.insert(QStringLiteral("trackCount"), playlist.trackIds.size());
+        item.insert(QStringLiteral("trackCount"), index->kind == rekordbox::DeviceLibraryKind::LocalRb
+            ? playlist.localTrackCount : playlist.trackIds.size());
         result.append(item);
     }
     return result;
@@ -1775,46 +2157,80 @@ bool DeviceLibraryManager::selectedDeviceReady() const
 void DeviceLibraryManager::requestDeckLoad(const QString& sourceAwareTrackId,
                                             const QString& deckLetter)
 {
-    const auto fail = [this, &deckLetter](const QString& message) {
+    requestDeckLoad(sourceAwareTrackId, deckLetter, {});
+}
+
+void DeviceLibraryManager::requestDeckLoad(const QString& sourceAwareTrackId,
+                                           const QString& deckLetter, DeckLoadCompletion completion)
+{
+    const auto fail = [this, &deckLetter, &completion](const QString& message) {
         setStatusMessage(message);
-        emit deckLoadFailed(deckLetter, message);
+        if (completion)
+            completion({}, message);
+        else
+            emit deckLoadFailed(deckLetter, message);
     };
-    if (!m_usbReadEnabled) {
+    if (deckLetter.size() != 1 || deckLetter.front() < QLatin1Char('A') || deckLetter.front() > QLatin1Char('D')) {
+        fail(tr("Invalid deck for external track load"));
+        return;
+    }
+    const auto requestId = ++m_nextDeckLoad;
+    m_latestDeckLoads.insert(deckLetter, requestId);
+    if (auto previous = m_deckLoadCompletions.take(deckLetter)) {
+        QMetaObject::invokeMethod(this, [previous = std::move(previous)] {
+            previous({}, {});
+        }, Qt::QueuedConnection);
+    }
+    const bool localRb = sourceAwareTrackId.startsWith(QLatin1String("local-rb:"));
+    const QString deviceId = localRb ? QStringLiteral("local-rb")
+        : completion ? sourceAwareTrackId.section(u':', 1, -2) : m_selectedDeviceId;
+    if (!localRb && !m_usbReadEnabled) {
         fail(QStringLiteral("USB library reading is disabled in Settings > USB"));
         return;
     }
-    const auto chosen = m_devices.constFind(m_selectedDeviceId);
-    if (chosen != m_devices.cend() && rekordbox::AnalysisWriter::hasPendingTransaction(chosen->mountPath)) {
+    const auto chosen = m_devices.constFind(deviceId);
+    if (!localRb && chosen != m_devices.cend() && rekordbox::AnalysisWriter::hasPendingTransaction(chosen->mountPath)) {
         fail(QStringLiteral("Interrupted USB edit: restore it in Settings > USB before loading"));
         return;
     }
-    const auto index = selectedIndex();
-    const auto device = m_devices.constFind(m_selectedDeviceId);
+    const auto device = m_devices.constFind(deviceId);
+    const auto index = device == m_devices.cend() ? nullptr : device->index;
     if (!index || device == m_devices.cend() || device->operationPending) {
-        fail(QStringLiteral("The USB device is unavailable or is being ejected"));
+        fail(localRb ? tr("The Local RB Library is unavailable")
+                     : tr("The USB device is unavailable or is being ejected"));
         return;
     }
     const auto track = index->trackBySourceAwareId.constFind(sourceAwareTrackId);
     if (track == index->trackBySourceAwareId.cend()) {
-        fail(QStringLiteral("The selected track is no longer in this USB library"));
+        fail(tr("The selected track is no longer in this library"));
         return;
     }
+    if (completion)
+        m_deckLoadCompletions.insert(deckLetter, std::move(completion));
     WorkerTask task;
     task.kind = WorkerTask::Kind::Analysis;
-    task.generation = m_generation;
-    task.deviceId = m_selectedDeviceId;
+    task.generation = requestId;
+    task.deviceId = deviceId;
     task.deckLetter = deckLetter;
     task.trackId = sourceAwareTrackId;
     task.index = index;
     {
         std::lock_guard lock(m_workerMutex);
+        std::erase_if(m_tasks, [this, &deckLetter](const WorkerTask& pending) {
+            if (pending.kind != WorkerTask::Kind::Analysis || pending.deckLetter != deckLetter)
+                return false;
+            auto device = m_devices.find(pending.deviceId);
+            if (device != m_devices.end() && device->pendingAnalysisReads > 0)
+                --device->pendingAnalysisReads;
+            return true;
+        });
         m_tasks.push_front(std::move(task));
     }
-    auto mutableDevice = m_devices.find(m_selectedDeviceId);
+    auto mutableDevice = m_devices.find(deviceId);
     if (mutableDevice != m_devices.end())
         ++mutableDevice->pendingAnalysisReads;
     m_workerCondition.notify_one();
-    setStatusMessage(QStringLiteral("Reading Rekordbox analysis…"));
+    setStatusMessage(tr("Reading track analysis…"));
     publishDevices();
 }
 
@@ -1825,23 +2241,35 @@ void DeviceLibraryManager::applyAnalysisResult(
     std::shared_ptr<UsbEditSession> editSession)
 {
     auto device = m_devices.find(deviceId);
-    Q_UNUSED(generation)
     if (device != m_devices.end() && device->pendingAnalysisReads > 0)
         --device->pendingAnalysisReads;
     publishDevices();
-    if (device == m_devices.end() || !sourceIndex || device->index != sourceIndex) {
-        emit deckLoadFailed(deckLetter, QStringLiteral("Device was removed during track load"));
+    if (m_latestDeckLoads.value(deckLetter) != generation)
+        return;
+    const auto completion = m_deckLoadCompletions.take(deckLetter);
+    const auto fail = [&](const QString& message) {
+        if (completion)
+            completion({}, message);
+        else
+            emit deckLoadFailed(deckLetter, message);
+    };
+    // publishDevices can call navigation handlers synchronously.
+    device = m_devices.find(deviceId);
+    const bool localRb = deviceId == QStringLiteral("local-rb");
+    if (device == m_devices.end() || !sourceIndex
+        || (localRb ? device->mountPath != sourceIndex->mountPath : device->index != sourceIndex)) {
+        fail(QStringLiteral("Device was removed during track load"));
         return;
     }
     if (device->operationPending) {
-        emit deckLoadFailed(deckLetter, QStringLiteral("The USB device is being ejected"));
+        fail(QStringLiteral("The USB device is being ejected"));
         return;
     }
     if (track.audioPath.isEmpty()) {
         const auto message = QStringLiteral("%1 — %2").arg(track.title,
-            track.audioPathError.isEmpty() ? QStringLiteral("The USB audio file is unavailable.") : track.audioPathError);
+            track.audioPathError.isEmpty() ? tr("The audio file is unavailable.") : track.audioPathError);
         setStatusMessage(message);
-        emit deckLoadFailed(deckLetter, message);
+        fail(message);
         return;
     }
     if (!result.ok) {
@@ -1850,8 +2278,8 @@ void DeviceLibraryManager::applyAnalysisResult(
         result.analysis = {};
     }
 
-    if (!m_usbReadEnabled) {
-        emit deckLoadFailed(deckLetter, QStringLiteral("USB library reading was disabled during load"));
+    if (!localRb && !m_usbReadEnabled) {
+        fail(QStringLiteral("USB library reading was disabled during load"));
         return;
     }
     if (editSession) {
@@ -1862,12 +2290,12 @@ void DeviceLibraryManager::applyAnalysisResult(
         }
         m_usbEditSessions.insert(editSession->token, editSession);
     }
-    QVariantMap request = trackMap(track);
+    QVariantMap request = trackMap(track, deviceId, sourceIndex->mountPath);
     request.insert(QStringLiteral("usbEditSession"),
                    editSession && !editSession->revision.isEmpty() ? editSession->token : QString{});
     request.insert(QStringLiteral("sourceId"), deviceId);
     request.insert(QStringLiteral("readOnlyExternal"), true);
-    request.insert(QStringLiteral("analysisOrigin"), QStringLiteral("rekordboxDevice"));
+    request.insert(QStringLiteral("analysisOrigin"), localRb ? QStringLiteral("localRb") : QStringLiteral("rekordboxDevice"));
     QVariantList beats;
     beats.reserve(result.analysis.beats.size());
     for (const auto& beat : result.analysis.beats) {
@@ -1892,6 +2320,8 @@ void DeviceLibraryManager::applyAnalysisResult(
     request.insert(QStringLiteral("memoryCues"), cuesToVariant(result.analysis.memoryCues));
     request.insert(QStringLiteral("loops"), cuesToVariant(result.analysis.loops));
     request.insert(QStringLiteral("waveformPreview"), result.analysis.waveformPreview);
+    request.insert(QStringLiteral("waveformDetail"), result.analysis.waveformDetail.columns);
+    request.insert(QStringLiteral("waveformDetailFormat"), static_cast<int>(result.analysis.waveformDetail.format));
     QVariantList phrases;
     phrases.reserve(result.analysis.phrases.size());
     const auto& grid = result.analysis.beats;
@@ -1913,9 +2343,12 @@ void DeviceLibraryManager::applyAnalysisResult(
     }
     request.insert(QStringLiteral("phrases"), phrases);
     setStatusMessage(result.analysis.beats.isEmpty()
-        ? QStringLiteral("Loading track without Rekordbox beatgrid")
-        : QStringLiteral("Rekordbox beatgrid ready"));
-    emit deckLoadReady(deckLetter, request);
+        ? tr("Loading without an external beatgrid")
+        : tr("External beatgrid ready"));
+    if (completion)
+        completion(request, {});
+    else
+        emit deckLoadReady(deckLetter, request);
 }
 
 void DeviceLibraryManager::setBusy(bool value)
@@ -1944,22 +2377,214 @@ void DeviceLibraryManager::setUsbLibraryAccess(bool readEnabled, bool writeEnabl
         for (const auto& session : std::as_const(m_usbEditSessions)) session->attached.store(false);
         m_usbEditSessions.clear();
         for (auto it = m_devices.begin(); it != m_devices.end(); ++it) {
+            if (it->kind == rekordbox::DeviceLibraryKind::LocalRb) continue;
             it->index.reset();
             it->scanGeneration = ++m_generation;
             it->scanning = false;
             if (it->kind != rekordbox::DeviceLibraryKind::GenericUsb)
                 it->status = QStringLiteral("USB library reading is disabled");
         }
-        m_currentTracks.clear();
-        m_viewTrackIds.clear();
-        emit currentTracksChanged();
-        emit currentNavigationChanged();
-        setStatusMessage(QStringLiteral("USB library reading is disabled"));
+        if (m_selectedDeviceId != QStringLiteral("local-rb")) {
+            clearTrackRows();
+            m_viewTrackIds.clear();
+            emit currentTracksChanged();
+            emit currentNavigationChanged();
+            setStatusMessage(QStringLiteral("USB library reading is disabled"));
+        }
     } else {
         for (const auto& id : std::as_const(m_deviceOrder)) queueIndex(id);
     }
     publishDevices();
 }
+
+void DeviceLibraryManager::configureLocalRb(bool enabled, bool automaticRefresh,
+    const QString& path, const QString& from, const QString& to)
+{
+    const auto nextPath = path.trimmed().isEmpty() ? rekordbox::LocalRbDatabase::defaultPath()
+        : QFileInfo(path.trimmed()).absoluteFilePath();
+    const bool restoreKey = enabled && (!m_localRbEnabled || nextPath != m_localRbPath);
+    ++m_localRbGeneration;
+    if (!enabled || nextPath != m_localRbPath) {
+        m_localRbPassphrase.clear();
+        m_localRbRememberPending = false;
+        m_localRbRemembered = false;
+        m_localRbStorageError.clear();
+        const auto id = QStringLiteral("local-rb");
+        m_devices.remove(id);
+        m_deviceOrder.removeAll(id);
+        if (m_selectedDeviceId == id) {
+            m_selectedDeviceId.clear();
+            clearTrackRows();
+            m_viewTrackIds.clear();
+            emit selectedDeviceChanged();
+            emit currentTracksChanged();
+            emit currentNavigationChanged();
+        }
+        publishDevices();
+    }
+    m_localRbEnabled = enabled;
+    m_localRbAuto = automaticRefresh;
+    m_localRbRetryPending = false;
+    m_localRbPath = nextPath;
+    if (restoreKey)
+        restoreLocalRbKey();
+    m_localRbFrom = from.trimmed();
+    m_localRbTo = QDir::isAbsolutePath(to) ? to : QString{};
+    m_localRbDebounce.setSingleShot(true);
+    m_localRbDebounce.setInterval(450);
+    m_localRbPoll.setInterval(5000);
+    connect(&m_localRbDebounce, &QTimer::timeout, this, &DeviceLibraryManager::refreshLocalRb, Qt::UniqueConnection);
+    const auto changed = [this] {
+        if (m_localRbAuto && m_localRbEnabled) m_localRbDebounce.start();
+    };
+    disconnect(&m_localRbWatch, nullptr, this, nullptr);
+    connect(&m_localRbWatch, &QFileSystemWatcher::fileChanged, this, changed);
+    connect(&m_localRbWatch, &QFileSystemWatcher::directoryChanged, this, changed);
+    disconnect(&m_localRbPoll, nullptr, this, nullptr);
+    connect(&m_localRbPoll, &QTimer::timeout, this, [this] {
+        QByteArray revision;
+        for (const auto& suffix : {QString{}, QStringLiteral("-wal")}) {
+            const QFileInfo file(m_localRbPath + suffix);
+            revision += QByteArray::number(file.exists()) + ':' + QByteArray::number(file.size())
+                + ':' + QByteArray::number(file.lastModified().toMSecsSinceEpoch()) + ';';
+        }
+        if (revision != m_localRbRevision || m_localRbRetryPending) {
+            m_localRbRevision = revision;
+            refreshLocalRb();
+        }
+    });
+    updateLocalRbWatch();
+    if (enabled && automaticRefresh) m_localRbPoll.start();
+    else m_localRbPoll.stop();
+    if (enabled) refreshLocalRb();
+    else {
+        m_localRbStatus = tr("Disabled");
+        emit localRbChanged();
+    }
+}
+
+void DeviceLibraryManager::updateLocalRbWatch()
+{
+    const auto paths = m_localRbWatch.files() + m_localRbWatch.directories();
+    if (!paths.isEmpty()) m_localRbWatch.removePaths(paths);
+    if (!m_localRbEnabled || !m_localRbAuto) return;
+    QDir directory = QFileInfo(m_localRbPath).absoluteDir();
+    while (!directory.exists() && directory.cdUp()) {}
+    QStringList watch{directory.absolutePath()};
+    for (const auto& suffix : {QString{}, QStringLiteral("-wal")})
+        if (QFileInfo::exists(m_localRbPath + suffix)) watch.append(m_localRbPath + suffix);
+    m_localRbWatch.addPaths(watch);
+}
+
+void DeviceLibraryManager::refreshLocalRb()
+{
+    if (!m_localRbEnabled) return;
+    if (!m_localBrowserWorker.joinable())
+        m_localBrowserWorker = std::thread([this] { workerLoop(true); });
+    WorkerTask task;
+    task.kind = WorkerTask::Kind::LocalRb;
+    task.generation = ++m_localRbGeneration;
+    task.mountPath = m_localRbPath;
+    task.passphrase = m_localRbPassphrase;
+    task.pathFrom = m_localRbFrom;
+    task.pathTo = m_localRbTo;
+    if (const auto current = m_devices.constFind(QStringLiteral("local-rb")); current != m_devices.cend())
+        task.index = current->index;
+    {
+        std::lock_guard lock(m_workerMutex);
+        std::erase_if(m_localBrowserTasks, [](const WorkerTask& pending) {
+            return pending.kind == WorkerTask::Kind::LocalRb;
+        });
+        m_localBrowserTasks.push_back(std::move(task));
+    }
+    m_localBrowserCondition.notify_one();
+    m_localRbStatus = tr("Reading local library…");
+    emit localRbChanged();
+}
+
+void DeviceLibraryManager::setLocalRbKeyDirectory(const QString& directory)
+{
+#ifdef Q_OS_UNIX
+    if (QDir::isAbsolutePath(directory))
+        m_localRbKeyDirectory = directory;
+#else
+    Q_UNUSED(directory);
+#endif
+}
+
+QString DeviceLibraryManager::localRbKeyPath() const
+{
+    if (!localRbCanRemember() || m_localRbPath.isEmpty())
+        return {};
+    const auto id = QCryptographicHash::hash(m_localRbPath.toUtf8(), QCryptographicHash::Sha256).toHex();
+    return QDir(m_localRbKeyDirectory).filePath(QStringLiteral("local-rb-") + QString::fromLatin1(id)
+                                                + QStringLiteral(".key"));
+}
+
+void DeviceLibraryManager::restoreLocalRbKey()
+{
+#ifdef Q_OS_UNIX
+    const auto path = localRbKeyPath();
+    if (path.isEmpty())
+        return;
+    const QFileInfo info(path);
+    if (!info.exists() && !info.isSymLink())
+        return;
+    m_localRbRemembered = true;
+    QFile file(path);
+    constexpr auto shared = QFileDevice::ReadGroup | QFileDevice::WriteGroup | QFileDevice::ExeGroup
+        | QFileDevice::ReadOther | QFileDevice::WriteOther | QFileDevice::ExeOther;
+    if (info.isSymLink() || !info.isFile() || info.ownerId() != geteuid()
+        || (info.permissions() & shared) || !file.open(QIODevice::ReadOnly)) {
+        m_localRbStorageError = tr("The saved key is not a private, readable file.");
+        return;
+    }
+    const auto key = file.read(4097);
+    if (key.isEmpty() || key.size() > 4096 || key.contains('\0') || file.error() != QFileDevice::NoError) {
+        m_localRbStorageError = tr("The saved key could not be read.");
+        return;
+    }
+    m_localRbPassphrase = key;
+#endif
+}
+
+void DeviceLibraryManager::rememberLocalRbKey()
+{
+    const auto path = localRbKeyPath();
+    QSaveFile file(path);
+    file.setDirectWriteFallback(false);
+    if (path.isEmpty() || !QDir().mkpath(m_localRbKeyDirectory) || !file.open(QIODevice::WriteOnly)
+        || !file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner)
+        || file.write(m_localRbPassphrase) != m_localRbPassphrase.size() || !file.commit()) {
+        m_localRbStorageError = tr("The key was accepted but could not be saved privately.");
+        return;
+    }
+    m_localRbRemembered = true;
+    m_localRbStorageError.clear();
+}
+
+void DeviceLibraryManager::forgetLocalRbKey()
+{
+    const auto path = localRbKeyPath();
+    const QFileInfo info(path);
+    if (!path.isEmpty() && (info.exists() || info.isSymLink()) && !QFile::remove(path)) {
+        m_localRbStorageError = tr("The saved key could not be removed.");
+        emit localRbChanged();
+        return;
+    }
+    m_localRbRemembered = m_localRbRememberPending = false;
+    m_localRbStorageError.clear();
+    emit localRbChanged();
+}
+
+void DeviceLibraryManager::unlockLocalRb(const QString& passphrase, bool remember)
+{
+    m_localRbPassphrase = passphrase.toUtf8();
+    m_localRbRememberPending = remember && localRbCanRemember()
+        && !m_localRbPassphrase.isEmpty() && m_localRbPassphrase.size() <= 4096;
+    refreshLocalRb();
+}
+
 void DeviceLibraryManager::requestUsbEdits(const QString& sessionId, quint64 sequence,
                                           const QVariantMap& changes)
 {

@@ -297,10 +297,11 @@ that a supplied overview is published without claiming a full-resolution cache.
 The ANLZ reader seeks over unsupported sections instead of loading entire
 DAT/EXT/2EX files. Documented **PWAV** columns supply a neutral monochrome
 full-track overview; the low five bits are amplitude, the upper three are
-display intensity, not spectral energy. Tiny PWV2, RGB PWV4, three-band PWV6
-and scrolling PWV3/PWV5/PWV7 are not decoded. No frequency bands, RMS or
-full-resolution geometry are inferred from these preview bytes. Full-resolution
-own waveforms and their existing local caches remain authoritative.
+display intensity. Scrolling PWV7, PWV5 and PWV3 are tested in preference
+order across companion files. `track_loader` checks that the exported
+150 Hz geometry enters the renderer without being stored as PCM analysis.
+Tiny PWV2, RGB PWV4 and three-band PWV6 previews are currently skipped.
+Rapid USB requests on one deck must publish only the newest result.
 Format references: [ANLZ sections](https://djl-analysis.deepsymmetry.org/rekordbox-export-analysis/anlz.html)
 and [preview bit layout](https://github.com/Deep-Symmetry/beat-link/blob/master/src/main/java/org/deepsymmetry/beatlink/data/WaveformPreview.java).
 

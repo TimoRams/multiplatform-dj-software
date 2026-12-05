@@ -253,6 +253,7 @@ public:
 signals:
     void activeAudioSetupChanged();
     void usbSettingsChanged();
+    void localRbSettingsChanged();
     void liveSettingsChanged();
     void analysisSettingsChanged();
     void beatModelChanged();

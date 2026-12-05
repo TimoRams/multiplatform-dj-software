@@ -838,10 +838,12 @@ void DjEngine::reportTrackLoadError(const QString& message)
 
 void DjEngine::loadExternalTrack(const QVariantMap& request)
 {
-    if (!SettingsManager::getInstance().usbLibraryReadEnabled()
-        || !request.value(QStringLiteral("readOnlyExternal")).toBool()
-        || request.value(QStringLiteral("sourceType")).toString()
-            != QStringLiteral("rekordboxDevice")) {
+    const auto sourceType = request.value(QStringLiteral("sourceType")).toString();
+    const auto& settings = SettingsManager::getInstance();
+    const bool allowed = sourceType == QStringLiteral("localRb")
+        ? settings.getUiState("localRbEnabled", "1") == "1"
+        : sourceType == QStringLiteral("rekordboxDevice") && settings.usbLibraryReadEnabled();
+    if (!allowed || !request.value(QStringLiteral("readOnlyExternal")).toBool()) {
         reportTrackLoadError(QStringLiteral("Rejected untrusted external track request"));
         return;
     }
@@ -873,6 +875,10 @@ void DjEngine::loadExternalTrack(const QVariantMap& request)
             external.analysis.overviewWaveform.append(frame);
         }
     }
+    auto& detail = external.analysis.waveformDetail;
+    detail.format = static_cast<rekordbox::WaveformDetail::Format>(
+        request.value(QStringLiteral("waveformDetailFormat")).toInt());
+    detail.columns = request.value(QStringLiteral("waveformDetail")).toByteArray();
 
     const QVariantList beatValues = request.value(QStringLiteral("beats")).toList();
     external.analysis.beats.reserve(static_cast<size_t>(beatValues.size()));
@@ -1298,7 +1304,12 @@ void DjEngine::applyPreparedTrackVisuals(TrackVisualResult result)
         return;
 
     const bool acceptLoadedWaveform = result.generation != m_reanalyzedVisualGeneration;
-    if (acceptLoadedWaveform && result.waveformCacheLoaded) {
+    if (acceptLoadedWaveform && !result.importedWaveform.empty()) {
+        m_trackData->initializeCachedWaveformLines(result.waveformRenderTotalLines,
+            result.waveformRenderLinesPerSecond, std::move(result.instantOverview));
+        m_trackData->applyCachedWaveformLineBatch(result.waveformRenderTotalLines,
+            result.waveformRenderLinesPerSecond, std::move(result.importedWaveform));
+    } else if (acceptLoadedWaveform && result.waveformCacheLoaded) {
         const int expected = result.waveformCache.totalExpected > 0
             ? result.waveformCache.totalExpected : result.waveformCache.waveform.size();
         m_trackData->setTotalExpected(expected);
@@ -1319,7 +1330,7 @@ void DjEngine::applyPreparedTrackVisuals(TrackVisualResult result)
         m_trackData->setOverviewRgbData(std::move(result.instantOverview));
     }
 
-    const bool hasReusableWaveform = result.waveformCacheLoaded
+    const bool hasReusableWaveform = result.waveformCacheLoaded || result.waveformRenderTotalLines > 0
         || result.waveformRenderCacheAvailable;
     const bool needsLocalPhrases = !m_readOnlyExternalTrack && m_currentSegments.isEmpty();
     if (acceptLoadedWaveform && m_analyzer

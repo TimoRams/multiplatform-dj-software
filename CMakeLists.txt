@@ -1152,6 +1152,7 @@ add_executable(BrockDJ_rekordbox_read_only_tests
     src/library/devices/rekordbox/RekordboxAnalysisReader.cpp
     src/library/devices/rekordbox/RekordboxAnalysisWriter.cpp
     src/library/devices/rekordbox/RekordboxLibraryBpmWriter.cpp
+    src/library/devices/rekordbox/LocalRbDatabase.cpp
     src/library/devices/rekordbox/RekordboxDeviceSource.h
     src/library/devices/rekordbox/RekordboxDeviceSource.cpp)
 target_compile_definitions(BrockDJ_rekordbox_read_only_tests PRIVATE

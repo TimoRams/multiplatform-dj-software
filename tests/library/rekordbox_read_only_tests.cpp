@@ -1,5 +1,7 @@
 #include "library/devices/DeviceLibraryManager.h"
 #include "library/devices/rekordbox/RekordboxDeviceSource.h"
+#include "library/devices/rekordbox/LocalRbDatabase.h"
+#include "library/devices/rekordbox/RekordboxSqlCipher.h"
 
 #include <QCoreApplication>
 #include <QCryptographicHash>
@@ -8,6 +10,7 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
+#include <QSaveFile>
 #include <QTemporaryDir>
 #include <QThread>
 
@@ -528,10 +531,389 @@ bool runRekordboxModernTests();
 bool runRekordboxPreviewTests();
 bool runRekordboxWriteTests(const QByteArray& indexFixture);
 
+static bool testLocalRbDatabase()
+{
+#ifdef BROCKDJ_HAVE_SQLCIPHER
+    using Database = rekordbox::LocalRbDatabase;
+    const auto* api = rekordbox::detail::sqlCipherApi();
+    QTemporaryDir dir;
+    if (!require(api && dir.isValid(), "local database fixture available")) return false;
+    const auto path = dir.filePath("master.db");
+    const auto reader = Database{};
+    bool ok = require(reader.readOnly(path).status == Database::Status::Missing
+                      && !QFileInfo::exists(path), "discovery does not create missing database");
+    const auto invalid = dir.filePath("invalid.db");
+    ok &= require(saveFile(invalid, "invalid")
+                    && reader.readOnly(invalid).status == Database::Status::Invalid,
+                    "invalid database is distinguished from missing");
+    sqlite3* raw = nullptr;
+    const int opened = api->sqlite3_open_v2(QFile::encodeName(path).constData(), &raw,
+                                            SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nullptr);
+    std::unique_ptr<sqlite3, decltype(api->sqlite3_close)> writer(raw, api->sqlite3_close);
+    if (!require(opened == SQLITE_OK, "create independent encrypted fixture")) return false;
+    const auto exec = [&](const char* sql) { return api->sqlite3_exec(raw, sql, nullptr, nullptr, nullptr) == SQLITE_OK; };
+    constexpr auto schema = R"sql(
+        CREATE TABLE djmdContent(ID TEXT PRIMARY KEY, Title TEXT, ArtistID TEXT, AlbumID TEXT, GenreID TEXT,
+            KeyID TEXT, Commnt TEXT, BPM INTEGER, Length INTEGER, BitRate INTEGER, Rating INTEGER, ColorID TEXT,
+            FolderPath TEXT, AnalysisDataPath TEXT, ImagePath TEXT, LabelID TEXT, DateCreated TEXT,
+            TrackNo INTEGER, ReleaseYear INTEGER, DJPlayCount INTEGER, SampleRate INTEGER, rb_local_deleted INTEGER);
+        CREATE TABLE djmdArtist(ID TEXT PRIMARY KEY, Name TEXT);
+        CREATE TABLE djmdAlbum(ID TEXT PRIMARY KEY, Name TEXT, AlbumArtistID TEXT);
+        CREATE TABLE djmdGenre(ID TEXT PRIMARY KEY, Name TEXT);
+        CREATE TABLE djmdKey(ID TEXT PRIMARY KEY, ScaleName TEXT);
+        CREATE TABLE djmdColor(ID TEXT PRIMARY KEY, ColorCode INTEGER);
+        CREATE TABLE djmdLabel(ID TEXT PRIMARY KEY, Name TEXT);
+        CREATE TABLE djmdPlaylist(ID TEXT PRIMARY KEY, ParentID TEXT, Seq INTEGER, Name TEXT, Attribute INTEGER, rb_local_deleted INTEGER);
+        CREATE TABLE djmdSongPlaylist(ID TEXT PRIMARY KEY, PlaylistID TEXT, ContentID TEXT, TrackNo INTEGER, rb_local_deleted INTEGER);
+        CREATE TABLE djmdHistory(ID TEXT PRIMARY KEY, Seq INTEGER, Name TEXT, Attribute INTEGER, DateCreated TEXT, rb_local_deleted INTEGER);
+        CREATE TABLE djmdSongHistory(ID TEXT PRIMARY KEY, HistoryID TEXT, ContentID TEXT, TrackNo INTEGER, rb_local_deleted INTEGER);
+        INSERT INTO djmdArtist VALUES('1','Fixture Artist');
+        INSERT INTO djmdKey VALUES('1','F#m');
+        INSERT INTO djmdContent VALUES('1','Original','1',NULL,NULL,'1',NULL,12825,180,320,4,NULL,
+            'Z:/Music/Missing.mp3','/PIONEER/USBANLZ/ANLZ0000.DAT',NULL,NULL,'2024-01-01 02:00:00+02:00',1,2024,5,48000,0);
+        INSERT INTO djmdContent(ID,Title,rb_local_deleted) VALUES('2','Second',0),('3','Deleted',1);
+        INSERT INTO djmdPlaylist VALUES('5','root',1,'Folder',1,0),('6','5',1,'Set',0,0);
+        INSERT INTO djmdSongPlaylist VALUES('1','6','1',2,0),('2','6','2',1,0);
+        INSERT INTO djmdHistory VALUES('6',1,'Set History',0,'2026-09-10',0),('7',2,'Deleted Session',0,'2026-09-11',1);
+        INSERT INTO djmdSongHistory VALUES('1','6','1',2,0),('2','6','2',1,0),('3','6','2',3,0),('4','6','1',4,1);
+    )sql";
+    if (!require(exec("PRAGMA cipher_compatibility=4; PRAGMA key='fixture''s passphrase';"
+                      "PRAGMA journal_mode=WAL;") && exec(schema),
+                 "create local RB schema and ordered playlist fixture")) return false;
+    const auto read = [&] { return reader.readOnly(path, "fixture's passphrase", "Z:/Music", dir.path()); };
+    const auto bytes = [](const QString& name) {
+        QFile file(name);
+        return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray{};
+    };
+    const auto before = bytes(path);
+    const auto walBefore = bytes(path + "-wal");
+    ok &= require(reader.readOnly(path).status == Database::Status::KeyRequired
+                && reader.readOnly(path, "wrong").status == Database::Status::Invalid,
+                  "encrypted preview requires the correct passphrase");
+    const auto first = read();
+    if (!require(first.ok && first.index.tracks.size() == 2 && first.index.playlists.size() == 4,
+                 "read a committed encrypted WAL snapshot")) return false;
+    const auto plainPath = dir.filePath("plaintext.db");
+    sqlite3* plainRaw = nullptr;
+    const int plainOpen = api->sqlite3_open_v2(QFile::encodeName(plainPath).constData(), &plainRaw,
+                                               SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nullptr);
+    std::unique_ptr<sqlite3, decltype(api->sqlite3_close)> plainWriter(plainRaw, api->sqlite3_close);
+    if (!require(plainOpen == SQLITE_OK && api->sqlite3_exec(plainRaw, schema, nullptr, nullptr, nullptr) == SQLITE_OK,
+                 "create plaintext local library fixture")) return false;
+    plainWriter.reset();
+    const auto plainBytes = bytes(plainPath);
+    const auto plain = reader.readOnly(plainPath);
+    ok &= require(plain.ok && plain.format == "SQLite" && plain.index.tracks.size() == 2
+        && plain.index.tracks.front().sourceAwareId != first.index.tracks.front().sourceAwareId
+        && bytes(plainPath) == plainBytes, "plaintext read-only access has an independent identity namespace");
+    const auto sparsePath = dir.filePath("sparse.db");
+    sqlite3* sparseRaw = nullptr;
+    const int sparseOpen = api->sqlite3_open_v2(QFile::encodeName(sparsePath).constData(), &sparseRaw,
+                                                 SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nullptr);
+    std::unique_ptr<sqlite3, decltype(api->sqlite3_close)> sparseWriter(sparseRaw, api->sqlite3_close);
+    if (!require(sparseOpen == SQLITE_OK && api->sqlite3_exec(sparseRaw, R"sql(
+        CREATE TABLE djmdContent(ID TEXT PRIMARY KEY, Title TEXT, FolderPath TEXT,
+                                 ArtistID TEXT, BPM INTEGER, rb_local_deleted INTEGER);
+        CREATE TABLE djmdPlaylist(ID TEXT PRIMARY KEY, ParentID TEXT, Seq INTEGER, Name TEXT,
+                                  Attribute INTEGER, rb_local_deleted INTEGER);
+        CREATE TABLE djmdSongPlaylist(ID TEXT PRIMARY KEY, PlaylistID TEXT, ContentID TEXT,
+                                      TrackNo INTEGER, rb_local_deleted INTEGER);
+        INSERT INTO djmdContent VALUES('1','Sparse','/audio.wav','42',12350,0);
+    )sql", nullptr, nullptr, nullptr) == SQLITE_OK, "create a library without optional metadata fields or lookup tables"))
+        return false;
+    sparseWriter.reset();
+    const auto sparse = reader.readOnly(sparsePath);
+    ok &= require(sparse.ok && sparse.index.tracks.size() == 1
+        && sparse.index.tracks.front().title == "Sparse" && sparse.index.tracks.front().bpm == 123.5
+        && sparse.index.tracks.front().artist.isEmpty() && sparse.index.tracks.front().sampleRate == 0,
+        "optional metadata omissions do not prevent browsing or invent source metadata");
+    const auto id = first.index.tracks.at(first.index.trackById.value(1)).sourceAwareId;
+    auto track = first.index.tracks.at(first.index.trackById.value(1));
+    ok &= require(track.bpm == 128.25 && track.artist == "Fixture Artist" && track.rating == 4
+        && track.key == "11A"
+        && track.dateAdded == 1704067200
+        && track.audioPath == dir.filePath("Missing.mp3")
+        && first.index.playlists.at(1).parentId == 5
+        && first.index.playlists.at(1).trackIds.isEmpty()
+        && first.index.playlists.at(1).localTrackCount == 2,
+        "mapped metadata, path and playlist hierarchy without eager membership");
+    const auto members = reader.readPlaylist(path, "fixture's passphrase", first.index.playlists.at(1));
+    const auto plays = reader.readPlaylist(path, "fixture's passphrase", first.index.playlists.at(3));
+    ok &= require(members.ok && members.members == QVector<quint32>{2, 1}
+        && plays.ok && plays.members == QVector<quint32>{2, 1, 2}
+        && first.index.playlists.at(3).localTrackCount == 3,
+        "on-demand SQL queries preserve playlist order and repeated history plays");
+    QDir().mkpath(dir.filePath("share/PIONEER/USBANLZ"));
+    ok &= require(saveFile(dir.filePath("share/PIONEER/USBANLZ/ANLZ0000.DAT"), datFixture()),
+                  "create associated analysis fixture");
+    Database::resolveMedia(path, track);
+    const auto analysis = rekordbox::AnalysisReader{}.readRelatedReadOnly(track.analysisPath, dir.filePath("share"));
+    ok &= require(track.audioPath.isEmpty() && !track.audioPathError.isEmpty()
+        && analysis.ok && !analysis.analysis.beats.isEmpty(), "missing audio and real ANLZ analysis resolution");
+    const auto anchor = dir.filePath("share/PIONEER/USBANLZ/ANLZ0000.DAT");
+    const auto extension = dir.filePath("share/PIONEER/USBANLZ/ANLZ0000.EXT");
+    ok &= require(QFile::rename(anchor, extension), "temporarily leave only an EXT sidecar");
+    Database::resolveMedia(path, track);
+    const auto partial = rekordbox::AnalysisReader{}.readRelatedReadOnly(track.analysisPath, dir.filePath("share"));
+    ok &= require(partial.ok && partial.analysis.hotCues.size() == 1
+        && !partial.analysis.beats.isEmpty(), "a missing DAT does not hide a valid sibling sidecar");
+    ok &= require(QFile::rename(extension, anchor), "restore the DAT for deck navigation tests");
+    ok &= require(!before.isEmpty() && !walBefore.isEmpty() && bytes(path) == before
+                    && bytes(path + "-wal") == walBefore, "database and WAL bytes unchanged by read");
+    ok &= require(exec("BEGIN IMMEDIATE; UPDATE djmdContent SET Title='Updated' WHERE ID='1';"),
+                  "concurrent writer starts");
+    const auto uncommitted = read();
+    ok &= require(uncommitted.ok && uncommitted.index.tracks.at(uncommitted.index.trackById.value(1)).title == "Original",
+                  "uncommitted metadata is not exposed");
+    ok &= require(exec("COMMIT"), "concurrent writer commits");
+    const auto refreshed = read();
+    ok &= require(refreshed.ok && refreshed.index.tracks.at(refreshed.index.trackById.value(1)).title == "Updated"
+        && refreshed.index.trackBySourceAwareId.contains(id), "committed metadata refresh preserves stable identity");
+    DeviceLibraryManager manager(false, nullptr);
+    const auto keyDirectory = dir.filePath("local-keys");
+    manager.setLocalRbKeyDirectory(keyDirectory);
+    manager.setUsbLibraryAccess(false, false);
+    manager.configureLocalRb(true, true, path, "Z:/Music", dir.path());
+    const auto waitFor = [](auto finished) {
+        QElapsedTimer timer;
+        timer.start();
+        while (!finished() && timer.elapsed() < 5000) {
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 25);
+            QThread::msleep(5);
+        }
+        return finished();
+    };
+    ok &= require(waitFor([&] {
+        return manager.devices().value(0).toMap().value("locked").toBool();
+    }), "detected encrypted library appears in Sources before it is unlocked");
+    const auto lockedSource = manager.devices().value(0).toMap();
+    ok &= require(lockedSource.value("id") == "local-rb" && lockedSource.value("localRb").toBool()
+        && !lockedSource.value("ready").toBool() && !lockedSource.value("canMount").toBool(),
+        "locked source is visible but is neither browsable nor mountable");
+    manager.chooseDevice("local-rb");
+    manager.unlockLocalRb("wrong", true);
+    ok &= require(waitFor([&] {
+        return manager.devices().value(0).toMap().value("locked").toBool()
+            && manager.localRbStatus().contains("incorrect");
+    }) && !manager.selectedDeviceReady() && !QFileInfo::exists(keyDirectory),
+        "a wrong passphrase leaves the source locked and is never saved");
+    manager.unlockLocalRb("fixture's passphrase", true);
+    ok &= require(waitFor([&] { return manager.selectedDeviceReady(); }),
+                  "local database publishes asynchronously independently of USB settings");
+#ifdef Q_OS_UNIX
+    {
+        const auto keyFiles = QDir(keyDirectory).entryInfoList({QStringLiteral("*.key")}, QDir::Files);
+        constexpr auto publicAccess = QFileDevice::ReadGroup | QFileDevice::WriteGroup | QFileDevice::ExeGroup
+            | QFileDevice::ReadOther | QFileDevice::WriteOther | QFileDevice::ExeOther;
+        ok &= require(manager.localRbRemembered() && keyFiles.size() == 1
+            && !(keyFiles.front().permissions() & publicAccess), "accepted key is saved with owner-only permissions");
+        DeviceLibraryManager reopened(false, nullptr);
+        reopened.setLocalRbKeyDirectory(keyDirectory);
+        reopened.configureLocalRb(true, false, path, {}, {});
+        ok &= require(waitFor([&] { return reopened.devices().value(0).toMap().value("ready").toBool(); })
+            && reopened.localRbRemembered(), "a fresh manager unlocks using the saved key");
+        reopened.configureLocalRb(true, false, plainPath, {}, {});
+        ok &= require(!reopened.localRbRemembered(), "the saved key does not apply to a different database path");
+        manager.forgetLocalRbKey();
+        reopened.configureLocalRb(true, false, path, {}, {});
+        ok &= require(waitFor([&] { return reopened.devices().value(0).toMap().value("locked").toBool(); })
+            && !reopened.localRbRemembered() && QDir(keyDirectory).entryList(QDir::Files).isEmpty()
+            && manager.selectedDeviceReady(), "forget deletes the key without locking the active session");
+    }
+#endif
+    manager.chooseDevice("local-rb");
+    manager.choosePlaylist("6");
+    ok &= require(waitFor([&] {
+        return manager.trackCount() == 2 && manager.trackAt(0).value("title") == "Second";
+    }),
+        "native source navigation keeps playlist order");
+    const auto* model = manager.trackModel();
+    const auto playlistTrackId = manager.trackAt(0).value("trackId").toString();
+    const QPersistentModelIndex persistentPlaylistRow(model->index(0, 0));
+    ok &= require(model->rowCount() == 2
+        && model->data(model->index(0, 0), Qt::UserRole).toMap() == manager.trackAt(0)
+        && manager.indexOfTrack(playlistTrackId) == 0 && manager.trackAt(-1).isEmpty(),
+        "native list model exposes individual rows and stable cursor lookup");
+    ok &= require(exec("UPDATE djmdContent SET Title='Live Refresh' WHERE ID='2';"),
+                  "commit a change while the native source is open");
+    ok &= require(waitFor([&] {
+        return manager.trackAt(0).value("title") == "Live Refresh";
+    }), "external WAL changes refresh the selected playlist without reopening it");
+    ok &= require(manager.indexOfTrack(playlistTrackId) == 0
+        && persistentPlaylistRow.isValid() && persistentPlaylistRow.row() == 0,
+        "metadata refresh updates the active playlist without resetting the model");
+    ok &= require(exec("UPDATE djmdSongPlaylist SET TrackNo=3-TrackNo WHERE PlaylistID='6';"),
+                  "commit membership order only, leaving playlist counts and track metadata unchanged");
+    ok &= require(waitFor([&] { return manager.trackAt(0).value("trackId") == id; }),
+                  "refresh invalidates cached membership even when the index is unchanged");
+    ok &= require(exec("UPDATE djmdSongPlaylist SET TrackNo=3-TrackNo WHERE PlaylistID='6';"),
+                  "restore playlist order for the atomic replacement test");
+    QVariantMap deckRequest;
+    QString deckError;
+    QObject::connect(&manager, &DeviceLibraryManager::deckLoadReady, &manager,
+                     [&](const QString& deck, const QVariantMap& request) {
+                         if (deck == "D")
+                             deckRequest = request;
+                     });
+    QObject::connect(&manager, &DeviceLibraryManager::deckLoadFailed, &manager,
+                     [&](const QString& deck, const QString& error) {
+                         if (deck == "D")
+                             deckError = error;
+                     });
+    manager.requestDeckLoad(id, "D");
+    ok &= require(waitFor([&] { return !deckError.isEmpty(); }) && deckRequest.isEmpty(),
+                  "missing audio fails deck load without publishing a replacement");
+    ok &= require(saveFile(dir.filePath("Missing.mp3"), "audio path fixture"),
+                  "make the referenced path available for deck request assembly");
+    manager.requestDeckLoad(id, "D");
+    ok &= require(waitFor([&] { return !deckRequest.isEmpty(); })
+        && deckRequest.value("filePath") == dir.filePath("Missing.mp3")
+        && deckRequest.value("sourceType") == "localRb"
+        && deckRequest.value("beats").toList().size() == 4
+        && deckRequest.value("hotCues").toList().size() == 1
+        && !deckRequest.value("memoryCues").toList().isEmpty()
+        && !deckRequest.value("loops").toList().isEmpty(),
+        "deck D request uses the original path and native cue, loop and beat payload");
+    {
+        DeviceLibraryManager lockedManager(false, nullptr);
+        lockedManager.configureLocalRb(true, false, plainPath, "Z:/Music", dir.path());
+        ok &= require(waitFor([&] { return !lockedManager.devices().isEmpty(); }),
+                      "publish the plaintext source before locking its database");
+        lockedManager.chooseDevice("local-rb");
+        lockedManager.chooseTracks();
+        ok &= require(waitFor([&] { return lockedManager.trackCount() == 2; }),
+                      "publish tracks before starting a blocked refresh");
+        const auto plainTrackId = lockedManager.trackAt(0).value("trackId").toString();
+        sqlite3* lockRaw = nullptr;
+        const auto lockOpen = api->sqlite3_open_v2(QFile::encodeName(plainPath).constData(), &lockRaw,
+                                                   SQLITE_OPEN_READWRITE, nullptr);
+        std::unique_ptr<sqlite3, decltype(api->sqlite3_close)> lockWriter(lockRaw, api->sqlite3_close);
+        if (require(lockOpen == SQLITE_OK
+                && api->sqlite3_exec(lockRaw, "BEGIN EXCLUSIVE", nullptr, nullptr, nullptr) == SQLITE_OK,
+                "hold an exclusive database lock during a Local RB refresh")) {
+            bool loadedDuringRefresh = false;
+            bool finished = false;
+            lockedManager.refreshLocalRb();
+            const auto readingStatus = lockedManager.localRbStatus();
+            QThread::msleep(40);
+            QObject::connect(&lockedManager, &DeviceLibraryManager::deckLoadReady, &lockedManager,
+                [&](const QString&, const QVariantMap& request) {
+                    loadedDuringRefresh = lockedManager.localRbStatus() == readingStatus
+                        && request.value("filePath") == dir.filePath("Missing.mp3");
+                    finished = true;
+                });
+            lockedManager.requestDeckLoad(plainTrackId, "A");
+            ok &= require(waitFor([&] { return finished; }) && loadedDuringRefresh,
+                          "deck analysis is not queued behind a locked database refresh");
+        } else {
+            ok = false;
+        }
+    }
+    const auto historyFolder = manager.currentPlaylists().value(2).toMap();
+    const auto historySession = manager.currentPlaylists().value(3).toMap();
+    ok &= require(historyFolder.value("name") == "History" && historyFolder.value("folder").toBool()
+        && historySession.value("parentId") == historyFolder.value("id")
+        && historySession.value("id") != QStringLiteral("6"),
+        "history appears under a distinct native folder without colliding with playlist IDs");
+    manager.choosePlaylist(historySession.value("id").toString());
+    ok &= require(manager.trackCount() == 0 && manager.trackRowsLoading(),
+                  "navigation hides the previous playlist while rows are loading");
+    ok &= require(waitFor([&] {
+        return manager.currentTracks().size() == 3
+            && manager.currentTracks().value(0).toMap().value("title") == "Live Refresh"
+            && manager.currentTracks().value(1).toMap().value("title") == "Updated"
+            && manager.currentTracks().value(2).toMap().value("title") == "Live Refresh";
+    }),
+        "history preserves plays in recorded order, including repeated tracks");
+    manager.chooseTracks();
+    manager.setFilterText("Live Refresh");
+    manager.setFilterText("Updated");
+    ok &= require(waitFor([&] {
+        return manager.trackCount() == 1 && manager.trackAt(0).value("title") == "Updated";
+    }), "only the latest asynchronous browser filter publishes results");
+    manager.configureLocalRb(false, false, path, {}, {});
+    if (qEnvironmentVariableIsSet("BROCKDJ_LOCAL_RB_BENCHMARK")) {
+        ok &= require(exec("INSERT INTO djmdPlaylist VALUES('8','root',2,'Large Set',0,0);"
+                           "CREATE INDEX playlist_order_fixture ON djmdSongPlaylist(PlaylistID,TrackNo,ID);"),
+                      "create a representative large-playlist fixture");
+        for (const int count : {10'000, 50'000, 100'000}) {
+            const auto sql = QByteArray("WITH RECURSIVE n(i) AS (SELECT 4 UNION ALL SELECT i+1 FROM n WHERE i<")
+                + QByteArray::number(count + 1) + ") INSERT OR IGNORE INTO djmdContent(ID,Title,FolderPath,rb_local_deleted)"
+                " SELECT CAST(i AS TEXT), 'Track '||i, 'Z:/Music/'||i||'.mp3',0 FROM n";
+            ok &= require(exec(sql.constData()), "populate large encrypted library fixture");
+            ok &= require(exec("INSERT OR IGNORE INTO djmdSongPlaylist "
+                               "SELECT 'bench-'||ID,'8',ID,CAST(ID AS INTEGER),0 "
+                               "FROM djmdContent WHERE rb_local_deleted=0;"),
+                          "populate playlist with all available tracks");
+            QElapsedTimer clock;
+            clock.start();
+            const auto large = read();
+            const auto elapsed = clock.elapsed();
+            ok &= require(large.ok && large.index.tracks.size() == count, "large collection loads without truncation");
+            std::cout << "local RB database snapshot: " << count << " tracks, " << elapsed << " ms\n";
+            manager.configureLocalRb(true, false, path, "Z:/Music", dir.path());
+            manager.unlockLocalRb("fixture's passphrase");
+            ok &= require(waitFor([&] { return manager.devices().value(0).toMap().value("ready").toBool(); }),
+                          "large database publishes a native source");
+            manager.chooseDevice("local-rb");
+            manager.setFilterText({});
+            clock.restart();
+            manager.chooseTracks();
+            ok &= require(waitFor([&] { return manager.trackCount() == count && !manager.trackRowsLoading(); }),
+                          "virtualized collection publishes the entire index without allocating track maps");
+            std::cout << "local RB browser sorted collection: " << count << " tracks, "
+                      << clock.elapsed() << " ms\n";
+            clock.restart();
+            manager.setFilterText("Live Refresh");
+            ok &= require(waitFor([&] { return manager.trackCount() == 1 && !manager.trackRowsLoading()
+                && manager.trackAt(0).value("title") == "Live Refresh"; }), "large search yields the right track");
+            std::cout << "local RB browser search: " << count << " tracks, " << clock.elapsed() << " ms\n";
+            manager.setFilterText({});
+            clock.restart();
+            manager.choosePlaylist("8");
+            ok &= require(waitFor([&] { return manager.trackCount() == count && !manager.trackRowsLoading()
+                && manager.trackAt(0).value("title") == "Updated"; }),
+                "on-demand browse publishes the entire large playlist in saved order");
+            std::cout << "local RB browser playlist open: " << count << " tracks, "
+                      << clock.elapsed() << " ms\n";
+            manager.configureLocalRb(false, false, path, {}, {});
+        }
+    }
+    const auto copyPath = dir.filePath("replacement.db");
+    ok &= require(exec("PRAGMA wal_checkpoint(TRUNCATE)") && QFile::copy(path, copyPath),
+                  "stage an independent replacement database");
+    ok &= require(exec("UPDATE djmdContent SET Title='Before atomic replacement' WHERE ID='2';"
+                       "PRAGMA wal_checkpoint(TRUNCATE)"),
+                  "checkpoint the currently watched database");
+    writer.reset();
+    manager.configureLocalRb(true, true, path, "Z:/Music", dir.path());
+    manager.unlockLocalRb("fixture's passphrase");
+    ok &= require(waitFor([&] { return manager.devices().value(0).toMap().value("ready").toBool(); }),
+                  "start watching the current database before replacement");
+    manager.chooseDevice("local-rb");
+    manager.setFilterText({});
+    manager.choosePlaylist("6");
+    ok &= require(waitFor([&] { return manager.trackAt(0).value("title") == "Before atomic replacement"; }),
+                  "the currently watched database is visible");
+    QSaveFile replacement(path);
+    const auto copyBytes = bytes(copyPath);
+    ok &= require(!copyBytes.isEmpty() && replacement.open(QIODevice::WriteOnly)
+        && replacement.write(copyBytes) == copyBytes.size() && replacement.commit(),
+        "replace the database atomically");
+    ok &= require(waitFor([&] { return manager.trackAt(0).value("title") == "Live Refresh"; })
+        && manager.indexOfTrack(playlistTrackId) == 0,
+        "atomic replacement refreshes the selected playlist and preserves track identity");
+    return ok;
+#else
+    return true;
+#endif
+}
+
 int main(int argc, char** argv)
 {
     QCoreApplication app(argc, argv);
     bool ok = true;
+    ok &= testLocalRbDatabase();
     QTemporaryDir temp;
     ok &= require(temp.isValid(), "temporary fixture root");
     {

@@ -205,12 +205,18 @@ bool runRekordboxModernTests()
                                    == QStringLiteral("Missing"),
                         "manager preserves modern playlist order");
             bool ready = false;
+            bool staleFailure = false;
             QVariantList phrases;
             QObject::connect(&manager, &DeviceLibraryManager::deckLoadReady,
                              [&](const QString&, const QVariantMap& request) {
                 phrases = request.value(QStringLiteral("phrases")).toList();
                 ready = true;
             });
+            QObject::connect(&manager, &DeviceLibraryManager::deckLoadFailed,
+                             [&](const QString& deck, const QString&) {
+                if (deck == QStringLiteral("A")) staleFailure = true;
+            });
+            manager.requestDeckLoad(QStringLiteral("rekordbox:%1:20").arg(deviceId), QStringLiteral("A"));
             manager.requestDeckLoad(QStringLiteral("rekordbox:%1:10").arg(deviceId), QStringLiteral("A"));
             wait.restart();
             while (!ready && wait.elapsed() < 5000) {
@@ -223,6 +229,12 @@ bool runRekordboxModernTests()
                             && phrases.back().toMap().value(QStringLiteral("startTime")).toDouble() == 1.0
                             && phrases.back().toMap().value(QStringLiteral("endTime")).toDouble() == 1.625,
                         "modern-only device attaches imported phrases to the deck request");
+            wait.restart();
+            while (wait.elapsed() < 50) {
+                QCoreApplication::processEvents();
+                QThread::msleep(1);
+            }
+            ok &= check(!staleFailure, "a superseded USB request cannot report failure for the new track");
         }
     }
     ok &= check(snapshot(mount) == before,
@@ -292,7 +304,8 @@ bool runRekordboxModernTests()
                 "create legacy fallback fixture");
     legacy.close();
     result = rekordbox::DeviceSource{}.readIndexReadOnly(mount, "usb");
-    ok &= check(result.ok && result.index.warning.contains(QStringLiteral("legacy export.pdb"))
+    ok &= check(result.ok && result.index.kind == rekordbox::DeviceLibraryKind::LegacyPdb
+                    && result.index.warning.contains(QStringLiteral("legacy export.pdb"))
                     && result.index.warning.contains(QStringLiteral("OneLibrary")),
                 "unreadable modern schema falls back with explicit diagnostic");
     ok &= check(execute(path,
@@ -301,8 +314,18 @@ bool runRekordboxModernTests()
         "UPDATE content SET content_id=20 WHERE content_id=4294967296;"),
         "restore supported modern schema");
     result = rekordbox::DeviceSource{}.readIndexReadOnly(mount, "usb");
-    ok &= check(result.ok && result.index.tracks.size() == 2 && result.index.warning.isEmpty(),
+    ok &= check(result.ok && result.index.kind == rekordbox::DeviceLibraryKind::DeviceLibraryPlus
+                    && result.index.tracks.size() == 2 && result.index.warning.isEmpty(),
                 "supported OneLibrary takes precedence over simultaneous legacy index");
+    ok &= check(legacy.open(QIODevice::WriteOnly | QIODevice::Truncate)
+                    && legacy.write("bad legacy export") == 17, "corrupt the fallback index");
+    legacy.close();
+    const auto browsed = rekordbox::DeviceSource{}.readIndexReadOnly(mount, "usb", false);
+    const auto forEditing = rekordbox::DeviceSource{}.readIndexReadOnly(mount, "usb");
+    ok &= check(browsed.ok && browsed.index.kind == rekordbox::DeviceLibraryKind::DeviceLibraryPlus
+                    && browsed.index.metadataWriteRestriction.isEmpty()
+                    && forEditing.ok && !forEditing.index.metadataWriteRestriction.isEmpty(),
+                "browsing ignores an unused legacy file; editing still checks both indexes");
     return ok;
 #endif
 }

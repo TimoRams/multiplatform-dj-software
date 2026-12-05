@@ -12,9 +12,10 @@
 namespace rekordbox::detail {
 #define BROCKDJ_SQLCIPHER_FUNCTIONS(X) \
     X(sqlite3_open_v2) X(sqlite3_close) X(sqlite3_exec) X(sqlite3_prepare_v2) \
-    X(sqlite3_finalize) X(sqlite3_step) X(sqlite3_errmsg) X(sqlite3_column_text) \
+    X(sqlite3_finalize) X(sqlite3_step) X(sqlite3_bind_text) X(sqlite3_errmsg) X(sqlite3_column_text) \
     X(sqlite3_column_bytes) X(sqlite3_column_int) X(sqlite3_column_int64) \
-    X(sqlite3_column_double) X(sqlite3_column_type)
+    X(sqlite3_column_double) X(sqlite3_column_type) \
+    X(sqlite3_busy_timeout) X(sqlite3_mprintf) X(sqlite3_free)
 
 struct SqlCipherApi {
 #define BROCKDJ_DECLARE_SQLCIPHER_FUNCTION(name) decltype(&::name) name = nullptr;

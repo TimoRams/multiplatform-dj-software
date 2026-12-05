@@ -311,10 +311,10 @@ bool parsePlaylistRow(const QByteArray& data, qsizetype rowBase, qsizetype pageE
     if (!rows || !rangeFits(rowBase, 20, pageEnd))
         return false;
     Playlist playlist;
-    quint32 rawFolder = 0;
-    if (!readLe32(data, rowBase, &playlist.parentId)
+    quint32 rawFolder = 0, parentId = 0, id = 0;
+    if (!readLe32(data, rowBase, &parentId)
         || !readLe32(data, rowBase + 8, &playlist.sortOrder)
-        || !readLe32(data, rowBase + 12, &playlist.id)
+        || !readLe32(data, rowBase + 12, &id)
         || !readLe32(data, rowBase + 16, &rawFolder)) {
         return false;
     }
@@ -322,6 +322,8 @@ bool parsePlaylistRow(const QByteArray& data, qsizetype rowBase, qsizetype pageE
     playlist.name = decodeDeviceSqlString(data, rowBase + 20, pageEnd, &valid);
     if (!valid)
         return false;
+    playlist.id = id;
+    playlist.parentId = parentId;
     playlist.folder = rawFolder != 0;
     rows->playlists.append(std::move(playlist));
     return true;

@@ -1,8 +1,11 @@
 #include "LibraryCoverService.h"
 #include "library/MediaIoScheduler.h"
+#include "library/devices/ContainedMediaPath.h"
 
 #include <QDateTime>
+#include <QDir>
 #include <QFileInfo>
+#include <QImageReader>
 #include <QMutexLocker>
 
 namespace {
@@ -12,6 +15,33 @@ QString pathKey(const QString& path)
     if (path.isEmpty())
         return {};
     return QStringLiteral("path_") + QFileInfo(path).absoluteFilePath();
+}
+
+QImage readLocalRbCover(const QString& id, const QSize& requestedSize)
+{
+    const auto parts = id.split(u'/');
+    if (parts.size() != 3 || id.size() > 16384)
+        return {};
+    const auto decode = [](const QString& part) {
+        return QString::fromUtf8(QByteArray::fromBase64(part.toLatin1(),
+            QByteArray::Base64UrlEncoding | QByteArray::AbortOnBase64DecodingErrors));
+    };
+    const auto database = decode(parts.at(1));
+    if (!QDir::isAbsolutePath(database) || !QFileInfo(database).isFile())
+        return {};
+    const auto root = QFileInfo(database).absoluteDir().filePath(QStringLiteral("share"));
+    const auto path = brockdj::library::resolveContainedMediaPath(root, decode(parts.at(2)));
+    if (path.isEmpty() || QFileInfo(path).size() > 16 * 1024 * 1024)
+        return {};
+    QImageReader reader(path);
+    const auto imageSize = reader.size();
+    if (!imageSize.isValid() || qint64(imageSize.width()) * imageSize.height() > 16 * 1024 * 1024)
+        return {};
+    const auto bounds = requestedSize.isValid() && !requestedSize.isEmpty()
+        ? requestedSize.boundedTo(QSize(512, 512)) : QSize(256, 256);
+    if (imageSize.width() > bounds.width() || imageSize.height() > bounds.height())
+        reader.setScaledSize(imageSize.scaled(bounds, Qt::KeepAspectRatio));
+    return reader.read();
 }
 
 } // namespace
@@ -24,13 +54,19 @@ CoverArtProvider::CoverArtProvider()
 QImage CoverArtProvider::requestImage(const QString& id, QSize* size,
                                       const QSize& requestedSize)
 {
-    QMutexLocker lock(&m_mutex);
-
     const QString cleanId = id.section(QLatin1Char('?'), 0, 0);
+    if (cleanId.startsWith(QLatin1String("local-rb-file/"))) {
+        auto image = readLocalRbCover(cleanId, requestedSize);
+        if (size)
+            *size = image.size();
+        return image;
+    }
 
     QImage img;
-    if (m_covers.contains(cleanId))
+    {
+        QMutexLocker lock(&m_mutex);
         img = m_covers.value(cleanId);
+    }
 
     if (img.isNull()) {
         img = QImage(1, 1, QImage::Format_ARGB32);

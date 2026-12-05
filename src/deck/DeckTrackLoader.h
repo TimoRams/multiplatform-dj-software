@@ -3,6 +3,7 @@
 #include "TrackData.h"
 #include "waveform/WaveformCache.h"
 #include "audio/cache/AudioCacheTypes.h"
+#include "library/devices/rekordbox/RekordboxTypes.h"
 #include "waveform/WaveformTypes.h"
 
 #include <QByteArray>
@@ -76,6 +77,7 @@ struct ImportedTrackAnalysisSnapshot {
     QVector<ImportedCueSnapshot> memoryCues;
     QVector<ImportedCueSnapshot> loops;
     QVector<TrackData::RgbWaveformFrame> overviewWaveform;
+    rekordbox::WaveformDetail waveformDetail;
     std::vector<TrackSegment> phrases;
 
     [[nodiscard]] bool hasBeatgrid() const noexcept {
@@ -107,6 +109,7 @@ struct TrackLoadResult {
     bool waveformRenderCacheDeferred = false;
     int waveformRenderLinesPerSecond = 0;
     int waveformRenderTotalLines = 0;
+    WaveformLineBatch importedWaveform;
     QByteArray coverBytes;
     QImage coverImage;
     double autoCueSec = -1.0;
@@ -128,6 +131,7 @@ struct TrackVisualResult {
     bool waveformRenderCacheDeferred = false;
     int waveformRenderLinesPerSecond = 0;
     int waveformRenderTotalLines = 0;
+    WaveformLineBatch importedWaveform;
     QByteArray coverBytes;
     QImage coverImage;
 };

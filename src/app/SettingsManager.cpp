@@ -961,6 +961,9 @@ void SettingsManager::setUiState(const QString& key, const QString& value)
 
     settings->setValue(storageKey, juce::String(value.toUtf8().constData()));
     settings->saveIfNeeded();
+    if (key == "localRbEnabled" || key == "localRbAutoRefresh" || key == "localRbPath"
+        || key == "localRbFrom" || key == "localRbTo")
+        emit localRbSettingsChanged();
 }
 
 void SettingsManager::flushToDisk()

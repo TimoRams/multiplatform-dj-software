@@ -64,7 +64,8 @@ public:
     // Prefer the documented encrypted OneLibrary schema. Legacy export.pdb
     // remains a fallback; a modern failure is retained in index.warning.
     [[nodiscard]] Result readIndexReadOnly(const QString& mountPath,
-                                           const QString& deviceId) const;
+                                           const QString& deviceId,
+                                           bool validateCoexistingExport = true) const;
     [[nodiscard]] AnalysisReader::Result readAnalysisReadOnly(
         const DeviceIndex& index, const QString& sourceAwareTrackId) const;
 

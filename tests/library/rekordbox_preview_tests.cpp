@@ -37,6 +37,14 @@ QByteArray preview(const QByteArray& columns)
     return section("PWAV", 20, body + columns);
 }
 
+QByteArray detail(const char* tag, int width, const QByteArray& columns)
+{
+    QByteArray body(12, '\0');
+    be32(body, 0, width);
+    be32(body, 4, columns.size() / width);
+    return section(tag, 24, body + columns);
+}
+
 QByteArray fileBytes(const QByteArray& sections)
 {
     QByteArray bytes(28, '\0');
@@ -70,7 +78,7 @@ bool runRekordboxPreviewTests()
     auto result = reader.readReadOnly(dat);
     ok &= check(result.ok
                     && result.analysis.waveformPreview == QByteArray::fromHex("001f0104"),
-                "PWAV masks intensity bits and skips scrolling waveform payload");
+                "PWAV masks intensity bits and skips an invalid scrolling waveform");
     ok &= check(result.analysis.beats.isEmpty(), "preview does not fabricate beatgrid");
 
     auto index = std::make_shared<rekordbox::DeviceIndex>();
@@ -167,7 +175,32 @@ bool runRekordboxPreviewTests()
     result = reader.readRelatedReadOnly(dat, directory.path());
     ok &= check(result.ok && result.analysis.waveformPreview.size() == 2,
                 "escaping sidecar is never read into device analysis");
+    ok &= check(QFile::remove(ext), "remove the escaping companion symlink");
 #endif
+    const auto rgb = QByteArray::fromHex("e47c148c");
+    const auto bands = QByteArray::fromHex("309040104020");
+    const auto mono = QByteArray::fromHex("011f");
+    const auto coloredDetail = detail("PWV5", 2, rgb);
+    ok &= check(save(ext, fileBytes(detail("PWV3", 1, mono) + coloredDetail))
+                    && save(twoEx, fileBytes(detail("PWV7", 3, bands))),
+                "write modern and legacy scrolling waveform companions");
+    result = reader.readRelatedReadOnly(dat, directory.path());
+    ok &= check(result.ok && result.analysis.waveformDetail.format == rekordbox::WaveformDetail::Format::ThreeBand
+                    && result.analysis.waveformDetail.columns == bands,
+                "PWV7 detail takes priority while retaining the DAT preview");
+    auto invalidBands = detail("PWV7", 3, bands);
+    be32(invalidBands, 16, 9999);
+    ok &= check(save(twoEx, fileBytes(invalidBands)), "write invalid detail column count");
+    result = reader.readRelatedReadOnly(dat, directory.path());
+    ok &= check(result.ok && result.analysis.waveformDetail.format == rekordbox::WaveformDetail::Format::Rgb
+                    && result.analysis.waveformDetail.columns == rgb
+                    && result.analysis.waveformPreview == QByteArray::fromHex("0102"),
+                "malformed PWV7 falls back to PWV5 without losing the overview");
+    ok &= check(save(ext, fileBytes(detail("PWV3", 1, mono))), "leave only monochrome detail");
+    result = reader.readRelatedReadOnly(dat, directory.path());
+    ok &= check(result.ok && result.analysis.waveformDetail.format == rekordbox::WaveformDetail::Format::Monochrome
+                    && result.analysis.waveformDetail.columns == mono,
+                "legacy PWV3 detail preserves its source timeline");
     cache.clear();
     ok &= check(cache.entryCount() == 0, "explicit cache clearing");
     return ok;

@@ -196,6 +196,7 @@ target_sources(${PROJECT_NAME} PRIVATE
     library/devices/rekordbox/RekordboxLibraryBpmWriter.cpp
     library/devices/rekordbox/RekordboxDeviceSource.h
     library/devices/rekordbox/RekordboxDeviceSource.cpp
+    library/devices/rekordbox/LocalRbDatabase.cpp
 
     # Link and platform adapters
     link/LinkManager.h

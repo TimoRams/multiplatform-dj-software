@@ -4,8 +4,10 @@
 
 #include "library/devices/rekordbox/RekordboxDeviceSource.h"
 
+#include <QAbstractItemModel>
 #include <QObject>
 #include <QTimer>
+#include <QFileSystemWatcher>
 #include <QVariantList>
 #include <QVector>
 
@@ -25,7 +27,9 @@ class DeviceLibraryManager final : public QObject
     Q_OBJECT
     Q_PROPERTY(bool usbWritesPending READ usbWritesPending NOTIFY devicesChanged)
     Q_PROPERTY(QVariantList devices READ devices NOTIFY devicesChanged)
-    Q_PROPERTY(QVariantList currentTracks READ currentTracks NOTIFY currentTracksChanged)
+    Q_PROPERTY(QAbstractItemModel* trackModel READ trackModel CONSTANT)
+    Q_PROPERTY(int trackCount READ trackCount NOTIFY currentTracksChanged)
+    Q_PROPERTY(bool trackRowsLoading READ trackRowsLoading NOTIFY trackRowsLoadingChanged)
     Q_PROPERTY(QVariantList currentPlaylists READ currentPlaylists NOTIFY currentNavigationChanged)
     Q_PROPERTY(QVariantList currentArtists READ currentArtists NOTIFY currentNavigationChanged)
     Q_PROPERTY(QVariantList currentAlbums READ currentAlbums NOTIFY currentNavigationChanged)
@@ -40,6 +44,11 @@ class DeviceLibraryManager final : public QObject
     Q_PROPERTY(bool sortAscending READ sortAscending NOTIFY sortChanged)
     Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
     Q_PROPERTY(QString statusMessage READ statusMessage NOTIFY statusMessageChanged)
+    Q_PROPERTY(QString localRbStatus READ localRbStatus NOTIFY localRbChanged)
+    Q_PROPERTY(QString localRbPath READ localRbPath NOTIFY localRbChanged)
+    Q_PROPERTY(bool localRbCanRemember READ localRbCanRemember CONSTANT)
+    Q_PROPERTY(bool localRbRemembered READ localRbRemembered NOTIFY localRbChanged)
+    Q_PROPERTY(QString localRbStorageError READ localRbStorageError NOTIFY localRbChanged)
 
 public:
     explicit DeviceLibraryManager(QObject* parent = nullptr);
@@ -50,7 +59,12 @@ public:
     DeviceLibraryManager& operator=(const DeviceLibraryManager&) = delete;
 
     [[nodiscard]] QVariantList devices() const { return m_devicesView; }
-    [[nodiscard]] QVariantList currentTracks() const { return m_currentTracks; }
+    Q_INVOKABLE QVariantList currentTracks() const;
+    [[nodiscard]] QAbstractItemModel* trackModel() const;
+    [[nodiscard]] int trackCount() const;
+    [[nodiscard]] bool trackRowsLoading() const { return m_trackRowsLoading; }
+    Q_INVOKABLE QVariantMap trackAt(int row) const;
+    Q_INVOKABLE int indexOfTrack(const QString& trackId) const;
     [[nodiscard]] QVariantList currentPlaylists() const;
     [[nodiscard]] QVariantList currentArtists() const;
     [[nodiscard]] QVariantList currentAlbums() const;
@@ -68,6 +82,18 @@ public:
 
     [[nodiscard]] bool usbWritesPending() const { return m_pendingUsbWrites > 0; }
     void setUsbLibraryAccess(bool readEnabled, bool writeEnabled);
+    void configureLocalRb(bool enabled, bool automaticRefresh, const QString& path,
+                          const QString& from, const QString& to);
+    Q_INVOKABLE void refreshLocalRb();
+    void setLocalRbKeyDirectory(const QString& directory);
+    Q_INVOKABLE void unlockLocalRb(const QString& passphrase, bool remember = false);
+    Q_INVOKABLE void forgetLocalRbKey();
+    [[nodiscard]] bool localRbCanRemember() const { return !m_localRbKeyDirectory.isEmpty(); }
+    [[nodiscard]] bool localRbRemembered() const { return m_localRbRemembered; }
+    [[nodiscard]] QString localRbStorageError() const { return m_localRbStorageError; }
+    Q_INVOKABLE QString localRbFilePath(const QUrl& url) const { return url.toLocalFile(); }
+    [[nodiscard]] QString localRbStatus() const { return m_localRbStatus; }
+    [[nodiscard]] QString localRbPath() const { return m_localRbPath; }
     void requestUsbEdits(const QString& sessionId, quint64 sequence, const QVariantMap& changes);
     Q_INVOKABLE void restoreAudioFilename(const QString& trackId, const QUrl& replacement);
     Q_INVOKABLE void recoverUsbEdits(const QString& deviceId);
@@ -90,6 +116,9 @@ public:
     Q_INVOKABLE void toggleSort(const QString& field);
     Q_INVOKABLE void requestDeckLoad(const QString& sourceAwareTrackId,
                                      const QString& deckLetter);
+    using DeckLoadCompletion = std::function<void(const QVariantMap&, const QString&)>;
+    void requestDeckLoad(const QString& sourceAwareTrackId, const QString& deckLetter,
+                         DeckLoadCompletion completion);
 
     // Deterministic volume snapshots for lifecycle tests. These paths are only
     // inspected; the method performs no filesystem mutations.
@@ -99,10 +128,12 @@ public:
     { m_testEjectBackend = std::move(backend); }
 
 signals:
+    void localRbChanged();
     void audioRestoreFinished(const QString& trackId, bool success, const QString& message);
     void usbEditsFinished(const QString& sessionId, quint64 sequence, bool success, const QString& message);
     void devicesChanged();
     void currentTracksChanged();
+    void trackRowsLoadingChanged();
     void currentNavigationChanged();
     void selectedDeviceChanged();
     void filterTextChanged();
@@ -120,8 +151,10 @@ private:
     struct SystemVolume;
     struct EjectOperation;
     struct UsbEditSession;
+    class TrackModel;
+    enum class View { Device, Tracks, Playlists, Playlist, Category };
     struct WorkerTask {
-        enum class Kind { Index, Analysis, Edit, Recover, RestoreAudio } kind = Kind::Index;
+        enum class Kind { Index, LocalRb, LocalRbRows, Analysis, Edit, Recover, RestoreAudio } kind = Kind::Index;
         std::shared_ptr<UsbEditSession> editSession;
         QVariantMap changes;
         quint64 sequence = 0;
@@ -131,7 +164,20 @@ private:
         QString deckLetter;
         QString trackId;
         QString replacementAudioPath;
+        QByteArray passphrase;
+        QString pathFrom;
+        QString pathTo;
+        QVector<quint32> viewTrackIds;
+        std::optional<rekordbox::Playlist> localPlaylist;
+        quint64 localRevision = 0;
+        bool allTracks = false;
+        QString filter;
+        QString sortField;
+        bool sortAscending = true;
+        bool preserveOrder = false;
         std::shared_ptr<const rekordbox::DeviceIndex> index;
+        std::shared_ptr<const rekordbox::DeviceIndex> previousRowIndex;
+        QVector<const rekordbox::Track*> previousRows;
     };
 
     void inspectStorageVolumes(const QList<QStorageInfo>& volumes);
@@ -145,7 +191,11 @@ private:
                                const QString& message);
     void publishDevices();
     void queueIndex(const QString& deviceId);
-    void workerLoop();
+    void updateLocalRbWatch();
+    void workerLoop(bool localBrowser);
+    [[nodiscard]] QString localRbKeyPath() const;
+    void restoreLocalRbKey();
+    void rememberLocalRbKey();
     void applyIndexResult(QString deviceId, quint64 generation,
                           rekordbox::DeviceSource::Result result);
     void applyAnalysisResult(QString deviceId, quint64 generation,
@@ -153,12 +203,16 @@ private:
                              std::shared_ptr<const rekordbox::DeviceIndex> sourceIndex,
                              rekordbox::AnalysisReader::Result result,
                              std::shared_ptr<UsbEditSession> editSession);
-    void refreshSelectedView(const DeviceState& device);
+    void refreshSelectedView(const DeviceState& device, bool retainRows = false);
     void rebuildCurrentTracks();
+    void clearTrackRows();
+    void setTrackRowsLoading(bool loading);
     void setBusy(bool value);
     void setStatusMessage(QString value);
     [[nodiscard]] std::shared_ptr<const rekordbox::DeviceIndex> selectedIndex() const;
-    [[nodiscard]] QVariantMap trackMap(const rekordbox::Track& track) const;
+    [[nodiscard]] static QVariantMap trackMap(const rekordbox::Track& track,
+                                             const QString& sourceId, const QString& mountPath);
+    [[nodiscard]] static QVector<const rekordbox::Track*> selectTrackRows(const WorkerTask& task);
 
     bool m_usbReadEnabled = true;
     std::atomic<bool> m_usbReadAllowed {true};
@@ -170,11 +224,11 @@ private:
     QHash<QString, DeviceState> m_devices;
     QStringList m_deviceOrder;
     QVariantList m_devicesView;
-    QVariantList m_currentTracks;
+    std::unique_ptr<TrackModel> m_trackModel;
+    bool m_trackRowsLoading = false;
     QString m_selectedDeviceId;
-    enum class View { Device, Tracks, Playlists, Playlist, Category };
     View m_selectedView = View::Device;
-    quint32 m_selectedPlaylistId = 0;
+    quint64 m_selectedPlaylistId = 0;
     QString m_selectedCategory;
     QString m_selectedCategoryValue;
     QString m_selectedViewName = QStringLiteral("Devices");
@@ -186,13 +240,37 @@ private:
     QVector<quint32> m_viewTrackIds;
     bool m_preservePlaylistOrder = false;
     quint64 m_generation = 0;
+    quint64 m_nextDeckLoad = 0;
+    QHash<QString, quint64> m_latestDeckLoads;
+    QHash<QString, DeckLoadCompletion> m_deckLoadCompletions;
     QTimer m_pollTimer;
+    QFileSystemWatcher m_localRbWatch;
+    QTimer m_localRbDebounce;
+    QTimer m_localRbPoll;
+    QString m_localRbPath;
+    QString m_localRbStatus;
+    QString m_localRbFrom;
+    QString m_localRbTo;
+    QByteArray m_localRbPassphrase;
+    QString m_localRbKeyDirectory;
+    QString m_localRbStorageError;
+    bool m_localRbRemembered = false;
+    bool m_localRbRememberPending = false;
+    QByteArray m_localRbRevision;
+    quint64 m_localRbGeneration = 0;
+    quint64 m_localRbRowsGeneration = 0;
+    bool m_localRbEnabled = false;
+    bool m_localRbAuto = false;
+    bool m_localRbRetryPending = false;
     bool m_systemRefreshPending = false;
     bool m_systemRefreshAgain = false;
 
     std::mutex m_workerMutex;
     std::condition_variable m_workerCondition;
     std::deque<WorkerTask> m_tasks;
+    std::condition_variable m_localBrowserCondition;
+    std::deque<WorkerTask> m_localBrowserTasks;
     bool m_workerStopping = false;
     std::thread m_worker;
+    std::thread m_localBrowserWorker;
 };
