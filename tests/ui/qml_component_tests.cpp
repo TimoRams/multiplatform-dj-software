@@ -3952,6 +3952,9 @@ bool qmlMergeRuntimeTests()
                 property int stemsState: 0
                 property real stemsProgress: 0
                 property bool beatGridAvailable: false
+                property bool atTrackEnd: false
+                property real phase: 0.0
+                function visualBeatPhase() { return beatGridAvailable && !atTrackEnd ? phase : NaN }
                 property var currentSegments: []
                 property real lastSeek: -1
                 property bool seekCommitted: false
@@ -3989,6 +3992,8 @@ bool qmlMergeRuntimeTests()
         infoA->setProperty("engine", QVariant::fromValue(infoEngine.get()));
         infoB->setProperty("engine", QVariant::fromValue(infoEngineB.get()));
         infoB->setProperty("deckName", QStringLiteral("B"));
+        infoA->setProperty("beatmatchPeer", QVariant::fromValue(infoEngineB.get()));
+        infoB->setProperty("beatmatchPeer", QVariant::fromValue(infoEngine.get()));
         infoWindow.show();
         const auto fit = [&](int viewportWidth) {
             infoWindow.resize(viewportWidth, 200);
@@ -4001,6 +4006,41 @@ bool qmlMergeRuntimeTests()
             QTest::qWait(30);
         };
         fit(1024);
+        auto* guide = infoA->findChild<QQuickItem*>("deckBeatmatchGuide");
+        auto* fillA = infoA->findChild<QQuickItem*>("deckBeatmatchFill");
+        auto* fillB = infoB->findChild<QQuickItem*>("deckBeatmatchFill");
+        ok &= require(guide && guide->isVisible() && guide->y() < 3
+                          && fillA && !fillA->isVisible(),
+                      "beatmatch strip sits at the top and withholds an invalid phase reading");
+        infoEngine->setProperty("beatGridAvailable", true);
+        infoEngineB->setProperty("beatGridAvailable", true);
+        infoEngine->setProperty("phase", 0.95);
+        infoEngineB->setProperty("phase", 0.05);
+        infoEngine->setProperty("isPlaying", true);
+        QMetaObject::invokeMethod(infoEngine.get(), "playingChanged");
+        ok &= require(fillA && fillB && !fillA->isVisible() && !fillB->isVisible(),
+                      "a paused peer keeps both guides inactive even with valid beatgrids");
+        infoEngineB->setProperty("isPlaying", true);
+        QMetaObject::invokeMethod(infoEngineB.get(), "playingChanged");
+        ok &= require(QTest::qWaitFor([&] {
+            return fillA && fillB && fillA->isVisible() && fillB->isVisible()
+                && fillA->x() < fillB->x()
+                && std::abs(fillA->width() - fillB->width()) < 0.01
+                && std::abs(infoA->property("beatmatchError").toDouble() + 0.10) < 1e-6;
+        }, 500), "peer phase wraps across the beat boundary into mirrored bars");
+        infoEngineB->setProperty("atTrackEnd", true);
+        ok &= require(QTest::qWaitFor([&] { return fillA && fillB && !fillA->isVisible() && !fillB->isVisible(); }, 500),
+                      "both guides clear when a peer reaches EOF with PLAY still armed");
+        infoEngineB->setProperty("atTrackEnd", false);
+        ok &= require(QTest::qWaitFor([&] { return fillA && fillB && fillA->isVisible() && fillB->isVisible(); }, 500),
+                      "both guides resume once phase is available again");
+        infoEngine->setProperty("phase", 0.05);
+        ok &= require(QTest::qWaitFor([&] { return fillA && fillA->width() == 0.0; }, 500),
+                      "aligned decks have no offset bar");
+        infoEngine->setProperty("beatGridAvailable", false);
+        infoEngineB->setProperty("beatGridAvailable", false);
+        infoEngine->setProperty("isPlaying", false);
+        infoEngineB->setProperty("isPlaying", false);
         auto* recoveryA = infoA->findChild<QQuickItem*>("deckUsbPathRecoveryLabel");
         auto* recoveryB = infoB->findChild<QQuickItem*>("deckUsbPathRecoveryLabel");
         infoEngine->setProperty("usbPathRecovery", QStringLiteral("FAT-Kurzname\nExport: Track.mp3\nDatei: TRACK~1.MP0"));

@@ -269,6 +269,7 @@ Item {
                         Layout.fillWidth: true
                         Layout.fillHeight: true
                         engine: deckA
+                        beatmatchPeer: window.showDeckB ? deckB : null
                         hostWindow: window
                         mixerControl: mixerControl
                         channelId: "deckA"
@@ -280,6 +281,7 @@ Item {
                         Layout.fillWidth: true
                         Layout.fillHeight: true
                         engine: deckB
+                        beatmatchPeer: window.showDeckA ? deckA : null
                         hostWindow: window
                         mixerControl: mixerControl
                         channelId: "deckB"
@@ -322,6 +324,7 @@ Item {
                                 Layout.fillWidth: true
                                 Layout.fillHeight: true
                                 engine: deckC
+                                beatmatchPeer: deckD
                                 hostWindow: window
                                 mixerControl: mixerControl
                                 channelId: "deckC"
@@ -332,6 +335,7 @@ Item {
                                 Layout.fillWidth: true
                                 Layout.fillHeight: true
                                 engine: deckD
+                                beatmatchPeer: deckC
                                 hostWindow: window
                                 mixerControl: mixerControl
                                 channelId: "deckD"

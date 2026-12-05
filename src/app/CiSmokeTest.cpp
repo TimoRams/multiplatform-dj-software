@@ -1032,6 +1032,16 @@ bool testLiveDeckFeatures(QString& error)
                 "Beat Jump must move both boundaries of an active loop");
         deck.clearLoop();
         deck.setPosition(0.9);
+        deck.play();
+        juce::AudioBuffer<float> endAudio(2, 512);
+        bus.deck(0).getNextAudioBlock({&endAudio, 0, 512});
+        clock.advanceForTesting(0.02);
+        require(std::isfinite(deck.visualBeatPhase()), "playing deck provides a beatmatch phase");
+        deck.setPosition(1.0);
+        require(deck.isPlaying() && !std::isfinite(deck.visualBeatPhase()),
+                "beatmatch phase is unavailable at track end with PLAY still armed");
+        deck.pause();
+        deck.setPosition(0.9);
         deck.doubleBpm();
         require(deck.testEmergencyLoop() && deck.isPlaying(), "Emergency Loop test arms the cache guard");
         juce::AudioBuffer<float> emergencyAudio(2, 512);

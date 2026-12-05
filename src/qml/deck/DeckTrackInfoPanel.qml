@@ -9,6 +9,8 @@ Item {
     clip: true
     property string deckName: "A"
     property var engine: null
+    property var beatmatchPeer: null
+    property real beatmatchError: NaN
     property bool onAir: false
     property bool showRemainingTime: true
     readonly property int endWarningSeconds: typeof settingsManager !== "undefined" && settingsManager
@@ -41,7 +43,8 @@ Item {
     readonly property color functionOrange: UiTheme.cue
     readonly property color playingColor: UiTheme.play
     readonly property color rulerText: UiTheme.textLabel
-    readonly property real metricScale: Math.max(0.35, Math.min(1.0, height / 240, width / 480))
+    readonly property int beatmatchHeight: beatmatchPeer ? Math.max(7, Math.min(12, Math.round(height * 0.05))) : 0
+    readonly property real metricScale: Math.max(0.35, Math.min(1.0, (height - beatmatchHeight) / 240, width / 480))
     readonly property int titleHeight: Math.round(60 * metricScale)
     readonly property int infoHeight: Math.round(84 * metricScale)
     readonly property int overviewHeight: Math.round(52 * metricScale)
@@ -110,6 +113,17 @@ Item {
 
     function refreshDisplayedPlaybackPosition() {
         displayedPlaybackSeconds = playbackSeconds()
+        refreshBeatmatch()
+    }
+
+    function refreshBeatmatch() {
+        if (!visible || !hasTrack || !engine.isPlaying
+                || !beatmatchPeer || !beatmatchPeer.hasTrack || !beatmatchPeer.isPlaying) {
+            beatmatchError = NaN
+            return
+        }
+        var delta = engine.visualBeatPhase() - beatmatchPeer.visualBeatPhase()
+        beatmatchError = delta > 0.5 ? delta - 1 : (delta < -0.5 ? delta + 1 : delta)
     }
 
     function timeParts() {
@@ -188,6 +202,16 @@ Item {
     }
 
     onEngineChanged: refreshDisplayedPlaybackPosition()
+    onBeatmatchPeerChanged: refreshBeatmatch()
+    onHasTrackChanged: refreshBeatmatch()
+    onVisibleChanged: refreshBeatmatch()
+
+    Connections {
+        target: root.beatmatchPeer
+        ignoreUnknownSignals: true
+        function onTrackMetadataChanged() { root.refreshBeatmatch() }
+        function onPlayingChanged() { root.refreshBeatmatch() }
+    }
 
     Connections {
         target: root.engine
@@ -208,6 +232,49 @@ Item {
         anchors.fill: parent
         anchors.margins: 1
         spacing: 0
+
+        Rectangle {
+            objectName: "deckBeatmatchGuide"
+            visible: root.beatmatchHeight > 0
+            Layout.fillWidth: true
+            Layout.preferredHeight: root.beatmatchHeight
+            Layout.minimumHeight: Layout.preferredHeight
+            Layout.maximumHeight: Layout.preferredHeight
+            color: root.panelRaised
+            Accessible.name: qsTr("Beat alignment: left is behind, right is ahead")
+
+            Item {
+                anchors.fill: parent
+                anchors.leftMargin: root.valuePx(18, 8)
+                anchors.rightMargin: root.valuePx(18, 8)
+                readonly property bool valid: isFinite(root.beatmatchError)
+                readonly property real center: Math.floor(width / 2)
+                readonly property real offset: valid ? root.beatmatchError * 2 * center : 0
+
+                Rectangle {
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: parent.width
+                    height: 1
+                    color: root.outline
+                }
+                Rectangle {
+                    objectName: "deckBeatmatchFill"
+                    visible: parent.valid
+                    x: parent.center + Math.min(0, parent.offset)
+                    width: Math.abs(parent.offset)
+                    height: Math.max(2, parent.height - 4)
+                    anchors.verticalCenter: parent.verticalCenter
+                    color: root.deckAccent
+                }
+                Rectangle {
+                    x: parent.center
+                    width: 1
+                    height: parent.height - 2
+                    color: parent.valid && Math.abs(root.beatmatchError) <= 0.02
+                        ? root.playingColor : root.secondaryText
+                }
+            }
+        }
 
         Item {
             Layout.fillWidth: true

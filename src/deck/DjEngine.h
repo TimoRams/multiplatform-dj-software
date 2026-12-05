@@ -394,6 +394,7 @@ public:
     [[nodiscard]] double  tempoRangePercent() const { return m_tempoRangePercent; }
     // Beat phase: 0.0 = on the beat, 0.5 = halfway between beats, approaches 1.0 just before the next beat.
     [[nodiscard]] Q_INVOKABLE double getBeatPhase() const;
+    [[nodiscard]] Q_INVOKABLE double visualBeatPhase() const;
     // Bar phase: 0.0 = on the downbeat ("the 1"), 0.25/0.5/0.75 = beats 2/3/4 of
     // the bar. Anchored to downbeat markers so sync can arrange grids bar-aligned.
     [[nodiscard]] Q_INVOKABLE double getBarPhase() const;

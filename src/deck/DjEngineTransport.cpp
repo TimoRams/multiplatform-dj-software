@@ -1416,6 +1416,24 @@ double DjEngine::getBeatPhase() const
     return phase < 0.0 ? phase + 1.0 : phase;
 }
 
+double DjEngine::visualBeatPhase() const
+{
+    if (!hasTrack() || !m_trackData || inputExternal())
+        return std::numeric_limits<double>::quiet_NaN();
+    const auto transport = m_transport->snapshot();
+    // PLAY can remain armed at EOF even though the playhead has stopped.
+    if (!transport.playing || !transport.audioRunning || transport.atTrackEnd
+        || (transport.reverse && transport.audiblePositionSeconds <= 0.0 && !audibleLoopActive()))
+        return std::numeric_limits<double>::quiet_NaN();
+    const auto grid = m_trackData->getBeatGridSnapshot();
+    const double bpm = m_trackData->getBpm();
+    const double position = getVisualPosition();
+    if (grid->size() < 2 || !std::isfinite(bpm) || bpm <= 0.0 || !std::isfinite(position))
+        return std::numeric_limits<double>::quiet_NaN();
+    const double beat = beatgrid::beatPosition(*grid, position, bpm);
+    return beat - std::floor(beat);
+}
+
 double DjEngine::getBarPhase() const
 {
     if (!m_trackData) return 0.0;

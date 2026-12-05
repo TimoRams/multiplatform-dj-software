@@ -63,6 +63,10 @@
   channels and bypass the Scratch curve, THRU channels and headphone PFL.
   The live per-deck readout shows the automatic low-frequency cut separately
   from the manual EQ.
+- **Beatmatch guide** above the deck track details: the bar shows the local
+  beat-phase offset against the other deck in the same row (A/B or C/D).
+  Left means behind; right means ahead. Both tracks need a beatgrid and must
+  be playing. The offset clears when either deck pauses or reaches track end.
 - Touch Cue from a loaded deck and Touch Preview from the track list. Mini waveforms use cached overview data.
 
 ### Sampler and sequencer

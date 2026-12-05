@@ -7,6 +7,7 @@ Item {
     id: deck
     property string deckName: "A"
     property var engine: null
+    property var beatmatchPeer: null
     property var heldCueEngine: null
     // The performance surface deliberately exposes only hot cues.  The full
     // transport/control strip lives in the development-controls window.
@@ -566,6 +567,7 @@ Item {
                 Layout.maximumHeight: deck.controlsOnly ? 0 : 200
                 deckName: deck.deckName
                 engine: deck.engine
+                beatmatchPeer: deck.beatmatchPeer
                 onAir: deck.engine ? deck.engine.onAir : false
             }
 
