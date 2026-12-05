@@ -95,6 +95,14 @@ and decay numerically. Display acceptance must include uncached tracks before
 analysis completes, reanalysis, rapid replacement/eject and reconnect; queued
 and HID-delivered messages alone do not verify the physical LCD.
 
+For live track changes, keep Deck A audible while repeatedly loading uncached
+tracks on Deck B, including from USB. Start a replacement while Deck B is
+still analysing, then immediately replace it again or eject it. Deck A must
+not drop audio or freeze its jog display. Only the installed track may receive
+new analysis results. A failed or load-locked replacement must leave the
+previous waveform in place. `analysis_lifetime` holds an old analysis worker
+open to verify that queuing its replacement does not wait for it.
+
 Beat FX acceptance starts from a fresh application without touching the FX UI:
 select a channel/effect, move LEVEL/DEPTH, then engage once. Repeat after
 disengaging, at zero depth, and after moving the UI mix back to zero.

@@ -65,6 +65,15 @@ public:
                                        analysis::AnalysisOptions options = {},
                                        bool reanalyzeExisting = false,
                                        bool analyzePhrases = true);
+    // Owner-thread API for live decks: retain only the latest request and
+    // launch it once the previous worker has exited.
+    AnalysisGeneration queueAnalysis(const QString& filePath, double seekHintSec,
+                                     std::uint64_t trackGeneration,
+                                     analysis::AnalysisResult seed,
+                                     analysis::AnalysisOptions options,
+                                     bool reanalyzeExisting, bool analyzePhrases);
+    void startQueuedAnalysisIfIdle();
+    [[nodiscard]] bool hasQueuedAnalysis() const noexcept { return m_pending.has_value(); }
     void requestCancel() noexcept;
     void shutdownAndJoin();
     void stopAnalysis() { shutdownAndJoin(); }
@@ -101,6 +110,15 @@ public:
     }
 
 private:
+   struct Request {
+       QString filePath;
+       std::uint64_t trackGeneration;
+       analysis::AnalysisResult seed;
+       analysis::AnalysisOptions options;
+       bool reanalyzeExisting;
+       bool analyzePhrases;
+   };
+   std::optional<Request> m_pending;
    bool launchWorker();
 #if defined(__linux__)
    std::thread m_fallbackWorker;
@@ -134,7 +152,7 @@ private:
     ChunkCallback m_chunkCallback;
     OverviewCallback m_overviewCallback;
    analysis::AnalysisResult m_seed;
-   analysis::AnalysisIdentity m_identity;
+   std::uint64_t m_trackGeneration = 0;
 };
 
 // Bounded latest-only worker/control handoff. Publishing never calls QObject;

@@ -275,6 +275,55 @@ int main(int argc, char** argv)
         ok &= require(second > first, "repeated analysis of the same owner needs a new generation");
     }
 
+    {
+        std::mutex mutex;
+        std::condition_variable changed;
+        bool entered = false;
+        bool release = false;
+        std::vector<std::pair<WaveformAnalyzer::AnalysisGeneration, bool>> completions;
+        WaveformAnalyzer analyzer(&formats);
+        analyzer.setStatusCallback([&](auto, auto) {
+            std::unique_lock lock(mutex);
+            entered = true;
+            changed.notify_all();
+            changed.wait_for(lock, std::chrono::seconds(5), [&] { return release; });
+        });
+        analyzer.setCompletionCallback([&](bool completed, auto generation, const QString&, auto) {
+            std::lock_guard lock(mutex);
+            completions.emplace_back(generation, completed);
+        });
+        const auto first = analyzer.startAnalysis(QStringLiteral("/not/a/first.wav"));
+        {
+            std::unique_lock lock(mutex);
+            ok &= require(changed.wait_for(lock, std::chrono::seconds(5), [&] { return entered; }),
+                          "old worker must reach the held analysis stage");
+        }
+        const auto skipped = analyzer.queueAnalysis(QStringLiteral("/not/a/skipped.wav"),
+                                                     0.0, 2, {}, {}, false, false);
+        const auto latest = analyzer.queueAnalysis(QStringLiteral("/not/a/latest.wav"),
+                                                    0.0, 3, {}, {}, false, false);
+        analyzer.startQueuedAnalysisIfIdle();
+        {
+            std::lock_guard lock(mutex);
+            ok &= require(analyzer.isThreadRunning() && completions.empty()
+                              && analyzer.hasQueuedAnalysis() && latest > skipped && skipped > first,
+                          "scheduling a replacement must return without waiting for the old worker");
+            release = true;
+        }
+        changed.notify_all();
+        ok &= require(analyzer.waitForThreadToExit(5000), "cancelled worker must exit");
+        analyzer.startQueuedAnalysisIfIdle();
+        ok &= require(analyzer.waitForThreadToExit(5000), "latest request must run once idle");
+        analyzer.shutdownAndJoin();
+        ok &= require(completions == decltype(completions){{first, false}, {latest, false}},
+                      "only the retired and latest requests may complete");
+        analyzer.queueAnalysis(QStringLiteral("/not/a/cancelled.wav"), 0.0, 4, {}, {}, false, false);
+        analyzer.requestCancel();
+        analyzer.startQueuedAnalysisIfIdle();
+        ok &= require(!analyzer.isThreadRunning() && !analyzer.hasQueuedAnalysis(),
+                      "eject must discard an analysis that has not started yet");
+    }
+
     QTemporaryDir dir;
     for (const bool hasUsbOverview : {false, true}) {
         const auto path = dir.filePath(hasUsbOverview ? QStringLiteral("TEST~1.MP0")

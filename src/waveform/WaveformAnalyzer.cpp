@@ -129,24 +129,44 @@ WaveformAnalyzer::AnalysisGeneration WaveformAnalyzer::startAnalysis(const QStri
                                                                      bool analyzePhrases)
 {
     shutdownAndJoin();
-    const auto newGeneration = m_generation.fetch_add(1, std::memory_order_acq_rel) + 1;
-    m_runGeneration = newGeneration;
-    m_filePath = filePath;
-    m_seed = std::move(seed);
-    m_options = options.normalized();
-    m_reanalyzeExisting = reanalyzeExisting;
-    m_analyzePhrases = analyzePhrases;
-    const QFileInfo info(filePath);
-    m_identity.canonicalFilePath = info.canonicalFilePath().isEmpty()
-        ? info.absoluteFilePath() : info.canonicalFilePath();
-    m_identity.trackGeneration = trackGeneration;
-    m_identity.fileSize = static_cast<std::uint64_t>(std::max<qint64>(0, info.size()));
-    m_identity.fileModifiedMs = info.lastModified().toMSecsSinceEpoch();
-    m_identity.analysisVersion = analysis::kCurrentAnalysisVersion;
-    m_identity.requestGeneration = newGeneration;
-    m_identity.optionsFingerprint = m_options.fingerprint();
+    const auto newGeneration = queueAnalysis(filePath, seekHintSec, trackGeneration,
+        std::move(seed), options, reanalyzeExisting, analyzePhrases);
+    startQueuedAnalysisIfIdle();
+    return newGeneration;
+}
+
+WaveformAnalyzer::AnalysisGeneration WaveformAnalyzer::queueAnalysis(
+    const QString& filePath, double seekHintSec, std::uint64_t trackGeneration,
+    analysis::AnalysisResult seed, analysis::AnalysisOptions options,
+    bool reanalyzeExisting, bool analyzePhrases)
+{
+    requestCancel();
+    m_pending = Request{filePath, trackGeneration, std::move(seed), options.normalized(),
+                        reanalyzeExisting, analyzePhrases};
     m_seekHintSec.store(seekHintSec, std::memory_order_relaxed);
     m_jobState.store(AnalysisJobState::Queued, std::memory_order_release);
+    return generation();
+}
+
+void WaveformAnalyzer::startQueuedAnalysisIfIdle()
+{
+    if (!m_pending || isThreadRunning())
+        return;
+#if defined(__linux__)
+    // The fallback marks itself idle only after run() has returned.
+    if (m_fallbackWorker.joinable())
+        m_fallbackWorker.join();
+#endif
+    auto request = std::move(*m_pending);
+    m_pending.reset();
+    const auto newGeneration = generation();
+    m_runGeneration = newGeneration;
+    m_filePath = std::move(request.filePath);
+    m_trackGeneration = request.trackGeneration;
+    m_seed = std::move(request.seed);
+    m_options = request.options;
+    m_reanalyzeExisting = request.reanalyzeExisting;
+    m_analyzePhrases = request.analyzePhrases;
     ProgressCallback progress;
     { std::lock_guard<std::mutex> lock(m_callbackMutex); progress = m_progressCallback; }
     if (progress) progress(0.0, true, newGeneration);
@@ -154,7 +174,6 @@ WaveformAnalyzer::AnalysisGeneration WaveformAnalyzer::startAnalysis(const QStri
         qWarning() << "[WaveformAnalyzer] Could not launch analysis worker for" << m_filePath;
         notifyCompletion(false, newGeneration, m_filePath, {});
     }
-    return newGeneration;
 }
 
 bool WaveformAnalyzer::launchWorker()
@@ -258,13 +277,17 @@ waveform::WaveformDemand WaveformAnalyzer::waveformDemandSnapshot() const
 
 void WaveformAnalyzer::requestCancel() noexcept
 {
+    m_pending.reset();
     m_generation.fetch_add(1, std::memory_order_acq_rel);
     m_jobState.store(AnalysisJobState::CancelRequested, std::memory_order_release);
     signalThreadShouldExit();
+    g_analysisSlotsCv.notify_all();
 }
 
 void WaveformAnalyzer::shutdownAndJoin()
 {
+    if (m_pending)
+        requestCancel();
 #if defined(__linux__)
     if (m_fallbackWorker.joinable()) {
         if (m_fallbackRunning.load(std::memory_order_acquire))
@@ -319,10 +342,11 @@ void WaveformAnalyzer::notifyCompletion(bool completed,
 {
     const bool current = completedGeneration == generation();
     const bool accepted = completed && current && !threadShouldExit();
-    m_jobState.store(accepted ? AnalysisJobState::Finished
-                              : (threadShouldExit() ? AnalysisJobState::CancelRequested
-                                                    : AnalysisJobState::Failed),
-                     std::memory_order_release);
+    if (current)
+        m_jobState.store(accepted ? AnalysisJobState::Finished
+                                  : (threadShouldExit() ? AnalysisJobState::CancelRequested
+                                                        : AnalysisJobState::Failed),
+                         std::memory_order_release);
 
     CompletionCallback callback;
     ProgressCallback progress;
@@ -345,8 +369,24 @@ void WaveformAnalyzer::run()
     lowerAnalysisThreadPriority();
     const auto runGeneration = m_runGeneration;
     const QString runFilePath = m_filePath;
-    m_jobState.store(AnalysisJobState::Running, std::memory_order_release);
     AnalysisCompletionNotifier completion(*this, runGeneration, runFilePath);
+    if (threadShouldExit() || runGeneration != generation())
+        return;
+    m_jobState.store(AnalysisJobState::Running, std::memory_order_release);
+
+    const QFileInfo info(runFilePath);
+    analysis::AnalysisIdentity identity;
+    identity.canonicalFilePath = info.canonicalFilePath();
+    if (identity.canonicalFilePath.isEmpty())
+        identity.canonicalFilePath = info.absoluteFilePath();
+    identity.trackGeneration = m_trackGeneration;
+    identity.fileSize = static_cast<std::uint64_t>(std::max<qint64>(0, info.size()));
+    identity.fileModifiedMs = info.lastModified().toMSecsSinceEpoch();
+    identity.analysisVersion = analysis::kCurrentAnalysisVersion;
+    identity.requestGeneration = runGeneration;
+    identity.optionsFingerprint = m_options.fingerprint();
+    if (threadShouldExit())
+        return;
 
     ProgressCallback progress;
     StatusCallback status;
@@ -380,6 +420,8 @@ void WaveformAnalyzer::run()
     }
     working.seed(seed);
 
+    if (threadShouldExit())
+        return;
     working.reportStage(QCoreApplication::translate("TrackAnalysis", "Audiodatei öffnen"));
     const juce::File file(runFilePath.toStdString());
     if (!file.existsAsFile()) return;
@@ -537,7 +579,7 @@ void WaveformAnalyzer::run()
 
     if (!threadShouldExit()) {
         working.reportStage(QCoreApplication::translate("TrackAnalysis", "Ergebnisse prüfen"));
-        auto completedResult = std::move(working).finish(m_identity);
+        auto completedResult = std::move(working).finish(std::move(identity));
         if (!completedResult.preparedWaveformLines
             && completedResult.spectralWaveform
             && !completedResult.spectralWaveform->isEmpty()) {

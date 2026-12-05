@@ -939,6 +939,14 @@ bool testLiveDeckFeatures(QString& error)
             deck.loadTrack(fixture.filePath());
             require(!deck.analysisReloadNotice().isEmpty(), "load lock must preserve the reload notice");
             deck.pause();
+            int visualClears = 0;
+            const auto cleared = QObject::connect(deck.getTrackData(), &TrackData::dataCleared,
+                                                  &deck, [&] { ++visualClears; });
+            deck.loadTrack(directory.filePath("missing-replacement.wav"));
+            const bool failed = wait([&] { return deck.trackLoadError().contains("missing-replacement.wav"); });
+            QObject::disconnect(cleared);
+            require(failed && visualClears == 0 && deck.hasTrack(),
+                    "a failed replacement must keep the loaded track and its waveform");
             deck.loadTrack(fixture.filePath());
             if (!require(wait([&] { return deck.analysisReloadNotice().isEmpty(); })
                          && deck.trackKey() == result.detectedKey,

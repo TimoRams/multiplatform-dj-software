@@ -281,10 +281,8 @@ void DjEngine::ejectTrack()
         emit trackLoadErrorChanged();
     }
 
-    if (m_analyzer) {
-        m_analyzer->setCompletionCallback({});
-        m_analyzer->stopAnalysis();
-    }
+    if (m_analyzer)
+        m_analyzer->requestCancel();
 
     releaseTransportReaders();
     cancelStems();
@@ -1101,6 +1099,7 @@ void DjEngine::beginTrackLoad(
                  chunks = std::move(chunks)]() mutable {
                     if (!safeThis
                         || generation != safeThis->m_trackLoader.currentGeneration()
+                        || generation != safeThis->m_transport->trackGeneration()
                         || generation == safeThis->m_reanalyzedVisualGeneration
                         || !safeThis->m_trackData) {
                         return;
@@ -1121,18 +1120,14 @@ void DjEngine::beginTrackLoad(
             },
             Qt::QueuedConnection);
     };
-    const auto visualGeneration = external
-        ? m_trackLoader.loadExternalTrack(std::move(rawPath), std::move(*external),
-                                          std::move(completion), std::move(renderChunk),
-                                          std::move(visualCompletion))
-        : m_trackLoader.loadTrack(std::move(rawPath), std::move(completion),
-                                  std::move(renderChunk), std::move(visualCompletion));
-
-    // Invalidate the previous track's complete visual generation immediately.
-    // Worker callbacks are queued back to this owner thread, so this happens
-    // before any cache batch for the new request can become visible.
-    if (m_trackData)
-        m_trackData->beginVisualTrackLoad(visualGeneration);
+    // Keep the installed track and its waveform until a replacement succeeds.
+    if (external)
+        m_trackLoader.loadExternalTrack(std::move(rawPath), std::move(*external),
+                                       std::move(completion), std::move(renderChunk),
+                                       std::move(visualCompletion));
+    else
+        m_trackLoader.loadTrack(std::move(rawPath), std::move(completion),
+                               std::move(renderChunk), std::move(visualCompletion));
 }
 
 void DjEngine::applyPreparedTrack(TrackLoadResult result)
@@ -1161,7 +1156,7 @@ void DjEngine::applyPreparedTrack(TrackLoadResult result)
     }
 
     if (m_analyzer)
-        m_analyzer->stopAnalysis();
+        m_analyzer->requestCancel();
 
     auto preparedCacheHandle = result.cacheHandle;
 
@@ -1288,7 +1283,8 @@ void DjEngine::applyInstantDouble(DjEngine& source)
 
 void DjEngine::applyPreparedTrackVisuals(TrackVisualResult result)
 {
-    if (result.generation != m_trackLoader.currentGeneration() || !m_hasTrack)
+    if (!m_hasTrack || result.generation != m_trackLoader.currentGeneration()
+        || result.generation != m_transport->trackGeneration())
         return;
 
     const bool acceptLoadedWaveform = result.generation != m_reanalyzedVisualGeneration;
@@ -1318,7 +1314,7 @@ void DjEngine::applyPreparedTrackVisuals(TrackVisualResult result)
     const bool needsLocalPhrases = !m_readOnlyExternalTrack && m_currentSegments.isEmpty();
     if (acceptLoadedWaveform && m_analyzer
         && (!hasReusableWaveform || !m_currentLoadHasReusableAnalysis || needsLocalPhrases)) {
-        m_analyzer->startAnalysis(
+        m_analyzer->queueAnalysis(
             result.canonicalPath, m_transport->audioPositionSeconds(),
             result.generation, m_trackData->createAnalysisSeed(),
             SettingsManager::getInstance().analysisOptions(), false, !m_readOnlyExternalTrack);

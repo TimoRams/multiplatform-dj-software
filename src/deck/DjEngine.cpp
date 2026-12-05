@@ -389,10 +389,14 @@ std::optional<QString> DjEngine::prepareUsbEject(const QString& sourceId)
     m_preparingUsbEject = true;
     if (!m_externalCacheReady)
         return std::nullopt;
-    if (m_analyzer && m_analyzer->isThreadRunning()) {
-        if (!m_analyzer->threadShouldExit())
+    if (m_analyzer) {
+        if (m_analyzer->hasQueuedAnalysis()
+            || (m_analyzer->isThreadRunning() && !m_analyzer->threadShouldExit())) {
             m_analyzer->requestCancel();
-        return std::nullopt;
+            m_trackData->reportAnalysisProgress(0.0, false);
+        }
+        if (m_analyzer->isThreadRunning())
+            return std::nullopt;
     }
     return QString{};
 }
@@ -638,8 +642,8 @@ void DjEngine::beginWaveformReanalysis(const QString& filePath)
     if (!m_hasTrack || QFileInfo(filePath) != QFileInfo(m_trackFilePath))
         return;
     if (m_analyzer)
-        m_analyzer->shutdownAndJoin();
-    m_reanalyzedVisualGeneration = m_trackLoader.currentGeneration();
+        m_analyzer->requestCancel();
+    m_reanalyzedVisualGeneration = m_transport->trackGeneration();
     m_trackData->beginVisualTrackLoad(m_reanalyzedVisualGeneration);
     m_trackData->reportAnalysisProgress(0.0, true);
 }
@@ -655,11 +659,11 @@ void DjEngine::onLibraryAnalysisStored(const QString& trackId)
 void DjEngine::finishWaveformReanalysis(const QString& filePath)
 {
     if (!m_hasTrack || !m_analyzer
-        || m_reanalyzedVisualGeneration != m_trackLoader.currentGeneration()
+        || m_reanalyzedVisualGeneration != m_transport->trackGeneration()
         || QFileInfo(filePath) != QFileInfo(m_trackFilePath))
         return;
-    m_analyzer->startAnalysis(m_trackFilePath, m_transport->audioPositionSeconds(),
-        m_trackLoader.currentGeneration(), m_trackData->createAnalysisSeed(),
+    m_analyzer->queueAnalysis(m_trackFilePath, m_transport->audioPositionSeconds(),
+        m_transport->trackGeneration(), m_trackData->createAnalysisSeed(),
         SettingsManager::getInstance().analysisOptions(), true, !m_readOnlyExternalTrack);
     syncAnalyzerRealtimeInteractionHint();
 }
@@ -668,6 +672,8 @@ void DjEngine::onWaveformControlTick(const ControlTickContext& context)
 {
     (void)context;
     if (m_analysisMailbox && m_analyzer) {
+        if (!m_preparingUsbEject && !m_usbCacheInterrupted)
+            m_analyzer->startQueuedAnalysisIfIdle();
         if (auto overview = m_analysisMailbox->takeOverview()) {
             if (overview->generation == m_analyzer->generation()
                 && overview->samples && !overview->samples->isEmpty()) {
@@ -708,7 +714,7 @@ void DjEngine::onWaveformControlTick(const ControlTickContext& context)
             if (completion->completed && result
                 && completion->generation == m_analyzer->generation()
                 && completion->filePath == m_trackFilePath
-                && result->identity.trackGeneration == m_trackLoader.currentGeneration()) {
+                && result->identity.trackGeneration == m_transport->trackGeneration()) {
                 const QFileInfo current(completion->filePath);
                 if (result->identity.fileSize == static_cast<std::uint64_t>(std::max<qint64>(0, current.size()))
                     && result->identity.fileModifiedMs == current.lastModified().toMSecsSinceEpoch()) {
