@@ -41,6 +41,9 @@ public:
     }
     [[nodiscard]] int limiterLatencySamples() const noexcept
     { return m_limiter.getLookaheadSamples(); }
+    // Audio-thread read, after mixPrograms().
+    [[nodiscard]] float transitionCut(std::size_t deck) const noexcept
+    { return m_transitionFilters[deck].cut; }
 
 private:
     static float crossfaderTarget(float position,
@@ -53,6 +56,15 @@ private:
     std::array<float, kDeckCount> m_inputGain { 1.0f, 1.0f, 1.0f, 1.0f };
     std::array<std::atomic<float>, kDeckCount> m_publishedCrossfaderGain {};
     float m_masterGain = 1.0f;
+    struct TransitionFilter {
+        float cut = 0.0f;
+        float coefficient = 0.0f;
+        float lowL = 0.0f;
+        float lowR = 0.0f;
+    };
+    std::array<TransitionFilter, kDeckCount> m_transitionFilters {};
+    float m_bassSplit = 0.0f;
+    float m_filterSplit = 0.0f;
     double m_sampleRate = 48000.0;
     MasterMeterSnapshot m_meter {};
 };

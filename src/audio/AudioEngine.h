@@ -127,7 +127,11 @@ public:
     static bool deckInputSuppressed(int deckIndex);
 
     static void setCrossfaderPosition(float position);
+    static void setCrossfaderRouting(float position, CrossfaderAssignment deckA,
+                                    CrossfaderAssignment deckB);
     static void setCrossfaderCurve(CrossfaderCurve curve);
+    static void setCrossfaderEffect(CrossfaderEffect effect, float amount);
+    static void setAutomixBassCuts(float deckA, float deckB);
     static void setCrossfaderAssignment(int deckIndex, CrossfaderAssignment assignment);
     static void setMasterFx(EffectType type, float amount);
     static void configureMasterFx(EffectType type, float amount, float seconds, float parameter, int bandMask, bool falling = false);
@@ -140,6 +144,7 @@ public:
     [[nodiscard]] static bool deckOnAir(int deckIndex) noexcept;
     // Same routing gain as a 0..1 weight, used to pick the dominant deck in a blend.
     [[nodiscard]] static float deckAirGain(int deckIndex) noexcept;
+    [[nodiscard]] static float deckTransitionCut(int deckIndex) noexcept;
     // Master peaks after master gain, before the protective limiter.
     // K-weighted 100 ms master energies (BS.1770) since the last call; UI thread only.
     template <typename Consumer>
@@ -236,6 +241,7 @@ private:
     static std::atomic<bool> s_masterClipDetected;
     static std::array<std::atomic<bool>, kMaximumDecks> s_deckOnAir;
     static std::array<std::atomic<float>, kMaximumDecks> s_deckAirGain;
+    static std::array<std::atomic<float>, kMaximumDecks> s_deckTransitionCut;
     static std::atomic<float> s_masterPeakSnapshotL;
     static std::atomic<float> s_masterPeakSnapshotR;
     static brockdj::audio::LoudnessBlockQueue s_loudnessBlocks;

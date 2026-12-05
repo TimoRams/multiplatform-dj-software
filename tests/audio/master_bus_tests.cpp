@@ -388,9 +388,73 @@ bool monoMasterMatchesMeterAndCue()
     return true;
 }
 
+bool crossfaderEffects()
+{
+    constexpr int samples = 2048;
+    constexpr double rate = 48'000.0;
+    juce::AudioBuffer<float> signal(2, samples), wet(2, samples), master(2, samples);
+    fill(wet, 0.1f);
+    MasterMixer mixer;
+    mixer.prepare(rate, samples);
+    AudioParameters p;
+    std::array<const juce::AudioBuffer<float>*, 4> programs {&signal, nullptr, nullptr, nullptr};
+    std::array<const juce::AudioBuffer<float>*, 4> tails {};
+    const auto render = [&] {
+        mixer.mixPrograms(programs, tails, p, master, samples);
+        mixer.mixPrograms(programs, tails, p, master, samples);
+    };
+    const auto transfer = [&](double hz, CrossfaderEffect effect) {
+        for (int i = 0; i < samples; ++i) {
+            const auto v = static_cast<float>(std::sin(juce::MathConstants<double>::twoPi * hz * i / rate));
+            signal.setSample(0, i, v);
+            signal.setSample(1, i, -v);
+        }
+        mixer.reset();
+        p.crossfaderEffect = effect;
+        render();
+        return master.getRMSLevel(0, 1024, 1024) / signal.getRMSLevel(0, 1024, 1024);
+    };
+    const auto offBass = transfer(60, CrossfaderEffect::Off);
+    const auto eqBass = transfer(60, CrossfaderEffect::AutoEq);
+    const auto hpBass = transfer(60, CrossfaderEffect::Filter);
+    const auto offTreble = transfer(6000, CrossfaderEffect::Off);
+    const auto hpTreble = transfer(6000, CrossfaderEffect::Filter);
+    const auto eqTreble = transfer(6000, CrossfaderEffect::AutoEq);
+    const auto near = [](float a, float b) { return std::abs(a - b) < 0.001f; };
+    bool ok = eqBass < offBass * 0.7f && hpBass < eqBass * 0.6f
+        && eqTreble > offTreble * 0.97f && hpTreble > offTreble * 0.93f;
+    p.crossfaderPosition = -1.0f;
+    ok &= near(transfer(60, CrossfaderEffect::AutoEq), 1.0f);
+    p.crossfaderPosition = 1.0f;
+    ok &= near(transfer(60, CrossfaderEffect::Filter), 0.0f);
+    p.crossfaderPosition = 0.0f;
+    p.crossfaderAssignments[0] = CrossfaderAssignment::B;
+    ok &= near(transfer(60, CrossfaderEffect::AutoEq), eqBass);
+    p.crossfaderAssignments[0] = CrossfaderAssignment::Thru;
+    ok &= near(transfer(60, CrossfaderEffect::Filter), 1.0f);
+    p.crossfaderAssignments[0] = CrossfaderAssignment::A;
+    p.crossfaderCurve = CrossfaderCurve::Scratch;
+    ok &= near(transfer(60, CrossfaderEffect::Filter), 1.0f);
+    p.crossfaderCurve = CrossfaderCurve::ConstantPower;
+    p.crossfaderEffectAmount = 0.0f;
+    ok &= near(transfer(60, CrossfaderEffect::Filter), offBass);
+    p.crossfaderEffectAmount = 1.0f;
+    p.automixBassCuts[0] = 1.0f;
+    ok &= transfer(60, CrossfaderEffect::Off) < eqBass;
+    ok &= near(transfer(60, CrossfaderEffect::AutoEq), eqBass);
+    programs[0] = nullptr;
+    tails[0] = &wet;
+    render();
+    ok &= near(tail(master, 0), 0.1f * offBass);
+    if (!ok)
+        std::cerr << "FAIL: crossfader FX frequency response, routing or Automix precedence\n";
+    return ok;
+}
+
 int main()
 {
     if (!monoMasterMatchesMeterAndCue()) return 1;
+    if (!crossfaderEffects()) return 1;
     parameterSnapshotIsCoherent();
     commandQueueIsBounded();
     everyChannelCrossfaderAssignment();

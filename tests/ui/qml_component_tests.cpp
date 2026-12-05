@@ -1594,6 +1594,69 @@ bool aioDeckControlTests(const std::string& workspace)
     return ok;
 }
 
+bool crossfaderFxRuntimeTests(const std::string& developmentControls)
+{
+    const auto controls = componentSection(developmentControls, "CrossfaderFxControls");
+    QQmlEngine engine;
+    auto host = createQmlObject(engine, QStringLiteral(R"(
+        import QtQuick
+        import QtQuick.Controls
+        import QtQuick.Controls as Controls
+        import QtQuick.Layouts
+        import DJSoftware
+        Item {
+            QtObject {
+                id: testSettings
+                objectName: "crossfaderFxSettings"
+                property int crossfaderEffect: 0
+                property real crossfaderEffectAmount: 0.75
+            }
+    )") + QString::fromStdString(controls) + QStringLiteral(R"(
+            QtObject {
+                id: testMixer
+                function readTransitionCuts() { return [0.5, 0] }
+            }
+            CrossfaderFxControls {
+                settings: testSettings
+                mixer: testMixer
+                monitoring: true
+            }
+        }
+    )"), "development crossfader FX controls instantiate");
+    if (!host)
+        return false;
+    auto* settings = host->findChild<QObject*>(QStringLiteral("crossfaderFxSettings"));
+    auto* preset = host->findChild<QObject*>(QStringLiteral("crossfaderFxPreset"));
+    auto* amount = host->findChild<QObject*>(QStringLiteral("crossfaderFxAmount"));
+    if (!require(settings && preset && amount, "crossfader FX controls expose preset and amount"))
+        return false;
+    bool ok = require(preset->property("currentIndex").toInt() == 0
+                          && !amount->property("enabled").toBool(),
+                      "Crossfader FX starts off with amount disabled");
+    ok &= require(QMetaObject::invokeMethod(preset, "activated", Q_ARG(int, 2))
+                      && settings->property("crossfaderEffect").toInt() == 2
+                      && amount->property("enabled").toBool(),
+                  "selecting High-pass enables the FX amount");
+    amount->setProperty("value", 0.35);
+    ok &= require(QMetaObject::invokeMethod(amount, "moved")
+                      && std::abs(settings->property("crossfaderEffectAmount").toDouble() - 0.35) < 1e-6,
+                  "moving the FX amount updates the setting");
+    ok &= require(QTest::qWaitFor([&] {
+        auto* meterA = host->findChild<QQuickItem*>(QStringLiteral("crossfaderFxCut0"));
+        // Repeater delegates are visual children, not necessarily QObject children.
+        if (!meterA) {
+            auto* item = qobject_cast<QQuickItem*>(host.get());
+            for (auto* row : item->childItems())
+                for (auto* cell : row->childItems())
+                    for (auto* label : cell->childItems())
+                        if (label->objectName() == QStringLiteral("crossfaderFxCut0"))
+                            meterA = label;
+        }
+        return meterA && meterA->property("text").toString().contains(QStringLiteral("-6.0"));
+    }, 500), "transition meter shows the rendered low-frequency attenuation in dB");
+    return ok;
+}
+
 bool crossfaderInlineRuntimeTests(const std::string& developmentControls)
 {
     const auto crossfader = componentSection(developmentControls, "CrossfaderBar");
@@ -5627,6 +5690,7 @@ int main(int argc, char** argv)
     ok &= deckCueFlatButtonRuntimeTests(deckControl);
     ok &= aioDeckControlTests(workspace);
     ok &= crossfaderInlineRuntimeTests(developmentControls);
+    ok &= crossfaderFxRuntimeTests(developmentControls);
     ok &= turntableInlineRuntimeTests(performancePads);
     ok &= performancePadsThemeRuntimeTests();
     ok &= require(main.find("s(\"showAioDeckControls\", window.showAioDeckControls)") != std::string::npos

@@ -70,12 +70,29 @@ QVariantList MixerControl::readStereoScope()
     return result;
 }
 
+QVariantList MixerControl::readTransitionCuts() const
+{
+    QVariantList cuts;
+    cuts.reserve(domain::kDeckCount);
+    for (std::size_t index = 0; index < m_decks.size(); ++index)
+        cuts.append(m_decks[index] ? AudioEngine::deckTransitionCut(static_cast<int>(index)) : 0.0f);
+    return cuts;
+}
+
 void MixerControl::attachSettingsManager(SettingsManager* settings)
 {
+    if (m_settings)
+        disconnect(m_settings, &SettingsManager::crossfaderEffectChanged, this, nullptr);
     m_settings = settings;
     m_loudness.attachSettingsManager(settings);
     if (!settings)
         return;
+    const auto applyEffect = [settings] {
+        AudioEngine::setCrossfaderEffect(static_cast<CrossfaderEffect>(settings->crossfaderEffect()),
+                                         static_cast<float>(settings->crossfaderEffectAmount()));
+    };
+    connect(settings, &SettingsManager::crossfaderEffectChanged, this, applyEffect);
+    applyEffect();
     syncCrossfaderState(settings->getCrossfaderPosition(),
                         settings->getCrossfaderAssignA(), settings->getCrossfaderAssignB(),
                         settings->getCrossfaderAssignC(), settings->getCrossfaderAssignD(),

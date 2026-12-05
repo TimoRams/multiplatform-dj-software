@@ -46,6 +46,8 @@ class SettingsManager : public QObject
     Q_PROPERTY(bool stemsEnabled READ stemsEnabled WRITE setStemsEnabled NOTIFY stemsEnabledChanged)
     Q_PROPERTY(bool stemsGpuAcceleration READ stemsGpuAcceleration WRITE setStemsGpuAcceleration NOTIFY stemsGpuAccelerationChanged)
     Q_PROPERTY(bool soundColorAdjustEnabled READ soundColorAdjustEnabled WRITE setSoundColorAdjustEnabled NOTIFY soundColorAdjustEnabledChanged)
+    Q_PROPERTY(int crossfaderEffect READ crossfaderEffect WRITE setCrossfaderEffect NOTIFY crossfaderEffectChanged)
+    Q_PROPERTY(double crossfaderEffectAmount READ crossfaderEffectAmount WRITE setCrossfaderEffectAmount NOTIFY crossfaderEffectChanged)
     Q_PROPERTY(QString timeStretchBackend READ timeStretchBackend WRITE setTimeStretchBackend NOTIFY timeStretchBackendChanged)
     Q_PROPERTY(int waveformRenderStyle READ waveformRenderStyle WRITE setWaveformRenderStyle
                NOTIFY waveformRenderStyleChanged)
@@ -205,6 +207,10 @@ public:
     void setTightDoubleSync(bool enabled);
     bool soundColorAdjustEnabled() const;
     void setSoundColorAdjustEnabled(bool enabled);
+    int crossfaderEffect() const;
+    void setCrossfaderEffect(int effect);
+    double crossfaderEffectAmount() const;
+    void setCrossfaderEffectAmount(double amount);
     QString timeStretchBackend() const;
     void setTimeStretchBackend(const QString& backend);
     int waveformRenderStyle() const;
@@ -257,6 +263,7 @@ signals:
     void stemsEnabledChanged();
     void stemsGpuAccelerationChanged();
     void soundColorAdjustEnabledChanged();
+    void crossfaderEffectChanged();
     void timeStretchBackendChanged();
     void waveformRenderStyleChanged();
     void waveformPlayheadPositionChanged();

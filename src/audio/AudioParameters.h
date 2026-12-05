@@ -20,6 +20,7 @@ enum class LogicalBus {
 enum class CrossfaderAssignment { A, Thru, B };
 enum class ChannelFaderCurve { Smooth, Linear, Fast };
 enum class CrossfaderCurve { ConstantPower, Smooth, Scratch };
+enum class CrossfaderEffect { Off = 0, AutoEq = 1, Filter = 2 };
 
 namespace AudioRoutingConstants {
 
@@ -52,6 +53,9 @@ struct AudioParameters {
 
     float crossfaderPosition = 0.0f;
     CrossfaderCurve crossfaderCurve = CrossfaderCurve::ConstantPower;
+    CrossfaderEffect crossfaderEffect = CrossfaderEffect::Off;
+    float crossfaderEffectAmount = 1.0f;
+    std::array<float, 2> automixBassCuts {};
     std::array<CrossfaderAssignment, 4> crossfaderAssignments {
         CrossfaderAssignment::A,
         CrossfaderAssignment::B,

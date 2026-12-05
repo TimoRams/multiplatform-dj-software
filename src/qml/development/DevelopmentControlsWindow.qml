@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Controls as Controls
 import QtQuick.Layouts
 import QtQuick.Window
 import DJSoftware
@@ -144,6 +145,18 @@ Window {
                         id: controlsColumn
                         width: controlFlickable.width
                         spacing: 1
+
+                        CrossfaderFxControls {
+                            settings: typeof settingsManager !== "undefined" ? settingsManager : null
+                            mixer: typeof mixerControl !== "undefined" ? mixerControl : null
+                            monitoring: root.visible && controlFlickable.visible
+                                && y + height > controlFlickable.contentY
+                                && y < controlFlickable.contentY + controlFlickable.height
+                            deckCount: root.appWindow && root.appWindow.fourDeckMode ? 4 : 2
+                            Layout.fillWidth: true
+                            Layout.leftMargin: UiTheme.space4
+                            Layout.rightMargin: UiTheme.space4
+                        }
 
                         Loader {
                             id: flx10Loader
@@ -429,6 +442,86 @@ Window {
         }
     }
 
+    component CrossfaderFxControls: RowLayout {
+        id: crossfaderFx
+        required property var settings
+        property var mixer: null
+        property bool monitoring: false
+        property int deckCount: 2
+        property var cuts: []
+
+        Timer {
+            running: crossfaderFx.monitoring && !!crossfaderFx.mixer
+            interval: 50
+            repeat: true
+            triggeredOnStart: true
+            onTriggered: crossfaderFx.cuts = crossfaderFx.mixer.readTransitionCuts()
+        }
+
+        Label { text: qsTr("Crossfader FX") }
+        ComboBox {
+            objectName: "crossfaderFxPreset"
+            Accessible.name: qsTr("Crossfader FX preset")
+            model: [qsTr("Off"), qsTr("Auto EQ"), qsTr("High-pass")]
+            enabled: !!crossfaderFx.settings
+            currentIndex: crossfaderFx.settings ? crossfaderFx.settings.crossfaderEffect : 0
+            onActivated: function(index) { crossfaderFx.settings.crossfaderEffect = index }
+        }
+        Controls.Slider {
+            id: crossfaderFxAmount
+            objectName: "crossfaderFxAmount"
+            Accessible.name: qsTr("Crossfader FX amount")
+            Layout.preferredWidth: 140
+            from: 0
+            to: 1
+            stepSize: 0.05
+            enabled: !!crossfaderFx.settings && crossfaderFx.settings.crossfaderEffect !== 0
+            value: crossfaderFx.settings ? crossfaderFx.settings.crossfaderEffectAmount : 1
+            function commitAmount() {
+                if (enabled)
+                    crossfaderFx.settings.crossfaderEffectAmount = value
+            }
+            onMoved: { if (!pressed) commitAmount() }
+            onPressedChanged: { if (!pressed) commitAmount() }
+        }
+        Label { text: qsTr("%1%").arg(Math.round(crossfaderFxAmount.value * 100)) }
+        Label {
+            Layout.fillWidth: true
+            text: qsTr("Auto cut · lows")
+            color: UiTheme.textSecondary
+            horizontalAlignment: Text.AlignRight
+            ToolTip.visible: cutHint.hovered
+            ToolTip.text: qsTr("Shows the automatic low-frequency cut, separate from the manual EQ.")
+            HoverHandler { id: cutHint }
+        }
+        Repeater {
+            model: crossfaderFx.deckCount
+            delegate: ColumnLayout {
+                id: cutMeter
+                required property int index
+                readonly property real cut: crossfaderFx.cuts[index] || 0
+                readonly property real decibels: 20 * Math.log10(Math.max(0.001, 1 - cut))
+                Layout.preferredWidth: 75
+                spacing: 2
+                Label {
+                    objectName: "crossfaderFxCut" + cutMeter.index
+                    text: qsTr("%1  %2 dB").arg("ABCD".charAt(cutMeter.index)).arg(cutMeter.decibels.toFixed(1))
+                    color: cutMeter.cut > 0.01 ? UiTheme.deckColor("ABCD".charAt(cutMeter.index)) : UiTheme.textSecondary
+                }
+                Rectangle {
+                    Layout.fillWidth: true
+                    height: 3
+                    color: UiTheme.borderSubtle
+                    Rectangle {
+                        width: parent.width * cutMeter.cut
+                        height: parent.height
+                        color: UiTheme.deckColor("ABCD".charAt(cutMeter.index))
+                    }
+                }
+            }
+        }
+    }
+
     component CrossfaderBar: Rectangle {
         id: cfBar
         color: UiTheme.panel
@@ -479,6 +572,7 @@ Window {
         }
 
         property var mc: null
+        readonly property bool crossfaderLocked: !!mc && mc.crossfaderLocked === true
 
         function applyVolumes() {
             if (!mc || _restoringSettings || !_stateReady)
@@ -814,6 +908,7 @@ Window {
             AssignGroup {
                 crossfader: cfBar
                 deckLabel: "A"; deckAccent: cfBar.clrA; currentAssign: cfBar.assignA
+                enabled: !cfBar.crossfaderLocked
                 Layout.alignment: Qt.AlignVCenter
                 onPicked: (v) => { cfBar.assignA = v }
             }
@@ -847,6 +942,7 @@ Window {
 
                 Slider {
                     id: cfSlider
+                    enabled: !cfBar.crossfaderLocked
                     anchors.left: parent.left;   anchors.leftMargin:  14
                     anchors.right: parent.right; anchors.rightMargin: 14
                     anchors.verticalCenter: parent.verticalCenter
@@ -942,6 +1038,7 @@ Window {
             AssignGroup {
                 crossfader: cfBar
                 deckLabel: "B"; deckAccent: cfBar.clrB; currentAssign: cfBar.assignB
+                enabled: !cfBar.crossfaderLocked
                 Layout.alignment: Qt.AlignVCenter
                 onPicked: (v) => { cfBar.assignB = v }
             }

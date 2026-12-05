@@ -58,6 +58,11 @@
 - [USB library compatibility](usb.md) with exports from rekordbox™ (legacy and OneLibrary); optional cue updates, static-grid shifts and static BPM edits, off by default
 - Four saved Playlist Bank shortcuts for local and USB playlists
 - Automix, a tracklist of what was actually played and headphone preview
+- **Crossfader FX** in Development Controls: Auto EQ or High-pass with adjustable
+  intensity. Effects follow manual or queue Automix fades on A/B-assigned
+  channels and bypass the Scratch curve, THRU channels and headphone PFL.
+  The live per-deck readout shows the automatic low-frequency cut separately
+  from the manual EQ.
 - Touch Cue from a loaded deck and Touch Preview from the track list. Mini waveforms use cached overview data.
 
 ### Sampler and sequencer

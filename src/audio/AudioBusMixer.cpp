@@ -47,6 +47,11 @@ void AudioOutputRouter::writeStereo(const juce::AudioBuffer<float>& source,
 void MasterMixer::prepare(double sampleRate, int maximumBlockSize)
 {
     m_sampleRate = std::max(1.0, sampleRate);
+    const auto split = [this](double hz) {
+        return static_cast<float>(-std::expm1(-juce::MathConstants<double>::twoPi * hz / m_sampleRate));
+    };
+    m_bassSplit = split(180.0);
+    m_filterSplit = split(950.0);
     m_masterFx.prepare(m_sampleRate, maximumBlockSize, 2);
     m_limiter.prepare(m_sampleRate, maximumBlockSize, 2);
     reset();
@@ -56,6 +61,7 @@ void MasterMixer::reset() noexcept
 {
     m_crossfaderGain.fill(1.0f);
     m_inputGain.fill(1.0f);
+    m_transitionFilters = {};
     for (auto& gain : m_publishedCrossfaderGain)
         gain.store(1.0f, std::memory_order_release);
     m_masterGain = 1.0f;
@@ -92,6 +98,8 @@ void MasterMixer::mixPrograms(
 {
     master.clear(0, 0, samples);
     master.clear(1, 0, samples);
+    if (samples <= 0)
+        return;
 
     const float smoothStep = 1.0f / static_cast<float>(
         std::max(1, static_cast<int>(m_sampleRate * 0.005)));
@@ -103,9 +111,30 @@ void MasterMixer::mixPrograms(
         const bool hasTail = tail && tail->getNumChannels() > 0
             && tail->getNumSamples() >= samples;
 
-        const float target = crossfaderTarget(parameters.crossfaderPosition,
-                                              parameters.crossfaderAssignments[deck],
-                                              parameters.crossfaderCurve);
+        const auto assignment = parameters.crossfaderAssignments[deck];
+        const auto effect = parameters.crossfaderEffect;
+        const bool effectEnabled = effect != CrossfaderEffect::Off
+            && parameters.crossfaderEffectAmount > 0.0f
+            && parameters.crossfaderCurve != CrossfaderCurve::Scratch;
+        const float target = crossfaderTarget(parameters.crossfaderPosition, assignment,
+                                             parameters.crossfaderCurve);
+        const float position = std::clamp(parameters.crossfaderPosition, -1.0f, 1.0f);
+        const float side = assignment == CrossfaderAssignment::A
+            ? (1.0f - position) * 0.5f : (1.0f + position) * 0.5f;
+        float cutTarget = 0.0f;
+        float split = m_bassSplit;
+        if (assignment != CrossfaderAssignment::Thru) {
+            if (effectEnabled) {
+                const bool filter = effect == CrossfaderEffect::Filter;
+                split = filter ? m_filterSplit : m_bassSplit;
+                const float cut = std::min((1.0f - side) * (filter ? 1.45f : 1.0f), 1.0f);
+                cutTarget = cut * cut * (3.0f - 2.0f * cut)
+                    * parameters.crossfaderEffectAmount * (filter ? 1.0f : 0.9f);
+            } else if (deck < parameters.automixBassCuts.size()) {
+                // Queue Automix keeps its planned bass exchange without writing manual EQ.
+                cutTarget = parameters.automixBassCuts[deck];
+            }
+        }
         const float startGain = m_crossfaderGain[deck];
         const bool fastCut = parameters.crossfaderCurve == CrossfaderCurve::Scratch;
         const float* sourceL = hasProgram ? program->getReadPointer(0) : nullptr;
@@ -119,14 +148,30 @@ void MasterMixer::mixPrograms(
         float gain = fastCut ? target : startGain;
         const float inputTarget = parameters.deckInputSuppressed[deck] ? 0.0f : 1.0f;
         float inputGain = m_inputGain[deck];
+        auto& filter = m_transitionFilters[deck];
+        const bool processEffect = hasProgram && (cutTarget > 0.0f || filter.cut > 0.0f);
+        const float filterStep = smoothStep * 0.25f;
+        if (!processEffect)
+            filter = {};
+        else if (filter.coefficient == 0.0f)
+            filter = {0.0f, split, sourceL[0], sourceR[0]};
         for (int sample = 0; sample < samples; ++sample) {
             if (!fastCut)
                 gain = std::clamp(target, gain - smoothStep, gain + smoothStep);
             inputGain = std::clamp(inputTarget, inputGain - smoothStep, inputGain + smoothStep);
-            const float left = (sourceL ? sourceL[sample] : 0.0f)
-                + (tailL ? tailL[sample] : 0.0f);
-            const float right = (sourceR ? sourceR[sample] : 0.0f)
-                + (tailR ? tailR[sample] : 0.0f);
+            float left = sourceL ? sourceL[sample] : 0.0f;
+            float right = sourceR ? sourceR[sample] : 0.0f;
+            if (processEffect) {
+                filter.cut = std::clamp(cutTarget, filter.cut - filterStep, filter.cut + filterStep);
+                filter.coefficient = std::clamp(split, filter.coefficient - filterStep,
+                                               filter.coefficient + filterStep);
+                filter.lowL += filter.coefficient * (left - filter.lowL);
+                filter.lowR += filter.coefficient * (right - filter.lowR);
+                left -= filter.cut * filter.lowL;
+                right -= filter.cut * filter.lowR;
+            }
+            left += tailL ? tailL[sample] : 0.0f;
+            right += tailR ? tailR[sample] : 0.0f;
             masterL[sample] += left * gain * inputGain;
             masterR[sample] += right * gain * inputGain;
         }

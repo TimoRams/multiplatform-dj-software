@@ -16,6 +16,7 @@ std::atomic<uint64_t> AudioEngine::s_callbackOverruns { 0 };
 std::atomic<bool> AudioEngine::s_masterClipDetected { false };
 std::array<std::atomic<bool>, AudioEngine::kMaximumDecks> AudioEngine::s_deckOnAir {};
 std::array<std::atomic<float>, AudioEngine::kMaximumDecks> AudioEngine::s_deckAirGain {};
+std::array<std::atomic<float>, AudioEngine::kMaximumDecks> AudioEngine::s_deckTransitionCut {};
 std::atomic<float> AudioEngine::s_masterPeakSnapshotL { 0.0f };
 std::atomic<float> AudioEngine::s_masterPeakSnapshotR { 0.0f };
 brockdj::audio::LoudnessBlockQueue AudioEngine::s_loudnessBlocks;
@@ -280,6 +281,8 @@ void AudioEngine::releaseResources()
         state.store(false, std::memory_order_release);
     for (auto& gain : s_deckAirGain)
         gain.store(0.0f, std::memory_order_release);
+    for (auto& cut : s_deckTransitionCut)
+        cut.store(0.0f, std::memory_order_relaxed);
 }
 
 void AudioEngine::getNextAudioBlock(const juce::AudioSourceChannelInfo& bufferToFill)
@@ -353,6 +356,8 @@ void AudioEngine::renderWithMicrophone(const juce::AudioSourceChannelInfo& buffe
         const auto* endpoint = endpoints[index];
         const float channelGain = endpoint && endpoint->mixerPtr()
             ? endpoint->mixer().channelFaderGain() : 0.0f;
+        s_deckTransitionCut[index].store(parameters.libraryPlayback || parameters.deckInputSuppressed[index]
+            ? 0.0f : m_masterMixer.transitionCut(index), std::memory_order_relaxed);
         if (parameters.libraryPlayback) {
             s_deckOnAir[index].store(index == 0 && parameters.masterGain > kRoutingEpsilon,
                                      std::memory_order_release);
@@ -406,6 +411,13 @@ float AudioEngine::deckAirGain(int deckIndex) noexcept
     if (deckIndex < 0 || deckIndex >= static_cast<int>(kMaximumDecks))
         return 0.0f;
     return s_deckAirGain[static_cast<std::size_t>(deckIndex)].load(std::memory_order_relaxed);
+}
+
+float AudioEngine::deckTransitionCut(int deckIndex) noexcept
+{
+    if (deckIndex < 0 || deckIndex >= static_cast<int>(kMaximumDecks))
+        return 0.0f;
+    return s_deckTransitionCut[static_cast<std::size_t>(deckIndex)].load(std::memory_order_relaxed);
 }
 
 float AudioEngine::masterVuL_s() noexcept
@@ -779,9 +791,34 @@ void AudioEngine::setCrossfaderPosition(float position)
     });
 }
 
+void AudioEngine::setCrossfaderRouting(float position, CrossfaderAssignment deckA,
+                                     CrossfaderAssignment deckB)
+{
+    s_parameterStore.update([=](AudioParameters& p) {
+        p.crossfaderPosition = std::clamp(position, -1.0f, 1.0f);
+        p.crossfaderAssignments[0] = deckA;
+        p.crossfaderAssignments[1] = deckB;
+    });
+}
+
 void AudioEngine::setCrossfaderCurve(CrossfaderCurve curve)
 {
     s_parameterStore.update([curve](AudioParameters& p) { p.crossfaderCurve = curve; });
+}
+
+void AudioEngine::setCrossfaderEffect(CrossfaderEffect effect, float amount)
+{
+    s_parameterStore.update([=](AudioParameters& p) {
+        p.crossfaderEffect = effect;
+        p.crossfaderEffectAmount = std::clamp(amount, 0.0f, 1.0f);
+    });
+}
+
+void AudioEngine::setAutomixBassCuts(float deckA, float deckB)
+{
+    s_parameterStore.update([=](AudioParameters& p) {
+        p.automixBassCuts = {std::clamp(deckA, 0.0f, 1.0f), std::clamp(deckB, 0.0f, 1.0f)};
+    });
 }
 
 void AudioEngine::setCrossfaderAssignment(int deckIndex,

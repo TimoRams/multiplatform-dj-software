@@ -37,6 +37,7 @@ public:
 
     Q_INVOKABLE void setStereoScopeEnabled(bool enabled);
     Q_INVOKABLE QVariantList readStereoScope();
+    Q_INVOKABLE QVariantList readTransitionCuts() const;
 
     Q_INVOKABLE void setTrim(const QString& channelId, double value);
     Q_INVOKABLE void setEqHigh(const QString& channelId, double value);

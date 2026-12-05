@@ -987,6 +987,43 @@ void SettingsManager::setCrossfaderPosition(double position)
     emit crossfaderSettingsChanged();
 }
 
+int SettingsManager::crossfaderEffect() const
+{
+    const int effect = readIntSetting(*this, "Crossfader/Effect", 0);
+    return effect >= 0 && effect <= 2 ? effect : 0;
+}
+
+void SettingsManager::setCrossfaderEffect(int effect)
+{
+    if (effect < 0 || effect > 2) {
+        qWarning() << "Invalid crossfader effect:" << effect;
+        return;
+    }
+    if (effect != crossfaderEffect()) {
+        writeSetting(*this, "Crossfader/Effect", effect);
+        emit crossfaderEffectChanged();
+    }
+}
+
+double SettingsManager::crossfaderEffectAmount() const
+{
+    const double amount = readDoubleSetting(*this, "Crossfader/EffectAmount", 1.0);
+    return std::isfinite(amount) ? std::clamp(amount, 0.0, 1.0) : 1.0;
+}
+
+void SettingsManager::setCrossfaderEffectAmount(double amount)
+{
+    if (!std::isfinite(amount)) {
+        qWarning() << "Invalid crossfader effect amount:" << amount;
+        return;
+    }
+    amount = std::clamp(amount, 0.0, 1.0);
+    if (amount != crossfaderEffectAmount()) {
+        writeSetting(*this, "Crossfader/EffectAmount", amount);
+        emit crossfaderEffectChanged();
+    }
+}
+
 double SettingsManager::getCrossfaderSharpness() const
 {
     return std::clamp(readDoubleSetting(*this, "Crossfader/Sharpness", 0.0), 0.0, 1.0);
