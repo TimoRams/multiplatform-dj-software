@@ -938,7 +938,7 @@ int runApplication(int argc, char *argv[])
                                            runtime.deckC.get(), runtime.deckD.get());
             runtime.automix = std::make_unique<AutomixController>();
             runtime.automix->attach(runtime.deckA.get(), runtime.deckB.get(), runtime.mixerControl.get(),
-                                    runtime.libraryDb.get(), &settingsManager);
+                                    runtime.libraryDb.get(), &settingsManager, runtime.deviceLibraryManager.get());
             ApplicationLifecycle::setQmlContextProperty(engine, QmlContextProperty::Automix,
                                                        runtime.automix.get());
 

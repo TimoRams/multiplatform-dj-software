@@ -102,10 +102,11 @@ void MixerControl::attachSettingsManager(SettingsManager* settings)
 
 QVariantMap MixerControl::crossfaderState() const
 {
-    return {{QStringLiteral("position"), m_cfPos},
+    return {{QStringLiteral("position"), m_crossfaderLocked ? m_automixCfPos : m_cfPos},
             {QStringLiteral("sharpness"), m_cfSharpness},
             {QStringLiteral("curveMode"), m_cfCurveMode},
-            {QStringLiteral("assignA"), m_assignA}, {QStringLiteral("assignB"), m_assignB},
+            {QStringLiteral("assignA"), m_crossfaderLocked ? QStringLiteral("A") : m_assignA},
+            {QStringLiteral("assignB"), m_crossfaderLocked ? QStringLiteral("B") : m_assignB},
             {QStringLiteral("assignC"), m_assignC}, {QStringLiteral("assignD"), m_assignD}};
 }
 
@@ -243,11 +244,47 @@ void MixerControl::setChannelFader(const QString& channelId, double level)
 
 void MixerControl::setCrossfaderPosition(float cfPos)
 {
+    if (m_crossfaderLocked)
+        return;
     const float position = std::clamp(cfPos, -1.0f, 1.0f);
     if (m_cfPos == position)
         return;
     m_cfPos = position;
     AudioEngine::setCrossfaderPosition(m_cfPos);
+    publishCrossfaderState();
+}
+
+void MixerControl::beginAutomixCrossfader(float position)
+{
+    m_crossfaderLocked = true;
+    m_automixCfPos = position;
+    AudioEngine::setCrossfaderRouting(position, assignmentFromString(QStringLiteral("A")),
+                                     assignmentFromString(QStringLiteral("B")));
+    emit crossfaderStateChanged();
+}
+
+void MixerControl::setAutomixCrossfader(float position)
+{
+    if (!m_crossfaderLocked || m_automixCfPos == position)
+        return;
+    m_automixCfPos = position;
+    AudioEngine::setCrossfaderPosition(position);
+    emit crossfaderStateChanged();
+}
+
+void MixerControl::endAutomixCrossfader(int liveDeck)
+{
+    if (!m_crossfaderLocked)
+        return;
+    m_crossfaderLocked = false;
+    if (liveDeck == 0 || liveDeck == 1) {
+        const auto& assignment = liveDeck == 0 ? m_assignA : m_assignB;
+        if (assignment == QLatin1String("A"))
+            m_cfPos = -1.0f;
+        else if (assignment == QLatin1String("B"))
+            m_cfPos = 1.0f;
+    }
+    AudioEngine::setCrossfaderRouting(m_cfPos, assignmentFromString(m_assignA), assignmentFromString(m_assignB));
     publishCrossfaderState();
 }
 
@@ -259,6 +296,8 @@ void MixerControl::setCrossfaderAssignment(const QString& channelId, const QStri
         qWarning() << "MixerControl: invalid crossfader assignment" << channelId << assignment;
         return;
     }
+    if (m_crossfaderLocked && domain::toIndex(*id) < 2)
+        return;
     const std::array<QString*, 4> assignments {&m_assignA, &m_assignB, &m_assignC, &m_assignD};
     auto& current = *assignments[domain::toIndex(*id)];
     if (current == assignment)
@@ -277,6 +316,8 @@ void MixerControl::syncCrossfaderState(float cfPos,
                                        float cfSharpness,
                                        const QString& cfCurveMode)
 {
+    if (m_crossfaderLocked)
+        return;
     const auto previous = crossfaderState();
     m_cfPos = std::clamp(cfPos, -1.0f, 1.0f);
     m_assignA = assignA;

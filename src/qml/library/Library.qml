@@ -586,6 +586,25 @@ Rectangle {
         return !!trackId && (trackId.startsWith("rekordbox:") || trackId.startsWith("local-rb:"))
     }
 
+    function autoPlayRows() {
+        if (activeTab === "library")
+            return libraryModel ? libraryModel.playbackRows() : []
+        if (activeTab === "usb")
+            return usbTrackViewVisible && deviceLibraryManager && !deviceLibraryManager.trackRowsLoading
+                ? deviceLibraryManager.currentTracks() : []
+        if (activeTab === "files")
+            return libraryManager ? filteredFileTracks.map(name => ({
+                filePath: libraryManager.currentFolder + "/" + name
+            })) : []
+        return currentListTracks
+    }
+
+    function autoPlaySelectedRow() {
+        if (activeTab === "files")
+            return fileCursorInFolder ? filteredFileTracks.indexOf(fileCursorName) : -1
+        return activeTrackSource === activeTab ? activeTrackIndex : -1
+    }
+
     function loadTrackToDeck(deckLetter, filePath, trackId) {
         const usbTrack = isExternalTrack(trackId)
         if (!filePath && !usbTrack) return

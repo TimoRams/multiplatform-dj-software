@@ -55,7 +55,7 @@ ApplicationWindow {
     property bool workspaceChoicePending: false
     readonly property bool libraryWorkspaceActive: workspaceMode === "library"
     readonly property var workspaceDeck: typeof deckA !== "undefined" ? deckA : null
-    onLibraryWorkspaceActiveChanged: if (workspaceDeck) workspaceDeck.setLibraryPlayback(libraryWorkspaceActive)
+    onLibraryWorkspaceActiveChanged: if (performanceWorkspace) performanceWorkspace.updateLibraryPlayback()
     onWorkspaceDeckChanged: if (workspaceDeck) workspaceDeck.setLibraryPlayback(libraryWorkspaceActive)
     onStartupReadyChanged: if (startupReady) initializeWorkspace()
 
@@ -78,6 +78,7 @@ ApplicationWindow {
         workspaceChoicePending = false
         closeTopBarPullDown()
     }
+
     property string sourceReturnTab: "performance"
     // Temporary quick-access overlay, controlled by the handle in TopHeader.
     // This intentionally is not persisted: it is a momentary touch affordance.
@@ -654,7 +655,6 @@ ApplicationWindow {
         id: developmentControlsWindow
         appWindow: window
     }
-
     ColumnLayout {
         id: mainLayout
         anchors.fill: parent
@@ -662,6 +662,7 @@ ApplicationWindow {
         visible: false
         TopHeader {
             id: topHeader
+            onAutoPlayRequested: performanceWorkspace.toggleAutoPlay()
             visible: !window.libraryWorkspaceActive
             onSearchRequested: {
                 window.activeMainTab = "library"
@@ -701,6 +702,7 @@ ApplicationWindow {
                     waveformZoom: window.waveformZoom
                     onPerformanceRequested: window.selectWorkspace("performance")
                     onSettingsRequested: topHeader.showStandaloneSettings()
+                    onAutoPlayRequested: performanceWorkspace.toggleAutoPlay()
                 }
 
                 PerformanceWorkspace {

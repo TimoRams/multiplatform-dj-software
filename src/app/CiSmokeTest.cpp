@@ -4,6 +4,7 @@
 #include "audio/formats/AudioFormats.h"
 #include "audio/SamplerController.h"
 #include "app/AutomixController.h"
+#include "app/MixerControl.h"
 #include "audio/RenderModeRouter.h"
 #include "audio/device/AudioDeviceService.h"
 #include "audio/cache/AudioPageCache.h"
@@ -16,6 +17,7 @@
 #include "library/LibraryDatabase.h"
 #include "library/LibraryAnalysisManager.h"
 #include "library/LibraryPreviewPlayer.h"
+#include "library/LibraryTableModel.h"
 #include "stems/StemTrackData.h"
 #include "stems/StemSeparationService.h"
 #include "stems/Utf8Path.h"
@@ -229,6 +231,98 @@ bool testLiveDeckFeatures(QString& error)
         while (!predicate() && timer.elapsed() < 8000) { QCoreApplication::processEvents(); QThread::msleep(1); }
         return predicate();
     };
+    {
+        const QString first = directory.filePath(QStringLiteral("autoplay-z-first.wav"));
+        const QString second = directory.filePath(QStringLiteral("autoplay-a-second.wav"));
+        const QString ignored = directory.filePath(QStringLiteral("unrelated.wav"));
+        const QString missing = directory.filePath(QStringLiteral("autoplay-missing.wav"));
+        if (!require(QFile::copy(fixture.filePath(), first) && QFile::copy(fixture.filePath(), second)
+                     && database.addTrack("autoplay-first", "Autoplay Z", "Test artist", 2, first)
+                     && database.addTrack("autoplay-second", "Autoplay A", "Test artist", 2, second)
+                     && database.addTrack("autoplay-missing", "Autoplay M", "Test artist", 2, missing)
+                     && database.addTrack("unrelated", "Unrelated", "Test artist", 2, ignored),
+                     "Auto Play fixtures could not be created"))
+            return false;
+        LibraryTableModel model;
+        model.setDatabase(&database);
+        model.setFilterText(QStringLiteral("autoplay"));
+        model.setSort(QStringLiteral("title"), false);
+        if (!require(wait([&] { return model.rowCount() == 3 && model.filePathAtRow(0) == first; }),
+                     "Auto Play did not see the filtered descending library order")) {
+            error += QStringLiteral(" (count=%1, first=%2)").arg(model.rowCount()).arg(model.filePathAtRow(0));
+            return false;
+        }
+        AudioPageCache automixCache(32 * 1024 * 1024);
+        AudioEngine automixBus(automixCache);
+        ControlClock automixClock;
+        engine::sync::SyncCoordinator automixSync;
+        automixBus.prepareToPlay(512, 48000);
+        DjEngine a(devices, automixCache, automixBus.deck(0), automixClock, automixSync, 0);
+        DjEngine b(devices, automixCache, automixBus.deck(1), automixClock, automixSync, 1);
+        ParameterStore parameters;
+        MixerControl mixer;
+        mixer.setDecks(&a, &b, nullptr, nullptr);
+        mixer.attachParameterStore(&parameters);
+        mixer.setCrossfaderAssignment("deckB", "T");
+        AutomixController autoplay;
+        autoplay.attach(&a, &b, &mixer, &database, nullptr);
+        if (!require(autoplay.startVisibleList(model.playbackRows(), -1), "Auto Play did not enable"))
+            return false;
+        model.setSort(QStringLiteral("title"), true);   // Must not reorder a running session.
+        if (!require(wait([&] { return a.isPlaying() && b.trackFilePath() == second; })
+                        && a.trackFilePath() == first && mixer.crossfaderLocked(),
+                     "Auto Play did not start in the captured order, preload or skip the missing file"))
+            return false;
+        const auto crossfaderPosition = [&] { return mixer.crossfaderState().value("position").toFloat(); };
+        const float initial = crossfaderPosition();
+        mixer.setCrossfaderPosition(0.7f);
+        parameters.setParameter(QStringLiteral("crossfader"), 0.9f);
+        if (!require(crossfaderPosition() == initial, "Manual UI or MIDI moved the locked crossfader"))
+            return false;
+        a.getTrackData()->setBpmData(120.0, 0, 48000);
+        b.getTrackData()->setBpmData(112.0, 0, 48000);
+        a.setTempoPercent(5.0);
+        double incomingBpmAtPlay = 0.0;
+        QObject::connect(&b, &DjEngine::playingChanged, &autoplay, [&] {
+            if (b.isPlaying())
+                incomingBpmAtPlay = b.getCurrentBpm();
+        });
+        a.setPosition(0.0);
+        autoplay.mixNow();
+        autoplay.tick();
+        if (!require(autoplay.state() == QStringLiteral("mixing") && b.isPlaying()
+                        && std::abs(incomingBpmAtPlay - 126.0) < 0.001,
+                     "Auto Play did not match the incoming BPM before playback"))
+            return false;
+        a.setPosition(0.75);
+        autoplay.tick();
+        if (!require(b.getCurrentBpm() > 112.0 && b.getCurrentBpm() < 126.0
+                        && std::abs(a.getCurrentBpm() - 126.0) < 0.001,
+                     "Auto Play did not ease the incoming tempo back while holding outgoing BPM"))
+            return false;
+        a.setPosition(1.0);
+        autoplay.tick();
+        if (!require(autoplay.currentDeck() == QStringLiteral("B") && b.isPlaying()
+                        && !a.isPlaying() && crossfaderPosition() == 1.0f
+                        && std::abs(b.getCurrentBpm() - 112.0) < 0.001,
+                     "Auto Play did not finish its transition at the outgoing endpoint"))
+            return false;
+        b.setPosition(1.0);
+        autoplay.tick();
+        autoplay.tick();
+        require(!autoplay.enabled() && !mixer.crossfaderLocked() && !b.isPlaying()
+                    && mixer.crossfaderState().value("assignB").toString() == QStringLiteral("T"),
+                "Auto Play must stop at the end of the list and restore manual routing");
+        parameters.setParameter(QStringLiteral("crossfader"), 0.75f);
+        require(crossfaderPosition() == 0.5f, "MIDI crossfader input stayed locked after Auto Play");
+        mixer.setCrossfaderAssignment("deckB", "B");
+        mixer.setCrossfaderPosition(0.0f);
+        a.prepareForShutdown();
+        b.prepareForShutdown();
+        automixBus.releaseResources();
+        a.releaseTransportReaders();
+        b.releaseTransportReaders();
+    }
     {
         const QString id = QStringLiteral("relink-fixture");
         const QString oldPath = directory.filePath(QStringLiteral("missing track.wav"));

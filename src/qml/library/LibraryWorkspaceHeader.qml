@@ -8,9 +8,11 @@ Rectangle {
     objectName: "libraryWorkspaceHeader"
     required property var browser
     property var deck: null
+    readonly property var autoPlayController: typeof automix !== "undefined" ? automix : null
     property real waveformZoom: 0.22
     signal performanceRequested()
     signal settingsRequested()
+    signal autoPlayRequested()
     readonly property bool hasTrack: !!deck && deck.hasTrack
     readonly property real playheadPosition: settingsManager ? settingsManager.waveformPlayheadPosition : 0.5
     readonly property bool waveformMotionActive: visible && !!deck
@@ -156,6 +158,15 @@ Rectangle {
                     emphasized: header.browser && header.browser.workspaceViewMode === "normal"
                     onClicked: header.browser.setWorkspaceViewMode("normal")
                 }
+            }
+            PrepButton {
+                objectName: "libraryAutoPlayButton"
+                visible: !!header.autoPlayController
+                text: qsTr("Auto Play")
+                emphasized: !!header.autoPlayController && header.autoPlayController.enabled
+                Controls.ToolTip.visible: hovered && !!header.autoPlayController
+                Controls.ToolTip.text: header.autoPlayController ? header.autoPlayController.statusText : ""
+                onClicked: header.autoPlayRequested()
             }
             PrepButton {
                 id: libraryActions

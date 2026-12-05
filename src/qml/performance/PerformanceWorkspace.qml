@@ -7,6 +7,28 @@ Item {
     required property var appWindow
     readonly property var window: appWindow
     property alias librarySection: librarySection
+    readonly property var autoPlayController: typeof automix !== "undefined" ? automix : null
+
+    function updateLibraryPlayback() {
+        if (appWindow.libraryWorkspaceActive && autoPlayController && autoPlayController.enabled)
+            autoPlayController.enabled = false
+        if (appWindow.workspaceDeck)
+            appWindow.workspaceDeck.setLibraryPlayback(appWindow.libraryWorkspaceActive)
+    }
+
+    function toggleAutoPlay() {
+        const ctl = autoPlayController
+        if (!ctl)
+            return
+        if (ctl.enabled) {
+            ctl.enabled = false
+        } else if (ctl.startVisibleList(librarySection.autoPlayRows(), librarySection.autoPlaySelectedRow())
+                   && appWindow.libraryWorkspaceActive) {
+            // The preparation workspace has a single-deck audio route.
+            appWindow.selectWorkspace("performance")
+            appWindow.showLibrary = true
+        }
+    }
     function openSamplerEditor(pad, path) { samplerPage.openEditor(pad, path) }
 
     component AioActionButton: Button {

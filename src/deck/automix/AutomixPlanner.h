@@ -7,7 +7,7 @@
 // starts, and then samples transitionLevelsAt() while it runs.
 namespace brockdj::automix {
 
-enum class PhraseKind { Silence, Low, Medium, High, Unknown };
+enum class PhraseKind { Silence, Intro, Outro, Low, Medium, High, Unknown };
 
 struct PhraseSpan {
     double startSec = 0.0;
@@ -70,6 +70,16 @@ struct TransitionLevels {
                                             const AutomixSettings& settings,
                                             double earliestOutStartSec,
                                             bool forceSoon = false);
+
+[[nodiscard]] TransitionPlan planQuickTransition(const TrackTimeline& out,
+                                                 const TrackTimeline& in,
+                                                 double earliestOutStartSec,
+                                                 bool forceSoon = false);
+
+// Incoming playback adjustment, allowing half/double BPM conventions.
+[[nodiscard]] double quickMatchTempoPercent(double outgoingBpm, double incomingBpm) noexcept;
+[[nodiscard]] double quickReturnTempoPercent(const TransitionPlan& plan, double matchedPercent,
+                                             double progress) noexcept;
 
 [[nodiscard]] TransitionLevels transitionLevelsAt(const TransitionPlan& plan, double progress) noexcept;
 

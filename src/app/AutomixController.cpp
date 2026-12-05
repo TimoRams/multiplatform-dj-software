@@ -2,10 +2,13 @@
 
 #include "app/MixerControl.h"
 #include "app/SettingsManager.h"
+#include "audio/AudioEngine.h"
 #include "deck/DjEngine.h"
 #include "domain/TrackData.h"
 #include "library/LibraryDatabase.h"
+#include "library/devices/DeviceLibraryManager.h"
 
+#include <QDir>
 #include <QFileInfo>
 #include <QVariantMap>
 
@@ -17,7 +20,12 @@ using namespace brockdj::automix;
 namespace {
 constexpr auto kBarsKey = "automixTransitionBars";
 constexpr double kTriggerGraceSec = 0.25;
-constexpr double kLowKill = -1.0;
+
+bool atEnd(const DjEngine& deck)
+{
+    return deck.hasTrack() && !deck.isReverse() && !deck.audibleLoopActive()
+        && deck.getDuration() > 0.0 && deck.getPosition() >= deck.getDuration() - 0.0001;
+}
 }
 
 AutomixController::AutomixController(QObject* parent)
@@ -29,17 +37,18 @@ AutomixController::AutomixController(QObject* parent)
 
 AutomixController::~AutomixController()
 {
-    if (m_eqTouched)
-        restoreEq();
+    setEnabled(false);
 }
 
 void AutomixController::attach(DjEngine* deckA, DjEngine* deckB, MixerControl* mixer,
-                               LibraryDatabase* library, SettingsManager* settings)
+                               LibraryDatabase* library, SettingsManager* settings,
+                               DeviceLibraryManager* devices)
 {
     m_decks[0] = deckA;
     m_decks[1] = deckB;
     m_mixer = mixer;
     m_library = library;
+    m_devices = devices;
     m_settingsManager = settings;
 
     for (int index = 0; index < 2; ++index) {
@@ -51,6 +60,8 @@ void AutomixController::attach(DjEngine* deckA, DjEngine* deckB, MixerControl* m
     }
     if (library) {
         connect(library, &LibraryDatabase::queueChanged, this, [this]() {
+            if (m_visibleMode)
+                return;
             m_queueExhausted = false;
             if (!m_enabled)
                 return;
@@ -75,9 +86,50 @@ DjEngine* AutomixController::deck(int index) const
     return index == 0 || index == 1 ? m_decks[index].data() : nullptr;
 }
 
-QString AutomixController::channelId(int index) const
+bool AutomixController::startVisibleList(const QVariantList& rows, int selectedRow)
 {
-    return index == 0 ? QStringLiteral("deckA") : QStringLiteral("deckB");
+    if (m_enabled || !deck(0) || !deck(1) || !m_mixer)
+        return false;
+    if (deck(0)->inputExternal() || deck(1)->inputExternal()
+        || (deck(0)->isPlaying() && !atEnd(*deck(0)) && deck(1)->isPlaying() && !atEnd(*deck(1)))) {
+        m_notice = tr("Auto Play benötigt zwei interne Decks, von denen höchstens eines läuft.");
+        emit statusChanged();
+        return false;
+    }
+
+    m_visibleTracks.clear();
+    m_visibleTracks.reserve(rows.size());
+    const DjEngine* playing = deck(0)->isPlaying() && !atEnd(*deck(0)) ? deck(0)
+        : deck(1)->isPlaying() && !atEnd(*deck(1)) ? deck(1) : nullptr;
+    const QString playingPath = playing ? playing->trackFilePath() : QString{};
+    const QString playingId = playing ? playing->externalTrackIdentity() : QString{};
+    qsizetype selected = -1;
+    qsizetype current = -1;
+    for (qsizetype i = 0; i < rows.size(); ++i) {
+        const auto row = rows.at(i).toMap();
+        const auto path = row.value(QStringLiteral("filePath")).toString();
+        const auto id = row.value(QStringLiteral("trackId")).toString();
+        const bool external = id.startsWith(QLatin1String("rekordbox:"))
+            || id.startsWith(QLatin1String("local-rb:"));
+        if (path.isEmpty() && !external)
+            continue;
+        if (selected < 0 && i >= selectedRow)
+            selected = m_visibleTracks.size();
+        if (playing && ((!playingId.isEmpty() && id == playingId)
+                        || (!path.isEmpty() && QDir::cleanPath(path) == playingPath))
+            && (current < 0 || i == selectedRow))
+            current = m_visibleTracks.size();
+        m_visibleTracks.append({path, external ? id : QString{}});
+    }
+    if (m_visibleTracks.isEmpty()) {
+        m_notice = tr("Keine Titel in der aktuellen Ansicht.");
+        emit statusChanged();
+        return false;
+    }
+    m_nextRow = current >= 0 ? current + 1 : std::max<qsizetype>(0, selected);
+    m_visibleMode = true;
+    setEnabled(true);
+    return m_enabled;
 }
 
 void AutomixController::setEnabled(bool enabled)
@@ -87,9 +139,24 @@ void AutomixController::setEnabled(bool enabled)
     m_enabled = enabled;
     if (!enabled) {
         m_timer.stop();
-        if (m_eqTouched)
-            restoreEq();
+        if (m_state == State::Mixing) {
+            if (auto* incoming = otherDeck(); incoming &&
+                (!m_visibleMode || incoming->trackLoadGeneration() == m_loadGeneration)) {
+                incoming->pause();
+                if (m_visibleMode) {
+                    incoming->setTempoPercent(m_previousIncomingTempo);
+                    incoming->setSyncEnabled(m_previousIncomingSync);
+                }
+            }
+            clearTransitionEq();
+        }
+        if (m_mixer)
+            m_mixer->endAutomixCrossfader(mainDeck() && mainDeck()->isPlaying() && !atEnd(*mainDeck()) ? m_main : -1);
+        ++m_loadSerial;
         m_loadingDeck = -1;
+        m_resolvingExternal = false;
+        m_visibleMode = false;
+        m_visibleTracks.clear();
         m_mixNowRequested = false;
         m_next = NextState::None;
         setProgress(-1.0, 0.0);
@@ -98,28 +165,29 @@ void AutomixController::setEnabled(bool enabled)
         return;
     }
 
-    emit enabledChanged();
-    takeOverCrossfader();
+    m_notice.clear();
+    m_queueExhausted = false;
     DjEngine* const a = deck(0);
     DjEngine* const b = deck(1);
-    const bool aPlaying = a && a->isPlaying();
-    const bool bPlaying = b && b->isPlaying();
+    const bool aPlaying = a && a->isPlaying() && !atEnd(*a);
+    const bool bPlaying = b && b->isPlaying() && !atEnd(*b);
+    m_main = aPlaying ? 0 : bPlaying ? 1 : 0;
+    if (aPlaying && bPlaying)
+        m_main = m_mixer && m_mixer->crossfaderState().value(QStringLiteral("position")).toDouble() > 0.0 ? 1 : 0;
+    if (m_mixer)
+        m_mixer->beginAutomixCrossfader(static_cast<float>(sideOf(m_main)));
+    emit enabledChanged();
     if (aPlaying || bPlaying) {
-        if (aPlaying && bPlaying)
-            m_main = m_mixer && m_mixer->crossfaderState().value(QStringLiteral("position")).toDouble() > 0.0 ? 1 : 0;
-        else
-            m_main = aPlaying ? 0 : 1;
+        m_mainGeneration = mainDeck()->trackLoadGeneration();
         // A track the DJ already cued on the other deck is the obvious next one.
         DjEngine* const other = otherDeck();
-        if (other && other->hasTrack() && !other->isPlaying()) {
+        if (!m_visibleMode && other && other->hasTrack() && !other->isPlaying()) {
             m_next = NextState::Ready;
             m_nextTitle = other->trackTitle();
             m_nextArtist = other->trackArtist();
         } else {
             m_next = NextState::None;
         }
-        if (m_mixer)
-            m_mixer->setCrossfaderPosition(static_cast<float>(sideOf(m_main)));
         setState(State::Playing);
     } else {
         startFromIdle(true);
@@ -153,6 +221,8 @@ QString AutomixController::state() const
 
 QString AutomixController::statusText() const
 {
+    if (!m_notice.isEmpty())
+        return m_notice;
     switch (m_state) {
     case State::Off: return tr("Automix aus");
     case State::Waiting: return tr("Warteschlange leer – Tracks hinzufügen");
@@ -163,7 +233,8 @@ QString AutomixController::statusText() const
             return tr("Lade nächsten Track …");
         if (m_next == NextState::Ready)
             return tr("Nächster Track bereit");
-        return tr("Kein weiterer Track in der Warteschlange");
+        return m_visibleMode ? tr("Kein weiterer Track in der aktuellen Liste")
+                             : tr("Kein weiterer Track in der Warteschlange");
     }
     return {};
 }
@@ -204,6 +275,8 @@ TrackTimeline AutomixController::timelineOf(const DjEngine& engine) const
 
 bool AutomixController::loadNextFromQueue(int deckIndex)
 {
+    if (m_visibleMode)
+        return loadListedTrack(deckIndex);
     DjEngine* const target = deck(deckIndex);
     if (!target || !m_library)
         return false;
@@ -226,14 +299,78 @@ bool AutomixController::loadNextFromQueue(int deckIndex)
     return false;
 }
 
+bool AutomixController::loadListedTrack(int deckIndex)
+{
+    if (m_nextRow >= m_visibleTracks.size())
+        return false;
+    const auto entry = m_visibleTracks.at(m_nextRow++);
+    m_loadingDeck = deckIndex;
+    m_loadGeneration = deck(deckIndex)->trackLoadGeneration();
+    m_next = NextState::Loading;
+    m_nextTitle = QFileInfo(entry.path).fileName();
+    m_nextArtist.clear();
+    if (m_state == State::Waiting || m_state == State::Off)
+        setState(State::Starting);
+    emit statusChanged();
+    if (entry.externalId.isEmpty()) {
+        startListedTrack(entry.path);
+    } else if (m_devices) {
+        m_resolvingExternal = true;
+        const auto serial = ++m_loadSerial;
+        m_devices->requestDeckLoad(entry.externalId, deckIndex == 0 ? QStringLiteral("A") : QStringLiteral("B"),
+            [self = QPointer<AutomixController>(this), serial](const QVariantMap& request, const QString& error) {
+                if (!self || serial != self->m_loadSerial)
+                    return;
+                auto* target = self->deck(self->m_loadingDeck);
+                if (!target || (error.isEmpty() && request.isEmpty())
+                    || self->m_loadGeneration != target->trackLoadGeneration()
+                    || (target->isPlaying() && !atEnd(*target))) {
+                    self->setEnabled(false);
+                    return;
+                }
+                self->m_resolvingExternal = false;
+                if (!error.isEmpty()) {
+                    self->onDeckLoadError(self->m_loadingDeck, error);
+                    return;
+                }
+                self->startListedTrack(request.value(QStringLiteral("filePath")).toString(), request);
+            });
+    } else {
+        onDeckLoadError(deckIndex, tr("Externe Bibliothek nicht verfügbar."));
+    }
+    return true;
+}
+
+void AutomixController::startListedTrack(const QString& path, const QVariantMap& external)
+{
+    auto* target = deck(m_loadingDeck);
+    m_loadingPath = QFileInfo(path).canonicalFilePath();
+    if (m_loadingPath.isEmpty()) {
+        onDeckLoadError(m_loadingDeck, tr("Audiodatei nicht gefunden: %1").arg(path));
+        return;
+    }
+    m_loadGeneration = target->trackLoadGeneration() + 1;
+    if (external.isEmpty())
+        target->loadTrack(path);
+    else
+        target->loadExternalTrack(external);
+}
+
 void AutomixController::startFromIdle(bool allowResume)
 {
-    m_main = 0;
-    DjEngine* const a = deck(0);
+    if (!m_visibleMode)
+        m_main = 0;
+    DjEngine* const a = mainDeck();
     if (!a)
         return;
-    if (loadNextFromQueue(0)) {
+    if (m_visibleMode && a->isPlaying() && atEnd(*a))
+        a->pause();
+    if (loadNextFromQueue(m_main)) {
         setState(State::Starting);
+        return;
+    }
+    if (m_visibleMode) {
+        setEnabled(false);
         return;
     }
     // Nothing queued: play what is already on deck A, if anything is left of it.
@@ -253,10 +390,16 @@ void AutomixController::playStartedDeck()
     if (!engine)
         return;
     const double duration = engine->getDuration();
-    if (m_state == State::Starting && duration > 0.0)
+    if (m_state == State::Starting && duration > 0.0) {
+        if (m_visibleMode) {
+            engine->setSyncEnabled(false);
+            engine->setTempoPercent(0.0);
+        }
         engine->setPosition(static_cast<float>(introStartSec(timelineOf(*engine)) / duration));
+    }
     if (m_mixer)
-        m_mixer->setCrossfaderPosition(static_cast<float>(sideOf(m_main)));
+        m_mixer->setAutomixCrossfader(static_cast<float>(sideOf(m_main)));
+    m_mainGeneration = engine->trackLoadGeneration();
     engine->play();
     m_next = NextState::None;
     m_nextTitle.clear();
@@ -268,6 +411,16 @@ void AutomixController::onDeckLoaded(int deckIndex)
 {
     if (!m_enabled)
         return;
+    if (m_visibleMode) {
+        if (deckIndex == m_loadingDeck && (m_resolvingExternal
+            || m_loadGeneration != deck(deckIndex)->trackLoadGeneration()
+            || m_loadingPath != deck(deckIndex)->trackFilePath())) {
+            setEnabled(false);
+            return;
+        }
+        if (deckIndex != m_loadingDeck)
+            return;
+    }
     if (deckIndex != m_loadingDeck) {
         // The DJ loaded something on the waiting deck: respect that choice.
         if (m_state == State::Playing && deckIndex == 1 - m_main && m_loadingDeck < 0) {
@@ -281,6 +434,9 @@ void AutomixController::onDeckLoaded(int deckIndex)
     }
     m_loadingDeck = -1;
     m_loadingPath.clear();
+    m_notice.clear();
+    m_nextTitle = deck(deckIndex)->trackTitle();
+    m_nextArtist = deck(deckIndex)->trackArtist();
     if (m_state == State::Starting && deckIndex == m_main) {
         playStartedDeck();
         return;
@@ -292,10 +448,22 @@ void AutomixController::onDeckLoaded(int deckIndex)
 void AutomixController::onDeckLoadError(int deckIndex)
 {
     DjEngine* const engine = deck(deckIndex);
-    if (!m_enabled || deckIndex != m_loadingDeck || !engine || engine->trackLoadError().isEmpty())
+    if (engine && !engine->trackLoadError().isEmpty())
+        onDeckLoadError(deckIndex, engine->trackLoadError());
+}
+
+void AutomixController::onDeckLoadError(int deckIndex, const QString& error)
+{
+    if (!m_enabled || deckIndex != m_loadingDeck)
         return;
     m_loadingDeck = -1;
     m_loadingPath.clear();
+    if (m_visibleMode) {
+        m_next = NextState::None;
+        m_notice = tr("Auto Play überspringt einen Titel: %1").arg(error);
+        emit statusChanged();
+        return;
+    }
     if (m_state == State::Starting) {
         startFromIdle(false);
         return;
@@ -308,6 +476,46 @@ void AutomixController::tick()
 {
     if (!m_enabled)
         return;
+    if (m_visibleMode) {
+        DjEngine* const main = mainDeck();
+        DjEngine* const other = otherDeck();
+        if (!main || !other || main->inputExternal() || other->inputExternal()
+            || (m_state != State::Starting && main->trackLoadGeneration() != m_mainGeneration)
+            || (m_loadingDeck >= 0 && deck(m_loadingDeck)->trackLoadGeneration() != m_loadGeneration)
+            || (m_next == NextState::Ready && other->trackLoadGeneration() != m_loadGeneration)) {
+            setEnabled(false);
+            return;
+        }
+        if (m_state == State::Starting && m_loadingDeck < 0) {
+            startFromIdle(false);
+            return;
+        }
+        if (m_state == State::Playing) {
+            if (other->isPlaying()) {
+                if (!atEnd(*other)) {
+                    setEnabled(false);
+                    return;
+                }
+                other->pause();
+            }
+            if (atEnd(*main)) {
+                if (m_next == NextState::Ready) {
+                    main->pause();
+                    m_main = 1 - m_main;
+                    setState(State::Starting);
+                    playStartedDeck();
+                } else if (m_queueExhausted) {
+                    main->pause();
+                    if (m_notice.isEmpty())
+                        m_notice = tr("Ende der aktuellen Liste.");
+                    setEnabled(false);
+                } else if (m_loadingDeck < 0) {
+                    m_queueExhausted = !loadNextFromQueue(1 - m_main);
+                }
+                return;
+            }
+        }
+    }
     if (m_state == State::Mixing) {
         updateTransition();
         return;
@@ -347,7 +555,8 @@ void AutomixController::tick()
         return;
     if (m_next == NextState::None && m_loadingDeck < 0 && !m_queueExhausted && !other->isPlaying()) {
         if (loadNextFromQueue(1 - m_main)) {
-            m_next = NextState::Loading;
+            if (!m_visibleMode)
+                m_next = NextState::Loading;
         } else {
             m_queueExhausted = true;
             m_nextTitle.clear();
@@ -360,10 +569,19 @@ void AutomixController::tick()
         setPlanText({});
         return;
     }
+    if (main->isReverse() || main->audibleLoopActive()) {
+        setProgress(-1.0, 0.0);
+        setPlanText({});
+        return;
+    }
 
     const double position = main->getPosition();
-    const TransitionPlan plan = planTransition(timelineOf(*main), timelineOf(*other), m_settings,
-                                               position - kTriggerGraceSec, m_mixNowRequested);
+    const auto outgoing = timelineOf(*main);
+    const auto incoming = timelineOf(*other);
+    const double earliest = position - kTriggerGraceSec;
+    const TransitionPlan plan = m_visibleMode
+        ? planQuickTransition(outgoing, incoming, earliest, m_mixNowRequested)
+        : planTransition(outgoing, incoming, m_settings, earliest, m_mixNowRequested);
     if (!plan.valid) {
         setProgress(-1.0, 0.0);
         return;
@@ -376,9 +594,12 @@ void AutomixController::tick()
     case TransitionAnchor::Immediate: anchor = tr("Sofort"); break;
     case TransitionAnchor::Time: anchor = tr("Ohne Beatgrid"); break;
     }
-    setPlanText(plan.beatAligned && plan.bars > 0
-        ? tr("%1 · %2 Takte").arg(anchor).arg(plan.bars)
-        : tr("%1 · %2 s").arg(anchor).arg(std::lround(plan.outLengthSec)));
+    if (m_visibleMode && plan.beatAligned)
+        setPlanText(tr("%1 · %2 Beats").arg(anchor).arg(plan.bars * m_settings.beatsPerBar));
+    else
+        setPlanText(plan.beatAligned && plan.bars > 0
+            ? tr("%1 · %2 Takte").arg(anchor).arg(plan.bars)
+            : tr("%1 · %2 s").arg(anchor).arg(std::lround(plan.outLengthSec)));
 
     if (position >= plan.outStartSec) {
         beginTransition(plan, position);
@@ -388,14 +609,6 @@ void AutomixController::tick()
     const double rate = trackBpm > 0.0 && main->getCurrentBpm() > 0.0
         ? main->getCurrentBpm() / trackBpm : 1.0;
     setProgress((plan.outStartSec - position) / std::max(0.05, rate), 0.0);
-}
-
-void AutomixController::takeOverCrossfader()
-{
-    if (!m_mixer)
-        return;
-    m_mixer->setCrossfaderAssignment(channelId(0), QStringLiteral("A"));
-    m_mixer->setCrossfaderAssignment(channelId(1), QStringLiteral("B"));
 }
 
 void AutomixController::beginTransition(const TransitionPlan& plan, double outPosition)
@@ -408,29 +621,37 @@ void AutomixController::beginTransition(const TransitionPlan& plan, double outPo
     m_mixNowRequested = false;
     const int in = 1 - m_main;
 
-    m_userLow[m_main] = main->eqLow();
-    m_userLow[in] = incoming->eqLow();
-    m_eqTouched = true;
-    takeOverCrossfader();
     if (m_mixer) {
-        m_mixer->setCrossfaderPosition(static_cast<float>(sideOf(m_main)));
-        m_mixer->setEqLow(channelId(in), kLowKill);
+        m_mixer->setAutomixCrossfader(static_cast<float>(sideOf(m_main)));
+        AudioEngine::setAutomixBassCuts(in == 0 ? 1.0f : 0.0f, in == 1 ? 1.0f : 0.0f);
     }
 
-    if (plan.beatAligned) {
+    if (m_visibleMode) {
+        m_previousIncomingTempo = incoming->getTempoPercent();
+        m_previousIncomingSync = incoming->syncEnabled();
+        const auto* data = incoming->getTrackData();
+        m_matchedTempoPercent = quickMatchTempoPercent(
+            main->getCurrentBpm(), data ? data->bpmAt(plan.inStartSec) : 0.0);
+        // The global sync follower would keep fighting the return to native BPM.
+        incoming->setSyncEnabled(false);
+        incoming->setTempoPercent(m_matchedTempoPercent);
+        if (plan.beatAligned)
+            m_plan.inPerOut = incoming->getTempoRatio() / std::max(0.01, main->getTempoRatio());
+    } else if (plan.beatAligned) {
         // The outgoing deck must lead: it is the one the audience hears.
         incoming->setSyncEnabled(false);
         main->setSyncEnabled(true);
     }
     const double duration = incoming->getDuration();
     if (duration > 0.0) {
-        const double target = incomingPositionFor(plan, outPosition);
+        const double target = m_visibleMode && !plan.beatAligned
+            ? plan.inStartSec : incomingPositionFor(m_plan, outPosition);
         incoming->setPosition(static_cast<float>(std::clamp(target, 0.0, duration) / duration));
     }
-    if (plan.beatAligned)
+    if (!m_visibleMode && plan.beatAligned)
         incoming->setSyncEnabled(true);
     incoming->play();
-    if (plan.beatAligned)
+    if (!m_visibleMode && plan.beatAligned)
         incoming->reSync();
 
     setState(State::Mixing);
@@ -449,30 +670,28 @@ void AutomixController::updateTransition()
     const double progress = main && m_plan.outLengthSec > 0.0
         ? (main->getPosition() - m_plan.outStartSec) / m_plan.outLengthSec
         : 1.0;
-    if (!main || !main->isPlaying() || progress >= 1.0) {
+    if (!main || !main->isPlaying() || atEnd(*main) || progress >= 1.0) {
         finishTransition();
         return;
     }
     const TransitionLevels levels = transitionLevelsAt(m_plan, progress);
+    if (m_visibleMode)
+        incoming->setTempoPercent(quickReturnTempoPercent(m_plan, m_matchedTempoPercent, progress));
     const int in = 1 - m_main;
     if (m_mixer) {
         const double from = sideOf(m_main);
-        m_mixer->setCrossfaderPosition(static_cast<float>(from + (sideOf(in) - from) * levels.incoming));
-        m_mixer->setEqLow(channelId(m_main),
-                          m_userLow[m_main] + (kLowKill - m_userLow[m_main]) * levels.outLowKill);
-        m_mixer->setEqLow(channelId(in),
-                          m_userLow[in] + (kLowKill - m_userLow[in]) * levels.inLowKill);
+        m_mixer->setAutomixCrossfader(static_cast<float>(from + (sideOf(in) - from) * levels.incoming));
+        const auto outgoingCut = static_cast<float>(levels.outLowKill);
+        const auto incomingCut = static_cast<float>(levels.inLowKill);
+        AudioEngine::setAutomixBassCuts(m_main == 0 ? outgoingCut : incomingCut,
+                                        m_main == 1 ? outgoingCut : incomingCut);
     }
     setProgress(0.0, std::clamp(progress, 0.0, 1.0));
 }
 
-void AutomixController::restoreEq()
+void AutomixController::clearTransitionEq()
 {
-    m_eqTouched = false;
-    if (!m_mixer)
-        return;
-    for (int index = 0; index < 2; ++index)
-        m_mixer->setEqLow(channelId(index), m_userLow[index]);
+    AudioEngine::setAutomixBassCuts(0.0f, 0.0f);
 }
 
 void AutomixController::finishTransition()
@@ -480,15 +699,18 @@ void AutomixController::finishTransition()
     DjEngine* const main = mainDeck();
     const int in = 1 - m_main;
     if (m_mixer)
-        m_mixer->setCrossfaderPosition(static_cast<float>(sideOf(in)));
+        m_mixer->setAutomixCrossfader(static_cast<float>(sideOf(in)));
     if (main) {
         if (main->isPlaying())
             main->pause();
-        if (m_plan.beatAligned)
+        if (!m_visibleMode && m_plan.beatAligned)
             main->setSyncEnabled(false);   // the new track takes over as sync leader
     }
-    restoreEq();
+    if (m_visibleMode)
+        otherDeck()->setTempoPercent(0.0);
+    clearTransitionEq();
     m_main = in;
+    m_mainGeneration = mainDeck()->trackLoadGeneration();
     m_next = NextState::None;
     m_nextTitle.clear();
     m_nextArtist.clear();
@@ -499,9 +721,8 @@ void AutomixController::finishTransition()
 
 void AutomixController::abortTransition()
 {
-    restoreEq();
     if (m_mixer)
-        m_mixer->setCrossfaderPosition(static_cast<float>(sideOf(m_main)));
+        m_mixer->setAutomixCrossfader(static_cast<float>(sideOf(m_main)));
     setEnabled(false);
 }
 
@@ -517,7 +738,9 @@ void AutomixController::skipNext()
 {
     if (!m_enabled || m_state == State::Mixing || m_state == State::Starting)
         return;
+    ++m_loadSerial;
     m_loadingDeck = -1;
+    m_resolvingExternal = false;
     m_loadingPath.clear();
     m_next = NextState::None;
     m_mixNowRequested = false;

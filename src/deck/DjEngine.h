@@ -370,6 +370,9 @@ public:
     [[nodiscard]] double  trackDurationSec() const;
     [[nodiscard]] bool    hasTrack()      const { return m_hasTrack; }
     [[nodiscard]] QString trackFilePath() const { return m_trackFilePath; }
+    [[nodiscard]] quint64 trackLoadGeneration() const { return m_trackLoader.currentGeneration(); }
+    [[nodiscard]] QString externalTrackIdentity() const
+    { return m_readOnlyExternalTrack ? m_performanceKey.mid(9) : QString{}; }
     [[nodiscard]] bool polarityInverted() const { return m_polarityInverted; }
     [[nodiscard]] QString coverArtUrl()   const { return m_coverArtUrl; }
     [[nodiscard]] bool    hasCoverArt()   const { return m_hasCoverArt; }

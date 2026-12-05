@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <optional>
 
 namespace brockdj::automix {
 
@@ -29,7 +30,8 @@ constexpr double kEpsilon = 1e-6;
 
 [[nodiscard]] bool isQuiet(PhraseKind kind) noexcept
 {
-    return kind == PhraseKind::Silence || kind == PhraseKind::Low;
+    return kind == PhraseKind::Silence || kind == PhraseKind::Low
+        || kind == PhraseKind::Intro || kind == PhraseKind::Outro;
 }
 
 // Start of the trailing quiet run (outro), or -1 when the track has none worth
@@ -88,6 +90,58 @@ void finishBeatPlan(TransitionPlan& plan, const AutomixSettings& settings) noexc
     }
 }
 
+constexpr double kPhraseBoundaryToleranceSec = 0.1;
+
+[[nodiscard]] double quickIntroStartSec(const TrackTimeline& track, bool& onDownbeat) noexcept
+{
+    double leadingEnd = 0.0;
+    double introEnd = track.durationSec;
+    for (const auto& phrase : track.phrases) {
+        if (phrase.startSec > leadingEnd + kPhraseBoundaryToleranceSec)
+            break;
+        if (phrase.kind == PhraseKind::Silence && phrase.endSec < track.durationSec * 0.3) {
+            leadingEnd = std::max(leadingEnd, phrase.endSec);
+            continue;
+        }
+        if (phrase.kind == PhraseKind::Intro) {
+            leadingEnd = std::max(leadingEnd, phrase.startSec);
+            introEnd = std::min(introEnd, phrase.endSec);
+        }
+        break;
+    }
+    for (const double beat : track.downbeats) {
+        if (beat >= leadingEnd - 0.01 && beat < introEnd) {
+            onDownbeat = true;
+            return std::max(0.0, beat);
+        }
+    }
+    return leadingEnd;
+}
+
+[[nodiscard]] std::optional<PhraseSpan> quickOutroWindow(const TrackTimeline& track, double end,
+                                                         double minimumLength) noexcept
+{
+    double start = track.durationSec;
+    double audibleEnd = end;
+    bool explicitOutro = false;
+    for (auto it = track.phrases.rbegin(); it != track.phrases.rend(); ++it) {
+        if (it->endSec < start - kPhraseBoundaryToleranceSec || it->startSec >= it->endSec)
+            break;
+        if (it->kind == PhraseKind::Silence && start >= audibleEnd - kPhraseBoundaryToleranceSec) {
+            audibleEnd = std::min(audibleEnd, it->startSec);
+        } else if (it->kind == PhraseKind::Outro || it->kind == PhraseKind::Low) {
+            explicitOutro |= it->kind == PhraseKind::Outro;
+        } else {
+            break;
+        }
+        start = it->startSec;
+    }
+    if (start < track.durationSec * (explicitOutro ? 0.5 : 2.0 / 3.0)
+        || audibleEnd - start < minimumLength)
+        return std::nullopt;
+    return PhraseSpan{start, audibleEnd, PhraseKind::Outro};
+}
+
 } // namespace
 
 PhraseKind phraseKindFromLabel(const char* label) noexcept
@@ -96,8 +150,11 @@ PhraseKind phraseKindFromLabel(const char* label) noexcept
         return PhraseKind::Unknown;
     if (std::strcmp(label, "SilenceOrOutro") == 0 || std::strcmp(label, "Silence") == 0)
         return PhraseKind::Silence;
-    if (std::strcmp(label, "LowEnergy") == 0 || std::strcmp(label, "Intro") == 0
-        || std::strcmp(label, "Breakdown") == 0 || std::strcmp(label, "Outro") == 0)
+    if (std::strcmp(label, "Intro") == 0 || std::strncmp(label, "Intro ", 6) == 0)
+        return PhraseKind::Intro;
+    if (std::strcmp(label, "Outro") == 0 || std::strncmp(label, "Outro ", 6) == 0)
+        return PhraseKind::Outro;
+    if (std::strcmp(label, "LowEnergy") == 0 || std::strcmp(label, "Breakdown") == 0)
         return PhraseKind::Low;
     if (std::strcmp(label, "MediumEnergy") == 0 || std::strcmp(label, "Verse") == 0
         || std::strcmp(label, "Build") == 0)
@@ -233,6 +290,108 @@ TransitionPlan planTransition(const TrackTimeline& out,
     plan.valid = true;
     finishBeatPlan(plan, settings);
     return plan;
+}
+
+TransitionPlan planQuickTransition(const TrackTimeline& out, const TrackTimeline& in,
+                                   double earliestOutStartSec, bool forceSoon)
+{
+    constexpr AutomixSettings settings;
+    constexpr int maxBars = 2;
+    const bool hasTempo = std::isfinite(out.bpm) && out.bpm > 0.0;
+    const double beatSec = hasTempo ? 60.0 / out.bpm : 0.5;
+    const double fallbackSec = 6.0 * beatSec;
+    const double end = audibleEndSec(out, settings, fallbackSec);
+    const double earliest = std::max(0.0, earliestOutStartSec);
+    TransitionPlan plan;
+    bool incomingDownbeat = false;
+    plan.inStartSec = quickIntroStartSec(in, incomingDownbeat);
+    const double incomingRemaining = in.durationSec - plan.inStartSec;
+    if (out.durationSec <= earliest || incomingRemaining <= 0.0)
+        return plan;
+
+    const auto outro = forceSoon ? std::nullopt
+        : quickOutroWindow(out, end, 16.0 * beatSec);
+    const double outroStart = outro ? std::max(earliest, outro->startSec) : 0.0;
+    const bool usableOutro = outro && outroStart + std::min(4.0 * beatSec, incomingRemaining) <= outro->endSec;
+    if (hasTempo && std::isfinite(in.bpm) && in.bpm > 0.0 && incomingDownbeat) {
+        const auto bars = validDownbeats(out);
+        const double ratio = normalizedTempoRatio(out.bpm, in.bpm);
+        const auto endIt = std::upper_bound(bars.begin(), bars.end(), end + kEpsilon);
+        const auto startIt = std::lower_bound(bars.begin(), endIt, earliest - kEpsilon);
+        const auto finish = [&](double start, double stop, int barsInFade, TransitionAnchor anchor) {
+            plan.valid = true;
+            plan.beatAligned = true;
+            plan.anchor = anchor;
+            plan.bars = barsInFade;
+            plan.outStartSec = start;
+            plan.outLengthSec = stop - start;
+            plan.inPerOut = ratio;
+            finishBeatPlan(plan, settings);
+            return plan;
+        };
+        const auto fits = [&](double start, double stop) {
+            const double length = stop - start;
+            return length > 0.05 && length * ratio < incomingRemaining;
+        };
+        const auto available = endIt - startIt;
+        const double maxGap = settings.beatsPerBar * beatSec;
+        if (usableOutro) {
+            const auto first = std::lower_bound(startIt, endIt, outroStart - kEpsilon);
+            const auto stop = std::upper_bound(first, endIt, outro->endSec + kEpsilon);
+            if (first != stop && *first - outroStart <= maxGap) {
+                for (int count = maxBars; count >= 1; --count) {
+                    if (stop - first > count && fits(*first, *(first + count)))
+                        return finish(*first, *(first + count), count, TransitionAnchor::Outro);
+                }
+            }
+        } else if (available >= 2) {
+            // Stale or incomplete grids should not pull the transition far from its target.
+            if (forceSoon ? *startIt - earliest <= maxGap : end - *(endIt - 1) <= maxGap) {
+                for (int count = maxBars; count >= 1; --count) {
+                    if (available <= count)
+                        continue;
+                    const auto first = forceSoon ? startIt : endIt - 1 - count;
+                    const auto last = first + count;
+                    if (fits(*first, *last))
+                        return finish(*first, *last, count,
+                                      forceSoon ? TransitionAnchor::Immediate : TransitionAnchor::Bar);
+                }
+            }
+        }
+    }
+
+    const double length = std::min(fallbackSec, incomingRemaining);
+    if (usableOutro) {
+        plan.anchor = TransitionAnchor::Outro;
+        plan.outStartSec = outroStart;
+        plan.outLengthSec = std::min(length, outro->endSec - outroStart);
+        plan.valid = plan.outLengthSec > 0.05;
+        return plan;
+    }
+    plan.outStartSec = forceSoon ? earliest : std::max(earliest, end - length);
+    // When the usable tail has already passed, use only what's left of the file.
+    const double fadeEnd = end - plan.outStartSec > 0.05 ? end : out.durationSec;
+    plan.outLengthSec = std::min(length, fadeEnd - plan.outStartSec);
+    plan.valid = plan.outLengthSec > 0.05;
+    return plan;
+}
+
+double quickMatchTempoPercent(double outgoingBpm, double incomingBpm) noexcept
+{
+    if (!std::isfinite(outgoingBpm) || !std::isfinite(incomingBpm)
+        || outgoingBpm <= 0.0 || incomingBpm <= 0.0)
+        return 0.0;
+    const double octaves = std::log2(outgoingBpm) - std::log2(incomingBpm);
+    const double percent = 100.0 * std::expm1(std::remainder(octaves, 1.0) * std::log(2.0));
+    // A natural-speed fade is less disruptive than a large stretch over 4–8 beats.
+    return std::abs(percent) <= 20.0 + kEpsilon ? percent : 0.0;
+}
+
+double quickReturnTempoPercent(const TransitionPlan& plan, double matchedPercent,
+                               double progress) noexcept
+{
+    const double handoff = std::clamp(plan.bassSwapProgress + plan.bassSwapWidth, 0.0, 0.85);
+    return matchedPercent * (1.0 - smoothStep((progress - handoff) / (1.0 - handoff)));
 }
 
 TransitionLevels transitionLevelsAt(const TransitionPlan& plan, double progress) noexcept

@@ -57,7 +57,17 @@
   harmonically compatible tracks
 - [USB library compatibility](usb.md) with exports from rekordbox™ (legacy and OneLibrary); optional cue updates, static-grid shifts and static BPM edits, off by default
 - Four saved Playlist Bank shortcuts for local and USB playlists
-- Automix, a tracklist of what was actually played and headphone preview
+- **Auto DJ** (the circular **A DJ** button in the top bar) continues the current library view in the order
+  shown when enabled, including its filters and sort direction. It starts at the
+  selected row (or the first row), or continues after the track already playing
+  if it appears in the list. Decks A/B use short transitions: 4–8 beats with
+  usable beatgrids, or a short timed fade without them. A long detected outro
+  can start the fade earlier; the next track enters in its intro after any
+  detected leading silence. Without a suitable outro, the fade stays near the end. The next
+  track starts at the outgoing tempo when BPMs can be matched within 20%,
+  then eases back to its own BPM after the bass handoff, before the fade ends.
+  The manual crossfader unlocks when Auto Play stops or finishes.
+- Queue Automix, a tracklist of what was actually played and headphone preview
 - **Crossfader FX** in Development Controls: Auto EQ or High-pass with adjustable
   intensity. Effects follow manual or queue Automix fades on A/B-assigned
   channels and bypass the Scratch curve, THRU channels and headphone PFL.

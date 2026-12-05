@@ -6,8 +6,11 @@
 #include <QPointer>
 #include <QString>
 #include <QTimer>
+#include <QVariantList>
+#include <QVector>
 
 class DjEngine;
+class DeviceLibraryManager;
 class LibraryDatabase;
 class MixerControl;
 class SettingsManager;
@@ -34,7 +37,8 @@ public:
     ~AutomixController() override;
 
     void attach(DjEngine* deckA, DjEngine* deckB, MixerControl* mixer,
-                LibraryDatabase* library, SettingsManager* settings);
+                LibraryDatabase* library, SettingsManager* settings,
+                DeviceLibraryManager* devices = nullptr);
 
     [[nodiscard]] bool enabled() const noexcept { return m_enabled; }
     void setEnabled(bool enabled);
@@ -54,6 +58,7 @@ public:
     // Drops the prepared track and prepares the following queue entry.
     Q_INVOKABLE void skipNext();
     Q_INVOKABLE void tick();
+    Q_INVOKABLE bool startVisibleList(const QVariantList& rows, int selectedRow);
 
 signals:
     void enabledChanged();
@@ -68,21 +73,22 @@ private:
     [[nodiscard]] DjEngine* deck(int index) const;
     [[nodiscard]] DjEngine* mainDeck() const { return deck(m_main); }
     [[nodiscard]] DjEngine* otherDeck() const { return deck(1 - m_main); }
-    [[nodiscard]] QString channelId(int index) const;
     [[nodiscard]] double sideOf(int index) const { return index == 0 ? -1.0 : 1.0; }
     [[nodiscard]] brockdj::automix::TrackTimeline timelineOf(const DjEngine& engine) const;
 
     bool loadNextFromQueue(int deckIndex);
+    bool loadListedTrack(int deckIndex);
+    void startListedTrack(const QString& path, const QVariantMap& external = {});
     void startFromIdle(bool allowResume);
     void playStartedDeck();
     void beginTransition(const brockdj::automix::TransitionPlan& plan, double outPosition);
     void updateTransition();
     void finishTransition();
     void abortTransition();
-    void restoreEq();
-    void takeOverCrossfader();
+    void clearTransitionEq();
     void onDeckLoaded(int deckIndex);
     void onDeckLoadError(int deckIndex);
+    void onDeckLoadError(int deckIndex, const QString& error);
     void setState(State state);
     void setProgress(double secondsToMix, double mixProgress);
     void setPlanText(const QString& text);
@@ -90,11 +96,15 @@ private:
     QPointer<DjEngine> m_decks[2];
     QPointer<MixerControl> m_mixer;
     QPointer<LibraryDatabase> m_library;
+    QPointer<DeviceLibraryManager> m_devices;
     SettingsManager* m_settingsManager = nullptr;
     QTimer m_timer;
 
     brockdj::automix::AutomixSettings m_settings;
     brockdj::automix::TransitionPlan m_plan;
+    double m_matchedTempoPercent = 0.0;
+    double m_previousIncomingTempo = 0.0;
+    bool m_previousIncomingSync = false;
     bool m_enabled = false;
     bool m_mixNowRequested = false;
     bool m_queueExhausted = false;   // cleared when the queue changes
@@ -103,11 +113,18 @@ private:
     int m_main = 0;
     int m_loadingDeck = -1;
     QString m_loadingPath;
+    struct ListedTrack { QString path; QString externalId; };
+    QVector<ListedTrack> m_visibleTracks;
+    qsizetype m_nextRow = 0;
+    bool m_visibleMode = false;
+    bool m_resolvingExternal = false;
+    quint64 m_loadSerial = 0;
+    quint64 m_loadGeneration = 0;
+    quint64 m_mainGeneration = 0;
+    QString m_notice;
     QString m_nextTitle;
     QString m_nextArtist;
     QString m_planText;
     double m_secondsToMix = -1.0;
     double m_mixProgress = 0.0;
-    double m_userLow[2] {0.0, 0.0};
-    bool m_eqTouched = false;
 };

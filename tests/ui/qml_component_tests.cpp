@@ -5110,6 +5110,11 @@ bool mainNavigationRuntimeTests()
         engine.rootContext()->setContextProperty(name,static_cast<QObject*>(nullptr));
     auto scale = createQmlObject(engine,"import QtQml; QtObject { property real scale: 1 }","navigation scale fixture instantiates");
     engine.rootContext()->setContextProperty("uiScaleController",scale.get());
+    auto automix = createQmlObject(engine,
+        "import QtQml; QtObject { property bool enabled: false; property string statusText: 'Ready' }",
+        "navigation Auto DJ fixture instantiates");
+    if (!automix) return false;
+    engine.rootContext()->setContextProperty("automix", automix.get());
     auto host = createQmlObject(engine,QStringLiteral(R"(
         import QtQuick
         import QtQuick.Controls
@@ -5138,7 +5143,10 @@ bool mainNavigationRuntimeTests()
             function toggleAllInOneSettings() { activeMainTab = "settings"; return true }
             function toggleLibrarySourceView() { activeMainTab = "source" }
             function selectWorkspace(mode) { activeMainTab = mode }
-            TopHeader { objectName: "testTopHeader"; width: parent.width; height: UiTheme.toolbarHeight }
+            TopHeader {
+                objectName: "testTopHeader"; width: parent.width; height: UiTheme.toolbarHeight
+                onAutoPlayRequested: automix.enabled = !automix.enabled
+            }
         }
     )"),"complete production header instantiates");
     if (!host) return false;
@@ -5152,6 +5160,19 @@ bool mainNavigationRuntimeTests()
         window->resize(size);
         QTest::qWait(30);
         const int width = size.width();
+        auto* autoDj = findVisualItem(window->contentItem(), "autoPlayButton");
+        auto* autoDjMark = findVisualItem(window->contentItem(), "autoDjMark");
+        const auto autoDjBounds = autoDj ? autoDj->mapRectToScene(autoDj->boundingRect()) : QRectF{};
+        ok &= require(autoDj && autoDj->isVisible() && autoDjMark && autoDjMark->isVisible()
+                          && autoDjMark->property("kind").toString() == "autoDj"
+                          && autoDjBounds.left() >= 0 && autoDjBounds.right() <= width,
+                      "the circular Auto DJ mark fits inside the top bar at each UI scale");
+        if (autoDj && aio && width == 1280 && factor == 1.0 && size.height() == 720) {
+            QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, autoDjBounds.center().toPoint());
+            ok &= require(automix->property("enabled").toBool() && autoDj->property("checked").toBool(),
+                          "the Auto DJ mark forwards clicks and reflects the enabled state");
+            automix->setProperty("enabled", false);
+        }
         auto* source = findVisualItem(window->contentItem(), "sourceSelectorButton");
         const auto sourceBounds = source ? source->mapRectToScene(source->boundingRect()) : QRectF{};
         ok &= require(source && source->isVisible() && sourceBounds.topLeft() == QPointF(0, 0)

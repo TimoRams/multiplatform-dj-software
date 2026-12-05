@@ -11,6 +11,7 @@
 #include <array>
 
 class DjEngine;
+class AutomixController;
 class ParameterStore;
 class SettingsManager;
 
@@ -21,6 +22,7 @@ class SettingsManager;
 class MixerControl : public QObject {
     Q_OBJECT
     Q_PROPERTY(QVariantMap crossfaderState READ crossfaderState NOTIFY crossfaderStateChanged)
+    Q_PROPERTY(bool crossfaderLocked READ crossfaderLocked NOTIFY crossfaderStateChanged)
     Q_PROPERTY(LoudnessMonitor* loudness READ loudness CONSTANT)
 public:
     explicit MixerControl(QObject* parent = nullptr);
@@ -28,6 +30,7 @@ public:
     void attachSettingsManager(SettingsManager* settings);
     void persistCrossfaderSettings();
     QVariantMap crossfaderState() const;
+    bool crossfaderLocked() const noexcept { return m_crossfaderLocked; }
     void setDecks(DjEngine* deckA, DjEngine* deckB, DjEngine* deckC, DjEngine* deckD);
     [[nodiscard]] LoudnessMonitor* loudness() { return &m_loudness; }
 
@@ -66,6 +69,10 @@ signals:
     void crossfaderStateChanged();
 
 private:
+    friend class AutomixController;
+    void beginAutomixCrossfader(float position);
+    void setAutomixCrossfader(float position);
+    void endAutomixCrossfader(int liveDeck);
     void publishCrossfaderState();
     SettingsManager* m_settings = nullptr;
     ParameterStore* m_parameterStore = nullptr;
@@ -94,6 +101,8 @@ private:
     std::array<ChannelMixState, domain::kDeckCount> m_mix {};
 
     float m_cfPos = 0.0f;
+    float m_automixCfPos = 0.0f;
+    bool m_crossfaderLocked = false;
     float m_cfSharpness = 0.0f;
     QString m_cfCurveMode = QStringLiteral("exponential");
     QString m_assignA = QStringLiteral("A");

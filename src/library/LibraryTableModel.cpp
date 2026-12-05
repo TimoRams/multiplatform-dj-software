@@ -634,6 +634,16 @@ QString LibraryTableModel::trackIdAtRow(int row) const
     return m_rows[row].id;
 }
 
+QVariantList LibraryTableModel::playbackRows() const
+{
+    QVariantList result;
+    result.reserve(m_rows.size());
+    for (const auto& row : m_rows)
+        result.append(QVariantMap{{QStringLiteral("filePath"), row.filePath},
+                                  {QStringLiteral("trackId"), row.id}});
+    return result;
+}
+
 QVariantMap LibraryTableModel::trackDetailsAtRow(int row) const
 {
     const auto item = index(row, 0);

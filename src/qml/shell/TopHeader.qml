@@ -22,6 +22,8 @@ Rectangle {
     readonly property bool compactHardwareBar: compactBar && !!root.Window.window && root.Window.window.allInOneMode === true
     readonly property color barHover: UiTheme.controlHover
     signal searchRequested()
+    signal autoPlayRequested()
+    readonly property var autoPlayController: typeof automix !== "undefined" ? automix : null
     readonly property var stemsController: typeof stems !== "undefined" ? stems : null
 
     Rectangle {
@@ -698,6 +700,41 @@ Rectangle {
         }
 
         HeaderButton {
+            id: autoDjButton
+            objectName: "autoPlayButton"
+            visible: !!root.autoPlayController
+            Layout.preferredWidth: UiTheme.px(48)
+            leftPadding: 6; rightPadding: 6
+            text: qsTr("Auto DJ")
+            Accessible.name: text
+            checked: !!root.autoPlayController && root.autoPlayController.enabled
+            contentItem: Item {
+                UiIcon {
+                    objectName: "autoDjMark"
+                    anchors.centerIn: parent
+                    width: UiTheme.px(31)
+                    height: width
+                    kind: "autoDj"
+                    ink: autoDjButton.checked ? UiTheme.productAccent : autoDjButton.labelColor
+                    Text {
+                        anchors.centerIn: parent
+                        text: "A DJ"
+                        color: parent.ink
+                        font.family: UiTheme.uiFontFamily
+                        font.pixelSize: UiTheme.px(8)
+                        font.bold: true
+                    }
+                }
+            }
+            ToolTip.visible: hovered && !!root.autoPlayController
+            ToolTip.text: root.autoPlayController
+                ? text + " — " + root.autoPlayController.statusText
+                    + (checked ? "\n" + qsTr("Crossfader locked") : "")
+                : ""
+            onClicked: root.autoPlayRequested()
+        }
+
+        HeaderButton {
             objectName: "samplerNavigation"
             Layout.preferredWidth: UiTheme.px(root.denseNavigation ? 64 : 88)
             Layout.fillHeight: true
@@ -1228,6 +1265,7 @@ Rectangle {
 
         // ── Clock ─────────────────────────────────────────────────────────────
         Rectangle {
+            visible: !root.autoPlayController || root.width / UiTheme.scale >= 850
             Layout.preferredWidth: root.tinyBar ? 48 : 64
             Layout.fillHeight: true
             color: "transparent"
