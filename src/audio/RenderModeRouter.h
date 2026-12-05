@@ -122,6 +122,8 @@ public:
     }
     void setLoopRangeSeconds(double loopInSec, double loopOutSec, bool active,
                              double trackSampleRate) noexcept;
+    // Audio callback only, before replacing the current loop range.
+    void rebaseLoopTimeline() noexcept;
     void setReverse(bool reverse) noexcept;
 
     [[nodiscard]] bool isScratching() const noexcept;

@@ -546,6 +546,7 @@ bool ScratchResampler::refillWindowFromCache(double rate, int outputBlockSize) n
     if (!complete)
         return false;
 
+    const auto nextStemEpoch = m_stems ? m_stems->epoch() : 0;
     const auto nextStemSignature = currentStemSignature();
     if (m_sourceSize > 0 && nextStemSignature != m_stemSignature) {
         for (int channel = 0; channel < m_channels; ++channel)
@@ -579,6 +580,7 @@ bool ScratchResampler::refillWindowFromCache(double rate, int outputBlockSize) n
         destinationOffset += static_cast<int>(span.count);
     }
     m_stemSignature = nextStemSignature;
+    m_stemWindowEpoch = nextStemEpoch;
     if (m_stemSignature != 0) {
         brockdj::stems::StemReadScope stems(m_stems, m_stemSmoother, m_cacheHandle.id());
         if (stems.active()) {
@@ -633,9 +635,10 @@ bool ScratchResampler::ensureWindow(double rate, int outputBlockSize) noexcept
         ? std::min(m_trackLengthSamples - 1.0, maxPos)
         : maxPos;
 
-    // A stem edit (or newly separated audio while stems are in use) makes the
-    // baked window stale; refresh it, but keep the old one if pages are missing.
-    const bool stemsStale = m_sourceSize > 0 && currentStemSignature() != m_stemSignature;
+    // Newly ready stem blocks can still use the old window on a cache miss;
+    // a changed mix cannot.
+    const bool mixChanged = m_sourceSize > 0 && m_stems && m_stems->epoch() != m_stemWindowEpoch;
+    const bool stemsStale = m_sourceSize > 0 && (mixChanged || currentStemSignature() != m_stemSignature);
     if (!stemsStale && !needsWindowReload(clampedMin, clampedMax))
         return true;
 
@@ -648,6 +651,12 @@ bool ScratchResampler::ensureWindow(double rate, int outputBlockSize) noexcept
         refillRate = minRate;
 
     if (!refillWindowFromCache(refillRate, outputBlockSize)) {
+        if (mixChanged) {
+            // The old window can contain parts that are now muted. Let the
+            // starvation envelope decay rather than replaying that window.
+            invalidatePrefetch();
+            return false;
+        }
         // A missed read-ahead page does not invalidate samples already in the
         // local window. Keep playing until the head actually reaches its edge.
         return positionInWindow(clampedMin) && positionInWindow(clampedMax);
@@ -1041,8 +1050,11 @@ double ScratchResampler::processScratchTracking(double targetPosSamples,
         const double weight = std::clamp(2.0 - normalizedSpeed, 0.0, 1.0);
         const double correctionSeconds = std::clamp(tickCorrectionTimeSeconds,
                                                     0.0, 0.030) * weight;
+        // The symmetric velocity ramp already accounts for a speed change.
+        // Using only the old rate here makes tick smoothing suppress part of
+        // the intended motion and the curve brake to hit that short endpoint.
         const double uncorrectedEnd = referenceStartPos
-            + referenceStartVelocity * blockSeconds;
+            + 0.5 * (referenceStartVelocity + referenceVelocity) * blockSeconds;
         const double alpha = blockSeconds
             / (blockSeconds + correctionSeconds);
         referenceEndPos = uncorrectedEnd

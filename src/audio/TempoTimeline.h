@@ -4,6 +4,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 
 class TempoTimeline {
 public:
@@ -14,6 +15,7 @@ public:
         m_frame = 0;
         m_end = 0;
         m_origin = position;
+        m_offset = 0.0;
         m_initialRate = rate;
         m_tailRate = rate;
         m_target = rate;
@@ -22,12 +24,16 @@ public:
         m_positions[0] = position;
     }
 
-    void setTarget(double rate, int rampSamples) noexcept
+    void setTarget(double rate, int rampSamples, double maxRateStep = 0.0) noexcept
     {
         if (rate == m_target)
             return;
         m_target = rate;
         m_remaining = std::max(1, rampSamples);
+        if (maxRateStep > 0.0)
+            m_remaining = std::max(m_remaining,
+                static_cast<int>(std::min<double>(std::numeric_limits<int>::max(),
+                    std::ceil(std::abs(rate - m_tailRate) / maxRateStep))));
         m_step = (rate - m_tailRate) / m_remaining;
     }
 
@@ -53,9 +59,11 @@ public:
         ensure(offset);
         const auto frame = m_frame + offset;
         if (frame < 0)
-            return m_origin + frame * m_initialRate;
-        return m_positions[static_cast<std::size_t>(frame % kCapacity)];
+            return m_origin + frame * m_initialRate + m_offset;
+        return m_positions[static_cast<std::size_t>(frame % kCapacity)] + m_offset;
     }
+
+    void shift(double delta) noexcept { m_offset += delta; }
 
     double rate(int offset) noexcept
     {
@@ -78,6 +86,7 @@ private:
     std::int64_t m_frame = 0;
     std::int64_t m_end = 0;
     double m_origin = 0.0;
+    double m_offset = 0.0;
     double m_initialRate = 1.0;
     double m_tailRate = 1.0;
     double m_target = 1.0;

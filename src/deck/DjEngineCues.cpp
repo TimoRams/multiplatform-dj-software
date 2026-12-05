@@ -47,6 +47,11 @@
 
 #if JUCE_JACK && (JUCE_LINUX || JUCE_BSD)
 #include <jack/jack.h>
+
+namespace {
+constexpr double kMinLoopBeats = 1.0 / 64.0;
+constexpr double kMaxLoopBeats = 4096.0;
+} // namespace
 #endif
 
 
@@ -71,8 +76,6 @@ void DjEngine::activateLoopRange(double inSec, double outSec, bool jumpToIn)
 
     const double beatDur = beatDurationAround(in);
     if (beatDur > 1e-4) {
-        constexpr double kMinLoopBeats = 1.0 / 64.0;
-        constexpr double kMaxLoopBeats = 4096.0;
         const double beats = beatCountBetween(in, out);
         m_cueLoopController.activeLoop().lengthBeats = std::clamp(beats, kMinLoopBeats, kMaxLoopBeats);
     }
@@ -321,9 +324,6 @@ void DjEngine::startLoopAt(double startSec, double lengthBeats)
     const double beatDur = beatDurationAround(start);
     if (beatDur <= 1e-4)
         return;
-
-    constexpr double kMinLoopBeats = 1.0 / 64.0;
-    constexpr double kMaxLoopBeats = 4096.0;
     double beats = std::clamp(lengthBeats, kMinLoopBeats, kMaxLoopBeats);
     DeckCueLoopController::BeatGridSnapshot loopGrid;
     loopGrid.bpm = m_trackData->getBpm();
@@ -409,8 +409,6 @@ void DjEngine::setLoopOut()
 
     const double beatDurAtIn = beatDurationAround(m_cueLoopController.activeLoop().inSec);
     if (beatDurAtIn > 1e-4) {
-        constexpr double kMinLoopBeats = 1.0 / 64.0;
-        constexpr double kMaxLoopBeats = 4096.0;
         const double beats = beatCountBetween(m_cueLoopController.activeLoop().inSec,
                                                m_cueLoopController.activeLoop().outSec);
         m_cueLoopController.activeLoop().lengthBeats = std::clamp(beats, kMinLoopBeats, kMaxLoopBeats);

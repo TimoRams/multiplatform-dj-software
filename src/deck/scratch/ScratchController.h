@@ -29,7 +29,10 @@ struct ScratchControllerConfig {
     int releaseDirectionConfirmationSamples = 2;
     double releaseVelocitySmoothingTauSec = 0.035;
     double releaseReturnTauSec = 0.220;
-    double deckReturnTauSec = 0.380;
+    double deckReturnTauSec = 0.120;
+    // Let the sample-based landing finish the last part of the return instead
+    // of letting the exponential coast linger close to the deck rate.
+    double deckLandingThreshold = 0.10;
     double inertiaStopThreshold = 0.02;
     // When normal playback is waiting in the opposite direction, hand off
     // before the backspin becomes an audible near-zero hold. Pause releases

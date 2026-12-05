@@ -14,6 +14,16 @@ at the same boundaries; reset also resets the wrapper's hop position.
 Live processing also submits runs up to the next hop boundary, retaining
 sample-accurate ramp advancement without a library call for every audio sample.
 
+On the deck's Signalsmith path, rapid tempo moves also limit the shared
+playback trajectory to four playback-rate units per second. A single pitch map
+cannot compensate a large frequency sweep within one analysis window; without
+the limit, sustained audio can briefly lose level. Small moves of up to four
+percentage points retain the existing minimum ramp of 10 ms or one callback,
+whichever is longer. A jump from 0.6x to 1.4x takes about 200 ms to ramp once it reaches the scheduled playback
+position. Direct playback and Rubber Band retain their previous ramp policy.
+The cap adds no buffering, and the reader and pitch map still use the same
+trajectory.
+
 The 120 ms analysis window remains for bass resolution. Overlap increases from
 eight to twelve, giving approximately 10 ms hops and 130 ms total spectral
 latency at 44.1/48/96 kHz. This costs more FFT work and still requires physical
@@ -43,7 +53,8 @@ cmake --build build-release --target BrockDJ_time_stretch_tests BrockDJ_sampler_
 ctest --test-dir build-release -R '^(time_stretch|sampler_audio|deck_audio_graph)$' --output-on-failure
 ```
 
-`BROCKDJ_KEYLOCK_SWEEP_ONLY=1` runs just the twelve deck sweeps. They retain the
+`BROCKDJ_KEYLOCK_SWEEP_ONLY=1` runs just the eighteen deck sweeps, including
+0.6x–1.4x movements with abrupt target changes. They retain the
 0.035 maximum-step and 0.04 minimum block-RMS limits, active-keylock, unchanged
 seed/generation and bounded-response checks. The sampler test adds a 440 Hz loop
 at a different source sample rate, +/-16% master-tempo sweeps and a clock/phase

@@ -13,6 +13,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <deque>
 #include <optional>
 #include <limits>
 #include <span>
@@ -50,6 +51,7 @@ constexpr int kKeepAliveIntervalMs = 250;
 // A 65535-entry xx2F grid fits in 2149 fragments. Reserve room for
 // one complete maximum-length grid and the normal metadata traffic.
 constexpr std::size_t kHidWriteQueueCapacity = 2408;
+constexpr std::size_t kWaveformWindowBacklogLimit = 64;
 // A screen report normally completes in one USB frame. The previous 250 ms x
 // four-attempt policy let one stuck bulk packet freeze the priority platter
 // stream for over a second. Eight frames plus one retry tolerate a transient
@@ -599,8 +601,31 @@ inline double compensatedDisplayPosition(double position, double duration,
     return std::clamp(position, 0.0, duration);
 }
 
-// Status remains low-latency, but cannot starve the ordered track-load upload
-// when a shared HID transport completes more slowly than the 200 Hz producer.
+// A tempo refresh only supersedes standalone waveform windows, not the
+// ordered track initialization that releases the live-position fence.
+template<typename Report>
+void discardQueuedWaveformWindows(std::deque<Report>& queue, int deck)
+{
+    const auto target = static_cast<char>(deckByte(deck));
+    std::erase_if(queue, [target](const auto& report) {
+        return report.batch == 0 && report.bytes[0] == target && report.bytes[1] == char(0x36);
+    });
+}
+
+// Live state for a deck must follow its ordered load or clear transaction.
+class HidDeckLoadFence
+{
+public:
+    void begin(std::uint64_t epoch) noexcept { m_epoch = epoch; m_ready = false; }
+    void delivered(std::uint64_t epoch) noexcept { if (epoch == m_epoch) m_ready = true; }
+    [[nodiscard]] bool allows(std::uint64_t epoch) const noexcept { return m_ready && epoch == m_epoch; }
+
+private:
+    std::uint64_t m_epoch = 0;
+    bool m_ready = false;
+};
+
+// Give ordered uploads a turn even when fresh live state is always pending.
 class HidPacketFairness
 {
 public:

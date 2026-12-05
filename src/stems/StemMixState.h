@@ -190,10 +190,8 @@ public:
             return;
         m_state->m_readers.fetch_add(1, std::memory_order_seq_cst);
         m_data = m_state->m_current.load(std::memory_order_seq_cst);
-        if (m_data && m_data->trackId() != trackId) {
+        if (m_data && m_data->trackId() != trackId)
             m_data = nullptr;
-            return;
-        }
         if (m_data) {
             m_allReady = m_data->complete();
             m_edgeFadeSamples = std::clamp<std::int64_t>(

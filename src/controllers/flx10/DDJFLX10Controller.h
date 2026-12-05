@@ -82,14 +82,17 @@ private:
     bool initialiseUsb();
     bool sendVendorUnlock();
     bool claimScreenInterface();
-    bool writePacket(const QByteArray& packet, const QByteArray* cueBasis = nullptr);
-    bool writePackets(std::span<const QByteArray> packets);
+    bool writePacket(const QByteArray& packet, const QByteArray* cueBasis = nullptr,
+                     std::uint64_t loadEpoch = 0);
+    bool writePackets(std::span<const QByteArray> packets,
+                      std::optional<std::uint64_t> enableLiveEpoch = {});
 #if defined(BROCKDJ_FLX10_HAS_HID)
     void startHidWriter();
     void stopHidWriter() noexcept;
     void hidWriterLoop();
     void reportHidWriteFailure();
     void discardQueuedDeckPackets(int deck);
+    void discardQueuedDeckWaveformWindows(int deck);
 #endif
 
     QString findMidiPort() const;
@@ -110,7 +113,7 @@ private:
     // Display thread only. nowMs comes from that thread's own clock so the
     // rate limiter never has to read a timer the owner thread restarts.
     bool sendXx27(int deck, const flx10_protocol::DeckDisplaySnapshot& snapshot,
-                  qint64 nowMs, const QByteArray& cueBasis);
+                  qint64 nowMs, const QByteArray& cueBasis, std::uint64_t loadEpoch);
     void resetDisplayPacketState(int deck);
     void pushDeckJogDisplay(int deck);
     bool clearDeckDisplay(int deck);
@@ -148,9 +151,8 @@ private:
     int currentWaveformEntry(int deck) const;
 
     // Slow-changing half of the jog-screen state: everything that only moves on
-    // a user action or a track load. The playhead is deliberately absent —
-    // the display thread reads that straight out of the deck's atomic, so the
-    // screens keep moving even while the owner thread is stalled.
+    // a user action or a track load. Normal playback position comes from the
+    // audio presentation clock; scratch uses the dedicated atomic cursor.
     struct CueTest {
         int state = -1;
         int code = 0;
@@ -169,7 +171,10 @@ private:
         bool playing = false;
         bool scratching = false;
         bool reverse = false;
+        bool fastSearch = false;
         bool hasEngine = false;
+        std::uint64_t loadEpoch = 0;
+        std::uint64_t trackGeneration = 0;
         std::uint8_t keyByte = 0x80;
         CueTest cueTest;
     };
@@ -184,6 +189,7 @@ private:
         std::atomic<bool> forceResend {false};
     };
     std::array<DeckStateCell, 5> m_deckStateCells;
+    std::array<bool, 5> m_deckClearPending {};
     QPointer<MidiControllerManager> m_midiManager;
     std::array<QByteArray, 5> m_lastCueReports;
     std::array<std::shared_ptr<const void>, 5> m_queuedGrids;
@@ -202,7 +208,7 @@ private:
     // there — a QML frame, a library scroll, a waveform repaint — stopped the
     // state stream, the HID writer ran out of new packets and the jog screens
     // froze. Production now runs here instead, on a thread that touches no Qt
-    // object and no engine state beyond one atomic load per deck.
+    // object or mutable engine state.
     void startDisplayThread();
     void stopDisplayThread() noexcept;
     void displayThreadLoop();
@@ -213,6 +219,7 @@ private:
     // QPointer. Cleared only once the thread has been joined, never while it
     // may still be running.
     std::array<std::atomic<const std::atomic<double>*>, 5> m_deckPlayheadSinks;
+    std::array<std::atomic<const AudioPresentationClock*>, 5> m_deckPresentationClocks {};
     void captureDeckPlayheadSinks();
     // Owned exclusively by the display thread.
     std::array<QByteArray, 5> m_displayLastPacket;
@@ -323,7 +330,15 @@ private:
 #if defined(BROCKDJ_FLX10_HAS_HID)
     mutable std::mutex m_hidWriteMutex;
     std::condition_variable m_hidWriteCondition;
-    std::deque<QByteArray> m_hidWriteQueue;
+    struct QueuedHidReport {
+        QByteArray bytes;
+        std::uint64_t batch = 0;
+        std::optional<std::uint64_t> enableLiveEpoch;
+    };
+    std::deque<QueuedHidReport> m_hidWriteQueue;
+    std::uint64_t m_nextHidBatch = 0;
+    std::uint64_t m_activeHidBatch = 0;
+    std::array<flx10_protocol::HidDeckLoadFence, 5> m_hidLoadFences;
     std::array<QByteArray, 5> m_deliveredCueReports;
     std::array<QByteArray, 5> m_deliveredLiveReports;
     std::array<qint64, 5> m_liveReportSentMs {};

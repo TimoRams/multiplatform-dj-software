@@ -24,12 +24,13 @@
     <Entry paramId="deckD_keylock" status="0x93" control="0x4A" type="toggle"/>
     <Entry paramId="deckA_quantize" status="0x90" control="0x35" type="toggle"/>
     <Entry paramId="deckB_quantize" status="0x91" control="0x35" type="toggle"/>
-    <Entry paramId="deckA_slip" status="0x90" control="0x40" type="toggle"/>
-    <Entry paramId="deckB_slip" status="0x91" control="0x40" type="toggle"/>
+    <!-- The button sends press/release; the deck toggles once on the press edge. -->
+    <Entry paramId="deckA_slip" status="0x90" control="0x40" type="momentary"/>
+    <Entry paramId="deckB_slip" status="0x91" control="0x40" type="momentary"/>
     <Entry paramId="deckA_slip_reverse" status="0x90" control="0x15" type="momentary"/>
     <Entry paramId="deckB_slip_reverse" status="0x91" control="0x15" type="momentary"/>
-    <Entry paramId="deckC_slip" status="0x92" control="0x40" type="toggle"/>
-    <Entry paramId="deckD_slip" status="0x93" control="0x40" type="toggle"/>
+    <Entry paramId="deckC_slip" status="0x92" control="0x40" type="momentary"/>
+    <Entry paramId="deckD_slip" status="0x93" control="0x40" type="momentary"/>
     <Entry paramId="deckC_slip_reverse" status="0x92" control="0x15" type="momentary"/>
     <Entry paramId="deckD_slip_reverse" status="0x93" control="0x15" type="momentary"/>
     <!-- SHIFT + SLIP REVERSE has a dedicated reverse-toggle note. -->
@@ -511,6 +512,7 @@
     <DeckLed name="beat_sync" control="0x58"/>
     <DeckLed name="key_sync" control="0x65"/>
     <DeckLed name="quantize" control="0x35"/>
+    <DeckLed name="slip" control="0x40"/>
     <DeckLed name="slip_reverse" control="0x15"/>
 
     <!-- RGB pads are palette-index Note feedback, not raw RGB. -->

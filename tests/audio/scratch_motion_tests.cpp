@@ -439,6 +439,43 @@ ReleaseResult runBackspinRelease(AudioPageCache& cache,
     return result;
 }
 
+void testForwardAcceleration(AudioPageCache& cache, const AudioCacheHandle& handle)
+{
+    for (const int blockSize : {64, 256, 512}) {
+        ScratchResampler scratch;
+        scratch.prepare(2, blockSize, kSampleRate);
+        scratch.setTrackLengthSamples(kFixtureSamples);
+        scratch.setTrackCacheSource(&cache, handle);
+        constexpr double start = 4.0 * kSampleRate;
+        scratch.reset(start);
+        scratch.prefetchAround(start);
+        juce::AudioBuffer<float> out(2, blockSize);
+        const double dt = blockSize / kSampleRate;
+        double position = start;
+        double maxRateError = 0.0;
+        for (int block = 0; block * dt < 0.17; ++block) {
+            const double t = block * dt;
+            const auto speedAt = [](double seconds) {
+                return 0.4 + std::clamp((seconds - 0.08) / 0.06, 0.0, 1.0) * 1.4;
+            };
+            const double before = scratch.readPosition();
+            scratch.processScratchTracking(position, speedAt(t),
+                ScratchResampler::kMaximumTrackingRate, {&out, 0, blockSize}, 0.0,
+                0.0, std::numeric_limits<double>::infinity(), 0.015);
+            const double expected = 0.5 * (speedAt(t) + speedAt(t + dt));
+            position += expected * blockSize;
+            if (t >= 0.09 && t + dt <= 0.14)
+                maxRateError = std::max(maxRateError,
+                    std::abs((scratch.readPosition() - before) / blockSize - expected));
+        }
+        if (g_verbose)
+            std::cout << "Forward acceleration [" << blockSize << "] rate error="
+                      << maxRateError << "x\n";
+        require(maxRateError < 0.13,
+                "tick smoothing preserves the speed of a short forward acceleration");
+    }
+}
+
 MotionResult runFlx10JitterMotion(AudioPageCache& cache,
                                   const AudioCacheHandle& handle,
                                   int blockSize,
@@ -1021,6 +1058,7 @@ int main(int argc, char** argv)
     // timestamps enters the real jog estimator and then the audio trajectory.
     // This catches fixes that make the estimator look stable in isolation but
     // still turn its blockwise updates into pitch modulation downstream.
+    testForwardAcceleration(cache, handle);
     for (const int jitterBlockSize : {128, 256, 512}) {
         const auto jitter = runFlx10JitterMotion(cache, handle, jitterBlockSize);
         if (g_verbose) {

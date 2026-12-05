@@ -126,6 +126,7 @@ void MidiFeedbackController::clearAll()
         sendDeckLed(deck, m_mapping.beatSyncNote, false);
         sendDeckLed(deck, m_mapping.keySyncNote, false);
         sendDeckLed(deck, m_mapping.quantizeNote, false);
+        sendDeckLed(deck, m_mapping.slipNote, false);
         sendDeckLed(deck, m_mapping.slipReverseNote, false);
 
         for (int pad = 1; pad <= 8; ++pad)
@@ -173,6 +174,7 @@ void MidiFeedbackController::refreshDeckLeds(int deck)
         sendDeckLed(deck, m_mapping.beatSyncNote, false);
         sendDeckLed(deck, m_mapping.keySyncNote, false);
         sendDeckLed(deck, m_mapping.quantizeNote, false);
+        sendDeckLed(deck, m_mapping.slipNote, false);
         sendDeckLed(deck, m_mapping.slipReverseNote, false);
         return;
     }
@@ -198,6 +200,7 @@ void MidiFeedbackController::refreshDeckLeds(int deck)
                 engine->syncEnabled() || engine->isSyncMaster());
     sendDeckLed(deck, m_mapping.keySyncNote, engine->keylock());
     sendDeckLed(deck, m_mapping.quantizeNote, engine->quantizeEnabled());
+    sendDeckLed(deck, m_mapping.slipNote, engine->slipActive());
     sendDeckLed(deck, m_mapping.slipReverseNote, engine->slipReverseActive() || engine->isReverse());
 }
 

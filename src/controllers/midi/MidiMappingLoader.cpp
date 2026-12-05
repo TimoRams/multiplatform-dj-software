@@ -514,6 +514,8 @@ void MidiControllerManager::applyMidiFeedbackMappingElement(const QString& eleme
             mapping.keySyncNote = control;
         else if (name == QStringLiteral("quantize"))
             mapping.quantizeNote = control;
+        else if (name == QStringLiteral("slip"))
+            mapping.slipNote = control;
         else if (name == QStringLiteral("slip_reverse"))
             mapping.slipReverseNote = control;
         return;

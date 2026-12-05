@@ -82,6 +82,7 @@ public:
     void getNextAudioBlockAtTime(const juce::AudioSourceChannelInfo& info,
                                 double blockEndTimeSeconds, bool bypassMixer = false) noexcept;
     [[nodiscard]] AudioPresentationPosition presentationPosition() const noexcept;
+    [[nodiscard]] const AudioPresentationClock* presentationClock() const noexcept;
     [[nodiscard]] const juce::AudioBuffer<float>& preFaderBuffer() const noexcept;
     [[nodiscard]] const juce::AudioBuffer<float>& postFaderTailBuffer() const noexcept;
 

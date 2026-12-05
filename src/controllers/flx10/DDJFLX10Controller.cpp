@@ -146,7 +146,9 @@ bool DDJFLX10Controller::start(bool quiet)
          deck <= flx10::kLastNativeDeckNumber; ++deck) {
         m_uploadActive[deck] = false;
         m_deckInitialised[deck] = false;
+        m_deckClearPending[deck] = false;
         ++m_waveformRequestEpoch[deck];
+        discardQueuedDeckPackets(deck);
         m_uploadWindowsSent[deck] = 0;
         resetDisplayPacketState(deck);
 
@@ -156,7 +158,9 @@ bool DDJFLX10Controller::start(bool quiet)
         if (trackPath != m_waveformTrackPaths[deck])
             invalidateDeckSnapshot(deck, trackPath, false);
 
-        if (!m_waveforms[deck].isEmpty()) {
+        if (trackPath.isEmpty()) {
+            clearDeckDisplay(deck);
+        } else if (!m_waveforms[deck].isEmpty()) {
             m_waveformDurations[deck] = deckDisplayDuration(deck);
             uploadDeck(deck);
         } else {
@@ -198,6 +202,8 @@ void DDJFLX10Controller::prepareForShutdown() noexcept
     stop();
     for (auto& sink : m_deckPlayheadSinks)
         sink.store(nullptr, std::memory_order_release);
+    for (auto& clock : m_deckPresentationClocks)
+        clock.store(nullptr, std::memory_order_release);
     QCoreApplication::removePostedEvents(this);
     m_deckA = nullptr;
     m_deckB = nullptr;
@@ -314,6 +320,10 @@ void DDJFLX10Controller::captureDeckPlayheadSinks()
                                  std::memory_order_release);
     m_deckPlayheadSinks[2].store(deckB ? deckB->audioPlayheadSink() : nullptr,
                                  std::memory_order_release);
+    m_deckPresentationClocks[1].store(deckA ? deckA->displayPresentationClock() : nullptr,
+                                      std::memory_order_release);
+    m_deckPresentationClocks[2].store(deckB ? deckB->displayPresentationClock() : nullptr,
+                                      std::memory_order_release);
 }
 
 void DDJFLX10Controller::disconnectDeckSignals()
@@ -558,6 +568,7 @@ void DDJFLX10Controller::invalidateDeckSnapshot(int deck, const QString& trackPa
     m_waveforms[deck].clear();
     ++m_waveformRequestEpoch[deck];
     m_deckInitialised[deck] = false;
+    m_deckClearPending[deck] = false;
     m_baseWaveforms[deck].clear();
     m_waveformTrackPaths[deck] = trackPath;
     m_waveformDurations[deck] = kPreviewDurationSeconds;
@@ -712,9 +723,7 @@ void DDJFLX10Controller::flushTempoWaveformRefresh()
         }
 
 #if defined(BROCKDJ_FLX10_HAS_HID)
-        // Drop old-scale xx36 packets that have not reached the device yet.
-        // The priority xx27 slot is republished immediately below.
-        discardQueuedDeckPackets(deck);
+        discardQueuedDeckWaveformWindows(deck);
 #endif
         m_uploadResweepPending[deck] = false;
         beginWaveformSweep(deck);
@@ -1142,6 +1151,8 @@ void DDJFLX10Controller::sendStateTick()
 
     refreshJogMetadata();
     for (int deck = 1; deck <= 2; ++deck) {
+        if (m_deckClearPending[deck] && !clearDeckDisplay(deck))
+            continue;
         if (!m_deckInitialised[deck]) {
             if (const auto* engine = deckEngine(deck); engine && engine->hasTrack())
                 uploadDeck(deck, m_waveformUploadQualityPermille[deck] > 0);

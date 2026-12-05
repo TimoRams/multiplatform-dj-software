@@ -370,7 +370,9 @@ bool testRemixAndReadScope()
     }
     {
         StemReadScope scope(&state, smoother, 8);
-        ok &= require(!scope.active() && scope.apply(5, 0, 0.5f) == 0.5f, "foreign track id is ignored");
+        scope.snapToTargets();
+        ok &= require(!scope.data() && scope.active() && scope.apply(5, 0, 0.5f) == 0.0f,
+                      "foreign stem samples are ignored without bypassing the deck mute");
     }
     // Smoother ramps instead of jumping.
     StemGainSmoother ramp;

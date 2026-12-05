@@ -79,6 +79,9 @@ struct DeckAudioPipeline::Impl {
 
     void applyLoop(double start, double end) noexcept
     {
+        // The last rendered block may have crossed the old loop boundary.
+        // Rebase before clearing the range so the exit uses the audible cursor.
+        renderModeRouter->rebaseLoopTimeline();
         timeStretch->notifyTransportDiscontinuity();
         const bool active = end > start;
         loopStart = active ? start : 0.0;
@@ -205,6 +208,7 @@ struct DeckAudioPipeline::Impl {
                     && command.seekGeneration == seekGeneration.load(std::memory_order_acquire))
                     applyPendingSeek();
                 const double previousLoopLength = loopEnd - loopStart;
+                const double audibleExit = presentationSeconds;
                 applyLoop(clear ? 0.0 : command.valueA, clear ? 0.0 : command.valueB);
                 if (command.type == AudioCommandType::MoveLoop) {
                     double advance = command.sourceReference >= 0.0 && presentationRunning
@@ -217,6 +221,13 @@ struct DeckAudioPipeline::Impl {
                         : command.position;
                     applySeek(target);
                     appliedSeekGeneration.store(command.seekGeneration, std::memory_order_release);
+                } else if (clear && previousLoopLength > 0.0
+                           && seekGeneration.load(std::memory_order_acquire)
+                               == appliedSeekGeneration.load(std::memory_order_relaxed)
+                           && renderModeRouter->activeRenderMode() != engine::audio::RenderMode::Scratch) {
+                    // The looped reader can be ahead of the audible cursor.
+                    // Resume there unless a cue or Slip return supplied a seek.
+                    applySeek(audibleExit);
                 } else if (loopEnd > loopStart
                            && renderModeRouter->activeRenderMode() != engine::audio::RenderMode::Scratch) {
                     const bool inside = presentationSeconds >= loopStart && presentationSeconds < loopEnd;
@@ -351,6 +362,11 @@ void DeckAudioPipeline::getNextAudioBlockAtTime(
 AudioPresentationPosition DeckAudioPipeline::presentationPosition() const noexcept
 {
     return m_impl->presentation.snapshot();
+}
+
+const AudioPresentationClock* DeckAudioPipeline::presentationClock() const noexcept
+{
+    return &m_impl->presentation;
 }
 
 const juce::AudioBuffer<float>& DeckAudioPipeline::preFaderBuffer() const noexcept

@@ -59,11 +59,9 @@ public:
         if (!m_touching)
             return RealtimeIngressResult::Ignored;
 
-        const double releaseRate = m_speed.rate(timestampSeconds) == 0.0
-            ? 0.0 : m_velocity.current();
         m_touching = false;
         m_released = true;
-        m_stream->endTouch(releaseRate, timestampSeconds);
+        m_stream->endTouch(timestampSeconds);
         return RealtimeIngressResult::Accepted;
     }
 
@@ -120,9 +118,7 @@ public:
 
         const double rate = m_velocity.push(
             m_speed.push(ticks, timestampSeconds), timestampSeconds);
-        m_stream->publishReleaseVelocity(rate,
-                                         m_speed.lastEventIntervalSeconds(),
-                                         timestampSeconds);
+        m_stream->publishReleaseVelocity(rate);
         return RealtimeIngressResult::Accepted;
     }
 

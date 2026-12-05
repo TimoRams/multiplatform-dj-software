@@ -152,6 +152,16 @@ const std::atomic<double>* DjEngine::audioPlayheadSink() const noexcept
     return m_transport ? &m_transport->audioPlayheadSink() : nullptr;
 }
 
+const AudioPresentationClock* DjEngine::displayPresentationClock() const noexcept
+{
+    return m_audioPipeline ? m_audioPipeline->presentationClock() : nullptr;
+}
+
+std::uint64_t DjEngine::displayTrackGeneration() const noexcept
+{
+    return m_transport ? m_transport->trackGeneration() : 0;
+}
+
 
 QImage DjEngine::currentCoverImage() const
 {

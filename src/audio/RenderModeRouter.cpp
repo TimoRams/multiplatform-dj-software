@@ -412,6 +412,23 @@ void RenderModeRouter::setLoopRangeSeconds(double loopInSec, double loopOutSec, 
     m_loopCommandGeneration.fetch_add(1, std::memory_order_release);
 }
 
+void RenderModeRouter::rebaseLoopTimeline() noexcept
+{
+    const double sourceRate = m_readAheadHandle.sampleRate();
+    if (!m_timelineReady || sourceRate <= 0.0
+        || !m_loopActive.load(std::memory_order_acquire))
+        return;
+    const double start = m_loopInSample.load(std::memory_order_relaxed) / sourceRate;
+    const double end = m_loopOutSample.load(std::memory_order_relaxed) / sourceRate;
+    const double current = m_tempoTimeline.position(0) / m_outputSampleRate;
+    if (end > start && ((m_readAheadDirection >= 0.0 && current >= end)
+                        || (m_readAheadDirection < 0.0 && current < start))) {
+        const double length = end - start;
+        const double wrapped = start + std::fmod(std::fmod(current - start, length) + length, length);
+        m_tempoTimeline.shift((wrapped - current) * m_outputSampleRate);
+    }
+}
+
 void RenderModeRouter::setTrackCacheSource(AudioPageCache* cache, AudioCacheHandle handle)
 {
     setFrameCuePosition(-1.0);
@@ -440,7 +457,13 @@ void RenderModeRouter::setReadAheadPosition(double seconds, double rate, int fra
         m_timelineReady = true;
     }
     m_readAheadDirection = rate;
-    m_tempoTimeline.setTarget(rate, std::max(frames, static_cast<int>(m_outputSampleRate * 0.01)));
+    rebaseLoopTimeline();
+    // A rapid rate change sweeps frequencies within one Signalsmith analysis
+    // window, where a single pitch map cannot undo it. Limit the underlying
+    // trajectory so the reader and pitch correction still follow the same rate.
+    constexpr double kSpectralTempoSlewPerSecond = 4.0;
+    m_tempoTimeline.setTarget(rate, std::max(frames, static_cast<int>(m_outputSampleRate * 0.01)),
+        horizon > 0 ? kSpectralTempoSlewPerSecond / m_outputSampleRate : 0.0);
     m_tempoTimeline.ensure(frames + horizon);
 }
 
@@ -859,7 +882,7 @@ void RenderModeRouter::resolveScratchRelease() noexcept
         // TouchUp reaches the native ingress before the same MIDI packet can be
         // queued through Qt. It is therefore the least delayed and least filtered
         // measurement of a throw; use it for the callback-owned release decision.
-        speed = realtimeSnapshot.velocity;
+        speed = realtimeSnapshot.releaseVelocity;
         m_appliedRealtimeReleaseMotionSequence = realtimeSnapshot.motionSequence;
     }
     if (!std::isfinite(speed)) {
@@ -1107,7 +1130,7 @@ double RenderModeRouter::activePlaybackRate(double trackSampleRate, int bufferSi
         // Rim packets following TouchUp refine a backspin/throw directly on the
         // audio side. The controller still owns the coast and handoff state; only
         // its measured velocity input bypasses the UI queue.
-        m_controller.submitReleaseSpeed(snapshot.velocity);
+        m_controller.submitReleaseSpeed(snapshot.releaseVelocity);
         m_appliedRealtimeReleaseMotionSequence = snapshot.motionSequence;
     }
     return m_controller.processAudioBlock(std::max(1, bufferSize), m_outputSampleRate, sr);
@@ -1288,6 +1311,9 @@ void RenderModeRouter::renderFrameCue(double seconds, const juce::AudioSourceCha
     const int edge = std::max(1, std::min(frameSamples / 4, static_cast<int>(m_outputSampleRate / 2000.0)));
     std::int64_t pinnedIndex = -1;
     AudioPageReadGuard page;
+    brockdj::stems::StemGainSmoother cueGains;
+    brockdj::stems::StemReadScope stems(m_readAheadStems, cueGains, m_readAheadHandle.id());
+    stems.snapToTargets();
     for (int i = 0; i < info.numSamples; ++i) {
         // End the current tapered frame before applying another jog position.
         // Jog updates arrive between callback boundaries and may cut a frame mid-sample.
@@ -1314,8 +1340,8 @@ void RenderModeRouter::renderFrameCue(double seconds, const juce::AudioSourceCha
             continue;
         for (int ch = 0; ch < std::min(2, info.buffer->getNumChannels()); ++ch) {
             const auto sourceChannel = std::min<unsigned>(ch, page->channelCount - 1);
-            info.buffer->addSample(ch, info.startSample + i,
-                                   envelope * page->channelData(sourceChannel)[sample - page->firstSample]);
+            const float mix = page->channelData(sourceChannel)[sample - page->firstSample];
+            info.buffer->addSample(ch, info.startSample + i, envelope * stems.apply(sample, ch, mix));
         }
     }
 }
@@ -1351,7 +1377,7 @@ void RenderModeRouter::getNextAudioBlock(const juce::AudioSourceChannelInfo& buf
             target = m_audioScratchInputAnchorSamples
                 + snapshot.cumulativeDeltaSeconds * m_audioReleaseCommand.sampleRate;
             if (snapshot.phase == engine::scratch::RealtimeScratchPhase::Released)
-                releaseSpeed = snapshot.velocity;
+                releaseSpeed = snapshot.releaseVelocity;
         }
         if (!std::isfinite(releaseSpeed))
             releaseSpeed = m_controller.releaseSpeedEstimate();
@@ -1521,7 +1547,7 @@ void RenderModeRouter::getNextAudioBlock(const juce::AudioSourceChannelInfo& buf
         if (!m_deckLandingStarted || m_scratchResampler.rateLandingTarget() != targetRate) {
             const double rateDifference = std::abs(m_scratchResampler.currentRate() - targetRate)
                 / std::max(1.0e-9, oneX);
-            const double seconds = std::clamp(rateDifference * 0.20, 0.120, 0.300);
+            const double seconds = std::clamp(rateDifference * 0.50, 0.060, 0.160);
             m_scratchResampler.beginRateLanding(targetRate,
                 static_cast<int>(std::lround(seconds * m_outputSampleRate)));
             m_deckLandingStarted = true;

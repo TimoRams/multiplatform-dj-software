@@ -551,6 +551,28 @@ bool testLiveDeckFeatures(QString& error)
             }
 
             midi.connectDecks(&deck, nullptr, nullptr, nullptr);
+            deck.setSlip(false);
+            sendMidi(juce::MidiMessage::noteOn(1, 0x40, juce::uint8(127)));
+            require(deck.slipActive(), "FLX10 SLIP press did not enable Slip");
+            sendMidi(juce::MidiMessage::noteOn(1, 0x40, juce::uint8(127)));
+            require(deck.slipActive(), "repeated FLX10 SLIP press toggled twice");
+            sendMidi(juce::MidiMessage::noteOn(1, 0x40, juce::uint8(0)));
+            require(deck.slipActive(), "FLX10 SLIP release changed Slip");
+            sendMidi(juce::MidiMessage::noteOn(2, 0x40, juce::uint8(127)));
+            sendMidi(juce::MidiMessage::noteOff(2, 0x40));
+            require(deck.slipActive(), "another FLX10 MIDI channel changed Deck A Slip");
+            sendMidi(juce::MidiMessage::noteOn(1, 0x40, juce::uint8(127)));
+            require(!deck.slipActive(), "second FLX10 SLIP press did not disable Slip");
+            sendMidi(juce::MidiMessage::noteOff(1, 0x40));
+            sendMidi(juce::MidiMessage::noteOn(1, 0x15, juce::uint8(127)));
+            require(deck.slipReverseActive(), "FLX10 SLIP REVERSE press did not start reverse");
+            sendMidi(juce::MidiMessage::noteOff(1, 0x15));
+            require(!deck.slipReverseActive() && !deck.slipActive(),
+                    "FLX10 SLIP REVERSE release did not restore Slip state");
+            sendMidi(juce::MidiMessage::noteOn(1, 0x40, juce::uint8(127)));
+            require(deck.slipActive(), "FLX10 SLIP Note Off did not rearm the button");
+            sendMidi(juce::MidiMessage::noteOff(1, 0x40));
+            deck.setSlip(false);
             const auto priorTempo = deck.getTempoPercent();
             deck.setTempoPercent(8);
             require(std::abs(midi.flx10BeatFxDiagnostics().value("bpm").toDouble() - 129.60) < 0.01,
@@ -569,6 +591,12 @@ bool testLiveDeckFeatures(QString& error)
             reportPart(0x1d, 0);
             require(colorRouting.soundColorStemMask() == 0x01 && deck.stemGains() == beforePart,
                     "FX PART INST OFF clears Melody and Bass while preserving ACTIVE PART");
+            reportPart(0x1b, 0);
+            require(colorRouting.soundColorStemMask() == 0 && deck.stemGains() == beforePart,
+                    "FX PART VOCAL OFF leaves the Color send dry without changing ACTIVE PART");
+            reportPart(0x1b, 127);
+            require(colorRouting.soundColorStemMask() == 0x01,
+                    "FX PART VOCAL ON restores only Vocals");
             reportPart(0x20, 127);
             require(colorRouting.soundColorStemMask() == 0x01,
                     "unverified shifted FX PART binding leaves the send unchanged");
@@ -699,13 +727,25 @@ bool testLiveDeckFeatures(QString& error)
 
             MidiFeedbackController feedback;
             int hotcueMessages = 0;
+            std::array<int, 4> slipLedValues {-1, -1, -1, -1};
             feedback.setDecks(&deck, nullptr, nullptr, nullptr);
-            feedback.setMidiSender([&](uint8_t status, uint8_t, uint8_t, const QString&) {
+            feedback.setMidiSender([&](uint8_t status, uint8_t note, uint8_t value, const QString&) {
                 if (status == 0x97 || status == 0x98)
                     ++hotcueMessages;
+                if (status >= 0x90 && status <= 0x93 && note == 0x40)
+                    slipLedValues[status - 0x90] = value;
                 return true;
             });
             feedback.setEnabled(true);
+            const bool previousSlip = deck.slipActive();
+            deck.setSlip(true);
+            feedback.refreshAll();
+            require(slipLedValues == std::array<int, 4>{0x7f, 0, 0, 0},
+                    "FLX10 native feedback did not light only the Slip-enabled deck");
+            deck.setSlip(false);
+            feedback.refreshDeckLeds(1);
+            require(slipLedValues[0] == 0, "FLX10 native feedback did not turn the Slip LED off");
+            deck.setSlip(previousSlip);
             hotcueMessages = 0;
             feedback.setHotcueFeedbackEnabled(1, false);
             feedback.refreshHotcuePads(1);

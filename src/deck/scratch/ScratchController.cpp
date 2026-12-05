@@ -531,13 +531,16 @@ double ScratchController::processAudioBlock(int bufferSize,
                    || currentPhase == ScratchPhase::CoastToStop) {
             const double blockSec = static_cast<double>(std::max(1, bufferSize))
                                   / std::max(1.0, outputSampleRate);
-            const double returnTau = currentPhase == ScratchPhase::CoastToDeckRate
+            const bool returningToDeck = currentPhase == ScratchPhase::CoastToDeckRate;
+            const double returnTau = returningToDeck
                 ? m_config.deckReturnTauSec : m_config.releaseReturnTauSec;
             const double alpha = 1.0 - std::exp(
                 -blockSec / std::max(0.001, returnTau));
             inertia += (target - inertia) * std::clamp(alpha, 0.0, 1.0);
 
-            if (std::abs(inertia - target) < threshold) {
+            const double landingThreshold = returningToDeck
+                ? std::max(threshold, m_config.deckLandingThreshold) : threshold;
+            if (std::abs(inertia - target) < landingThreshold) {
                 auto expected = currentPhase;
                 if (m_phase.compare_exchange_strong(
                         expected,

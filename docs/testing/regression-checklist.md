@@ -470,6 +470,17 @@ worker shutdown. There is no cross-launch parsed-analysis cache.
 
 - Run the detailed scratch matrix above, then verify FLX10 displays, waveform
   upload, keepalive, VU/LED feedback, deck assignment, and shutdown.
+- With the built-in DDJ-FLX10 mapping, press and hold SLIP on each deck layer
+  (A/C and B/D). Only the addressed deck should toggle once; releasing must
+  leave it unchanged. The lamp must follow the deck, including changes in the
+  UI (`9n 40 7F` on, `9n 40 00` off). Exit a beat loop and release a scratch
+  with Slip off and then on: only Slip on should return to the uninterrupted
+  timeline. Hold and release
+  SLIP REVERSE with Slip both off and on; releasing must restore the prior mode.
+- During a full rehearsal set, change tempo while a jog waveform is still
+  uploading and again during steady playback. Watch for a frozen jog position,
+  audible dropouts with Keylock, and stalls when browsing or loading from a
+  real OneLibrary USB stick while another deck is playing.
 - Verify generic MIDI 7-/14-bit controls, duplicate suppression, and mixer
   state round trips.
 - Test Link with zero, one, and multiple peers; leader/follower changes must

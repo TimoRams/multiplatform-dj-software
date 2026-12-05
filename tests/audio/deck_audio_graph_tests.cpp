@@ -7,6 +7,7 @@
 #include "audio/RenderModeRouter.h"
 #include "audio/TimeStretchProcessor.h"
 #include "controllers/flx10/Flx10RealtimeScratchIngress.h"
+#include "controllers/flx10/Flx10DisplayPosition.h"
 #include "deck/scratch/ScratchController.h"
 #include "deck/scratch/ScratchSession.h"
 #include "StemAudioFixtures.h"
@@ -207,7 +208,7 @@ bool testTempoSweeps(const QString& path)
     AudioPageCache cache(4 * 1024 * 1024);
     for (const double rate : {44'100.0, 48'000.0})
     for (const int blockSize : {64, 256, 1024})
-    for (const double range : {0.08, 0.16}) {
+    for (const double range : {0.08, 0.16, 0.40}) {
         const auto handle = cache.openTrack({path});
         (void) cache.requestRange(handle, 0, handle.pageCount() - 1, AudioCachePriority::PlaybackReadAhead);
         ok &= require(cache.waitForPageRange(handle, 0, handle.pageCount() - 1,
@@ -232,13 +233,19 @@ bool testTempoSweeps(const QString& path)
         float maximumStep = 0.0f;
         int clicks = 0;
         int quietBlocks = 0;
-        for (int block = 0; block < static_cast<int>(rate * 0.8 / blockSize) + 1; ++block) {
+        const bool extremeSweep = range > 0.16;
+        const double duration = extremeSweep ? 0.9 : 0.8;
+        for (int block = 0; block < static_cast<int>(rate * duration / blockSize) + 1; ++block) {
             const double elapsed = block * blockSize / rate;
             const double halfPeriod = elapsed < 0.4 ? 0.05 : 0.2;
             const double phase = std::fmod(elapsed / halfPeriod, 2.0);
             const double triangle = phase < 1.0 ? -1.0 + 2.0 * phase : 3.0 - 2.0 * phase;
-            graph.setPlaybackRate(1.0 + range * triangle);
-            if (elapsed >= 0.6) {
+            // The extreme case covers both a fast fader sweep and abrupt
+            // changes between held targets, without toggling keylock.
+            const double move = extremeSweep && elapsed >= 0.4
+                ? (elapsed < 0.5 ? -1.0 : 1.0) : triangle;
+            graph.setPlaybackRate(1.0 + range * move);
+            if (!extremeSweep && elapsed >= 0.6) {
                 graph.setJogNudgeRatio(1.0 + 0.05 * triangle);
                 graph.setKeySemitoneOffset(triangle);
             }
@@ -259,6 +266,9 @@ bool testTempoSweeps(const QString& path)
                   << " range=" << range << " clicks=" << clicks
                   << " maximum-step=" << maximumStep << " quiet-blocks=" << quietBlocks << '\n';
         ok &= require(clicks == 0 && quietBlocks == 0, "tempo sweeps have no clicks or envelope holes");
+        if (extremeSweep)
+            ok &= require(std::abs(graph.presentationPosition().rate - 1.4) < 0.00001,
+                          "extreme tempo change actually reaches its target");
         ok &= require(graph.timeStretch().realtimeStats().keylockSeeds == seedsBefore,
                       "tempo sweeps never reseed keylock");
         const auto generationsAfter = graph.timeStretch().positionStamp();
@@ -287,9 +297,11 @@ bool testTempoSweeps(const QString& path)
         std::cout << "tempo-response rate=" << rate << " block=" << blockSize
                   << " first-ms=" << firstResponse * 1000.0 / rate
                   << " settled-ms=" << settledResponse * 1000.0 / rate << '\n';
-        ok &= require(firstResponse >= 0 && settledResponse > 0
+        ok &= require(firstResponse >= 0
+                      && firstResponse <= graph.timeStretch().readAheadHorizon() + 3 * blockSize
+                      && settledResponse > 0
                       && settledResponse <= graph.timeStretch().readAheadHorizon() + 3 * blockSize
-                                             + static_cast<int>(rate * 0.011),
+                                             + static_cast<int>(rate * 0.042),
                       "tempo response is bounded independently of track alignment");
         ok &= require(realtimeCountersAreZero(graph), "tempo sweep stays realtime safe");
         graph.clearTrack();
@@ -321,11 +333,24 @@ bool testLiveStemCompletion(const QString& path, const QString& otherPath)
         data->markFinal(0, boundary);
         auto state = graph.stemMixState();
         state->publish(data);
+        auto& router = graph.renderModeRouter();
+        juce::AudioBuffer<float> output(2, 512);
+        router.setFrameCuePosition(1.0);
+        router.getNextAudioBlock({&output, 0, 512});
+        ok &= require(absolutePeak(output) > 0.01, "paused jog cue has audible source audio");
+        state->setGain(Stem::Vocals, 0.0f);
+        router.setFrameCuePosition(1.5);
+        for (int block = 0; block < 3; ++block)
+            router.getNextAudioBlock({&output, 0, 512});
+        const auto halfMix = absolutePeak(output);
+        ok &= require(halfMix > 0.005, "paused jog cue retains the unmuted stems");
         for (int stem = 0; stem < kStemCount; ++stem)
             state->setGain(static_cast<Stem>(stem), 0.0f);
+        router.getNextAudioBlock({&output, 0, 512});
+        ok &= require(absolutePeak(output) < 0.0001, "paused jog cue never plays the raw mix over stem mutes");
+        router.setFrameCuePosition(-1.0);
         graph.seekToSeconds(1.0);
         graph.setTransportRunning(true);
-        juce::AudioBuffer<float> output(2, 512);
         for (int block = 0; block < 80; ++block) {
             graph.getNextAudioBlock({&output, 0, 512});
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -364,7 +389,6 @@ bool testLiveStemCompletion(const QString& path, const QString& otherPath)
         if (peak >= 0.0001)
             std::cerr << "completion keylock=" << keylock << " peak=" << peak << '\n';
         ok &= require(peak < 0.0001, "live stems stay muted after completion and across newly ready audio");
-        auto& router = graph.renderModeRouter();
         router.configureTrack(handle.sampleRate(), 12.0);
         router.beginScratch(2.0, handle.sampleRate(), 12.0, true, 1.08);
         peak = 0.0;
@@ -467,6 +491,12 @@ bool testSelectiveColorFx(const QString& path)
                   "switching the selection restores the vocals and filters the other parts");
 
     mixer.setSoundColorStemMask(1);
+    graph.stemMixState()->setGain(Stem::Vocals, 0.0f);
+    graph.seekToSeconds(0.35);
+    const auto mutedSend = energy(render);
+    ok &= require(mutedSend[1] > 0.1 && mutedSend[0] < 0.001,
+                  "selective Color FX does not restore a muted part after seeking");
+    graph.stemMixState()->setGain(Stem::Vocals, 1.0f);
     graph.setPlaybackRate(1.05);
     graph.setKeylockEnabled(true);
     graph.seekToSeconds(0.25);
@@ -505,7 +535,7 @@ bool testSpinHandoffs(const QString& path)
     AudioPageCache cache(8 * 1024 * 1024);
     for (const int blockSize : {64, 256, 1024})
     for (const double tempo : {0.92, 1.08})
-    for (const double spin : {-8.0, -4.0, 4.0, 8.0})
+    for (const double spin : {-8.0, -4.0, 1.5, 4.0, 8.0})
     for (const bool keylock : {false, true}) {
         std::atomic<bool> gate { true };
         const auto handle = cache.openTrack({path});
@@ -545,17 +575,19 @@ bool testSpinHandoffs(const QString& path)
                               "scratch entry keeps the audible sample boundary continuous");
         }
         const auto generation = router.requestScratchRelease(spin, true, true);
+        const bool strongForwardThrow = spin >= 4.0;
         double lateCoastAcceleration = 0.0;
         double lateCoastJerk = 0.0;
         double elapsed = 0.0;
         double decayStartSeconds = -1.0;
         double decayEndSeconds = -1.0;
         double landingStartSeconds = -1.0;
+        double nearTempoSeconds = -1.0;
         double minimumReleaseRate = std::numeric_limits<double>::infinity();
         double maximumRecovery = 0.0;
         bool lateWheelPacketSent = false;
         for (int block = 0; block < 5000 && !router.scratchReleaseComplete(generation); ++block) {
-            if (spin > 0.0 && elapsed >= 0.03 && minimumReleaseRate <= tempo + 0.25
+            if (strongForwardThrow && elapsed >= 0.03 && minimumReleaseRate <= tempo + 0.25
                 && !lateWheelPacketSent) {
                 router.submitScratchReleaseSpeed(spin);
                 lateWheelPacketSent = true;
@@ -573,8 +605,10 @@ bool testSpinHandoffs(const QString& path)
                 && motion.maxRate <= tempo + (spin - tempo) * 0.25)
                 decayEndSeconds = elapsed;
             if (spin > 0.0 && elapsed >= 0.03 && landingStartSeconds < 0.0
-                && motion.maxRate <= tempo + 0.02)
+                && motion.maxRate <= tempo + 0.10)
                 landingStartSeconds = elapsed;
+            if (spin > 0.0 && nearTempoSeconds < 0.0 && motion.maxRate <= tempo + 0.02)
+                nearTempoSeconds = elapsed;
             if (spin > 0.0 && motion.maxRate < tempo + 0.04 && motion.minRate >= tempo - 0.0001) {
                 lateCoastAcceleration = std::max(lateCoastAcceleration, motion.maxRateStep * 48'000.0);
                 lateCoastJerk = std::max(lateCoastJerk, motion.maxRateStepDelta * 48'000.0 * 48'000.0);
@@ -590,21 +624,30 @@ bool testSpinHandoffs(const QString& path)
                       << " late-coast-jerk=" << lateCoastJerk
                       << " excess-speed-decay-seconds=" << decayEndSeconds - decayStartSeconds
                       << " final-landing-seconds=" << elapsed - landingStartSeconds
+                      << " release-seconds=" << elapsed
                       << " minimum-release-rate=" << minimumReleaseRate
                       << " maximum-recovery=" << maximumRecovery << '\n';
             ok &= require(minimumReleaseRate >= tempo - 0.0001,
                            "forward release never dips below deck tempo before returning to playback");
             ok &= require(maximumRecovery < 0.0001,
                            "forward approach never accelerates again, including late faster wheel packets");
-            ok &= require(lateWheelPacketSent, "forward approach exercises a late faster wheel packet");
+            ok &= require(!strongForwardThrow || lateWheelPacketSent,
+                           "strong forward approach exercises a late faster wheel packet");
             ok &= require(terminalAcceleration < 3.0 && lateCoastAcceleration < 3.0,
                            "forward coast does not snap the remaining speed error into one callback");
-            ok &= require(decayStartSeconds >= 0.0 && decayEndSeconds > decayStartSeconds
-                               && decayEndSeconds - decayStartSeconds >= 0.35
-                               && decayEndSeconds - decayStartSeconds <= 0.50,
-                           "forward spin loses excess speed gradually rather than braking immediately");
-            ok &= require(landingStartSeconds >= 0.0 && elapsed - landingStartSeconds >= 0.08,
-                           "forward spin eases into deck tempo over an audible landing interval");
+            ok &= require(std::abs(router.scratchMotionStats().minRate - tempo) < 0.0001,
+                           "forward coast reaches the exact deck tempo before switching readers");
+            ok &= require(!strongForwardThrow
+                               || (decayStartSeconds >= 0.0 && decayEndSeconds > decayStartSeconds
+                                   && decayEndSeconds - decayStartSeconds >= 0.115
+                                   && decayEndSeconds - decayStartSeconds <= 0.19),
+                           "forward spin sheds excess speed quickly without an immediate brake");
+            ok &= require(landingStartSeconds >= 0.0 && elapsed - landingStartSeconds <= 0.10
+                               && nearTempoSeconds >= landingStartSeconds
+                               && elapsed - nearTempoSeconds <= 0.06,
+                           "forward spin does not linger just above deck tempo");
+            ok &= require(elapsed <= (strongForwardThrow ? 0.65 : 0.35),
+                           "1.5x forward release settles within 350 ms, full throw within 650 ms");
         }
         ok &= require(cursor > 0.0 && cursor < 11.8, "spin handoff avoids track boundaries");
         const float lastScratch = output.getSample(0, blockSize - 1);
@@ -1023,6 +1066,23 @@ bool testUiPointerScratch(const QString& path)
 bool testLoopCommandsAndCacheRecovery(const QString& path)
 {
     bool ok = true;
+    {
+        TempoTimeline timeline;
+        timeline.reset(100.0, 1.0);
+        timeline.setTarget(2.0, 10);
+        timeline.ensure(20);
+        timeline.advance(5);
+        const double current = timeline.position(0);
+        const double future = timeline.position(5);
+        const double rate = timeline.rate(5);
+        timeline.shift(-20.0);
+        ok &= require(std::abs(timeline.position(0) - (current - 20.0)) < 1e-9
+                          && std::abs(timeline.position(5) - (future - 20.0)) < 1e-9
+                          && timeline.rate(5) == rate,
+                      "loop rebase preserves buffered lookahead and tempo ramp");
+        timeline.reset(10.0, 1.0);
+        ok &= require(timeline.position(0) == 10.0, "timeline reset clears loop rebase");
+    }
     using Recovery = DeckAudioPipeline::CacheRecoveryState;
     for (const auto backend : {TimeStretchBackend::Signalsmith, TimeStretchBackend::RubberBand}) {
         AudioPageCache cache(16 * 1024 * 1024);
@@ -1041,6 +1101,15 @@ bool testLoopCommandsAndCacheRecovery(const QString& path)
         deck.seekToSeconds(0.25);
         deck.setTransportRunning(true);
         render();
+        const auto initialDisplayClock = deck.presentationClock()->snapshot();
+        for (int block = 0; block < 10; ++block)
+            render();
+        const auto advancedDisplayClock = deck.presentationClock()->snapshot();
+        const auto display = flx10::displayPosition(
+            advancedDisplayClock, 1, initialDisplayClock.seconds, 12.0, 0.0,
+            advancedDisplayClock.timestamp, true, false, false, false);
+        ok &= require(display > initialDisplayClock.seconds + 0.09,
+                      "FLX10 display follows audio callbacks without control-thread updates");
         // More commands than the old queue could hold. Every second command
         // represents releasing a pad before the hardware callback runs again.
         for (int index = 0; index < 150; ++index)
@@ -1060,10 +1129,30 @@ bool testLoopCommandsAndCacheRecovery(const QString& path)
                           "the rendered playhead stays inside the active loop");
         }
         ok &= require(peak > 0.01f, "the activated loop outputs audio");
+        const double exitPosition = deck.presentationPosition().seconds;
+        deck.setLoopRangeSeconds(0, 0, false, 48'000);
+        render();
+        ok &= require(!deck.confirmedLoopActive(), "pad loop exit is confirmed by the callback");
+        ok &= require(std::abs(deck.presentationPosition().seconds - (exitPosition + 512.0 / 48'000)) < 0.002,
+                      "normal loop exit continues from the audible position");
+        deck.setLoopRangeSeconds(0.7, 0.9, true, 48'000);
+        deck.seekToSeconds(0.89);
+        render();
+        const double wrappedPosition = deck.presentationPosition().seconds;
+        ok &= require(wrappedPosition >= 0.7 && wrappedPosition < 0.72,
+                      "fixture exits immediately after crossing a loop boundary");
+        deck.setLoopRangeSeconds(0, 0, false, 48'000);
+        render();
+        ok &= require(std::abs(deck.presentationPosition().seconds
+                               - (wrappedPosition + 512.0 / 48'000)) < 0.002,
+                      "loop exit immediately after a wrap keeps the audible cursor");
+        deck.setLoopRangeSeconds(0.7, 0.9, true, 48'000);
+        render();
         deck.setLoopRangeSeconds(0, 0, false, 48'000);
         deck.seekToSeconds(0.9);
         render();
-        ok &= require(!deck.confirmedLoopActive(), "pad loop exit is confirmed by the callback");
+        ok &= require(std::abs(deck.presentationPosition().seconds - (0.9 + 512.0 / 48'000)) < 0.002,
+                      "explicit seek takes precedence when releasing a Slip loop");
 
         ok &= require(deck.armCacheRecovery(0.9, 0.4, 1.65), "arm a simulated cache boundary");
         render();

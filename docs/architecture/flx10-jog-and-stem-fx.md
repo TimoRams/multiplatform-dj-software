@@ -92,6 +92,9 @@ passes the selected mix dry while scratching. The existing all-parts Sound
 Color path still operates while scratching. Delay and space returns can
 continue while the reader is advancing across unfinished sections. Source
 tails can stop with the transport or when returning to the full-mix path.
+Paused jog cueing also applies the deck's stem mutes. If a changed stem mix
+cannot be rebuilt in the scratch cache yet, the old window is discarded and
+the output fades rather than replaying previously audible parts.
 Stem pad FX tails remain on their existing mix path. Beat FX still operate at
 their existing post-mixer points and retain their original routing. ACTIVE
 PART continues to control the stem gains independently.

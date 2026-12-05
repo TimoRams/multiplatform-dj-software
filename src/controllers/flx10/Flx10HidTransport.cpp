@@ -211,7 +211,8 @@ bool DDJFLX10Controller::claimScreenInterface()
     return false;
 #endif
 }
-bool DDJFLX10Controller::writePacket(const QByteArray& packetBytes, const QByteArray* cueBasis)
+bool DDJFLX10Controller::writePacket(const QByteArray& packetBytes, const QByteArray* cueBasis,
+                                      std::uint64_t loadEpoch)
 {
 #if defined(BROCKDJ_FLX10_HAS_HID)
 #if defined(Q_OS_MACOS)
@@ -233,7 +234,9 @@ bool DDJFLX10Controller::writePacket(const QByteArray& packetBytes, const QByteA
     // beatgrid or full-waveform packets already in the static FIFO.
     if (packetBytes.at(1) == char(0x27)) {
         const int deck = static_cast<unsigned char>(packetBytes[0]) >> 4;
-        if (cueBasis && (deck < 1 || deck > 4 || m_deliveredCueReports[deck] != *cueBasis))
+        if (deck < 1 || deck > 4
+            || (cueBasis && (!m_hidLoadFences[deck].allows(loadEpoch)
+                            || m_deliveredCueReports[deck] != *cueBasis)))
             return false;
         const auto sequence = m_displaySnapshotsPublished.fetch_add(
             1, std::memory_order_relaxed) + 1;
@@ -249,20 +252,23 @@ bool DDJFLX10Controller::writePacket(const QByteArray& packetBytes, const QByteA
         return true;
     }
 
-    if (m_hidWriteQueue.size() >= kHidWriteQueueCapacity)
+    if (m_hidWriteQueue.size() >= kHidWriteQueueCapacity
+        || (packetBytes[1] == char(0x36) && m_hidWriteQueue.size() >= kWaveformWindowBacklogLimit))
         return false;
 
-    m_hidWriteQueue.push_back(packetBytes);
+    m_hidWriteQueue.push_back({packetBytes});
     m_hidWriteCondition.notify_one();
     return true;
 #else
     Q_UNUSED(packetBytes)
     Q_UNUSED(cueBasis)
+    Q_UNUSED(loadEpoch)
     return false;
 #endif
 }
 
-bool DDJFLX10Controller::writePackets(std::span<const QByteArray> packets)
+bool DDJFLX10Controller::writePackets(std::span<const QByteArray> packets,
+                                       std::optional<std::uint64_t> enableLiveEpoch)
 {
 #if defined(BROCKDJ_FLX10_HAS_HID)
     if (packets.empty() || !std::ranges::all_of(packets, [](const auto& packet) {
@@ -276,14 +282,18 @@ bool DDJFLX10Controller::writePackets(std::span<const QByteArray> packets)
         return false;
     if (packets.front()[1] == char(0x2f)
         && std::ranges::any_of(m_hidWriteQueue, [&](const auto& queued) {
-            return queued[0] == packets.front()[0] && queued[1] == char(0x2f);
+            return queued.bytes[0] == packets.front()[0] && queued.bytes[1] == char(0x2f);
         }))
         return false;
-    m_hidWriteQueue.insert(m_hidWriteQueue.end(), packets.begin(), packets.end());
+    const auto batch = ++m_nextHidBatch;
+    for (const auto& packet : packets)
+        m_hidWriteQueue.push_back({packet, batch, {}});
+    m_hidWriteQueue.back().enableLiveEpoch = enableLiveEpoch;
     m_hidWriteCondition.notify_one();
     return true;
 #else
     Q_UNUSED(packets)
+    Q_UNUSED(enableLiveEpoch)
     return false;
 #endif
 }
@@ -296,6 +306,8 @@ void DDJFLX10Controller::startHidWriter()
     {
         std::lock_guard lock(m_hidWriteMutex);
         m_hidWriteQueue.clear();
+        m_activeHidBatch = 0;
+        m_hidLoadFences = {};
         m_latestHidDisplayPackets.clear();
         m_lastPadReports = {};
         m_deliveredCueReports = {};
@@ -361,12 +373,17 @@ void DDJFLX10Controller::discardQueuedDeckPackets(int deck)
 {
     const char targetDeck = static_cast<char>(deckByte(deck));
     std::lock_guard lock(m_hidWriteMutex);
-    std::erase_if(m_hidWriteQueue, [targetDeck](const QByteArray& queued) {
-        // The writer may already have started a pad or grid transaction.
-        return queued.size() == kHidPacketSize && queued.at(0) == targetDeck
-            && queued.at(1) != char(0x39) && queued.at(1) != char(0x2f);
+    m_hidLoadFences[deck].begin(m_waveformRequestEpoch[deck]);
+    std::erase_if(m_hidWriteQueue, [this, targetDeck](const QueuedHidReport& queued) {
+        return queued.bytes[0] == targetDeck && (queued.batch == 0 || queued.batch != m_activeHidBatch);
     });
     m_latestHidDisplayPackets.clearDeck(deck);
+}
+
+void DDJFLX10Controller::discardQueuedDeckWaveformWindows(int deck)
+{
+    std::lock_guard lock(m_hidWriteMutex);
+    discardQueuedWaveformWindows(m_hidWriteQueue, deck);
 }
 
 void DDJFLX10Controller::hidWriterLoop()
@@ -385,6 +402,7 @@ void DDJFLX10Controller::hidWriterLoop()
     while (true) {
         QByteArray packetBytes;
         std::uint64_t displaySequence = 0;
+        std::optional<std::uint64_t> enableLiveEpoch;
         {
             std::unique_lock lock(m_hidWriteMutex);
             m_hidWriteCondition.wait(lock, [this] {
@@ -399,8 +417,11 @@ void DDJFLX10Controller::hidWriterLoop()
                 packetBytes = std::move(display->bytes);
                 displaySequence = display->sequence;
             } else {
-                packetBytes = std::move(m_hidWriteQueue.front());
+                auto queued = std::move(m_hidWriteQueue.front());
                 m_hidWriteQueue.pop_front();
+                m_activeHidBatch = queued.batch;
+                packetBytes = std::move(queued.bytes);
+                enableLiveEpoch = queued.enableLiveEpoch;
             }
         }
 
@@ -447,6 +468,10 @@ void DDJFLX10Controller::hidWriterLoop()
             consecutiveDroppedPackets = 0;
             const int reportDeck = static_cast<unsigned char>(packetBytes[0]) >> 4;
             if (reportDeck >= 1 && reportDeck <= 4) {
+                if (enableLiveEpoch) {
+                    std::lock_guard lock(m_hidWriteMutex);
+                    m_hidLoadFences[reportDeck].delivered(*enableLiveEpoch);
+                }
                 if (packetBytes[1] == char(0x30)) {
                     std::lock_guard lock(m_hidWriteMutex);
                     m_deliveredCueReports[reportDeck] = packetBytes;
@@ -504,8 +529,8 @@ void DDJFLX10Controller::hidWriterLoop()
         }
 
         const bool transient = transientTransfer(result, transferred, packetBytes.size());
-        const bool repeatable = displaySequence != 0
-            || packetBytes.at(1) == char(0x36);
+        const bool repeatable = !enableLiveEpoch && (displaySequence != 0
+            || (packetBytes.at(1) == char(0x36) && m_activeHidBatch == 0));
         // Do not advertise a healthy connection forever when a driver accepts
         // the open but every report times out. Let the normal hotplug retry it.
         if (transient && repeatable && ++consecutiveDroppedPackets < 32) {

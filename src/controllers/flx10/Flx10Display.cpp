@@ -19,6 +19,8 @@
 #include <utility>
 
 #include "Flx10Protocol.h"
+#include "Flx10DisplayPosition.h"
+#include <juce_core/juce_core.h>
 
 using namespace flx10_protocol;
 
@@ -198,7 +200,7 @@ void DDJFLX10Controller::refreshWaveformMarkersAndUpload(int deck)
 bool DDJFLX10Controller::uploadDeck(int deck, bool startWindowSweep)
 {
     const auto* engine = deckEngine(deck);
-    if (!engine || !engine->hasTrack())
+    if (!engine || !engine->hasTrack() || m_deckClearPending[deck])
         return false;
 
     // The init sequence is what takes the screen out of its "not loaded" state,
@@ -433,18 +435,9 @@ bool DDJFLX10Controller::sendXx33Album(int deck, const QByteArray& jpeg)
                                  ? 1
                                  : 1 + ((jpegSize - firstCapacity + nextCapacity - 1) / nextCapacity);
 
-#if defined(BROCKDJ_FLX10_HAS_HID)
-    {
-        // Only the owner thread publishes ordered packets; the display thread
-        // uses separate xx27 slots and the writer only removes queued packets.
-        std::lock_guard lock(m_hidWriteMutex);
-        if (m_hidWriteQueue.size() + static_cast<std::size_t>(totalPackets)
-            > kHidWriteQueueCapacity)
-            return false;
-    }
-#endif
+    std::vector<QByteArray> reports;
+    reports.reserve(totalPackets);
     int offset = 0;
-    bool ok = true;
     for (int segment = 1; segment <= totalPackets; ++segment) {
         QByteArray p = packet();
         put8(p, 0, deckByte(deck));
@@ -464,9 +457,9 @@ bool DDJFLX10Controller::sendXx33Album(int deck, const QByteArray& jpeg)
             offset += take;
         }
 
-        ok = writePacket(p) && ok;
+        reports.push_back(std::move(p));
     }
-    return ok;
+    return writePackets(reports);
 }
 bool DDJFLX10Controller::sendXx35(int deck)
 {
@@ -477,21 +470,16 @@ bool DDJFLX10Controller::sendXx35(int deck)
     // at 150 entries/s looked like a captured track length). The working
     // implementation sends them unchanged for every track, so they are a
     // fixed header, not a length.
-    const auto db = deckByte(deck);
-    QByteArray first = packet();
-    put8(first, 0, db);
-    put8(first, 1, 0x35);
-    bool ok = writePacket(first);
-
-    for (int i = 0; i < 2; ++i) {
-        QByteArray p = packet();
-        put8(p, 0, db);
-        put8(p, 1, 0x35);
-        put8(p, 2, 0x0E);
-        put8(p, 3, 0xE3);
-        ok = writePacket(p) && ok;
+    std::array reports {packet(), packet(), packet()};
+    for (auto& report : reports) {
+        put8(report, 0, deckByte(deck));
+        put8(report, 1, 0x35);
     }
-    return ok;
+    for (int i = 1; i < static_cast<int>(reports.size()); ++i) {
+        put8(reports[i], 2, 0x0E);
+        put8(reports[i], 3, 0xE3);
+    }
+    return writePackets(reports, m_waveformRequestEpoch[deck]);
 }
 bool DDJFLX10Controller::sendXx36Window(int deck, const QByteArray& waveform, int entry)
 {
@@ -565,17 +553,20 @@ bool DDJFLX10Controller::clearDeckDisplay(int deck)
     m_uploadWindowsSent[deck] = 0;
     m_uploadStartWindows[deck] = 0;
 
-    bool ok = true;
-    for (int command : {0x27, 0x30, 0x33, 0x35, 0x36}) {
-        QByteArray p = packet();
-        put8(p, 0, deckByte(deck));
-        put8(p, 1, command);
-        ok = writePacket(p) && ok;
+    constexpr std::array commands {0x27, 0x30, 0x33, 0x35, 0x36};
+    std::array<QByteArray, commands.size()> reports;
+    for (std::size_t i = 0; i < commands.size(); ++i) {
+        reports[i] = packet();
+        put8(reports[i], 0, deckByte(deck));
+        put8(reports[i], 1, commands[i]);
     }
-    return ok;
+    const std::optional<std::uint64_t> idleEpoch = m_waveformTrackPaths[deck].isEmpty()
+        ? std::optional{m_waveformRequestEpoch[deck]} : std::nullopt;
+    m_deckClearPending[deck] = !writePackets(reports, idleEpoch);
+    return !m_deckClearPending[deck];
 }
 bool DDJFLX10Controller::sendXx27(int deck, const DeckDisplaySnapshot& snapshot,
-                                  qint64 nowMs, const QByteArray& cueBasis)
+                                  qint64 nowMs, const QByteArray& cueBasis, std::uint64_t loadEpoch)
 {
     const QByteArray p = encodeXx27Packet(deck, snapshot);
 
@@ -598,7 +589,7 @@ bool DDJFLX10Controller::sendXx27(int deck, const DeckDisplaySnapshot& snapshot,
     if (nowMs - m_displayLastSentMs[deck] < kJogStateIntervalMs)
         return true;
 
-    const bool ok = writePacket(p, &cueBasis);
+    const bool ok = writePacket(p, &cueBasis, loadEpoch);
     if (ok) {
         m_displayLastPacket[deck] = p;
         m_displayLastSentMs[deck] = nowMs;
@@ -670,6 +661,7 @@ DDJFLX10Controller::captureDeckStateFeed(int deck) const
     DeckStateFeed feed;
     if (deck < 1 || deck > 2)
         return feed;
+    feed.loadEpoch = m_waveformRequestEpoch[deck];
 
     const DjEngine* engine = deckEngine(deck);
     feed.trackDurationSec = deckDisplayDuration(deck);
@@ -682,6 +674,8 @@ DDJFLX10Controller::captureDeckStateFeed(int deck) const
     feed.playing = engine->isPlaying();
     feed.scratching = engine->isScratchVisualActive();
     feed.reverse = engine->isReverse();
+    feed.fastSearch = engine->fastSearchActive();
+    feed.trackGeneration = engine->displayTrackGeneration();
     feed.latencyCompensationSec = engine->visualLatencyCompensationSeconds();
     feed.keyByte = m_cachedDeckKeyBytes[deck];
     feed.cueTest = m_cueTests[deck];
@@ -786,14 +780,17 @@ void DDJFLX10Controller::displayThreadLoop()
                 snapshot.sourcePositionSec = 0.0;
                 snapshot.playing = false;
             } else {
-                // The audio playhead, not the interpolated visual one. It is
-                // the position the deck is actually rendering, it is written
-                // by the audio thread every block, and reading it needs
-                // nothing from the engine that could be mid-update.
-                snapshot.sourcePositionSec = compensatedDisplayPosition(
+                const auto* presentationClock =
+                    m_deckPresentationClocks[static_cast<std::size_t>(deck)].load(
+                        std::memory_order_acquire);
+                const auto presentation = presentationClock
+                    ? presentationClock->snapshot() : AudioPresentationPosition{};
+                snapshot.sourcePositionSec = flx10::displayPosition(
+                    presentation, feed.trackGeneration,
                     sink->load(std::memory_order_acquire), snapshot.trackDurationSec,
-                    feed.latencyCompensationSec, feed.playing, feed.scratching,
-                    feed.reverse);
+                    feed.latencyCompensationSec,
+                    juce::Time::getMillisecondCounterHiRes() * 0.001,
+                    feed.playing, feed.scratching, feed.reverse, feed.fastSearch);
             }
 
 #if defined(BROCKDJ_FLX10_HAS_HID)
@@ -830,7 +827,7 @@ void DDJFLX10Controller::displayThreadLoop()
                     snapshot.phaseOverride = cueRelativePhaseTicks(delta);
                 }
             }
-            sendXx27(deck, snapshot, nowMs, cueBasis[deck]);
+            sendXx27(deck, snapshot, nowMs, cueBasis[deck], feed.loadEpoch);
         }
     }
 }

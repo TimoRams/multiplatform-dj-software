@@ -21,6 +21,7 @@ struct RealtimeScratchSnapshot {
     double cumulativeDeltaSeconds = 0.0;
     double fittedCumulativeDeltaSeconds = 0.0;
     double velocity = 0.0;
+    double releaseVelocity = 0.0;
     double eventIntervalSeconds = 0.0;
     double lastEventTimestampSeconds = 0.0;
     RealtimeScratchPhase phase = RealtimeScratchPhase::Idle;
@@ -37,16 +38,19 @@ struct RealtimeScratchTrackingInput {
     bool moving = false;
 };
 
+[[nodiscard]] inline double scratchMotionWindow(double eventIntervalSeconds) noexcept
+{
+    return std::clamp(2.5 * eventIntervalSeconds, 0.008, 0.036);
+}
+
 [[nodiscard]] inline RealtimeScratchTrackingInput realtimeScratchTrackingInput(
     const RealtimeScratchSnapshot& snapshot, double nowSeconds) noexcept
 {
     const double age = std::clamp(nowSeconds - snapshot.lastEventTimestampSeconds, 0.0, 0.120);
-    const double interval = std::clamp(snapshot.eventIntervalSeconds, 0.0, 0.120);
     // One gap in the stream may be a late USB frame, especially when a slow
     // platter emits just one tick at a time. Once the gap exceeds the normal
     // cadence, park on the last physical tick with no further extrapolation.
-    const double movingWindow = std::clamp(2.5 * interval, 0.008, 0.036);
-    const bool moving = age <= movingWindow || snapshot.phase == RealtimeScratchPhase::Released;
+    const bool moving = age <= scratchMotionWindow(snapshot.eventIntervalSeconds);
     return {
         moving ? snapshot.fittedCumulativeDeltaSeconds : snapshot.cumulativeDeltaSeconds,
         moving ? snapshot.velocity : 0.0,
@@ -83,6 +87,7 @@ public:
         m_cumulativeDeltaSeconds.store(0.0, std::memory_order_relaxed);
         m_fittedCumulativeDeltaSeconds.store(0.0, std::memory_order_relaxed);
         m_velocity.store(0.0, std::memory_order_relaxed);
+        m_releaseVelocity.store(0.0, std::memory_order_relaxed);
         m_eventIntervalSeconds.store(0.0, std::memory_order_relaxed);
         m_lastEventTimestampSeconds.store(sanitizedTimestamp(timestampSeconds),
                                           std::memory_order_relaxed);
@@ -126,40 +131,34 @@ public:
         endWrite();
     }
 
-    void endTouch(double releaseVelocity, double timestampSeconds) noexcept
+    void endTouch(double timestampSeconds) noexcept
     {
         const std::lock_guard lock(m_writerMutex);
         if (phaseRelaxed() != RealtimeScratchPhase::TouchTracking)
             return;
 
         beginWrite();
-        m_velocity.store(sanitizedVelocity(releaseVelocity),
-                         std::memory_order_relaxed);
-        m_lastEventTimestampSeconds.store(sanitizedTimestamp(timestampSeconds),
-                                          std::memory_order_relaxed);
+        // Touch-up does not move the platter. Keep the time of the position
+        // sample so the last tracking block doesn't lose its extrapolation.
+        const double age = timestampSeconds
+            - m_lastEventTimestampSeconds.load(std::memory_order_relaxed);
+        const double interval = m_eventIntervalSeconds.load(std::memory_order_relaxed);
+        m_releaseVelocity.store(age >= 0.0 && age <= scratchMotionWindow(interval)
+            ? m_velocity.load(std::memory_order_relaxed) : 0.0, std::memory_order_relaxed);
         m_phase.store(static_cast<std::uint8_t>(RealtimeScratchPhase::Released),
                       std::memory_order_relaxed);
         m_motionSequence.fetch_add(1, std::memory_order_relaxed);
         endWrite();
     }
 
-    void publishReleaseVelocity(double velocity,
-                                double eventIntervalSeconds,
-                                double timestampSeconds) noexcept
+    void publishReleaseVelocity(double velocity) noexcept
     {
         const std::lock_guard lock(m_writerMutex);
         if (phaseRelaxed() != RealtimeScratchPhase::Released)
             return;
 
         beginWrite();
-        m_velocity.store(sanitizedVelocity(velocity), std::memory_order_relaxed);
-        if (std::isfinite(eventIntervalSeconds) && eventIntervalSeconds > 0.0) {
-            m_eventIntervalSeconds.store(
-                std::clamp(eventIntervalSeconds, 1.0e-6, 0.120),
-                std::memory_order_relaxed);
-        }
-        m_lastEventTimestampSeconds.store(sanitizedTimestamp(timestampSeconds),
-                                          std::memory_order_relaxed);
+        m_releaseVelocity.store(sanitizedVelocity(velocity), std::memory_order_relaxed);
         m_motionSequence.fetch_add(1, std::memory_order_relaxed);
         endWrite();
     }
@@ -173,6 +172,7 @@ public:
         m_cumulativeDeltaSeconds.store(0.0, std::memory_order_relaxed);
         m_fittedCumulativeDeltaSeconds.store(0.0, std::memory_order_relaxed);
         m_velocity.store(0.0, std::memory_order_relaxed);
+        m_releaseVelocity.store(0.0, std::memory_order_relaxed);
         m_eventIntervalSeconds.store(0.0, std::memory_order_relaxed);
         m_lastEventTimestampSeconds.store(sanitizedTimestamp(timestampSeconds),
                                           std::memory_order_relaxed);
@@ -197,6 +197,7 @@ public:
         candidate.fittedCumulativeDeltaSeconds =
             m_fittedCumulativeDeltaSeconds.load(std::memory_order_relaxed);
         candidate.velocity = m_velocity.load(std::memory_order_relaxed);
+        candidate.releaseVelocity = m_releaseVelocity.load(std::memory_order_relaxed);
         candidate.eventIntervalSeconds =
             m_eventIntervalSeconds.load(std::memory_order_relaxed);
         candidate.lastEventTimestampSeconds =
@@ -225,6 +226,7 @@ public:
         snapshot.fittedCumulativeDeltaSeconds =
             m_fittedCumulativeDeltaSeconds.load(std::memory_order_relaxed);
         snapshot.velocity = m_velocity.load(std::memory_order_relaxed);
+        snapshot.releaseVelocity = m_releaseVelocity.load(std::memory_order_relaxed);
         snapshot.eventIntervalSeconds =
             m_eventIntervalSeconds.load(std::memory_order_relaxed);
         snapshot.lastEventTimestampSeconds =
@@ -267,6 +269,7 @@ private:
     std::atomic<double> m_cumulativeDeltaSeconds { 0.0 };
     std::atomic<double> m_fittedCumulativeDeltaSeconds { 0.0 };
     std::atomic<double> m_velocity { 0.0 };
+    std::atomic<double> m_releaseVelocity { 0.0 };
     std::atomic<double> m_eventIntervalSeconds { 0.0 };
     std::atomic<double> m_lastEventTimestampSeconds { 0.0 };
     std::atomic<std::uint8_t> m_phase {

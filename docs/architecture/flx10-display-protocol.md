@@ -5,9 +5,25 @@ Reviewed 2026-11-01.
 ## Current application behavior
 
 Jog-screen contents use HID: `xx27` state, `xx36` waveform, cover uploads,
-and initialization packets. Cue/loop markers are encoded into the HID PWV5
+and initialization packets. Each deck releases live position reports after
+the HID writer delivers the final packet for its current load or eject.
+Replacing a track discards its pending uploads and completes any multipart
+report already in flight. Its completion cannot release the new deck state.
+A tempo change replaces only queued waveform windows for that deck. It
+neither closes the live-position fence nor discards pending initialization,
+so changing tempo during playback or during the initial upload cannot leave
+position reports waiting for a load that will never complete.
+Cue/loop markers are encoded into the HID PWV5
 waveform. The experimental channel-16 MIDI main-cue needle has been removed;
 its coexistence with this HID mode was never verified on hardware.
+
+The jog display thread reads the audio callback's presentation clock during
+normal playback, including loop wrapping and output-latency compensation.
+Scratch continues to use the audio scratch cursor. A track-generation check
+prevents a newly loaded track from using the previous track's clock. This keeps
+an already-playing deck's position updating when the control thread is busy,
+but does not guarantee uninterrupted device output during USB stalls or a
+track's own initialization.
 
 MIDI is still needed for the existing session SysEx activation/keepalive and
 LED output. Keeping jog contents on HID does not mean removing that session

@@ -456,6 +456,10 @@ bool testRealtimeScratchIngress()
     ok &= require(ingress.touchUp(80.004, kPortA)
                       == flx10::RealtimeIngressResult::Accepted,
                   "native touch-up publishes release without clearing trajectory");
+    const auto lifted = stream->readForControlThread();
+    const auto lastTracking = engine::scratch::realtimeScratchTrackingInput(lifted, 80.004);
+    ok &= require(lastTracking.moving && near(lastTracking.inputAgeSeconds, 0.002),
+                  "touch-up preserves the age of the final platter position");
     ok &= require(ingress.rim(ticks, 80.006, kPortA)
                       == flx10::RealtimeIngressResult::Accepted,
                   "post-release rim motion refreshes physical throw velocity");
@@ -464,6 +468,18 @@ bool testRealtimeScratchIngress()
                       && released.phase == engine::scratch::RealtimeScratchPhase::Released
                       && released.motionSequence > first.motionSequence,
                   "released audio snapshot remains available for callback-owned inertia");
+    ok &= require(near(released.velocity, lifted.velocity)
+                      && !near(released.releaseVelocity, lifted.releaseVelocity),
+                  "rim packet updates inertia without changing the last touch speed");
+    const auto delayed = engine::scratch::realtimeScratchTrackingInput(released, 80.050);
+    ok &= require(!delayed.moving && delayed.velocity == 0.0
+                      && near(delayed.positionSeconds, released.cumulativeDeltaSeconds),
+                  "rim velocity cannot keep extrapolating a stale touch position");
+    (void)ingress.touchDown(81.0, kPortA);
+    (void)ingress.platter(ticks, 81.002, kPortA);
+    (void)ingress.touchUp(81.025, kPortA);
+    ok &= require(stream->readForControlThread().releaseVelocity == 0.0,
+                  "lifting after the platter has stopped does not restart the throw");
     return ok;
 }
 

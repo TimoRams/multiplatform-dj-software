@@ -1,4 +1,5 @@
 #include "controllers/flx10/Flx10Protocol.h"
+#include "controllers/flx10/Flx10DisplayPosition.h"
 #include "controllers/flx10/Flx10ConnectionPolicy.h"
 #include "controllers/flx10/Flx10WaveformRefresh.h"
 #include <QCoreApplication>
@@ -29,6 +30,7 @@
 #include <cassert>
 #include <cmath>
 #include <cstdint>
+#include <deque>
 #include <limits>
 
 namespace {
@@ -105,12 +107,64 @@ void waveformRefreshDeliversTheFinalPublication()
 void nativeHidReportLayout()
 {
     using namespace flx10_protocol;
+    AudioPresentationPosition clock {2.0, 100.0, 1.0, 10.0, 1.0, 3.0, 7, 0};
+    // The control-thread fallback deliberately stays fixed while audio advances.
+    assert(std::abs(flx10::displayPosition(clock, 7, 0.5, 10.0, 0.01, 100.04,
+                                           true, false, false, false) - 2.03) < 1e-9);
+    clock.seconds = 2.99;
+    assert(std::abs(flx10::displayPosition(clock, 7, 0.5, 10.0, 0.0, 100.02,
+                                           true, false, false, false) - 1.01) < 1e-9);
+    assert(flx10::displayPosition(clock, 8, 0.5, 10.0, 0.0, 100.02,
+                                  true, false, false, false) == 0.5);
+    assert(flx10::displayPosition(clock, 7, 0.5, 10.0, 0.01, 100.02,
+                                  true, true, false, false) == 0.5);
+    assert(flx10::displayPosition(clock, 7, 0.5, 10.0, 0.01, 100.02,
+                                  false, false, false, false) == 0.5);
+    assert(flx10::displayPosition(clock, 7, 0.5, 10.0, 0.01, 100.02,
+                                  true, false, false, true) == 0.5);
+    clock = {1.01, 100.0, -1.0, 10.0, 1.0, 3.0, 7, 0};
+    assert(std::abs(flx10::displayPosition(clock, 7, 0.5, 10.0, 0.0, 100.02,
+                                           true, false, true, false) - 2.99) < 1e-9);
     for (double latency : {0.0, 0.005, 0.025, 0.1}) {
         assert(compensatedDisplayPosition(1.0, 1.0, latency, true, false, false) == 1.0);
         assert(compensatedDisplayPosition(0.0, 1.0, latency, true, false, true) == 0.0);
     }
     assert(compensatedDisplayPosition(0.5, 1.0, 0.025, true, false, false) == 0.475);
     assert(compensatedDisplayPosition(0.5, 1.0, 0.025, true, true, false) == 0.5);
+    HidDeckLoadFence deckA, deckB;
+    deckA.begin(1);
+    deckB.begin(1);
+    deckB.delivered(1);
+    assert(!deckA.allows(1) && deckB.allows(1)); // A PLAY update cannot overtake the load.
+    deckA.begin(2);
+    deckA.delivered(1);
+    assert(!deckA.allows(1) && !deckA.allows(2)); // Track A was replaced during upload.
+    deckA.delivered(2);
+    assert(!deckA.allows(1) && deckA.allows(2) && deckB.allows(1));
+    struct QueuedReport {
+        QByteArray bytes;
+        std::uint64_t batch = 0;
+        std::optional<std::uint64_t> enableLiveEpoch = {};
+    };
+    const auto report = [](int deck, int command) {
+        QByteArray bytes(kHidPacketSize, '\0');
+        put8(bytes, 0, deckByte(deck));
+        put8(bytes, 1, command);
+        return bytes;
+    };
+    deckA.begin(3);
+    auto queue = std::deque<QueuedReport>{
+        {report(1, 0x36)}, {report(2, 0x36)}, {report(1, 0x30), 4},
+        {report(1, 0x35), 5, 3}, {report(1, 0x36)},
+    };
+    discardQueuedWaveformWindows(queue, 1);
+    assert(queue.size() == 3 && queue[0].bytes == report(2, 0x36)
+           && queue[1].bytes == report(1, 0x30));
+    assert(!deckA.allows(3) && queue.back().enableLiveEpoch == 3);
+    deckA.delivered(*queue.back().enableLiveEpoch);
+    queue.push_back({report(1, 0x36)});
+    discardQueuedWaveformWindows(queue, 1);
+    assert(queue.size() == 3 && deckA.allows(3) && deckB.allows(1));
     HidPacketFairness fairness;
     int uploaded = 0;
     int burst = 0;

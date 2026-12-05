@@ -131,6 +131,7 @@ private:
     brockdj::stems::StemGainSmoother m_stemSmoother;
     // Stem state baked into the current window; 0 = raw mix.
     std::uint64_t m_stemSignature = 0;
+    std::uint64_t m_stemWindowEpoch = 0;
     juce::AudioBuffer<float> m_sourceBuffer;
     juce::AudioBuffer<float> m_previousSourceBuffer;
     int m_previousSourceSize = 0;

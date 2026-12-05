@@ -30,6 +30,7 @@
 
 class AudioDeviceService;
 class AudioPageCache;
+class AudioPresentationClock;
 class DeckAudioPipeline;
 class DeckTransport;
 class LibraryDatabase;
@@ -192,6 +193,8 @@ public:
     // calling into the engine, so it depends on no engine invariant and on no
     // Qt thread affinity. The cell lives as long as the deck does.
     [[nodiscard]] const std::atomic<double>* audioPlayheadSink() const noexcept;
+    [[nodiscard]] const AudioPresentationClock* displayPresentationClock() const noexcept;
+    [[nodiscard]] std::uint64_t displayTrackGeneration() const noexcept;
     // Seconds by which the rendered playhead runs ahead of what is audible.
     // Anything showing a position to a person has to subtract it; the atomic
     // above is the render cursor, not the ear's.
