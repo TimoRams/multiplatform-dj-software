@@ -17,6 +17,7 @@ public:
     explicit StemWaveformTextureNode(bool accelerated);
     ~StemWaveformTextureNode() override;
     [[nodiscard]] QSGTexture* texture() const noexcept { return m_texture; }
+    [[nodiscard]] bool hasVisibleTexture() const noexcept { return m_texture && !m_rect.isEmpty(); }
     void setTexture(QSGTexture* texture);
     void setOwnsTexture(bool owns) noexcept { m_ownsTexture = owns; }
     void setFiltering(QSGTexture::Filtering filtering);

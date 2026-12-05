@@ -76,9 +76,10 @@ struct RenderTileKeyHash final {
     return displayed && *displayed == required;
 }
 
-[[nodiscard]] inline bool sameTileIgnoringStemRevision(
+[[nodiscard]] inline bool canKeepDisplayedRenderTile(
     RenderTileKey displayed, const RenderTileKey& required) noexcept
 {
+    displayed.sourceRevision = required.sourceRevision;
     displayed.stemRevision = required.stemRevision;
     return displayed == required;
 }

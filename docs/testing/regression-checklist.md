@@ -621,6 +621,11 @@ worker shutdown. There is no cross-launch parsed-analysis cache.
   Feathered edges provide subpixel coverage without rounding motion to whole
   pixels. Check slow playback for repeated marker positions, relative jitter
   against audio peaks, and changes in beat spacing across fractional DPR.
+- In the deck and library overviews, check that the upward cue triangles stay
+  centred on their lines before and after analysis, including cues near each
+  track edge. In the scrolling waveform, verify that hot-cue strokes are wider
+  than the main cue and that its inward-pointing caps clear the `CUE` badge
+  and remain on the same line while zooming and scrolling.
 - Repeat with two and four visible decks while analysis and track loading run.
   Force `UI RENDER` through `reduced`, `audio-first` and `suspended`: detail
   raster requests may be discarded; `reduced` must retain presentation-clock

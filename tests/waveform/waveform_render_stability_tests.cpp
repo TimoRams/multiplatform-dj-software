@@ -17,9 +17,58 @@ bool require(bool condition, const char* message)
 int main()
 {
     bool ok = true;
+    const auto rise = waveform_render::sampleEnvelopeCurve(10, 10, 90, 90, 0.25);
+    const auto peakLeft = waveform_render::sampleEnvelopeCurve(10, 20, 90, 30, 1.0);
+    const auto peakRight = waveform_render::sampleEnvelopeCurve(20, 90, 30, 10, 0.0);
+    const auto risingLeft = waveform_render::sampleEnvelopeCurve(0, 10, 30, 70, 1.0);
+    const auto risingRight = waveform_render::sampleEnvelopeCurve(10, 30, 70, 75, 0.0);
+    ok &= require(rise.value == 22.5 && rise.slope > 0.0
+                      && peakLeft.value == 90.0 && peakRight.value == 90.0
+                      && peakLeft.slope == 0.0 && peakRight.slope == 0.0
+                      && std::abs(risingLeft.slope - risingRight.slope) < 1e-12,
+                  "zoom curve rounds corners without flattening measured peaks or breaking tangents");
+    for (const double neighborBefore : {-100.0, 20.0, 100.0}) {
+        for (const double neighborAfter : {-100.0, 80.0, 200.0}) {
+            double previous = 20.0;
+            for (int step = 1; step <= 64; ++step) {
+                const auto sample = waveform_render::sampleEnvelopeCurve(
+                    neighborBefore, 20.0, 80.0, neighborAfter, step / 64.0);
+                ok &= require(sample.value >= previous && sample.value <= 80.0 + 1e-12,
+                              "deep-zoom interpolation stays between measured amplitudes");
+                previous = sample.value;
+            }
+        }
+    }
+    const auto curveSpan = waveform_render::renderTileSpan(1, 8.0, 1000);
+    const auto curveSource = waveform_render::renderTileRasterSourceSpan(curveSpan, 8.0, 1000);
+    ok &= require(curveSource.sourceBegin == 126 && curveSource.sourceEnd == 258,
+                  "close-zoom tile revisions cover all lines that affect the boundary tangents");
     const auto closeGrid = waveform_render::beatGridDensity(264.0, 128.0);
     const auto distantGrid = waveform_render::beatGridDensity(20.0, 128.0);
     const auto extremeGrid = waveform_render::beatGridDensity(6.72, 240.0);
+    ok &= require(waveform_render::beatGridSubdivisions(143.99) == 1
+                      && waveform_render::beatGridSubdivisions(144.0) == 2
+                      && waveform_render::beatGridSubdivisions(215.99) == 2
+                      && waveform_render::beatGridSubdivisions(216.0) == 4
+                      && waveform_render::beatGridSubdivisions(287.99) == 4
+                      && waveform_render::beatGridSubdivisions(288.0) == 8
+                      && waveform_render::beatGridSubdivisions(10000.0) == 8,
+                  "close zoom progressively adds subdivisions up to eight per beat");
+    constexpr double beatStart = 4.0;
+    constexpr double nextBeat = 4.63;
+    const int closeDivisions = waveform_render::beatGridSubdivisions(288.0);
+    for (int part = 1; part < closeDivisions; ++part) {
+        const double position = waveform_render::beatGridSubdivisionPosition(
+            beatStart, nextBeat, part, closeDivisions);
+        ok &= require(std::abs(position - (beatStart + 0.07875 * part)) < 1e-12,
+                      "each eighth-beat tick lies at its fraction of the local beat interval");
+    }
+    const auto screenEdge = waveform_render::tileViewportPriority(0, 1024, 1000, 4200);
+    const auto centre = waveform_render::tileViewportPriority(2048, 3072, 1000, 4200);
+    const auto guard = waveform_render::tileViewportPriority(5120, 6144, 1000, 4200);
+    ok &= require(screenEdge.visible && centre.visible && !guard.visible
+                      && centre.rank < screenEdge.rank && screenEdge.rank < guard.rank,
+                  "zoom raster and upload order fills the visible screen before the guard band");
     ok &= require(closeGrid.showRegularBeats && closeGrid.downbeatStride == 1
                       && closeGrid.labelStride == 1,
                   "normal zoom preserves beat ticks and bar numbers");
@@ -302,9 +351,31 @@ int main()
         ok &= require(layout.cueLinePhysicalWidth > 1.0f
                           && std::fmod(layout.cueLinePhysicalWidth, 2.0f) == 1.0f,
                       "cue lines retain a wider opaque core below their soft edges");
+        ok &= require(layout.hotCueLinePhysicalWidth == layout.cueLinePhysicalWidth + 2.0f,
+                      "hot cue strokes are two physical pixels wider than the main cue");
         ok &= require(layout.waveformInset * 2.0f < height,
                       "waveform inset keeps a visible audio envelope");
     }
+
+    for (const float height : {10.0f, 24.0f, 42.0f, 60.0f}) {
+        const auto cap = waveform_render::overviewCueCap(height);
+        ok &= require(cap.tip >= 0.0f && cap.tip < cap.base && cap.base == height - 2.0f
+                          && cap.halfWidth > 0.0f,
+                      "overview cue triangles point up and clear the bottom rule");
+    }
+
+    constexpr float cueBadgeHeight = 16.0f;
+    for (const float height : {23.0f, 32.0f, 60.0f, 180.0f}) {
+        const auto [top, bottom] = waveform_render::mainCueCaps(height, cueBadgeHeight);
+        ok &= require(top.base == cueBadgeHeight && top.tip > top.base
+                          && bottom.base == height - 1.0f && bottom.tip < bottom.base
+                          && top.tip < bottom.tip
+                          && top.halfWidth == bottom.halfWidth && top.halfWidth > 0.0f,
+                      "scrolling main cue caps point inward, clear the badge and never overlap");
+    }
+    const auto tinyCaps = waveform_render::mainCueCaps(20.0f, cueBadgeHeight);
+    ok &= require(tinyCaps.top.halfWidth == 0.0f && tinyCaps.bottom.halfWidth == 0.0f,
+                  "very short scrolling waveforms use a plain main cue line");
 
     // Every layer uses a physical-pixel-aligned origin and one smooth transform.
     // Rebasing float-sized local coordinates must not alter the final position.
@@ -655,6 +726,17 @@ int main()
             scale = waveform_render::selectRasterScale(
                 tracker, base * (1.0 + 1.0e-5 * frame));
         }
+
+        {
+            waveform_render::RasterScaleTracker tracker;
+            const double wideScale = waveform_render::selectRasterScale(tracker, 0.08712);
+            (void)waveform_render::selectRasterScale(tracker, 0.172);
+            (void)waveform_render::selectRasterScale(tracker, 0.35);
+            const double returnedScale = 0.08712 * (1.0 + 2e-7);
+            ok &= require(waveform_render::selectRasterScale(tracker, returnedScale) == wideScale
+                              && !waveform_render::rasterScaleSettlePending(tracker, returnedScale),
+                          "returning to a recent zoom uses its exact cache key immediately");
+        }
         ok &= require(scale == cutAtStart,
                       "sub-visible tempo drift must not re-cut every tile");
     }
@@ -664,7 +746,7 @@ int main()
     // the same total intensity and the same centroid as the true position at
     // every phase; a hard core snapped each beat independently (jiggle).
     for (const double dpr : {1.0, 1.25, 1.5, 2.0, 3.0}) {
-        for (const double physicalWidth : {1.0, 3.0}) {
+        for (const double physicalWidth : {1.0, 3.0, 4.0}) {
             for (int phaseStep = 0; phaseStep < 64; ++phaseStep) {
                 const double physicalCentre = 200.0 + phaseStep / 64.0;
                 const double centre = physicalCentre / dpr;

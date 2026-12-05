@@ -1,10 +1,12 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <numeric>
 
 namespace waveform_render {
 
@@ -46,6 +48,36 @@ inline bool showBeatGridBar(int barNumber, int stride) noexcept
     return (static_cast<std::int64_t>(barNumber) - 1) % stride == 0;
 }
 
+inline int beatGridSubdivisions(double intervalPixels) noexcept
+{
+    // Keep subdivisions out of the normal performance view.
+    return intervalPixels >= 288.0 ? 8
+        : intervalPixels >= 216.0 ? 4
+        : intervalPixels >= 144.0 ? 2 : 1;
+}
+
+inline double beatGridSubdivisionPosition(double start, double end,
+                                          int index, int divisions) noexcept
+{
+    return std::lerp(start, end, static_cast<double>(index) / divisions);
+}
+
+struct TileViewportPriority {
+    bool visible = false;
+    double rank = 0.0;
+};
+
+inline TileViewportPriority tileViewportPriority(double tileBegin, double tileEnd,
+                                                double viewportBegin, double viewportEnd) noexcept
+{
+    const bool visible = tileBegin < viewportEnd && tileEnd > viewportBegin;
+    const double viewportWidth = std::max(1.0, viewportEnd - viewportBegin);
+    const double distance = std::abs(std::midpoint(tileBegin, tileEnd)
+                                     - std::midpoint(viewportBegin, viewportEnd));
+    const double rank = distance / (viewportWidth + tileEnd - tileBegin);
+    return {visible, visible ? rank : 1.0 + rank};
+}
+
 inline bool isWaveformStrokeColumn(std::int64_t globalPhysicalColumn) noexcept
 {
     return globalPhysicalColumn % kWaveformStrokePitchPhysicalPixels == 0;
@@ -74,6 +106,7 @@ struct VerticalMarkerLayout {
     float regularTickLength = 0.0f;
     float downbeatTickLength = 0.0f;
     float cueLinePhysicalWidth = 3.0f;
+    float hotCueLinePhysicalWidth = 5.0f;
 };
 
 inline VerticalMarkerLayout verticalMarkerLayout(float height) noexcept
@@ -85,7 +118,35 @@ inline VerticalMarkerLayout verticalMarkerLayout(float height) noexcept
     const float inset = std::min(
         std::max(downbeat + 2.0f, h * 0.075f),
         std::min(14.0f, h * 0.32f));
-    return {inset, regular, downbeat, 3.0f};
+    return {inset, regular, downbeat};
+}
+
+struct CueCap {
+    float base = 0.0f;
+    float tip = 0.0f;
+    float halfWidth = 0.0f;
+};
+
+inline CueCap overviewCueCap(float height) noexcept
+{
+    const float base = std::max(0.0f, height - 2.0f);
+    const float depth = std::min(base, std::clamp(height * 0.15f, 4.0f, 8.0f));
+    return {base, base - depth, depth * 0.85f};
+}
+
+struct MainCueCaps {
+    CueCap top;
+    CueCap bottom;
+};
+
+inline MainCueCaps mainCueCaps(float height, float badgeHeight) noexcept
+{
+    const float top = badgeHeight;
+    const float bottom = height - 1.0f;
+    const float depth = std::min(6.0f, (bottom - top) / 3.0f);
+    if (depth < 2.0f)
+        return {};
+    return {{top, top + depth, depth}, {bottom, bottom - depth, depth}};
 }
 
 inline double snappedTimelineX(double linePosition,
@@ -293,6 +354,8 @@ struct RasterScaleTracker final {
     double rasterScale = 0.0;
     double lastDisplayScale = 0.0;
     int stableFrames = 0;
+    std::array<double, 4> recentExactScales{};
+    std::size_t nextExactScale = 0;
 };
 
 inline double selectRasterScale(RasterScaleTracker& tracker,
@@ -320,10 +383,19 @@ inline double selectRasterScale(RasterScaleTracker& tracker,
         return tracker.rasterScale;
     }
 
-    tracker.rasterScale
-        = (!hasHistory || tracker.stableFrames >= kRasterScaleSettleFrames)
-        ? displayScale
-        : quantizedRasterScale(displayScale);
+    for (const double recent : tracker.recentExactScales) {
+        if (rasterScaleMatchesDisplay(recent, displayScale)) {
+            tracker.rasterScale = recent;
+            return recent;
+        }
+    }
+    if (!hasHistory || tracker.stableFrames >= kRasterScaleSettleFrames) {
+        tracker.rasterScale = displayScale;
+        tracker.recentExactScales[tracker.nextExactScale] = displayScale;
+        tracker.nextExactScale = (tracker.nextExactScale + 1) % tracker.recentExactScales.size();
+    } else {
+        tracker.rasterScale = quantizedRasterScale(displayScale);
+    }
     return tracker.rasterScale;
 }
 
@@ -507,9 +579,31 @@ struct RenderTileRasterSourceSpan final {
     std::uint32_t sourceEnd = 0;
 };
 
-// Include the filter gutters in a tile's source revision. Otherwise a newly
-// published source line just across a tile boundary could leave the cached
-// neighbour texel stale even though the visible core key still looked current.
+struct EnvelopeCurveSample {
+    double value;
+    double slope;
+};
+
+// Shape-preserving Hermite interpolation on equally spaced measurements.
+// A flat or reversing secant gets a zero tangent, so transients cannot overshoot.
+inline EnvelopeCurveSample sampleEnvelopeCurve(double before, double left, double right,
+                                               double after, double t) noexcept
+{
+    const auto tangent = [](double a, double b) {
+        return a * b > 0.0 ? 2.0 * a * b / (a + b) : 0.0;
+    };
+    const double delta = right - left;
+    const double startSlope = tangent(left - before, delta);
+    const double endSlope = tangent(delta, after - right);
+    const double quadratic = 3.0 * delta - 2.0 * startSlope - endSlope;
+    const double cubic = startSlope + endSlope - 2.0 * delta;
+    return {left + t * (startSlope + t * (quadratic + t * cubic)),
+            startSlope + t * (2.0 * quadratic + t * 3.0 * cubic)};
+}
+
+inline constexpr double kEnvelopeCurveMinPhysicalScale = 3.0;
+
+// Include the gutters and the line centres used to estimate curve tangents.
 inline RenderTileRasterSourceSpan renderTileRasterSourceSpan(
     const RenderTileSpan& span,
     double physicalPixelsPerLine,
@@ -523,12 +617,14 @@ inline RenderTileRasterSourceSpan renderTileRasterSourceSpan(
 
     const double gutter = static_cast<double>(
         kRenderTileFilterGutterPhysicalPixels);
+    const double interpolationHalo = physicalPixelsPerLine >= kEnvelopeCurveMinPhysicalScale ? 1.5
+        : physicalPixelsPerLine > 1.0 ? 0.5 : 0.0;
     const double first = std::floor(
         (static_cast<double>(span.physicalBegin) - gutter)
-        / physicalPixelsPerLine);
+        / physicalPixelsPerLine - interpolationHalo);
     const double last = std::ceil(
         (static_cast<double>(span.physicalEnd) + gutter)
-        / physicalPixelsPerLine);
+        / physicalPixelsPerLine + interpolationHalo);
     const auto clampLine = [totalLineCount](double line) {
         if (line <= 0.0)
             return std::uint32_t{0};

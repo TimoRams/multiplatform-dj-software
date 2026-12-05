@@ -13,6 +13,7 @@
 #include <cmath>
 #include <cstddef>
 #include <limits>
+#include <numeric>
 #include <semaphore>
 #include <utility>
 
@@ -29,6 +30,38 @@ namespace {
 // decoding and Qt. One process-wide permit also makes per-item worker pools
 // unnecessary.
 constexpr std::ptrdiff_t kMaximumGlobalRasterWorkers = 1;
+
+struct DisplayEnvelope {
+    double minimum;
+    double maximum;
+    waveform_visual::BandEnergy energy;
+};
+
+template<typename Line>
+DisplayEnvelope displayEnvelope(const Line& a, const Line& b, double fraction = 0.0)
+{
+    const auto band = [fraction](auto left, auto right) {
+        return static_cast<float>(std::lerp(left, right, fraction) / 255.0);
+    };
+    return {std::lerp(a.minimum, b.minimum, fraction),
+            std::lerp(a.maximum, b.maximum, fraction),
+            {band(a.bass, b.bass), band(a.mid, b.mid),
+             band(a.treble, b.treble), band(a.rms, b.rms)}};
+}
+
+const WaveformLine* availableLine(const WaveformLineStoreSnapshot& snapshot,
+                                 std::uint32_t index) noexcept
+{
+    const auto chunkIndex = index / snapshot.chunkSize;
+    if (chunkIndex >= snapshot.chunks->size())
+        return nullptr;
+    const auto& chunk = (*snapshot.chunks)[chunkIndex];
+    const auto offset = index % snapshot.chunkSize;
+    if (!chunk || !chunk->lines || offset >= chunk->lines->size())
+        return nullptr;
+    const auto& line = (*chunk->lines)[offset];
+    return (line.flags & waveform_line_flags::kAvailable) ? &line : nullptr;
+}
 
 void updateWorst(std::atomic<std::uint64_t>& target, std::uint64_t value)
 {
@@ -93,7 +126,8 @@ void writeAntialiasedVerticalStroke(QImage& image,
                                     int red,
                                     int green,
                                     int blue,
-                                    int maximumAlpha)
+                                    int maximumAlpha,
+                                    bool blendOver = false)
 {
     const int height = image.height();
     if (physicalX < 0 || physicalX >= image.width() || height <= 0)
@@ -112,8 +146,19 @@ void writeAntialiasedVerticalStroke(QImage& image,
             static_cast<double>(maximumAlpha) * coverage)), 0, 255);
         if (alpha == 0)
             continue;
-        reinterpret_cast<QRgb*>(image.scanLine(physicalY))[physicalX]
-            = qPremultiply(qRgba(red, green, blue, alpha));
+        auto& pixel = reinterpret_cast<QRgb*>(image.scanLine(physicalY))[physicalX];
+        const auto ink = qPremultiply(qRgba(red, green, blue, alpha));
+        if (blendOver && alpha < 255) {
+            const auto behind = [alpha](int channel) {
+                return (channel * (255 - alpha) + 127) / 255;
+            };
+            pixel = qRgba(qRed(ink) + behind(qRed(pixel)),
+                          qGreen(ink) + behind(qGreen(pixel)),
+                          qBlue(ink) + behind(qBlue(pixel)),
+                          alpha + behind(qAlpha(pixel)));
+        } else {
+            pixel = ink;
+        }
     }
 }
 
@@ -138,6 +183,22 @@ void writeVisualStroke(QImage& image, int physicalX, double top, double bottom,
     for (std::uint8_t index = 0; index < visual.componentCount; ++index) {
         const auto& component = visual.components[index];
         write(component.color, component.opacity, component.begin, component.end);
+    }
+}
+
+void writeEnvelopeContour(QImage& image, int x, double top, double bottom,
+                          double upperWidth, double lowerWidth,
+                          const waveform_visual::Rgb8& color, int alpha)
+{
+    const auto write = [&](double begin, double end) {
+        writeAntialiasedVerticalStroke(image, x, begin, end,
+                                       color[0], color[1], color[2], alpha, true);
+    };
+    if (bottom - top <= upperWidth + lowerWidth) {
+        write(top, bottom);
+    } else {
+        write(top, top + upperWidth);
+        write(bottom - lowerWidth, bottom);
     }
 }
 
@@ -318,7 +379,6 @@ void WaveformTileRasterizer::cancelPendingTiles()
 {
     std::lock_guard lock(m_mutex);
     m_pending.clear();
-    m_pendingOverview.reset();
     m_pendingKeys.clear();
 }
 
@@ -659,7 +719,7 @@ WaveformTileRasterizer::rasterize(const RenderTileRequest& request)
     auto result = std::make_shared<RasterizedRenderTile>();
     result->key = request.key;
     result->span = request.span;
-    if (!request.snapshot || !request.snapshot->chunks
+    if (!request.snapshot || !request.snapshot->chunks || request.snapshot->chunkSize == 0
         || !request.span.hasSource()) {
         return result;
     }
@@ -694,6 +754,16 @@ WaveformTileRasterizer::rasterize(const RenderTileRequest& request)
             ? request.stems->data.get() : nullptr;
     const double linesPerSecond
         = static_cast<double>(request.snapshot->linesPerSecond);
+    const bool interpolateEnvelope = request.physicalPixelsPerLine > 1.0;
+    const bool useEnvelopeCurve = request.physicalPixelsPerLine >= kEnvelopeCurveMinPhysicalScale;
+    const auto renderStyle = waveform_visual::normalizeStyle(request.key.renderStyle);
+    const double contourZoom = std::clamp((request.physicalPixelsPerLine - 2.0) / 6.0, 0.0, 1.0);
+    const double contourMix = contourZoom * contourZoom * (3.0 - 2.0 * contourZoom);
+    const float fillOpacity = static_cast<float>(std::lerp(1.0, 0.18, contourMix));
+    const auto contourAlpha = static_cast<int>(std::lround(230.0 * contourMix));
+    const double contourWidth = 1.5 * request.devicePixelRatio;
+    const double slopeScale = contourAlpha > 0
+        ? halfHeight / (32767.0 * request.physicalPixelsPerLine) : 0.0;
 
     for (int physicalX = -kRenderTileFilterGutterPhysicalPixels;
          physicalX < coreWidth + kRenderTileFilterGutterPhysicalPixels;
@@ -718,41 +788,89 @@ WaveformTileRasterizer::rasterize(const RenderTileRequest& request)
             static_cast<double>(globalPhysicalX
                 + kWaveformStrokePitchPhysicalPixels)
                 / request.physicalPixelsPerLine);
-        const auto globalBegin = std::clamp<std::uint32_t>(
-            static_cast<std::uint32_t>(std::floor(sourceBeginExact)),
-            0, request.snapshot->totalLineCount - 1);
-        const auto globalEnd = std::clamp<std::uint32_t>(
-            static_cast<std::uint32_t>(std::ceil(sourceEndExact)),
-            globalBegin + 1, request.snapshot->totalLineCount);
-
-        // One physical display column = one shared WaveformColumn. The same call the
-        // FLX10 encoder makes, so hardware and screen cannot disagree about
-        // the track's shape. LOD selection lives inside the aggregator.
-        const auto column = waveform::aggregateWaveformColumn(
-            *request.snapshot, {globalBegin, globalEnd});
-        if (coreColumn && !column.complete)
-            allSourcePresent = false;
-        if (!column.hasData)
-            continue;
+        const auto& snapshot = *request.snapshot;
+        const auto lastLine = snapshot.totalLineCount - 1;
+        DisplayEnvelope envelope;
+        double upperSlope = 0.0;
+        double lowerSlope = 0.0;
+        if (interpolateEnvelope) {
+            // Canonical envelopes are measured over a line, so place each
+            // measurement at its centre. Never bridge unanalysed audio.
+            const double linePosition = std::clamp(
+                std::midpoint(sourceBeginExact, sourceEndExact) - 0.5,
+                0.0, static_cast<double>(lastLine));
+            const auto left = static_cast<std::uint32_t>(linePosition);
+            const double fraction = linePosition - left;
+            const auto* a = availableLine(snapshot, left);
+            const auto* b = (fraction > 0.0 || (useEnvelopeCurve && left < lastLine))
+                ? availableLine(snapshot, left + 1) : a;
+            if (a && b) {
+                envelope = displayEnvelope(*a, *b, fraction);
+                double maximumSlope = b->maximum - a->maximum;
+                double minimumSlope = b->minimum - a->minimum;
+                if (useEnvelopeCurve && left < lastLine) {
+                    const auto* previous = left > 0 ? availableLine(snapshot, left - 1) : nullptr;
+                    const auto* next = lastLine - left >= 2 ? availableLine(snapshot, left + 2) : nullptr;
+                    const auto upper = sampleEnvelopeCurve(previous ? previous->maximum : a->maximum,
+                        a->maximum, b->maximum, next ? next->maximum : b->maximum, fraction);
+                    const auto lower = sampleEnvelopeCurve(previous ? previous->minimum : a->minimum,
+                        a->minimum, b->minimum, next ? next->minimum : b->minimum, fraction);
+                    envelope.maximum = upper.value;
+                    envelope.minimum = lower.value;
+                    maximumSlope = upper.slope;
+                    minimumSlope = lower.slope;
+                    if (envelope.maximum < envelope.minimum) {
+                        envelope.maximum = envelope.minimum = std::midpoint(upper.value, lower.value);
+                        maximumSlope = minimumSlope = std::midpoint(upper.slope, lower.slope);
+                    }
+                }
+                if (contourAlpha > 0) {
+                    upperSlope = std::abs(maximumSlope) * slopeScale;
+                    lowerSlope = std::abs(minimumSlope) * slopeScale;
+                }
+            } else {
+                if (coreColumn)
+                    allSourcePresent = false;
+                const auto* own = fraction < 0.5 ? a : b;
+                if (!own)
+                    continue;
+                envelope = displayEnvelope(*own, *own);
+            }
+        } else {
+            const auto begin = std::min(static_cast<std::uint32_t>(sourceBeginExact), lastLine);
+            const auto end = std::clamp(static_cast<std::uint32_t>(std::ceil(sourceEndExact)),
+                                        begin + 1, snapshot.totalLineCount);
+            const auto column = waveform::aggregateWaveformColumn(snapshot, {begin, end});
+            if (coreColumn && !column.complete)
+                allSourcePresent = false;
+            if (!column.hasData)
+                continue;
+            envelope = displayEnvelope(column, column);
+        }
 
         if (coreColumn)
             result->hasAnySourceData = true;
         double top = centerY
-            - (static_cast<double>(column.maximum) / 32767.0) * halfHeight;
+            - (envelope.maximum / 32767.0) * halfHeight;
         double bottom = centerY
-            - (static_cast<double>(column.minimum) / 32767.0) * halfHeight;
-        if ((column.minimum != 0 || column.maximum != 0) && bottom - top < 1.0) {
+            - (envelope.minimum / 32767.0) * halfHeight;
+        if ((envelope.minimum != 0.0 || envelope.maximum != 0.0) && bottom - top < 1.0) {
             const double middle = (top + bottom) * 0.5;
             top = middle - 0.5;
             bottom = middle + 0.5;
         }
 
-        const auto visual = waveform_visual::map(
-            waveform_visual::normalizeStyle(request.key.renderStyle), {
-                static_cast<float>(column.bass) / 255.0f,
-                static_cast<float>(column.mid) / 255.0f,
-                static_cast<float>(column.treble) / 255.0f,
-                static_cast<float>(column.rms) / 255.0f});
+        const auto visual = waveform_visual::map(renderStyle, envelope.energy);
+        const auto writeEnvelope = [&](double y0, double y1, float amplitudeRatio) {
+            writeVisualStroke(result->image, imageX, y0, y1, visual, fillOpacity);
+            if (contourAlpha > 0) {
+                // A steeper edge needs more vertical coverage to stay connected.
+                writeEnvelopeContour(result->image, imageX, y0, y1,
+                    contourWidth + upperSlope * amplitudeRatio,
+                    contourWidth + lowerSlope * amplitudeRatio,
+                    visual.geometryColor, contourAlpha);
+            }
+        };
         float audible = 1.0f;
         if (stemData && linesPerSecond > 0.0) {
             const double samplesPerLine = stemData->sampleRate() / linesPerSecond;
@@ -770,14 +888,20 @@ WaveformTileRasterizer::rasterize(const RenderTileRequest& request)
             // the audible share of the amplitude keeps its colour.
             writeAntialiasedVerticalStroke(
                 result->image, imageX, top, bottom, kMutedStemGrey[0],
-                kMutedStemGrey[1], kMutedStemGrey[2], kMutedStemAlpha);
+                kMutedStemGrey[1], kMutedStemGrey[2],
+                static_cast<int>(std::lround(kMutedStemAlpha * fillOpacity)));
+            if (contourAlpha > 0) {
+                writeEnvelopeContour(result->image, imageX, top, bottom,
+                    contourWidth + upperSlope, contourWidth + lowerSlope,
+                    {kMutedStemGrey[0], kMutedStemGrey[1], kMutedStemGrey[2]},
+                    static_cast<int>(std::lround(kMutedStemAlpha * contourMix)));
+            }
             const double audibleTop = centerY - (centerY - top) * audible;
             const double audibleBottom = centerY + (bottom - centerY) * audible;
             if (audibleBottom - audibleTop >= 0.25)
-                writeVisualStroke(result->image, imageX, audibleTop,
-                                  audibleBottom, visual);
+                writeEnvelope(audibleTop, audibleBottom, audible);
         } else {
-            writeVisualStroke(result->image, imageX, top, bottom, visual);
+            writeEnvelope(top, bottom, 1.0f);
         }
         if (coreColumn)
             ++result->renderedColumns;

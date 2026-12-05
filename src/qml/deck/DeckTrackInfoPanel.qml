@@ -865,28 +865,6 @@ Item {
                    : 0
                 color: root.functionOrange
             }
-            Canvas {
-                visible: root.hasTrack && root.engine && root.engine.mainCueSec > 0 && root.duration > 0
-                anchors.left: parent.left
-                anchors.bottom: parent.bottom
-                width: root.valuePx(16, 10)
-                height: root.valuePx(12, 8)
-                x: root.engine && root.duration > 0
-                   ? Math.round(Math.max(0, Math.min(parent.width - width,
-                                                      root.engine.mainCueSec / root.duration * parent.width - width / 2)))
-                   : 0
-                onPaint: {
-                    var ctx = getContext("2d")
-                    ctx.clearRect(0, 0, width, height)
-                    ctx.fillStyle = root.functionOrange
-                    ctx.beginPath()
-                    ctx.moveTo(0, height)
-                    ctx.lineTo(width * 0.5, 0)
-                    ctx.lineTo(width, height)
-                    ctx.closePath()
-                    ctx.fill()
-                }
-            }
             Rectangle {
                 visible: overviewSeekArea.previewToken > 0
                 width: 3

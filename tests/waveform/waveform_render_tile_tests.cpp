@@ -148,8 +148,28 @@ int main(int argc, char** argv)
             *snapshot, populatedChunkIndex, span, 1.0, 128, 1.0,
             0, 0xff101114u, waveform_visual::kDefaultRenderStyle, overlay->revision);
         ok &= require(!(plainKey == stemKey)
-                          && waveform_render::sameTileIgnoringStemRevision(plainKey, stemKey),
-                      "stem revision must be the only key difference for muted stems");
+                          && waveform_render::canKeepDisplayedRenderTile(plainKey, stemKey),
+                      "the displayed tile survives a stem update while its replacement is pending");
+        auto refreshedKey = stemKey;
+        ++refreshedKey.sourceRevision;
+        ok &= require(!waveform_render::currentRenderTileKey(plainKey, refreshedKey)
+                          && waveform_render::canKeepDisplayedRenderTile(plainKey, refreshedKey),
+                      "progressive audio revisions keep the last visible detail without treating it as current");
+        ++refreshedKey.trackGeneration;
+        ok &= require(!waveform_render::canKeepDisplayedRenderTile(plainKey, refreshedKey),
+                      "a new track never inherits a displayed tile");
+        refreshedKey = stemKey;
+        ++refreshedKey.tileIndex;
+        ok &= require(!waveform_render::canKeepDisplayedRenderTile(plainKey, refreshedKey),
+                      "a reused pool slot cannot display a different timeline region");
+        refreshedKey = stemKey;
+        ++refreshedKey.physicalPixelsPerLineMicros;
+        ok &= require(!waveform_render::canKeepDisplayedRenderTile(plainKey, refreshedKey),
+                      "detail at a different raster scale cannot be reused as the same tile");
+        refreshedKey = stemKey;
+        ++refreshedKey.visualStyleRevision;
+        ok &= require(!waveform_render::canKeepDisplayedRenderTile(plainKey, refreshedKey),
+                      "a different waveform style cannot reuse the same tile");
         stemRasterizer.request({plainKey, span, snapshot, 1.0, 128.0, 1.0, 0.0});
         stemRasterizer.request({stemKey, span, snapshot, 1.0, 128.0, 1.0, 1.0, overlay});
         std::shared_ptr<const waveform_render::RasterizedRenderTile> plainTile, stemTile;
@@ -525,6 +545,92 @@ int main(int argc, char** argv)
             }
             ok &= require(seamlessGutters,
                           "linear filtering saw a clamped tile-edge seam");
+        }
+    }
+
+    {
+        constexpr double closeScale = 8.0;
+        constexpr std::uint32_t chunkSize = 128;
+        constexpr std::uint32_t lineCount = 2 * chunkSize;
+        constexpr std::uint64_t generation = 225;
+        WaveformLineStore closeStore;
+        closeStore.reset(generation, lineCount, WaveformLineStore::kCanonicalLinesPerSecond, chunkSize);
+        rasterizer.setActiveTrackGeneration(generation);
+        const auto publish = [&](std::uint32_t index, std::int16_t peak) {
+            auto lines = std::make_shared<std::vector<WaveformLine>>(chunkSize);
+            for (auto& line : *lines)
+                line = {static_cast<std::int16_t>(-peak), peak, 200, 190, 110, 90,
+                        waveform_line_flags::kAvailable};
+            return closeStore.publish({generation, index, index * chunkSize, chunkSize,
+                                       lineCount, std::move(lines)});
+        };
+        const auto raster = [&](std::int64_t index, double scale) {
+            const auto source = closeStore.snapshot();
+            const auto span = waveform_render::renderTileSpan(index, scale, lineCount);
+            const auto key = waveform_render::WaveformTileRasterizer::makeKey(
+                *source, index, span, scale, 128, 1.0);
+            rasterizer.request({key, span, source, scale, 128.0, 1.0, 0.0});
+            std::shared_ptr<const waveform_render::RasterizedRenderTile> tile;
+            std::unique_lock lock(readyMutex);
+            readyCondition.wait_for(lock, std::chrono::seconds(2), [&] {
+                tile = rasterizer.find(key);
+                return static_cast<bool>(tile);
+            });
+            return tile;
+        };
+        ok &= require(publish(0, 4000) == WaveformLineStore::PublishResult::Accepted,
+                      "close-zoom source fixture was not published");
+        const auto before = raster(0, closeScale);
+        constexpr int seam = waveform_render::kRenderTilePhysicalWidth;
+        ok &= require(before && before->image.pixel(detailImageX(seam), 64) == detailBackground,
+                      "an interpolated gutter must not draw into an unavailable source line");
+        ok &= require(publish(1, 24000) == WaveformLineStore::PublishResult::Accepted,
+                      "close-zoom neighbouring source fixture was not published");
+        const auto left = raster(0, closeScale);
+        const auto right = raster(1, closeScale);
+        const auto normal = raster(0, 1.0);
+        ok &= require(before && left && right && before->key != left->key,
+                      "publishing a neighbouring source line invalidates the close-zoom tile");
+        if (left && right) {
+            const auto topInk = [&](int x) {
+                const auto& image = x < seam ? left->image : right->image;
+                const int imageX = detailImageX(x < seam ? x : x - seam);
+                for (int y = 0; y < image.height(); ++y) {
+                    if (image.pixel(imageX, y) != detailBackground)
+                        return y;
+                }
+                return image.height();
+            };
+            bool continuousRamp = true;
+            for (int x = seam - 3; x <= seam + 3; ++x)
+                continuousRamp &= topInk(x) < topInk(x - 1);
+            ok &= require(continuousRamp && topInk(seam + 4) == topInk(seam + 8),
+                          "close zoom draws a monotone ramp between measured levels without overshoot");
+            bool gutterMatches = true;
+            for (int y = 0; y < left->image.height(); ++y)
+                gutterMatches &= left->image.pixel(detailImageX(seam), y)
+                    == right->image.pixel(detailImageX(0), y);
+            ok &= require(gutterMatches, "the interpolated contour agrees across tile boundaries");
+        }
+        if (right && normal) {
+            const int closeX = detailImageX(40);
+            const int closeFill = qAlpha(right->image.pixel(closeX, 64));
+            const int normalFill = qAlpha(normal->image.pixel(detailImageX(chunkSize + 5), 64));
+            const auto strongestEdge = [&](int begin, int end) {
+                int alpha = 0;
+                for (int y = begin; y < end; ++y) {
+                    const auto pixel = right->image.pixel(closeX, y);
+                    if (pixel != detailBackground)
+                        alpha = std::max(alpha, qAlpha(pixel));
+                }
+                return alpha;
+            };
+            ok &= require(closeFill > 0 && closeFill * 3 < normalFill
+                              && strongestEdge(0, 64) > closeFill + 100
+                              && strongestEdge(65, 128) > closeFill + 100,
+                          "deep zoom emphasizes both contours over the fill without weakening normal zoom");
+        } else {
+            ok &= require(false, "normal and deep-zoom contrast fixture tiles are required");
         }
     }
 

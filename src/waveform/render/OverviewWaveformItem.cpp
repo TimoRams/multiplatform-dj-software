@@ -2,6 +2,7 @@
 
 #include "stems/StemWaveformOverlay.h"
 #include "StemWaveformAnimator.h"
+#include "WaveformRenderMath.h"
 #include "waveform/WaveformVisualStyle.h"
 
 #include <QPainter>
@@ -116,6 +117,7 @@ void OverviewWaveformItem::setEngine(DjEngine* engine)
         connect(m_engine, &DjEngine::trackLoaded,    this, &OverviewWaveformItem::onTrackLoaded,    Qt::UniqueConnection);
         connect(m_engine, &DjEngine::trackEjected,   this, &OverviewWaveformItem::onTrackEjected,   Qt::UniqueConnection);
         connect(m_engine, &DjEngine::hotCuesChanged,  this, &OverviewWaveformItem::onHotCuesChanged,  Qt::UniqueConnection);
+        connect(m_engine, &DjEngine::mainCueChanged, this, &OverviewWaveformItem::onHotCuesChanged, Qt::UniqueConnection);
         connect(m_engine, &DjEngine::stemGainsChanged, this, &OverviewWaveformItem::refreshStemOverlay);
         connect(m_engine, &DjEngine::stemsStateChanged, this, &OverviewWaveformItem::refreshStemOverlay);
     }
@@ -332,28 +334,6 @@ void OverviewWaveformItem::paintCompactOverview(QPainter* painter,
         paintColumn(painter, x, baseline, barH, energy,
                     drawWidth == w ? stemAudibleRatio(x, w) : 1.0f, visual, 0.95f);
     }
-
-    // Cue markers
-    if (!m_engine)
-        return;
-
-    const float durationSec = std::max(0.001f, m_engine->getDuration());
-    const QVariantList cues = m_engine->hotCues();
-    for (const QVariant& v : cues) {
-        const QVariantMap m = v.toMap();
-        if (!m.value("set").toBool())
-            continue;
-
-        const double cueSec = m.value("positionSec").toDouble();
-        const float progress = std::clamp(static_cast<float>(cueSec / durationSec), 0.0f, 1.0f);
-        const float x = progress * static_cast<float>(w);
-
-        QColor c(m.value("color").toString());
-        if (!c.isValid())
-            c = QColor("#e04040");
-        painter->setPen(QPen(c, 1.5));
-        painter->drawLine(QPointF(x, 0.0), QPointF(x, static_cast<float>(h)));
-    }
 }
 
 void OverviewWaveformItem::paintCompactOverviewLines(QPainter* painter,
@@ -477,7 +457,9 @@ void OverviewWaveformItem::paint(QPainter* painter)
         m_frameCache.fill(Qt::transparent);
         QPainter cachePainter(&m_frameCache);
         paintCompactOverviewLines(&cachePainter, *lineSnapshot, w, h);
+        cachePainter.end();
         painter->drawImage(0, 0, m_frameCache);
+        paintCueMarkers(painter, w, h);
         return;
     }
 
@@ -491,6 +473,7 @@ void OverviewWaveformItem::paint(QPainter* painter)
     if (frames.isEmpty()) {
         if (!m_frameCache.isNull() && m_frameCache.size() == QSize(w, h))
             painter->drawImage(0, 0, m_frameCache);
+        paintCueMarkers(painter, w, h);
         return;
     }
 
@@ -520,7 +503,9 @@ void OverviewWaveformItem::paint(QPainter* painter)
 
         QPainter cachePainter(&m_frameCache);
         paintCompactOverview(&cachePainter, frames, std::max(1, drawWidth), w, h);
+        cachePainter.end();
         painter->drawImage(0, 0, m_frameCache);
+        paintCueMarkers(painter, w, h);
         return;
     }
 
@@ -710,7 +695,41 @@ void OverviewWaveformItem::paint(QPainter* painter)
 
     }
 
-    const float durationSec = std::max(0.001f, m_engine->getDuration());
+    paintCueMarkers(painter, w, h);
+}
+
+void OverviewWaveformItem::paintCueMarkers(QPainter* painter, int w, int h) const
+{
+    const double durationSec = m_engine->getDuration();
+    if (!(durationSec > 0.0))
+        return;
+
+    painter->save();
+    painter->setRenderHint(QPainter::Antialiasing);
+    painter->setRenderHint(QPainter::TextAntialiasing);
+    const auto markerX = [=](double seconds) {
+        return std::clamp(seconds / durationSec * w, 0.5, w - 0.5);
+    };
+    const auto [base, tip, halfWidth] = waveform_render::overviewCueCap(static_cast<float>(h));
+    const auto drawMarker = [&](double x, const QColor& color, qreal lineWidth) {
+        const qreal halfLine = lineWidth * 0.5;
+        painter->setPen(Qt::NoPen);
+        painter->setBrush(color);
+        if (halfWidth > halfLine) {
+            const qreal shoulder = tip + (base - tip) * halfLine / halfWidth;
+            const QPointF shape[] = {{x - halfLine, 0.0}, {x + halfLine, 0.0},
+                {x + halfLine, shoulder}, {x + halfWidth, base},
+                {x - halfWidth, base}, {x - halfLine, shoulder}};
+            painter->drawPolygon(shape, 6);
+        } else {
+            painter->drawRect(QRectF(x - halfLine, 0.0, lineWidth, h));
+        }
+    };
+
+    const double mainCue = m_engine->mainCueSec();
+    if (std::isfinite(mainCue) && mainCue >= 0.0)
+        drawMarker(markerX(mainCue), QColor("#f2b134"), 1.5);
+
     const QVariantList cues = m_engine->hotCues();
     for (const QVariant& v : cues) {
         const QVariantMap m = v.toMap();
@@ -719,22 +738,23 @@ void OverviewWaveformItem::paint(QPainter* painter)
 
         const int cueIndex = m.value("index").toInt();
         const double cueSec = m.value("positionSec").toDouble();
-        const float progress = std::clamp(static_cast<float>(cueSec / durationSec), 0.0f, 1.0f);
-        const float x = progress * static_cast<float>(w);
+        if (!std::isfinite(cueSec))
+            continue;
+        const qreal x = markerX(cueSec);
 
         QColor c(m.value("color").toString());
         if (!c.isValid())
             c = QColor("#e04040");
         c.setAlpha(230);
 
-        // Draw a clean cue bar without shadow layers.
-        painter->setPen(QPen(c, 2.2));
-        painter->drawLine(QPointF(x, 0.0), QPointF(x, static_cast<float>(h)));
+        drawMarker(x, c, m_rectified ? 1.5 : 2.2);
+        if (m_rectified)
+            continue;
 
         // Top cue badge: same cue color + readable number inside.
-        const float badgeW = 20.0f;
+        const float badgeW = std::min(20.0f, static_cast<float>(w));
         const float badgeH = 14.0f;
-        const float badgeX = std::clamp(x - badgeW * 0.5f, 0.0f, static_cast<float>(w) - badgeW);
+        const qreal badgeX = std::clamp(x - badgeW * 0.5, 0.0, w - qreal(badgeW));
         const QRectF badgeRect(badgeX, 0.0, badgeW, badgeH);
 
         QColor fill = c;
@@ -753,4 +773,5 @@ void OverviewWaveformItem::paint(QPainter* painter)
         painter->setFont(f);
         painter->drawText(badgeRect, Qt::AlignCenter, QString::number(cueIndex + 1));
     }
+    painter->restore();
 }

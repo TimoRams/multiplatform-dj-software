@@ -116,6 +116,7 @@ constexpr std::uint64_t kMaximumTextureUploadBudgetBytesPerFrame =
 constexpr std::uint64_t kTextureUploadBudgetStepBytesPerFrame =
     1ull * 1024ull * 1024ull;
 constexpr int kVerticesPerFeatheredLine = 18;
+constexpr float kCueBadgeHeight = 16.0f;
 
 std::uint64_t textureUploadBudgetFromEnv(const char* variable,
                                          std::uint64_t fallbackBytes,
@@ -263,6 +264,7 @@ struct MarkerLine {
     float top = 0.0f;
     float bottom = 0.0f;
     float physicalWidth = 1.0f;
+    waveform_render::MainCueCaps caps{};
 };
 
 struct CueLabel {
@@ -277,6 +279,7 @@ struct PreparedTileSlot {
     waveform_render::RenderTileKey key;
     std::shared_ptr<const waveform_render::RasterizedRenderTile> ready;
     bool alreadyDisplayed = false;
+    waveform_render::TileViewportPriority priority;
 };
 
 void positionWaveformTile(waveform_render::StemWaveformTextureNode* node,
@@ -305,6 +308,7 @@ struct WaveformSceneNode final : QSGClipNode {
         regularBeats = makeLineNode(timeline);
         downbeats = makeLineNode(timeline);
         loopEdges = makeLineNode(timeline);
+        loopTab = makeTriangleNode(timeline);
         cueLines = makeLineNode(timeline);
     }
 
@@ -370,7 +374,8 @@ struct WaveformSceneNode final : QSGClipNode {
         clearGeometry(loopFill);
         destroyTextureNode(timeline, fallbackNode);
         fallbackKey.reset();
-        fallbackRequestedKey.reset();
+        fallbackSource.reset();
+        fallbackSamples.reset();
         fallbackVisible = false;
         fallbackTextureBytes = 0;
         viewKey.reset();
@@ -388,6 +393,9 @@ struct WaveformSceneNode final : QSGClipNode {
         downbeatLabelColors.fill(QColor());
         downbeatLabelRects.fill(QRectF());
         clearGeometry(loopEdges);
+        clearGeometry(loopTab);
+        destroyTextureNode(timeline, loopLabel);
+        loopLabelRect = {};
         clearGeometry(cueLines);
         for (auto* label : cueLabels) {
             if (label)
@@ -417,12 +425,19 @@ struct WaveformSceneNode final : QSGClipNode {
     // Last-painted content per label slot, so a rebase that leaves a badge's
     // text/colour unchanged can reposition it instead of repainting and
     // re-uploading its GPU texture (see replaceCueLabelNode /
-    // updateDownbeatCounterNode).
+    // updateTimelineBadge).
     std::array<QString, kDownbeatLabelNodePoolSize> downbeatLabelTexts{};
     std::array<QColor, kDownbeatLabelNodePoolSize> downbeatLabelColors{};
     // Local rectangles move with the shared sub-pixel timeline transform.
     std::array<QRectF, kDownbeatLabelNodePoolSize> downbeatLabelRects{};
+    std::array<qreal, kDownbeatLabelNodePoolSize> downbeatLabelDprs{};
     QSGGeometryNode* loopEdges = nullptr;
+    QSGGeometryNode* loopTab = nullptr;
+    QSGSimpleTextureNode* loopLabel = nullptr;
+    QString loopLabelText;
+    QColor loopLabelColor;
+    QRectF loopLabelRect;
+    qreal loopLabelDpr = 0.0;
     QSGGeometryNode* cueLines = nullptr;
     std::array<QSGSimpleTextureNode*, kCueLabelNodePoolSize> cueLabels{};
     std::array<QString, kCueLabelNodePoolSize> cueLabelTexts{};
@@ -436,7 +451,8 @@ struct WaveformSceneNode final : QSGClipNode {
                kWaveformNodePoolSize> zoomTransitionKeys{};
     std::array<std::uint64_t, kWaveformNodePoolSize> zoomTransitionTextureBytes{};
     std::optional<waveform_render::OverviewRenderKey> fallbackKey;
-    std::optional<waveform_render::OverviewRenderKey> fallbackRequestedKey;
+    decltype(std::declval<TrackData>().getOverviewRgbSnapshot()) fallbackSource;
+    std::shared_ptr<const std::vector<waveform_render::OverviewSample>> fallbackSamples;
     std::optional<waveform_render::WaveformViewKey> viewKey;
     // Whether the coarse fallback currently occupies a non-empty rect. It is
     // hidden whenever the zoom would magnify it past the point of being
@@ -538,7 +554,12 @@ void writeMarkerGeometry(QSGGeometryNode* node,
                          double devicePixelRatio)
 {
     auto* geometry = node->geometry();
-    geometry->allocate(static_cast<int>(lineCount * kVerticesPerFeatheredLine));
+    const auto hasCaps = [](const MarkerLine& marker) { return marker.caps.top.halfWidth > 0.0f; };
+    std::size_t cappedLineCount = 0;
+    for (std::size_t i = 0; i < lineCount; ++i)
+        cappedLineCount += hasCaps(lines[i]);
+    geometry->allocate(static_cast<int>(lineCount * kVerticesPerFeatheredLine
+                                        + cappedLineCount * 6));
     auto* vertices = geometry->vertexDataAsColoredPoint2D();
     int out = 0;
     for (std::size_t lineIndex = 0; lineIndex < lineCount; ++lineIndex) {
@@ -549,9 +570,20 @@ void writeMarkerGeometry(QSGGeometryNode* node,
         const uchar g = static_cast<uchar>(marker.color.green());
         const uchar b = static_cast<uchar>(marker.color.blue());
         const uchar a = static_cast<uchar>(marker.color.alpha());
-        writeFeatheredVerticalLine(vertices, out, x, marker.top, marker.bottom,
+        const bool capped = hasCaps(marker);
+        writeFeatheredVerticalLine(vertices, out, x, capped ? marker.caps.top.tip : marker.top,
+                                   capped ? marker.caps.bottom.tip : marker.bottom,
                                    marker.physicalWidth, devicePixelRatio,
                                    r, g, b, a);
+        if (capped) {
+            const auto writeCap = [&](const waveform_render::CueCap& cap) {
+                setPremultipliedVertex(vertices[out++], x - cap.halfWidth, cap.base, r, g, b, a);
+                setPremultipliedVertex(vertices[out++], x + cap.halfWidth, cap.base, r, g, b, a);
+                setPremultipliedVertex(vertices[out++], x, cap.tip, r, g, b, a);
+            };
+            writeCap(marker.caps.top);
+            writeCap(marker.caps.bottom);
+        }
     }
     node->markDirty(QSGNode::DirtyGeometry);
 }
@@ -584,7 +616,7 @@ QSGSimpleTextureNode* replaceCueLabelNode(QSGSimpleTextureNode* previous,
         return previous;
     }
 
-    constexpr qreal badgeHeight = 16.0;
+    constexpr qreal badgeHeight = kCueBadgeHeight;
     constexpr int maximumTextWidth = 86;
     QFont font;
     font.setBold(true);
@@ -655,7 +687,7 @@ QSGSimpleTextureNode* replaceCueLabelNode(QSGSimpleTextureNode* previous,
     return node;
 }
 
-void updateDownbeatCounterNode(QSGSimpleTextureNode*& node,
+void updateTimelineBadge(QSGSimpleTextureNode*& node,
                                const CueLabel& label,
                                QQuickWindow* window,
                                QSGNode* parent,
@@ -666,7 +698,9 @@ void updateDownbeatCounterNode(QSGSimpleTextureNode*& node,
                                qreal top,
                                QString& cachedText,
                                QColor& cachedColor,
-                               QRectF& localRect)
+                               QRectF& localRect,
+                               qreal& cachedDpr,
+                               bool loopBadge = false)
 {
     if (!window) {
         clearWaveformTexture(node);
@@ -679,13 +713,13 @@ void updateDownbeatCounterNode(QSGSimpleTextureNode*& node,
         label.linePosition, originLine, pixelsPerLine, devicePixelRatio);
     // Keep the downbeat itself unobstructed: the counter follows immediately
     // to the right of the red marker instead of sitting on top of it.
-    const qreal markerGap = 3.0 / dpr;
+    const qreal markerGap = loopBadge ? 0.0 : 4.0 / dpr;
 
     // Same reasoning as replaceCueLabelNode: a rebase often leaves every
     // visible bar number unchanged (e.g. a hot-cue edit invalidates
     // geometry without moving the window), so skip the repaint/texture
     // upload when this slot's bar number and colour are still the same.
-    if (node && cachedText == label.text && cachedColor == label.color
+    if (node && cachedText == label.text && cachedColor == label.color && cachedDpr == dpr
         && !localRect.isEmpty()) {
         localRect.moveTopLeft(QPointF(x + markerGap, top));
         node->setRect(localRect);
@@ -695,10 +729,10 @@ void updateDownbeatCounterNode(QSGSimpleTextureNode*& node,
     constexpr qreal badgeHeight = 14.0;
     QFont font;
     font.setBold(true);
-    font.setPixelSize(8);
+    font.setPixelSize(loopBadge ? 10 : 8);
     const QFontMetrics metrics(font);
     const qreal badgeWidth = std::clamp<qreal>(
-        static_cast<qreal>(metrics.horizontalAdvance(label.text) + 8), 16.0, 38.0);
+        static_cast<qreal>(metrics.horizontalAdvance(label.text) + 8), 16.0, loopBadge ? 96.0 : 38.0);
     const QSize texels(static_cast<int>(std::ceil(badgeWidth * dpr)),
                        static_cast<int>(std::ceil(badgeHeight * dpr)));
     QImage image(texels, QImage::Format_ARGB32_Premultiplied);
@@ -709,12 +743,14 @@ void updateDownbeatCounterNode(QSGSimpleTextureNode*& node,
     painter.setRenderHint(QPainter::Antialiasing, true);
     QColor accent = label.color.isValid() ? label.color : QColor(242, 62, 72);
     accent.setAlpha(215);
-    painter.setBrush(QColor(13, 16, 22, 218));
-    painter.setPen(QPen(accent, 1.0));
-    painter.drawRoundedRect(QRectF(0.5, 0.5, badgeWidth - 1.0, badgeHeight - 1.0),
-                            2.5, 2.5);
+    if (!loopBadge) {
+        painter.setBrush(QColor(13, 16, 22, 218));
+        painter.setPen(QPen(accent, 1.0));
+        painter.drawRoundedRect(QRectF(0.5, 0.5, badgeWidth - 1.0, badgeHeight - 1.0),
+                                2.5, 2.5);
+    }
     painter.setFont(font);
-    painter.setPen(QColor(246, 247, 250, 238));
+    painter.setPen(loopBadge ? label.color : QColor(246, 247, 250, 238));
     painter.drawText(QRectF(1.5, 0.0, badgeWidth - 3.0, badgeHeight),
                      Qt::AlignCenter, label.text);
     painter.end();
@@ -734,6 +770,7 @@ void updateDownbeatCounterNode(QSGSimpleTextureNode*& node,
     textureNode->setRect(localRect);
     cachedText = label.text;
     cachedColor = label.color;
+    cachedDpr = dpr;
 }
 
 void positionWaveformTile(waveform_render::StemWaveformTextureNode* node,
@@ -786,16 +823,12 @@ std::optional<TextureUpload> uploadWaveformTile(
     QSGNode* parent,
     QSGNode* insertBefore)
 {
-    if (!window || tile.image.isNull()) {
-        clearWaveformTexture(node);
+    if (!window || tile.image.isNull())
         return std::nullopt;
-    }
     const bool replaced = node && node->texture();
     auto* texture = window->createTextureFromImage(tile.image);
-    if (!texture) {
-        clearWaveformTexture(node);
+    if (!texture)
         return std::nullopt;
-    }
     texture->setFiltering(QSGTexture::Linear);
     if (node) {
         auto* previousTexture = node->texture();
@@ -858,16 +891,12 @@ std::optional<TextureUpload> uploadFallbackOverview(
     QSGNode* parent,
     QSGNode* insertBefore)
 {
-    if (!window || overview.image.isNull()) {
-        clearWaveformTexture(node);
+    if (!window || overview.image.isNull())
         return std::nullopt;
-    }
     const bool replaced = node && node->texture();
     auto* texture = window->createTextureFromImage(overview.image);
-    if (!texture) {
-        clearWaveformTexture(node);
+    if (!texture)
         return std::nullopt;
-    }
     texture->setFiltering(QSGTexture::Linear);
     auto* textureNode = assignTextureNode(node, texture, parent, insertBefore);
     textureNode->setOwnsTexture(true);
@@ -883,7 +912,8 @@ std::optional<TextureUpload> uploadFallbackOverview(
 
 std::vector<TrackData::BeatMarker> visibleBeatGrid(const TrackData& trackData,
                                                    double leftSec,
-                                                   double rightSec)
+                                                   double rightSec,
+                                                   bool includeAdjacent = false)
 {
     // Snapshot rather than getBeatGrid(): this runs on the render thread on
     // every guarded-window rebuild, and copying the whole marker vector under
@@ -899,7 +929,8 @@ std::vector<TrackData::BeatMarker> visibleBeatGrid(const TrackData& trackData,
             [](double second, const TrackData::BeatMarker& marker) {
                 return second < marker.positionSec;
             });
-        return {first, last};
+        return {includeAdjacent && first != grid.cbegin() ? std::prev(first) : first,
+                includeAdjacent && last != grid.cend() ? std::next(last) : last};
     }
 
     std::vector<TrackData::BeatMarker> fallback;
@@ -1066,7 +1097,6 @@ void ScrollingWaveformItem::setPixelsPerPoint(float pixelsPerPoint)
     pixelsPerPoint = clampZoom(pixelsPerPoint);
     if (qFuzzyCompare(m_pixelsPerPoint, pixelsPerPoint))
         return;
-    m_tileRasterizer->cancelPendingTiles();
     m_pixelsPerPoint = pixelsPerPoint;
     emit pixelsPerPointChanged();
     emit effectivePixelsPerSecondChanged();
@@ -1437,6 +1467,10 @@ QSGNode* ScrollingWaveformItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNod
     }
     m_tileRasterizer->setActiveTrackGeneration(snapshot->trackGeneration);
     m_trackGeneration.store(snapshot->trackGeneration, std::memory_order_relaxed);
+    if (scene->hasWindow && scene->trackGeneration != snapshot->trackGeneration) {
+        scene->clearAllGeometry();
+        scene->hasWindow = false;
+    }
 
     const double pixelsPerSecond = waveform_render::timelinePixelsPerSecond(
         m_pixelsPerPoint, engine->waveformPointsPerSecond(),
@@ -1474,11 +1508,7 @@ QSGNode* ScrollingWaveformItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNod
     // The raster ladder can settle at the same display scale. Only the
     // waveform textures need replacing in that case.
     const bool rasterScaleChanged = !qFuzzyCompare(scene->rasterScale, rasterScale);
-    const bool zoomScaleChanged = scene->hasWindow
-        && scene->trackGeneration == snapshot->trackGeneration
-        && (!qFuzzyCompare(scene->pixelsPerLine, pixelsPerLine)
-            || rasterScaleChanged);
-    if (zoomScaleChanged)
+    if (scene->hasWindow && rasterScaleChanged)
         scene->beginZoomTransition();
     // Read once: m_stemOverlay is only replaced on the GUI thread, which is
     // blocked while the scene graph syncs.
@@ -1600,10 +1630,11 @@ QSGNode* ScrollingWaveformItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNod
                 static_cast<std::uint8_t>(renderStyle),
                 waveform_visual::revision(renderStyle)
             };
-            std::shared_ptr<std::vector<waveform_render::OverviewSample>> samples;
-            const auto requestOverview = [&](const auto& key) {
-                if (!samples) {
-                    samples = std::make_shared<std::vector<
+            const auto requestOverview = [&] {
+                if (!visualBackgroundWorkEnabled)
+                    return;
+                if (scene->fallbackSource != overviewSnapshot) {
+                    auto samples = std::make_shared<std::vector<
                         waveform_render::OverviewSample>>();
                     samples->reserve(static_cast<std::size_t>(
                         overviewSnapshot->size()));
@@ -1611,18 +1642,28 @@ QSGNode* ScrollingWaveformItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNod
                         samples->push_back(
                             {frame.rms, frame.bass, frame.mid, frame.treble});
                     }
+                    scene->fallbackSource = overviewSnapshot;
+                    scene->fallbackSamples = std::move(samples);
                 }
-                m_tileRasterizer->requestOverview({key, samples});
+                m_tileRasterizer->requestOverview({fallbackKey, scene->fallbackSamples});
             };
-            const auto firstHighResolutionNode = [&]() -> QSGNode* {
-                for (auto* node : scene->waveformNodes) {
-                    if (node)
-                        return node;
+            if (scene->fallbackNode && scene->fallbackKey
+                && scene->fallbackKey->trackGeneration == fallbackKey.trackGeneration
+                && scene->fallbackKey->renderStyle == fallbackKey.renderStyle
+                && scene->fallbackKey->sourceEnd == fallbackKey.sourceEnd) {
+                if (renderOriginChanged || !scene->fallbackVisible) {
+                    positionFallbackOverview(
+                        scene->fallbackNode, 0, snapshot->totalLineCount,
+                        scene->renderOriginLine, pixelsPerLine, dpr,
+                        static_cast<float>(bounds.height()));
+                    scene->fallbackVisible = true;
                 }
-                return scene->loopFill;
-            };
-            if (const auto ready = m_tileRasterizer->findOverview(fallbackKey)) {
-                if (!scene->fallbackKey || *scene->fallbackKey != fallbackKey) {
+            } else if (scene->fallbackVisible) {
+                clearWaveformTexture(scene->fallbackNode);
+                scene->fallbackVisible = false;
+            }
+            if (!scene->fallbackKey || *scene->fallbackKey != fallbackKey) {
+                if (const auto ready = m_tileRasterizer->findOverview(fallbackKey)) {
                     const auto bytes = static_cast<std::uint64_t>(
                         ready->image.sizeInBytes());
                     if (canUploadTexture(bytes)) {
@@ -1631,7 +1672,7 @@ QSGNode* ScrollingWaveformItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNod
                             scene->renderOriginLine, pixelsPerLine,
                             dpr,
                             static_cast<float>(bounds.height()), window(),
-                            scene->timeline, firstHighResolutionNode());
+                            scene->timeline, scene->zoomTransitionTimeline);
                         if (upload) {
                             scene->fallbackKey = fallbackKey;
                             scene->fallbackVisible = true;
@@ -1644,46 +1685,27 @@ QSGNode* ScrollingWaveformItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNod
                                 m_textureReplacementCount.fetch_add(
                                     1, std::memory_order_relaxed);
                             }
-                        } else {
-                            scene->fallbackKey.reset();
-                            scene->fallbackVisible = false;
-                            scene->fallbackTextureBytes = 0;
                         }
                     } else {
                         textureUploadDeferred = true;
                     }
-                } else if (renderOriginChanged || !scene->fallbackVisible) {
-                    // Also covers coming back from a suppressed zoom level:
-                    // the node still owns its texture but was hidden, so it
-                    // needs its rect restored for the current origin.
-                    positionFallbackOverview(
-                        scene->fallbackNode, 0, snapshot->totalLineCount,
-                        scene->renderOriginLine, pixelsPerLine,
-                        dpr,
-                        static_cast<float>(bounds.height()));
-                    scene->fallbackVisible = true;
+                } else {
+                    requestOverview();
                 }
-            } else if (!scene->fallbackRequestedKey
-                       || *scene->fallbackRequestedKey != fallbackKey) {
-                requestOverview(fallbackKey);
-                scene->fallbackRequestedKey = fallbackKey;
             }
 
         } else if (scene->fallbackVisible) {
             clearWaveformTexture(scene->fallbackNode);
             scene->fallbackVisible = false;
         }
-        if (scene->fallbackKey
-            && scene->fallbackKey->trackGeneration != snapshot->trackGeneration) {
-            clearWaveformTexture(scene->fallbackNode);
-            scene->fallbackTextureBytes = 0;
-            scene->fallbackKey.reset();
-            scene->fallbackRequestedKey.reset();
-        }
         std::vector<PreparedTileSlot> preparedTiles;
         preparedTiles.reserve(scene->waveformNodes.size());
         const auto selectedLodLevel
             = WaveformZoomController::lodLevelForPhysicalPixels(rasterScale);
+        const double viewportBegin = (playheadLine
+            - waveform_render::viewportPhysicalPixelCenter(bounds.width(), dpr, playheadPosition())
+                / pixelsPerLine) * rasterScale;
+        const double viewportEnd = viewportBegin + bounds.width() / pixelsPerLine * rasterScale;
         if (sourceBegin < sourceEnd) {
             const auto physicalBegin = static_cast<std::int64_t>(std::floor(
                 static_cast<double>(sourceBegin) * rasterScale));
@@ -1722,14 +1744,7 @@ QSGNode* ScrollingWaveformItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNod
                     renderStyle, stemRevision);
                 const auto requiredViewKey = waveform_render::viewKeyFor(key);
                 if (!scene->viewKey || *scene->viewKey != requiredViewKey) {
-                    // A zoom/DPR/background change invalidates every pool
-                    // slot's key, but the textures themselves still depict
-                    // valid audio at their remembered source-line range.
-                    // Leave them in place — the per-tile loop below keeps
-                    // displaying each one, repositioned for the new zoom,
-                    // until its replacement for the new view is ready. This
-                    // avoids a hard cut to the coarse whole-track fallback on
-                    // every zoom step.
+                    m_tileRasterizer->cancelPendingTiles();
                     const bool zoomTransition = scene->viewKey
                         && scene->viewKey->trackGeneration
                             == requiredViewKey.trackGeneration;
@@ -1742,37 +1757,46 @@ QSGNode* ScrollingWaveformItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNod
                             1, std::memory_order_relaxed);
                 }
                 PreparedTileSlot prepared{poolIndex, tileSpan, key};
+                prepared.priority = waveform_render::tileViewportPriority(
+                    tileSpan.physicalBegin, tileSpan.physicalEnd, viewportBegin, viewportEnd);
                 prepared.alreadyDisplayed = waveform_render::currentRenderTileKey(
                     scene->waveformTileKeys[poolIndex], key);
                 if (!prepared.alreadyDisplayed)
                     prepared.ready = m_tileRasterizer->find(key);
+                preparedTiles.push_back(std::move(prepared));
+            }
+            // Request and upload on-screen tiles before guard-band tiles.
+            std::sort(preparedTiles.begin(), preparedTiles.end(),
+                      [](const auto& a, const auto& b) { return a.priority.rank < b.priority.rank; });
+            for (const auto& prepared : preparedTiles) {
                 if (!prepared.alreadyDisplayed && !prepared.ready) {
-                    const double tileCentre = static_cast<double>(
-                        tileSpan.physicalBegin + tileSpan.physicalEnd) * 0.5;
-                    const double playheadPhysical = playheadLine * rasterScale;
                     m_tileRasterizer->request({
-                        key,
-                        tileSpan,
+                        prepared.key,
+                        prepared.span,
                         snapshot,
                         rasterScale,
                         bounds.height(),
                         dpr,
-                        std::abs(tileCentre - playheadPhysical),
+                        prepared.priority.rank,
                         rasterStems
                     });
                 }
-                preparedTiles.push_back(std::move(prepared));
             }
         }
 
         std::uint64_t readyVisibleTiles = 0;
         std::uint64_t missingVisibleTiles = 0;
+        bool viewportReady = true;
+        bool hasViewportTiles = false;
 
-        // Publish each current-generation tile as soon as it is ready. A slot
-        // whose replacement isn't ready yet becomes a zero-area node, which
-        // exposes the coarse whole-track fallback beneath it.
+        // Publish current tiles as soon as possible, keeping compatible
+        // detail visible until its replacement can be uploaded.
         for (const auto& prepared : preparedTiles) {
             const auto poolIndex = prepared.poolIndex;
+            const auto readyBefore = readyVisibleTiles;
+            const bool replacementReady = prepared.ready
+                && waveform_render::detailTileMayBeDisplayed(
+                    prepared.ready->key == prepared.key, prepared.ready->hasAnySourceData);
             if (prepared.alreadyDisplayed) {
                 ++readyVisibleTiles;
                 if (renderOriginChanged) {
@@ -1781,17 +1805,19 @@ QSGNode* ScrollingWaveformItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNod
                         scene->renderOriginLine, pixelsPerLine, rasterScale,
                         dpr, static_cast<float>(bounds.height()));
                 }
-            } else if (prepared.ready
-                       && waveform_render::detailTileMayBeDisplayed(
-                           prepared.ready->key == prepared.key,
-                           prepared.ready->hasAnySourceData)
-                       && canUploadTexture(static_cast<std::uint64_t>(
-                           prepared.ready->image.sizeInBytes()))) {
-                const auto upload = uploadWaveformTile(
-                    scene->waveformNodes[poolIndex], *prepared.ready,
-                    scene->renderOriginLine, pixelsPerLine, rasterScale, dpr,
-                    static_cast<float>(bounds.height()), window(),
-                    scene->timeline, scene->loopFill);
+            } else {
+                std::optional<TextureUpload> upload;
+                const bool uploadReadyButDeferred = replacementReady
+                    && !canUploadTexture(static_cast<std::uint64_t>(
+                        prepared.ready->image.sizeInBytes()));
+                if (replacementReady && !uploadReadyButDeferred) {
+                    upload = uploadWaveformTile(
+                        scene->waveformNodes[poolIndex], *prepared.ready,
+                        scene->renderOriginLine, pixelsPerLine, rasterScale, dpr,
+                        static_cast<float>(bounds.height()), window(),
+                        scene->timeline, scene->loopFill);
+                }
+                textureUploadDeferred |= uploadReadyButDeferred;
                 if (upload) {
                     scene->waveformNodes[poolIndex]->configure(
                         prepared.span, rasterScale, snapshot->linesPerSecond);
@@ -1808,48 +1834,36 @@ QSGNode* ScrollingWaveformItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNod
                         m_textureReplacementCount.fetch_add(
                             1, std::memory_order_relaxed);
                     }
+                } else if (scene->waveformTileKeys[poolIndex]
+                           && waveform_render::canKeepDisplayedRenderTile(
+                               *scene->waveformTileKeys[poolIndex], prepared.key)) {
+                    ++missingVisibleTiles;
+                    if (renderOriginChanged) {
+                        positionWaveformTile(
+                            scene->waveformNodes[poolIndex], prepared.span,
+                            scene->renderOriginLine, pixelsPerLine, rasterScale,
+                            dpr, static_cast<float>(bounds.height()));
+                    }
                 } else {
+                    if (!uploadReadyButDeferred && scene->waveformTileKeys[poolIndex])
+                        m_staleZoomTilesRejected.fetch_add(1, std::memory_order_relaxed);
+                    if (prepared.ready && prepared.ready->hasAnySourceData
+                        && !prepared.ready->hasCompleteSourceData) {
+                        m_incompleteTileRejectedCount.fetch_add(1, std::memory_order_relaxed);
+                    }
+                    clearWaveformTexture(scene->waveformNodes[poolIndex]);
                     scene->waveformTileKeys[poolIndex].reset();
                     scene->waveformRenderedLineCounts[poolIndex] = 0;
                     scene->waveformTextureBytes[poolIndex] = 0;
                     ++missingVisibleTiles;
                 }
-            } else if (scene->waveformTileKeys[poolIndex]
-                       && waveform_render::sameTileIgnoringStemRevision(
-                           *scene->waveformTileKeys[poolIndex], prepared.key)) {
-                // Only the stem shading changed: keep the previous look until
-                // its replacement is rasterised instead of flashing the coarse
-                // fallback on every mute toggle.
-                ++readyVisibleTiles;
-                if (renderOriginChanged) {
-                    positionWaveformTile(
-                        scene->waveformNodes[poolIndex], prepared.span,
-                        scene->renderOriginLine, pixelsPerLine, rasterScale,
-                        dpr, static_cast<float>(bounds.height()));
-                }
-            } else {
-                const bool uploadReadyButDeferred = prepared.ready
-                    && waveform_render::detailTileMayBeDisplayed(
-                        prepared.ready->key == prepared.key,
-                        prepared.ready->hasAnySourceData);
-                textureUploadDeferred = textureUploadDeferred || uploadReadyButDeferred;
-                if (!uploadReadyButDeferred && scene->waveformTileKeys[poolIndex]) {
-                    m_staleZoomTilesRejected.fetch_add(
-                        1, std::memory_order_relaxed);
-                }
-                if (prepared.ready && prepared.ready->hasAnySourceData
-                    && !prepared.ready->hasCompleteSourceData) {
-                    m_incompleteTileRejectedCount.fetch_add(
-                        1, std::memory_order_relaxed);
-                }
-                clearWaveformTexture(scene->waveformNodes[poolIndex]);
-                scene->waveformTileKeys[poolIndex].reset();
-                scene->waveformRenderedLineCounts[poolIndex] = 0;
-                scene->waveformTextureBytes[poolIndex] = 0;
-                ++missingVisibleTiles;
             }
             renderedLineCount += scene->waveformRenderedLineCounts[poolIndex];
             ++visibleTileCount;
+            if (prepared.priority.visible) {
+                hasViewportTiles = true;
+                viewportReady &= readyVisibleTiles != readyBefore;
+            }
         }
         m_readyVisibleTileCount.store(readyVisibleTiles,
                                       std::memory_order_relaxed);
@@ -1859,8 +1873,7 @@ QSGNode* ScrollingWaveformItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNod
             visibleTileCount == 0 ? 0
                 : (readyVisibleTiles * 1000) / visibleTileCount,
             std::memory_order_relaxed);
-        if (scene->zoomTransitionActive && visibleTileCount > 0
-            && missingVisibleTiles == 0) {
+        if (scene->zoomTransitionActive && hasViewportTiles && viewportReady) {
             scene->clearZoomTransition();
         }
         logDesktopWaveformComparison(
@@ -1935,7 +1948,7 @@ QSGNode* ScrollingWaveformItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNod
                 / snapshot->linesPerSecond;
             const double gridEndSec = static_cast<double>(scene->windowEndLine)
                 / snapshot->linesPerSecond;
-            const auto beats = visibleBeatGrid(*trackData, gridStartSec, gridEndSec);
+            const auto beats = visibleBeatGrid(*trackData, gridStartSec, gridEndSec, true);
             const auto density = waveform_render::beatGridDensity(
                 pixelsPerSecond, trackData->getBpm(),
                 bounds.width() * 2.5 / (kDownbeatLabelNodePoolSize - 1));
@@ -1954,9 +1967,40 @@ QSGNode* ScrollingWaveformItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNod
             const float height = static_cast<float>(bounds.height());
             const auto verticalLayout = waveform_render::verticalMarkerLayout(height);
             const float edgeInset = static_cast<float>(1.0 / dpr);
+            const auto appendTicks = [&](auto& markers, double seconds, QColor color,
+                                         float length, float width) {
+                const double line = seconds * snapshot->linesPerSecond;
+                markers.push_back({line, color, edgeInset, edgeInset + length, width});
+                markers.push_back({line, color, height - edgeInset - length, height - edgeInset, width});
+            };
             const qreal labelTop = waveform_render::physicalPixelSnap(
                 1.0 / dpr + verticalLayout.downbeatTickLength + 2.0, dpr);
-            for (const auto& beat : beats) {
+            for (std::size_t index = 0; index < beats.size(); ++index) {
+                const auto& beat = beats[index];
+                if (index + 1 < beats.size() && beat.isBeat && beats[index + 1].isBeat) {
+                    const auto& next = beats[index + 1];
+                    const bool consecutive = next.beatInBar == beat.beatInBar % 4 + 1
+                        && next.barNumber == beat.barNumber + (beat.beatInBar == 4 ? 1 : 0);
+                    const int subdivisions = consecutive
+                        ? waveform_render::beatGridSubdivisions(
+                            (next.positionSec - beat.positionSec) * pixelsPerSecond)
+                        : 1;
+                    for (int part = 1; part < subdivisions; ++part) {
+                        const double position = waveform_render::beatGridSubdivisionPosition(
+                            beat.positionSec, next.positionSec, part, subdivisions);
+                        if (position >= gridStartSec && position <= gridEndSec) {
+                            const bool halfBeat = part * 2 == subdivisions;
+                            const bool quarterBeat = !halfBeat && (part * 4) % subdivisions == 0;
+                            appendTicks(regularBeats, position,
+                                QColor(200, 210, 223, halfBeat ? 135 : quarterBeat ? 90 : 65),
+                                verticalLayout.regularTickLength
+                                    * (halfBeat ? 0.7f : quarterBeat ? 0.45f : 0.30f),
+                                halfBeat ? 2.0f : 1.0f);
+                        }
+                    }
+                }
+                if (beat.positionSec < gridStartSec || beat.positionSec > gridEndSec)
+                    continue;
                 const bool isDownbeat = beat.isDownbeat || beat.beatInBar == 1;
                 if (isDownbeat
                         ? !waveform_render::showBeatGridBar(beat.barNumber, density.downbeatStride)
@@ -1966,14 +2010,12 @@ QSGNode* ScrollingWaveformItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNod
                     ? verticalLayout.downbeatTickLength
                     : verticalLayout.regularTickLength;
                 const QColor color = isDownbeat
-                    ? QColor(242, 62, 72, 220)
-                    : QColor(235, 240, 245, 112);
+                    ? QColor(242, 62, 72, 245)
+                    : QColor(235, 240, 245, 175);
+                const float markerWidth = isDownbeat ? 4.0f : 3.0f;
                 auto& markers = isDownbeat ? downbeats : regularBeats;
                 const double linePosition = beat.positionSec * snapshot->linesPerSecond;
-                markers.push_back({linePosition, color,
-                                   edgeInset, edgeInset + tickLength});
-                markers.push_back({linePosition, color,
-                                   height - edgeInset - tickLength, height - edgeInset});
+                appendTicks(markers, beat.positionSec, color, tickLength, markerWidth);
                 if (!isDownbeat || beat.barNumber <= 0
                     || !waveform_render::showBeatGridBar(beat.barNumber, density.labelStride))
                     continue;
@@ -1984,11 +2026,12 @@ QSGNode* ScrollingWaveformItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNod
                 if (usedLabelSlots[slot])
                     continue;
                 usedLabelSlots[slot] = true;
-                updateDownbeatCounterNode(
+                updateTimelineBadge(
                     scene->downbeatLabels[slot], {linePosition, color, QString::number(beat.barNumber)},
                     window(), scene->timeline, scene->loopEdges, scene->renderOriginLine,
                     pixelsPerLine, dpr, labelTop, scene->downbeatLabelTexts[slot],
-                    scene->downbeatLabelColors[slot], scene->downbeatLabelRects[slot]);
+                    scene->downbeatLabelColors[slot], scene->downbeatLabelRects[slot],
+                    scene->downbeatLabelDprs[slot]);
             }
             for (std::size_t slot = 0; slot < usedLabelSlots.size(); ++slot) {
                 if (!usedLabelSlots[slot]) {
@@ -2018,19 +2061,20 @@ QSGNode* ScrollingWaveformItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNod
                     * snapshot->linesPerSecond;
                 cueLines.push_back({
                     linePosition, color, 0.0f, static_cast<float>(bounds.height()),
-                    verticalLayout.cueLinePhysicalWidth});
+                    verticalLayout.hotCueLinePhysicalWidth});
                 QString label = cue.value(QStringLiteral("label")).toString().trimmed();
                 if (label.isEmpty())
                     label = QStringLiteral("HOT CUE %1")
                         .arg(cue.value(QStringLiteral("index")).toInt() + 1);
                 cueLabels.push_back({linePosition, color, label});
             }
-            if (engine->mainCueSec() >= 0.0) {
-                const double linePosition = engine->mainCueSec() * snapshot->linesPerSecond;
+            const double mainCueSec = engine->mainCueSec();
+            if (std::isfinite(mainCueSec) && mainCueSec >= 0.0) {
+                const double linePosition = mainCueSec * snapshot->linesPerSecond;
                 const QColor color(255, 70, 78, 210);
-                cueLines.push_back({linePosition, color, 0.0f,
-                                    static_cast<float>(bounds.height()),
-                                    verticalLayout.cueLinePhysicalWidth});
+                cueLines.push_back({linePosition, color, 0.0f, height,
+                                    verticalLayout.cueLinePhysicalWidth,
+                                    waveform_render::mainCueCaps(height, kCueBadgeHeight)});
                 cueLabels.push_back({linePosition, color, QStringLiteral("CUE")});
             }
             writeMarkerGeometry(scene->cueLines, cueLines,
@@ -2086,6 +2130,9 @@ QSGNode* ScrollingWaveformItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNod
         : (loopComplete ? 0 : 1);
     const double loopInLine = engine->loopInPosition() * snapshot->linesPerSecond;
     const double loopOutLine = visualLoopOut * snapshot->linesPerSecond;
+    const float loopTabHeight = std::min(16.0f, static_cast<float>(bounds.height() * 0.35));
+    const QColor loopTabColor = loopAppearance == 2 ? QColor(77, 203, 255)
+        : loopAppearance == 1 ? QColor(62, 123, 155) : QColor(56, 91, 113);
     const bool loopGeometryChanged = overlayConfigurationChanged
         || renderOriginChanged
         || scene->loopVisible != loopVisible
@@ -2095,6 +2142,7 @@ QSGNode* ScrollingWaveformItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNod
 
     if (loopGeometryChanged) {
         auto* loopGeometry = scene->loopFill->geometry();
+        auto* tabGeometry = scene->loopTab->geometry();
         std::array<MarkerLine, 2> loopEdges {};
         std::size_t loopEdgeCount = 0;
         if (loopVisible) {
@@ -2111,14 +2159,22 @@ QSGNode* ScrollingWaveformItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNod
             setPremultipliedVertex(vertices[1], x0, h, 70, 190, 255, fillAlpha);
             setPremultipliedVertex(vertices[2], x1, 0.0f, 70, 190, 255, fillAlpha);
             setPremultipliedVertex(vertices[3], x1, h, 70, 190, 255, fillAlpha);
+            tabGeometry->allocate(4);
+            auto* tab = tabGeometry->vertexDataAsColoredPoint2D();
+            for (int i = 0; i < 4; ++i) {
+                setPremultipliedVertex(tab[i], i < 2 ? x0 : x1, i % 2 == 0 ? 0.0f : loopTabHeight,
+                                       loopTabColor.red(), loopTabColor.green(), loopTabColor.blue(), 255);
+            }
             loopEdges[loopEdgeCount++] = {
                 loopInLine, QColor(70, 190, 255, edgeAlpha), 0.0f, h};
             loopEdges[loopEdgeCount++] = {
                 loopOutLine, QColor(70, 190, 255, edgeAlpha), 0.0f, h};
         } else {
             loopGeometry->allocate(0);
+            tabGeometry->allocate(0);
         }
         scene->loopFill->markDirty(QSGNode::DirtyGeometry);
+        scene->loopTab->markDirty(QSGNode::DirtyGeometry);
         writeMarkerGeometry(scene->loopEdges, loopEdges.data(), loopEdgeCount,
                             scene->renderOriginLine, pixelsPerLine, dpr);
         scene->loopVisible = loopVisible;
@@ -2134,6 +2190,35 @@ QSGNode* ScrollingWaveformItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNod
     const double timelineTranslation = waveform_render::smoothTimelineTranslation(
         bounds.width(), playheadLine, scene->renderOriginLine, pixelsPerLine, dpr,
         playheadPosition());
+    if (loopVisible && loopTabHeight >= 14.0f) {
+        const double left = std::max(-timelineTranslation,
+            waveform_render::snappedTimelineX(loopInLine, scene->renderOriginLine, pixelsPerLine, dpr));
+        const double right = std::min(bounds.width() - timelineTranslation,
+            waveform_render::snappedTimelineX(loopOutLine, scene->renderOriginLine, pixelsPerLine, dpr));
+        if (right - left >= 16.0) {
+            const double beats = engine->loopLengthBeats();
+            const QString label = loopComplete && std::isfinite(beats) && beats > 0.0
+                ? tr("%1 beats").arg(QString::number(beats, 'g', 3))
+                : loopComplete ? tr("%1 s").arg(visualLoopOut - engine->loopInPosition(), 0, 'f', 2)
+                               : tr("LOOP");
+            const auto labelColor = loopAppearance == 2 ? QColor(10, 29, 41) : QColor(246, 247, 250);
+            updateTimelineBadge(scene->loopLabel, {loopInLine, labelColor, label}, window(),
+                                scene->timeline, scene->cueLines, scene->renderOriginLine,
+                                pixelsPerLine, dpr, 0.0, scene->loopLabelText,
+                                scene->loopLabelColor, scene->loopLabelRect, scene->loopLabelDpr, true);
+            if (scene->loopLabel && scene->loopLabelRect.width() <= right - left) {
+                auto rect = scene->loopLabelRect;
+                rect.moveCenter(QPointF((left + right) * 0.5, loopTabHeight * 0.5));
+                scene->loopLabel->setRect(rect);
+            } else {
+                clearWaveformTexture(scene->loopLabel);
+            }
+        } else {
+            clearWaveformTexture(scene->loopLabel);
+        }
+    } else {
+        clearWaveformTexture(scene->loopLabel);
+    }
     for (auto* node : scene->waveformNodes)
         if (node)
             node->setStems(stemOverlay, m_backgroundColor);
@@ -2149,11 +2234,12 @@ QSGNode* ScrollingWaveformItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNod
                                                   pixelsPerLine * dpr)) {
         scheduleTileUpdate();
     }
-    const bool hasRenderableWaveform = scene->fallbackVisible
-        || std::any_of(scene->waveformNodes.cbegin(), scene->waveformNodes.cend(),
-                       [](const auto* node) {
-                           return node && node->texture();
-                       });
+    const auto hasVisibleTile = [](const auto& nodes) {
+        return std::any_of(nodes.cbegin(), nodes.cend(),
+                           [](const auto* node) { return node && node->hasVisibleTexture(); });
+    };
+    const bool hasRenderableWaveform = scene->fallbackVisible || hasVisibleTile(scene->waveformNodes)
+        || (scene->zoomTransitionActive && hasVisibleTile(scene->zoomTransitionNodes));
     if (hasRenderableWaveform)
         markContentReady();
     return scene;
