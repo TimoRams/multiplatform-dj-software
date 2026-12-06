@@ -8,6 +8,7 @@ Item {
     readonly property var window: appWindow
     property alias librarySection: librarySection
     readonly property var autoPlayController: typeof automix !== "undefined" ? automix : null
+    readonly property var mixerContext: typeof mixerControl !== "undefined" ? mixerControl : null
 
     function toggleAutoPlay() {
         const ctl = autoPlayController
@@ -286,7 +287,7 @@ Item {
                         engine: deckA
                         beatmatchPeer: window.showDeckB ? deckB : null
                         hostWindow: window
-                        mixerControl: mixerControl
+                        mixerControl: root.mixerContext
                         channelId: "deckA"
                     }
 
@@ -298,7 +299,7 @@ Item {
                         engine: deckB
                         beatmatchPeer: window.showDeckA ? deckA : null
                         hostWindow: window
-                        mixerControl: mixerControl
+                        mixerControl: root.mixerContext
                         channelId: "deckB"
                     }
                 }
@@ -341,7 +342,7 @@ Item {
                                 engine: deckC
                                 beatmatchPeer: deckD
                                 hostWindow: window
-                                mixerControl: mixerControl
+                                mixerControl: root.mixerContext
                                 channelId: "deckC"
                             }
 
@@ -352,7 +353,7 @@ Item {
                                 engine: deckD
                                 beatmatchPeer: deckC
                                 hostWindow: window
-                                mixerControl: mixerControl
+                                mixerControl: root.mixerContext
                                 channelId: "deckD"
                             }
                         }

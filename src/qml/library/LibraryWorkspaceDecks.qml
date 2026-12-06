@@ -35,8 +35,9 @@ ColumnLayout {
         parent: Overlay.overlay
         anchors.centerIn: parent
         standardButtons: Dialog.Ok | Dialog.Cancel
+        width: Math.min(460, root.width - 32)
         contentItem: Label {
-            width: Math.min(420, root.width - 72)
+            width: 420
             wrapMode: Text.WordWrap
             text: routeDialog.dual
                 ? qsTr("Dual Deck uses the performance mixer, including channel faders, crossfader and headphone assignments. Other routed decks may become audible. Playback positions are unchanged.")
