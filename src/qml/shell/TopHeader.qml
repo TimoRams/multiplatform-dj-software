@@ -104,6 +104,7 @@ Rectangle {
 
     component HeaderButton: Button {
         Layout.fillHeight: true
+        Layout.minimumHeight: UiTheme.toolbarContentHeight
         hoverEnabled: true
         variant: "segment"
         labelSize: 11

@@ -292,9 +292,14 @@ int runApplication(int argc, char *argv[])
         const QString isolatedPath = startupSmokeDirectory->path();
         const QByteArray isolatedHome = isolatedPath.toLocal8Bit();
 #if defined(Q_OS_WIN)
+        const QString roamingPath = QDir(isolatedPath).filePath(QStringLiteral("AppData/Roaming"));
+        // JUCE asks the Windows shell for AppData without requesting directory creation.
+        if (!QDir().mkpath(roamingPath)) {
+            qCritical() << "[startup-smoke] Could not create isolated AppData directory" << roamingPath;
+            return 2;
+        }
         qputenv("USERPROFILE", isolatedHome);
-        qputenv("APPDATA", QDir(isolatedPath)
-                                .filePath(QStringLiteral("AppData/Roaming")).toLocal8Bit());
+        qputenv("APPDATA", QDir::toNativeSeparators(roamingPath).toLocal8Bit());
 #else
         qputenv("HOME", isolatedHome);
 #endif
@@ -1392,6 +1397,7 @@ int runApplication(int argc, char *argv[])
                             const QPointF from = titleColumn->mapToScene({titleColumn->width() / 2, titleColumn->height() / 2});
                             const QPointF to = artistColumn->mapToScene({artistColumn->width() / 2, artistColumn->height() / 2});
                             sendMouse(QEvent::MouseButtonPress, from, Qt::LeftButton, Qt::LeftButton);
+                            sendMouse(QEvent::MouseMove, (from + to) / 2, Qt::NoButton, Qt::LeftButton);
                             sendMouse(QEvent::MouseMove, to, Qt::NoButton, Qt::LeftButton);
                             sendMouse(QEvent::MouseButtonRelease, to, Qt::LeftButton, Qt::NoButton);
                             const auto columnOrder = browser->property("columnOrder").value<QJSValue>().toVariant().toList();
@@ -1949,6 +1955,7 @@ int runApplication(int argc, char *argv[])
                             return;
                         }
                         qInfo() << "[startup-smoke] Initialized root close accepted";
+                        app.exit(0);
                     });
                 }
             }

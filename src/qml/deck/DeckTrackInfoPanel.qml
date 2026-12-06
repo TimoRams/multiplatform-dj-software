@@ -551,7 +551,7 @@ Item {
                         readonly property real reservedWidth: analysisIndicator.labelMode === 2
                             ? fullAnalysisText.width : analysisIndicator.labelMode === 1
                             ? shortAnalysisText.width : analysisPercentageText.width
-                        width: Math.min(analysisIndicator.availableWidth, reservedWidth)
+                        width: Math.min(analysisIndicator.availableWidth, Math.ceil(reservedWidth) + 1)
                         text: (analysisIndicator.labelMode === 2 ? "ANALYZING "
                                : analysisIndicator.labelMode === 1 ? "ANL " : "")
                               + Math.round(analysisIndicator.progress * 100) + "%"

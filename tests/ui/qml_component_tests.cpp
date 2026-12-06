@@ -4387,12 +4387,15 @@ bool qmlMergeRuntimeTests()
                           && source->property("serviceCount").toInt() == 2,
                       "local rekordbox is a library under Local, not an additional physical device");
         QSignalSpy usbOpens(source.get(), SIGNAL(usbLibraryRequested()));
-        auto* refresh = findVisualItem(sourceItem, "sourceRbRefresh");
-        auto* rbRow = findVisualItem(sourceItem, "sourceLibraryRow1");
-        ok &= require(refresh && rbRow
-                          && rbRow->contains(refresh->mapToItem(rbRow, refresh->boundingRect().center())),
+        ok &= require(QTest::qWaitFor([&] {
+            auto* refresh = findVisualItem(sourceItem, "sourceRbRefresh");
+            auto* rbRow = findVisualItem(sourceItem, "sourceLibraryRow1");
+            return refresh && rbRow && refresh->isVisible()
+                && rbRow->contains(refresh->mapToItem(rbRow, refresh->boundingRect().center()));
+        }, 1000),
                       "RB refresh is inside the local rekordbox row");
-        ok &= clickItem(sourceWindow, refresh, "RB refresh icon can be clicked independently");
+        ok &= clickItem(sourceWindow, findVisualItem(sourceItem, "sourceRbRefresh"),
+                        "RB refresh icon can be clicked independently");
         ok &= require(deviceLibrary->property("localRbRefreshes").toInt() == 1
                           && deviceLibrary->property("selectedDeviceId").toString().isEmpty()
                           && usbOpens.isEmpty(),
@@ -5077,10 +5080,11 @@ bool stemsSettingsRuntimeTests()
         ok &= require(fits, "Settings navigation adapts and Apply stays below the scroll viewport");
         if (size.height() <= 272) {
             ok &= clickItem(settingsHost, picker, "compact Settings opens the category list");
-            QTest::qWait(50);
-            ok &= require(categories->isVisible() && !footer->isVisible()
-                              && categories->height() > 44
-                              && categories->property("contentHeight").toReal() > categories->height(),
+            ok &= require(QTest::qWaitFor([&] {
+                return categories->isVisible() && !footer->isVisible()
+                    && categories->height() > 44
+                    && categories->property("contentHeight").toReal() > categories->height();
+            }, 1000),
                           "categories use the Settings viewport and can scroll on small screens");
             const auto start = categories->mapToScene(
                 QPointF(categories->width() / 2, categories->height() * 0.8)).toPoint();
