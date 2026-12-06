@@ -500,14 +500,23 @@ bool testSelectiveColorFx(const QString& path)
     graph.setPlaybackRate(1.05);
     graph.setKeylockEnabled(true);
     graph.seekToSeconds(0.25);
-    for (int block = 0; block < 60; ++block) {
+    // The seed worker runs asynchronously. Give it time between callbacks,
+    // then measure the warmed-up route rather than the direct bridge.
+    for (int block = 0; block < 100 && graph.timeStretch().getLatencySamples() == 0; ++block) {
         render();
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
+    const int latency = graph.timeStretch().getLatencySamples();
+    for (int sample = 0; sample < latency; sample += frames)
+        render();
     const auto keylock = energy(render);
-    ok &= require(graph.timeStretch().getLatencySamples() > 0
-                      && keylock[1] > 0.1 && keylock[0] < keylock[1] * 0.4,
-                  "active Keylock preserves the selective effect");
+    if (!require(latency > 0 && graph.timeStretch().getLatencySamples() > 0
+                     && keylock[1] > 0.1 && keylock[0] < keylock[1] * 0.4,
+                 "active Keylock preserves the selective effect")) {
+        std::cerr << "Keylock latency=" << graph.timeStretch().getLatencySamples()
+                  << " selective levels=" << keylock[0] << '/' << keylock[1] << '\n';
+        ok = false;
+    }
     graph.setKeylockEnabled(false);
     graph.setPlaybackRate(1.0);
     graph.seekToSeconds(0.25);
@@ -1237,7 +1246,7 @@ int main(int argc, char** argv)
     ok &= require(writeTransientWave(transientPath), "transient fixture");
     ok &= require(writeWave(sweepPath, 48'000.0, 2, 220.0), "sweep fixture");
     ok &= require(writeWave(spinPath, 48'000.0, 2, 220.0, 576'000), "spin fixture");
-    ok &= require(writeWave(colorPath, 48'000.0, 1, 220.0), "selective Color FX fixture");
+    ok &= require(writeWave(colorPath, 48'000.0, 1, 220.0, 96'000), "selective Color FX fixture");
     if (std::getenv("BROCKDJ_LOOP_RECOVERY_ONLY") != nullptr)
         return ok && testLoopCommandsAndCacheRecovery(spinPath) ? 0 : 1;
     ok &= testLoopCommandsAndCacheRecovery(spinPath);

@@ -876,6 +876,9 @@ target_include_directories(BrockDJ_deck_audio_graph_tests PRIVATE src src/deck)
 target_link_libraries(BrockDJ_deck_audio_graph_tests PRIVATE Qt6::Core Qt6::Gui juce::juce_core juce::juce_data_structures juce::juce_audio_basics juce::juce_audio_formats juce::juce_audio_devices juce::juce_dsp juce::juce_events ThirdParty::RubberBand ThirdParty::SignalsmithDSP ThirdParty::SignalsmithStretch)
 target_compile_definitions(BrockDJ_deck_audio_graph_tests PRIVATE JUCE_USE_CURL=0 JUCE_WEB_BROWSER=0 JUCE_USE_MP3AUDIOFORMAT=1)
 target_compile_features(BrockDJ_deck_audio_graph_tests PRIVATE cxx_std_23)
+if(MSVC)
+    target_link_options(BrockDJ_deck_audio_graph_tests PRIVATE /STACK:8388608)
+endif()
 add_test(NAME deck_audio_graph COMMAND BrockDJ_deck_audio_graph_tests)
 
 add_executable(BrockDJ_deck_transport_tests

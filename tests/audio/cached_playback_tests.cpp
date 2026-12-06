@@ -137,11 +137,23 @@ bool checkStemPlayback(AudioPageCache& cache, const AudioCacheHandle& handle,
                       "completed live stems remain audible across readiness blocks");
     }
 
+    if (!require(waitPages(cache, otherHandle), "other track pages are resident"))
+        return false;
     CachedPlaybackAudioSource otherReference(cache, otherHandle), otherStemmed(cache, otherHandle);
     otherStemmed.setStemMixState(&state);
-    otherReference.getNextAudioBlock({&original, 0, 512});
-    otherStemmed.getNextAudioBlock({&output, 0, 512});
-    ok &= require(!differsFrom(1.0f, 0.0f), "stem data from a previous track is ignored");
+    const auto renderOther = [&] {
+        otherReference.getNextAudioBlock({&original, 0, 512});
+        otherStemmed.getNextAudioBlock({&output, 0, 512});
+    };
+    for (int block = 0; block < 3; ++block)
+        renderOther();
+    ok &= require(original.getMagnitude(0, 512) > 0.0f, "other track reference is audible");
+    ok &= require(!differsFrom(0.0f, 0.0f), "foreign stem samples are ignored without bypassing the deck mute");
+    state.resetGains();
+    for (int block = 0; block < 3; ++block)
+        renderOther();
+    ok &= require(original.getMagnitude(0, 512) > 0.0f && !differsFrom(1.0f, 0.0f),
+                  "resetting the deck mute restores the other track's original mix");
     return ok;
 }
 }
