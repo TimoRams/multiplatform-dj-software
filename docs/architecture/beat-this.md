@@ -4,12 +4,11 @@ Beat This! supplies beat and downbeat evidence to the Track Analysis job. BrockD
 
 ## Models and operation
 
-- **Classic DSP** remains the default until comparative validation on annotated music supports switching defaults.
-- **Hybrid AI – Small** is immediately available offline in release builds. The application ships the 10,555,642-byte `small0` export.
+- **Hybrid AI – Small** is the default when the bundled model is available. It works offline. The application ships the 10,555,642-byte `small0` export. An explicit Classic or Full selection is retained; builds without the model default to Classic DSP.
 - **Hybrid AI – Full** uses the 83,162,700-byte `final0` export. Install or remove the model in **Settings → Track Analysis**. Downloads are explicit, cancellable, size-checked, SHA-256 verified and atomically installed. Both models run with the CPU execution provider.
-- The selected engine applies to new analysis jobs. Existing beat, key and waveform results retain their original provenance. The track context menu names the selected engine and offers a one-track Small override when a different engine is selected. Edited, locked and imported grids stay protected, including against results already in flight.
+- On deck load, an automatic local grid from another engine is upgraded in the background when Hybrid is selected. Phrases are recomputed on the resulting grid; valid key and waveform data are reused. The track context menu names the selected engine and offers a one-track Small override when a different engine is selected. Edited, locked and imported grids stay protected, including against results already in flight.
 - The Library shows the current step, the model and inference window, and the final beatgrid outcome. A failed model attempt displays its reason and the resulting Classic fallback or retained grid. The completion message appears after the database acknowledges the write.
-- When inference or grid validation fails, the worker retains an existing grid or uses Classic DSP for an empty grid. A newly computed neural grid for a playing or scratching deck is queued until the transport is idle. Library jobs continue using the existing reload notification.
+- When inference or grid validation fails, the worker retains a previously analyzed grid or runs Classic DSP. The stored fingerprint keeps the actual origin and the attempted Hybrid configuration separately, so deck loads do not keep retrying the same fallback. Explicit reanalysis can retry. A newly computed neural grid for a playing or scratching deck is queued until the transport is idle; the phrase strip can show the new boundaries immediately without changing or persisting the live grid.
 - The development-only environment overrides `BROCKDJ_BEAT_THIS_SMALL_PATH` and `BROCKDJ_BEAT_THIS_FULL_PATH` point to local copies of the pinned ONNX models. All copies pass the same checksum verification. The **Neural Beat Analysis** developer panel shows the last attempt and can copy its JSON report.
 
 ## Frontend, predictions and grid fitting

@@ -557,6 +557,10 @@ void WaveformAnalyzer::run()
     }
 
     {
+        const bool refreshHybridGrid = m_analyzePhrases && !seed.beatGrid.protectedFromAnalysis()
+            && m_options.needsHybridGrid(seed.beatFingerprint);
+        const bool analyzeGrid = m_reanalyzeExisting || seed.bpm <= 0.0
+            || (m_analyzePhrases && seed.beats.empty()) || refreshHybridGrid;
         const analysis_internal::AnalysisOrchestratorInput orchestratorInput{
             *reader,
             &working,
@@ -568,10 +572,10 @@ void WaveformAnalyzer::run()
             haveFullWaveform,
             [this]() { return shouldPauseBackgroundWork(); },
             m_options,
-            m_reanalyzeExisting || seed.bpm <= 0,
+            analyzeGrid,
             m_reanalyzeExisting || seed.detectedKey.isEmpty(),
             m_analyzePhrases && (m_reanalyzeExisting || seed.phrases.empty()
-                || seed.bpm <= 0),
+                || !seed.sections.phraseCurrent() || analyzeGrid),
         };
         if (!analysis_internal::runAnalysisOrchestrator(orchestratorInput))
             return;

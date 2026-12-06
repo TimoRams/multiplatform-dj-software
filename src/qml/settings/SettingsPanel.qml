@@ -1928,6 +1928,12 @@ Item {
                             }
                             Label {
                                 Layout.fillWidth: true
+                                text: qsTr("Hybrid: Beat This! erkennt Beats und Taktanfänge. Die Phrasenanalyse kombiniert das geprüfte Beatgrid mit Harmonie, Klangfarbe und Energie.")
+                                wrapMode: Text.WordWrap
+                                color: UiTheme.textLabel
+                            }
+                            Label {
+                                Layout.fillWidth: true
                                 text: settingsManager && settingsManager.beatThisFullInstalled
                                     ? qsTr("Full · final0 · 83,2 MB · Installiert · MIT · CPU")
                                     : qsTr("Full · final0 · 83,2 MB · Optionaler Download · MIT · CPU")

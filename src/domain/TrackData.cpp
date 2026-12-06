@@ -99,11 +99,26 @@ analysis::AnalysisResult TrackData::createAnalysisSeed() const
     return seed;
 }
 
-bool TrackData::applyAnalysisResult(const analysis::AnalysisResult& result)
+bool TrackData::analysisPhrasesMatchGrid(const analysis::AnalysisResult& result) const
+{
+    QMutexLocker locker(&m_mutex);
+    if (m_segmentOrigin != SegmentOrigin::Local)
+        return false;
+    const bool protectedGrid = m_beatGridInfo.protectedFromAnalysis()
+        || (result.beatGridEditRevision && *result.beatGridEditRevision != m_beatGridEditRevision);
+    return !protectedGrid
+        || std::ranges::equal(m_beatGrid, result.beats, [](const BeatMarker& a, const BeatMarker& b) {
+            return a.positionSec == b.positionSec && a.isDownbeat == b.isDownbeat
+                && a.beatInBar == b.beatInBar;
+        });
+}
+
+bool TrackData::applyAnalysisResult(const analysis::AnalysisResult& result, bool waveformOnly)
 {
     Q_ASSERT(QThread::currentThread() == thread());
     if (!result.validated || !result.complete || !result.error.isEmpty())
         return false;
+    const bool matchingPhraseGrid = !waveformOnly && analysisPhrasesMatchGrid(result);
     {
         QMutexLocker locker(&m_mutex);
         m_totalExpected = result.totalExpected;
@@ -126,14 +141,9 @@ bool TrackData::applyAnalysisResult(const analysis::AnalysisResult& result)
         m_progressiveNormalizationStates.clear();
         m_progressiveDirtyLineChunks.clear();
         m_progressivePendingLineChunks.clear();
-        const bool protectedGrid = m_beatGridInfo.protectedFromAnalysis()
+        const bool protectedGrid = waveformOnly || m_beatGridInfo.protectedFromAnalysis()
             || (result.beatGridEditRevision && *result.beatGridEditRevision != m_beatGridEditRevision);
-        const bool matchingGrid = !protectedGrid
-            || std::ranges::equal(m_beatGrid, result.beats, [](const BeatMarker& a, const BeatMarker& b) {
-                return a.positionSec == b.positionSec && a.isDownbeat == b.isDownbeat
-                    && a.beatInBar == b.beatInBar;
-            });
-        if (m_segmentOrigin == SegmentOrigin::Local && matchingGrid && !result.phrases.empty()) {
+        if (matchingPhraseGrid && !result.phrases.empty()) {
             m_segments = result.phrases;
             m_phraseAnalysisVersion = result.sections.phrase;
         }
@@ -149,7 +159,7 @@ bool TrackData::applyAnalysisResult(const analysis::AnalysisResult& result)
             m_beatAnalysisVersion = result.sections.beatGrid;
             m_beatFingerprint = result.beatFingerprint;
         }
-        if (!result.detectedKey.isEmpty()) {
+        if (!waveformOnly && !result.detectedKey.isEmpty()) {
             m_detectedKey = result.detectedKey;
             m_keyAnalysisVersion = result.sections.key;
             m_keyFingerprint = result.keyFingerprint;
@@ -160,6 +170,8 @@ bool TrackData::applyAnalysisResult(const analysis::AnalysisResult& result)
     emit rgbWaveformUpdated();
     emit overviewRgbUpdated();
     emit peakMipUpdated();
+    if (waveformOnly)
+        return true;
     emit bpmAnalyzed();
     emit beatgridChanged();
     emit segmentsAnalyzed();

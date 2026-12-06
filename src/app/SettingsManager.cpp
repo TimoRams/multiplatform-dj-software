@@ -186,9 +186,10 @@ void SettingsManager::init()
 
 QString SettingsManager::beatAnalysisEngine() const
 {
-    const auto selected = getUiState(QStringLiteral("beatAnalysisEngine"), QStringLiteral("classic"));
-    if (selected == QLatin1String("small") || selected == QLatin1String("full")) return selected;
-    return QStringLiteral("classic");
+    const auto selected = getUiState(QStringLiteral("beatAnalysisEngine"), {});
+    if (selected == QLatin1String("classic") || selected == QLatin1String("small")
+        || selected == QLatin1String("full")) return selected;
+    return beatThisAvailable() ? QStringLiteral("small") : QStringLiteral("classic");
 }
 
 void SettingsManager::setBeatAnalysisEngine(const QString& value)

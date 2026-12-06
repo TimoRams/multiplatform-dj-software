@@ -1,4 +1,5 @@
 #include "FeatureAnalysis.h"
+#include "PitchClassProfile.h"
 #include "analysis/SongParts.h"
 
 #include <juce_audio_basics/juce_audio_basics.h>
@@ -162,6 +163,8 @@ AnalysisFeatures AnalysisFeatureExtractor::extract(juce::AudioFormatReader& read
         : reader.lengthInSamples;
     const juce::int64 lastStart = std::max<juce::int64>(0, analysisSamples - out.frameSize);
     juce::int64 hopCount = 0;
+    juce::int64 nextHarmonicSample = 0;
+    const auto harmonicInterval = std::max<juce::int64>(1, std::llround(out.sampleRate * 0.125));
     const juce::int64 totalHops = std::max<juce::int64>(1, (lastStart / out.hopSize) + 1);
 
     for (juce::int64 pos = 0; pos <= lastStart; pos += out.hopSize) {
@@ -222,6 +225,11 @@ AnalysisFeatures AnalysisFeatureExtractor::extract(juce::AudioFormatReader& read
         out.highEnergy.push_back(high);
         out.spectralFlux.push_back(flux);
         out.lowSpectralFlux.push_back(lowFlux);
+        if (pos >= nextHarmonicSample) {
+            out.harmony.push_back({(pos + out.frameSize * 0.5) / out.sampleRate,
+                detail::pitchClassProfile(magnitudes, out.sampleRate / fftSize, true)});
+            nextHarmonicSample += harmonicInterval;
+        }
 
         // Every bin from 1..bins is rewritten next iteration and bin 0 is never
         // written, so swapping is equivalent to the copy this used to make.
@@ -305,10 +313,9 @@ std::vector<TrackSegment> PhraseAnalyzer::analyze(juce::AudioFormatReader& reade
         return {};
 
     extractFeatures(reader, blocks);
-    if (downbeats.size() >= 2)
-        blocks = groupBars(blocks);
+    blocks = groupBlocks(blocks, downbeats.size() >= 2 ? kBarsPerBlock : 1);
     normalizeAndLabel(blocks);
-    return analysis::toSongParts(smoothAndMergeSegments(blocks, durationSec));
+    return classifyParts(blocks, durationSec);
 }
 
 std::vector<TrackSegment> PhraseAnalyzer::analyze(const analysis::AnalysisFeatures& features,
@@ -331,7 +338,12 @@ std::vector<TrackSegment> PhraseAnalyzer::analyze(const analysis::AnalysisFeatur
     if (blocks.empty())
         return {};
 
+    auto harmonicFrame = features.harmony.cbegin();
     for (auto& block : blocks) {
+        for (; harmonicFrame != features.harmony.cend() && harmonicFrame->timeSec < block.endTime;
+             ++harmonicFrame)
+            for (size_t pitch = 0; pitch < block.harmony.size(); ++pitch)
+                block.harmony[pitch] += harmonicFrame->pitchClasses[pitch];
         const size_t startFrame = features.secondsToFrame(block.startTime);
         const size_t endFrame = std::min(features.rms.size(), features.secondsToFrame(block.endTime));
         if (startFrame >= endFrame || endFrame > features.rms.size())
@@ -339,24 +351,26 @@ std::vector<TrackSegment> PhraseAnalyzer::analyze(const analysis::AnalysisFeatur
 
         double rms = 0.0;
         double low = 0.0;
-        double onset = 0.0;
+        double mid = 0.0, high = 0.0;
         for (size_t i = startFrame; i < endFrame; ++i) {
             rms += features.rms[i];
             if (i < features.lowEnergy.size())
                 low += features.lowEnergy[i];
-            if (i < features.onsetStrength.size())
-                onset += features.onsetStrength[i];
+            if (i < features.midEnergy.size() && i < features.highEnergy.size()) {
+                mid += features.midEnergy[i];
+                high += features.highEnergy[i];
+            }
         }
         const double inv = 1.0 / static_cast<double>(endFrame - startFrame);
         block.overallRms = static_cast<float>(rms * inv);
         block.lowBandRms = static_cast<float>(low * inv);
-        block.hasSignal = (block.overallRms > 0.04f || onset * inv > 0.05);
+        block.midBand = static_cast<float>(mid * inv);
+        block.highBand = static_cast<float>(high * inv);
     }
 
-    if (downbeats.size() >= 2)
-        blocks = groupBars(blocks);
+    blocks = groupBlocks(blocks, downbeats.size() >= 2 ? kBarsPerBlock : 1);
     normalizeAndLabel(blocks);
-    auto segments = smoothAndMergeSegments(blocks, durationSec);
+    auto segments = classifyParts(blocks, durationSec);
     for (auto& segment : segments) {
         const size_t startFrame = features.secondsToFrame(segment.startTime);
         const size_t endFrame = std::min(features.rms.size(), features.secondsToFrame(segment.endTime) + 1);
@@ -367,7 +381,7 @@ std::vector<TrackSegment> PhraseAnalyzer::analyze(const analysis::AnalysisFeatur
             energy += features.rms[i];
         segment.confidence = static_cast<float>(std::clamp(energy / static_cast<double>(endFrame - startFrame), 0.0, 1.0));
     }
-    return analysis::toSongParts(segments);
+    return segments;
 }
 
 
@@ -410,8 +424,8 @@ std::vector<PhraseAnalyzer::PhraseBlock> PhraseAnalyzer::buildBlocks(
 // Keep four-bar context for classification, but let a sustained change on any
 // downbeat replace nearby coarse boundaries. A single fill has the old energy
 // on both sides, so it cannot establish a new section by itself.
-std::vector<PhraseAnalyzer::PhraseBlock> PhraseAnalyzer::groupBars(
-    const std::vector<PhraseBlock>& bars) const
+std::vector<PhraseAnalyzer::PhraseBlock> PhraseAnalyzer::groupBlocks(
+    const std::vector<PhraseBlock>& bars, size_t blocksPerGroup) const
 {
     float maxOverall = 0.0f;
     float maxLow = 0.0f;
@@ -420,17 +434,98 @@ std::vector<PhraseAnalyzer::PhraseBlock> PhraseAnalyzer::groupBars(
         maxLow = std::max(maxLow, bar.lowBandRms);
     }
     std::vector<bool> transition(bars.size(), false);
+    std::vector<bool> arrangementBoundary(bars.size(), false);
+    std::vector<float> harmonicNovelty(bars.size(), 0.0f);
+    // A four-bar window on each side discounts chord changes inside a
+    // repeating progression. Use two time blocks without a beatgrid.
+    const size_t context = blocksPerGroup == 1 ? 2 : 4;
+    using PitchProfile = std::array<float, 12>;
+    std::vector<PitchProfile> normalizedHarmony(bars.size());
+    std::vector<bool> voiced(bars.size());
+    for (size_t i = 0; i < bars.size(); ++i) {
+        const auto& profile = bars[i].harmony;
+        const float mass = std::accumulate(profile.begin(), profile.end(), 0.0f);
+        voiced[i] = mass >= 2.0f && bars[i].overallRms >= 0.15f * maxOverall;
+        if (voiced[i])
+            for (size_t pitch = 0; pitch < profile.size(); ++pitch)
+                normalizedHarmony[i][pitch] = profile[pitch] / mass;
+    }
+    const auto pitchDistance = [](const PitchProfile& a, const PitchProfile& b) {
+        float distance = 0.0f;
+        for (size_t pitch = 0; pitch < a.size(); ++pitch)
+            distance += std::abs(a[pitch] - b[pitch]);
+        return distance * 0.5f;
+    };
+    for (size_t i = context; i + context <= bars.size(); ++i) {
+        if (!std::all_of(voiced.begin() + i - context, voiced.begin() + i + context,
+                         [](bool value) { return value; }))
+            continue;
+        const auto distribution = [&](size_t start) {
+            PitchProfile sum{};
+            for (size_t bar = start; bar < start + context; ++bar)
+                for (size_t pitch = 0; pitch < sum.size(); ++pitch)
+                    sum[pitch] += normalizedHarmony[bar][pitch];
+            return sum;
+        };
+        harmonicNovelty[i] = pitchDistance(distribution(i - context), distribution(i)) / context;
+
+        // Order alone counts only when both patterns repeat. Compare all
+        // rotations so a different starting chord is not a new progression.
+        if (blocksPerGroup == 1 || i < 2 * context || i + 2 * context > bars.size()
+            || !std::all_of(voiced.begin() + i - 2 * context, voiced.begin() + i + 2 * context,
+                            [](bool value) { return value; }))
+            continue;
+        const auto sequenceDistance = [&](size_t left, size_t right, size_t rotation) {
+            float distance = 0.0f;
+            for (size_t bar = 0; bar < context; ++bar)
+                distance += pitchDistance(normalizedHarmony[left + bar],
+                    normalizedHarmony[right + (bar + rotation) % context]);
+            return distance / context;
+        };
+        const float variation = std::max(sequenceDistance(i - 2 * context, i - context, 0),
+                                         sequenceDistance(i, i + context, 0));
+        if (variation > 0.22f)
+            continue;
+        float between = sequenceDistance(i - context, i, 0);
+        for (size_t rotation = 1; rotation < context; ++rotation)
+            between = std::min(between, sequenceDistance(i - context, i, rotation));
+        harmonicNovelty[i] = std::max(harmonicNovelty[i], between - variation);
+    }
+    std::vector<bool> harmonicBoundary(bars.size(), false);
+    for (size_t first = 2; first + 1 < bars.size();) {
+        if (harmonicNovelty[first] < 0.35f) {
+            ++first;
+            continue;
+        }
+        size_t end = first + 1;
+        while (end + 1 < bars.size() && harmonicNovelty[end] == harmonicNovelty[first])
+            ++end;
+        const auto from = harmonicNovelty.begin() + first - 2;
+        const auto to = harmonicNovelty.begin() + std::min(bars.size(), end + 2);
+        if (*std::max_element(from, to) <= harmonicNovelty[first])
+            harmonicBoundary[first + (end - first - 1) / 2] = true;
+        first = end;
+    }
+    const auto brightness = [](const PhraseBlock& bar) {
+        return bar.highBand / std::max(1e-6f, bar.midBand + bar.highBand);
+    };
     for (size_t i = 2; i + 1 < bars.size(); ++i) {
-        const auto sustainedChange = [&](auto field, float scale) {
-            const float a = bars[i - 2].*field, b = bars[i - 1].*field;
-            const float c = bars[i].*field, d = bars[i + 1].*field;
+        const auto sustainedChange = [&](auto measure, float threshold) {
+            const float a = measure(bars[i - 2]), b = measure(bars[i - 1]);
+            const float c = measure(bars[i]), d = measure(bars[i + 1]);
             const float separation = std::max(std::min(c, d) - std::max(a, b),
                                               std::min(a, b) - std::max(c, d));
             const float variation = std::max(std::abs(a - b), std::abs(c - d));
-            return separation > std::max(0.09f * scale, variation);
+            return separation > std::max(threshold, variation);
         };
-        transition[i] = sustainedChange(&PhraseBlock::overallRms, maxOverall)
-            || sustainedChange(&PhraseBlock::lowBandRms, maxLow);
+        const bool audibleSpectrum = std::all_of(bars.begin() + i - 2, bars.begin() + i + 2,
+            [maxOverall](const PhraseBlock& bar) {
+                return bar.overallRms > 0.15f * maxOverall && bar.midBand + bar.highBand > 0.05f;
+            });
+        arrangementBoundary[i] = harmonicBoundary[i] || (audibleSpectrum && sustainedChange(brightness, 0.15f));
+        transition[i] = arrangementBoundary[i]
+            || sustainedChange([](const PhraseBlock& bar) { return bar.overallRms; }, 0.09f * maxOverall)
+            || sustainedChange([](const PhraseBlock& bar) { return bar.lowBandRms; }, 0.09f * maxLow);
     }
 
     std::vector<PhraseBlock> blocks;
@@ -442,10 +537,10 @@ std::vector<PhraseAnalyzer::PhraseBlock> PhraseAnalyzer::groupBars(
         overall += bar.overallRms * length;
         low += bar.lowBandRms * length;
         if (end < bars.size() && !transition[end]) {
-            if (end % kBarsPerBlock != 0)
+            if (end % blocksPerGroup != 0)
                 continue;
-            const auto from = end - kBarsPerBlock / 2;
-            const auto to = std::min(bars.size(), end + kBarsPerBlock / 2 + 1);
+            const auto from = end - blocksPerGroup / 2;
+            const auto to = std::min(bars.size(), end + blocksPerGroup / 2 + 1);
             if (std::any_of(transition.begin() + from, transition.begin() + to,
                             [](bool detected) { return detected; }))
                 continue;
@@ -456,11 +551,54 @@ std::vector<PhraseAnalyzer::PhraseBlock> PhraseAnalyzer::groupBars(
         const double span = block.endTime - block.startTime;
         block.overallRms = static_cast<float>(overall / span);
         block.lowBandRms = static_cast<float>(low / span);
+        block.arrangementBoundary = arrangementBoundary[first];
         blocks.push_back(block);
         first = end;
         overall = low = 0.0;
     }
     return blocks;
+}
+
+std::vector<TrackSegment> PhraseAnalyzer::classifyParts(
+    std::vector<PhraseBlock>& blocks, double durationSec) const
+{
+    const auto parts = analysis::toSongParts(smoothAndMergeSegments(blocks, durationSec));
+    std::vector<TrackSegment> result;
+    auto block = blocks.cbegin();
+    for (const auto& part : parts) {
+        auto section = part;
+        const auto useNeutralLabel = [](TrackSegment& segment) {
+            segment.label = QStringLiteral("Section");
+            segment.colorHex = QStringLiteral("#687786");
+        };
+        const auto first = result.size();
+        for (; block != blocks.cend() && block->startTime < part.endTime; ++block) {
+            if (block->arrangementBoundary && block->startTime > section.startTime
+                && part.label != QStringLiteral("Silence")) {
+                section.endTime = block->startTime;
+                result.push_back(section);
+                section.startTime = block->startTime;
+            }
+        }
+        section.endTime = part.endTime;
+        result.push_back(section);
+        // An energy envelope alone cannot name every arrangement change inside it.
+        if (result.size() > first + 1) {
+            for (auto i = first; i < result.size(); ++i) {
+                if ((i == first && part.label == QStringLiteral("Intro"))
+                    || (i + 1 == result.size() && part.label == QStringLiteral("Outro")))
+                    continue;
+                useNeutralLabel(result[i]);
+            }
+        }
+        for (auto i = first; i < result.size(); ++i) {
+            auto& segment = result[i];
+            if (segment.label != QStringLiteral("Silence")
+                && segment.endTime - segment.startTime > brockdj::structure::kMaxBuildSec)
+                useNeutralLabel(segment);
+        }
+    }
+    return result;
 }
 
 void PhraseAnalyzer::extractFeatures(juce::AudioFormatReader& reader,

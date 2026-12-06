@@ -971,6 +971,7 @@ private:
     [[nodiscard]] engine::scratch::ScratchLoopCtx scratchLoopCtx() const noexcept;
     void updateScrubPlayheadAnchor();
     void tickScratchPhysics();
+    void publishDisplayedSegments(QVariantList segments);
     void decayJogNudge();
     void emitPlaybackStateChanged() {
         emit progressChanged(); emit vuLevelChanged(); emit gainReductionChanged();

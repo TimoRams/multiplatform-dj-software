@@ -302,6 +302,124 @@ int main()
                       "drop and bass exit should land on their downbeats through a pickup fill");
     }
     {
+        // Compressed arrangement: constant loudness and bass, but a brighter
+        // layer enters off the four-bar grid, then leaves. A one-bar fill
+        // elsewhere should not create a section.
+        constexpr double duration = 96.0;
+        constexpr double entry = 34.0;
+        constexpr double exit = 66.0;
+        analysis::AnalysisFeatures features;
+        features.sampleRate = 16;
+        features.hopSize = 1;
+        features.durationSec = duration;
+        std::vector<TrackData::BeatMarker> beats;
+        for (int i = 0; i < duration; i += 2) {
+            TrackData::BeatMarker marker;
+            marker.positionSec = i;
+            marker.isDownbeat = true;
+            beats.push_back(marker);
+        }
+        for (int i = 0; i < duration * features.sampleRate; ++i) {
+            const double t = features.frameToSeconds(i);
+            const bool bright = (entry <= t && t < exit) || (14 <= t && t < 16);
+            features.rms.push_back(0.8f);
+            features.lowEnergy.push_back(0.7f);
+            features.midEnergy.push_back(bright ? 0.3f : 0.8f);
+            features.highEnergy.push_back(bright ? 0.8f : 0.3f);
+        }
+        const auto parts = PhraseAnalyzer().analyze(features, beats, duration);
+        ok &= expect(parts.size() == 3 && parts[0].startTime == 0 && parts[0].endTime == entry
+                      && parts[1].startTime == entry && parts[1].endTime == exit
+                      && parts[2].startTime == exit && parts[2].endTime == duration
+                      && std::all_of(parts.begin(), parts.end(), [](const auto& part) {
+                          return part.label == QStringLiteral("Section");
+                      }), "spectral changes survive equal-energy merging without invented roles or fill boundaries");
+        std::fill(features.midEnergy.begin(), features.midEnergy.end(), 0.8f);
+        std::fill(features.highEnergy.begin(), features.highEnergy.end(), 0.3f);
+        const auto flat = PhraseAnalyzer().analyze(features, beats, duration);
+        ok &= expect(flat.size() == 1 && flat.front().label == QStringLiteral("Section")
+                      && flat.front().endTime == duration,
+                      "flat material should not get invented phrase boundaries");
+    }
+    {
+        constexpr int bars = 28;
+        constexpr double duration = bars * 2.0;
+        constexpr double entry = 18.0, exit = 38.0;
+        std::vector<TrackData::BeatMarker> beats;
+        for (int bar = 0; bar < bars; ++bar) {
+            TrackData::BeatMarker marker;
+            marker.positionSec = bar * 2.0;
+            marker.isDownbeat = true;
+            beats.push_back(marker);
+        }
+        GeneratedReader reader(44100, duration, [=](double t, int) {
+            constexpr std::array<double, 4> a{261.626, 329.628, 391.995, 493.883};
+            constexpr std::array<double, 4> b{277.183, 349.228, 415.305, 466.164};
+            const auto& progression = t >= entry && t < exit ? b : a;
+            const double phase = 2 * std::numbers::pi * t;
+            return static_cast<float>(0.3 * std::sin(70 * phase)
+                + 0.3 * std::sin(progression[static_cast<int>(t / 2) % 4] * phase));
+        });
+        for (auto features : {analysis::extractElectronicFeatures(reader).rhythm,
+                              analysis::AnalysisFeatureExtractor().extract(reader)}) {
+            // Hold the old cues fixed to prove that harmony, not timbre or
+            // loudness, finds the two off-grid arrangement changes.
+            std::fill(features.rms.begin(), features.rms.end(), 0.8f);
+            std::fill(features.lowEnergy.begin(), features.lowEnergy.end(), 0.7f);
+            std::fill(features.midEnergy.begin(), features.midEnergy.end(), 0.6f);
+            std::fill(features.highEnergy.begin(), features.highEnergy.end(), 0.3f);
+            const auto parts = PhraseAnalyzer().analyze(features, beats, duration);
+            ok &= expect(parts.size() == 3 && parts[0].endTime == entry
+                          && parts[1].startTime == entry && parts[1].endTime == exit
+                          && parts[2].startTime == exit && parts[2].endTime == duration,
+                          "repeating pitch patterns separate A/B/A without splitting each chord");
+            features.harmony.clear();
+            const auto noHarmony = PhraseAnalyzer().analyze(features, beats, duration);
+            ok &= expect(noHarmony.size() == 1, "equal-energy passages need harmony to separate");
+        }
+    }
+    {
+        constexpr std::array<int, 4> a{0, 5, 7, 9};
+        for (const bool rotated : {false, true}) {
+            const std::array<int, 4> b = rotated ? std::array<int, 4>{5, 7, 9, 0}
+                                                : std::array<int, 4>{0, 7, 5, 9};
+            analysis::AnalysisFeatures features;
+            features.sampleRate = 64;
+            features.hopSize = 1;
+            std::vector<TrackData::BeatMarker> beats;
+            int start = 0;
+            for (int bar = 0; bar < 40; ++bar) {
+                TrackData::BeatMarker marker;
+                marker.positionSec = features.frameToSeconds(start);
+                marker.isDownbeat = true;
+                beats.push_back(marker);
+                const auto& pattern = bar >= 12 && bar < 28 ? b : a;
+                const int frames = 116 + (bar % 5) * 6;
+                for (int i = 0; i < frames; ++i) {
+                    features.rms.push_back(0.8f);
+                    features.lowEnergy.push_back(0.7f);
+                    if (i % 8 == 4) {
+                        analysis::AnalysisFeatures::HarmonicFrame frame;
+                        frame.timeSec = features.frameToSeconds(start + i);
+                        frame.pitchClasses[pattern[bar % 4]] = 1.0f;
+                        features.harmony.push_back(frame);
+                    }
+                }
+                start += frames;
+            }
+            const auto parts = PhraseAnalyzer().analyze(features, beats, features.frameToSeconds(start));
+            if (rotated) {
+                ok &= expect(parts.size() == 1, "a rotation of a repeating progression is not a new part");
+            } else {
+                ok &= expect(parts.size() == 3 && parts[0].endTime == beats[12].positionSec
+                              && parts[1].startTime == beats[12].positionSec
+                              && parts[1].endTime == beats[28].positionSec
+                              && parts[2].startTime == beats[28].positionSec,
+                              "reordered chords split on actual downbeats despite changing bar lengths");
+            }
+        }
+    }
+    {
         // A quiet bass line continues while midrange harmonies enter and
         // leave. The tempo changes after the entry; use the supplied grid.
         std::vector<TrackData::BeatMarker> beats;

@@ -1,6 +1,7 @@
 #include "deck/DjEngine.h"
 #include "deck/sync/DeckSync.h"
 #include "audio/AudioEngine.h"
+#include "waveform/WaveformAnalyzer.h"
 #include "audio/formats/AudioFormats.h"
 #include "audio/SamplerController.h"
 #include "app/AutomixController.h"
@@ -1589,7 +1590,11 @@ bool testAnalysisSettingsAndPersistence(QString& error)
         const bool preferenceWorks = runLibraryAnalysis({});
         if (previousCacheDir.isNull()) qunsetenv("XDG_CONFIG_HOME");
         else qputenv("XDG_CONFIG_HOME", previousCacheDir);
-        if (!require(overrideWorks, "one-track AI override did not run and store Small independently of Settings")
+        if (!require(defaultUpgradeWorks, "default Hybrid must replace a seeded Classic grid and rebuild its phrases")
+            || !require(phrasesWhilePlaying, "Hybrid phrases must appear during playback without changing the live grid")
+            || !require(overrideWorks, "one-track AI override did not run and store Small independently of Settings")
+            || !require(reanalysisUpdatesPlayingDeck, "stored reanalysis must replace old displayed phrases while playback continues")
+            || !require(olderDeckResultDidNotWin, "pausing must not replace library reanalysis with an older deck result")
             || !require(preferenceWorks, "reanalysis did not rerun Small and report inference and database completion"))
             return false;
 #endif
@@ -1643,11 +1648,66 @@ bool testFxManagerControls(QString& error)
     if (!require(deck1BPropertyIndex >= 0 && deck2BPropertyIndex >= 0 &&
                      enabledPropertyIndex >= 0,
                  QStringLiteral("FxManager QObject properties are missing")))
+        properties.getUserSettings()->removeValue("UI/beatAnalysisEngine");
+        const auto defaults = settings.analysisOptions();
+        juce::AudioFormatManager formats;
+        formats.registerBasicFormats();
+        WaveformAnalyzer::ResultPtr refreshed;
+        {
+            WaveformAnalyzer analyzer(&formats);
+            analyzer.setCompletionCallback([&](bool completed, auto, const QString&, auto result) {
+                if (completed)
+                    refreshed = std::move(result);
+            });
+            analyzer.startAnalysis(trackPath, 0.0, 1, seeded, defaults, false, true);
+            (void)analyzer.waitForThreadToExit(20000);
+            analyzer.shutdownAndJoin();
+        }
+        const bool defaultUpgradeWorks = defaults.beatEngine == analysis::BeatEngine::Small
+            && refreshed && refreshed->beatFingerprint == defaults.fingerprint()
+            && std::abs(refreshed->bpm - 120.0) < 1.0 && !refreshed->phrases.empty();
+        AudioDeviceService devices;
+        AudioPageCache cache(16 * 1024 * 1024);
+        AudioEngine bus(cache);
+        ControlClock clock;
+        engine::sync::SyncCoordinator sync;
+        bus.prepareToPlay(512, 48000);
+        DjEngine deck(devices, cache, bus.deck(0), clock, sync, 0);
+        deck.setLibraryDatabase(&database);
+        deck.loadTrack(trackPath);
+        const auto waitDeck = [&](auto ready) {
+            QElapsedTimer timer;
+            timer.start();
+            while (!ready() && timer.elapsed() < 20000) {
+                QCoreApplication::processEvents();
+                clock.advanceForTesting(0.004);
+                QThread::msleep(1);
+            }
+            return ready();
+        };
+        const bool loaded = waitDeck([&] { return deck.hasTrack(); });
+        deck.play();
+        const bool phrasesWhilePlaying = loaded && waitDeck([&] { return !deck.currentSegments().isEmpty(); })
+            && deck.isPlaying() && deck.getTrackData()->getBpm() == seeded.bpm;
+        // Make it possible to distinguish the stored reanalysis from the phrase preview.
+        deck.getTrackData()->setSegmentsData({{QStringLiteral("Old phrase"), 0.0f, 8.0f, {}, 1.0f}});
         return false;
     const QMetaProperty deck1BProperty =
         metaObject->property(deck1BPropertyIndex);
+        const QVariantList storedPhrases = database.trackSegmentsForTrack(trackId);
+        const bool reanalysisUpdatesPlayingDeck = deck.isPlaying() && !storedPhrases.isEmpty()
+            && storedPhrases.front().toMap().value("label") != QStringLiteral("Old phrase")
+            && deck.currentSegments() == storedPhrases && deck.getTrackData()->getBpm() == seeded.bpm;
+        deck.pause();
+        for (int tick = 0; tick < 5; ++tick)
+            clock.advanceForTesting(0.004);
+        const bool olderDeckResultDidNotWin = deck.currentSegments() == storedPhrases
+            && deck.getTrackData()->getBpm() == seeded.bpm;
     const QMetaProperty deck2BProperty =
         metaObject->property(deck2BPropertyIndex);
+        deck.prepareForShutdown();
+        bus.releaseResources();
+        deck.releaseTransportReaders();
     if (!require(deck1BProperty.isValid() && deck1BProperty.isWritable() &&
                      deck2BProperty.isValid() && deck2BProperty.isWritable(),
                  QStringLiteral("FxManager deck assignment property is not writable")) ||

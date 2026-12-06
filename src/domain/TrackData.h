@@ -136,7 +136,8 @@ public:
     // Owner-thread boundary used by WaveformAnalyzer. The seed is captured
     // before the worker starts; only applyAnalysisResult mutates this QObject.
     [[nodiscard]] analysis::AnalysisResult createAnalysisSeed() const;
-    bool applyAnalysisResult(const analysis::AnalysisResult& result);
+    bool applyAnalysisResult(const analysis::AnalysisResult& result, bool waveformOnly = false);
+    [[nodiscard]] bool analysisPhrasesMatchGrid(const analysis::AnalysisResult& result) const;
 
     void setTotalExpected(int total) {
         assertOwnerThread();

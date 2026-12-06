@@ -57,8 +57,8 @@ public:
     WaveformAnalyzer(juce::AudioFormatManager* formatManager, int pointsPerSecond = 600);
     ~WaveformAnalyzer();
 
-    // Automatic visual reconstruction keeps seeded analysis. Only an explicit
-    // reanalysis request may replace existing automatic BPM/key results.
+    // Automatic visual reconstruction keeps seeded analysis unless an
+    // unprotected local grid needs an upgrade to the selected hybrid engine.
     AnalysisGeneration startAnalysis(const QString& filePath, double seekHintSec = 0.0,
                                        std::uint64_t trackGeneration = 0,
                                        analysis::AnalysisResult seed = {},
@@ -177,6 +177,7 @@ public:
         WaveformAnalyzer::AnalysisGeneration generation = 0;
         QString filePath;
         WaveformAnalyzer::ResultPtr result;
+        bool phrasesOnly = false;
     };
     struct Overview {
         WaveformAnalyzer::AnalysisGeneration generation = 0;
@@ -197,6 +198,7 @@ public:
                 m_overview.reset();
             }
         }
+        m_deferredPhrasesPublished = false;
         m_completion = std::move(value);
     }
     void publishOverview(Overview value)
@@ -217,8 +219,14 @@ public:
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         if (m_completion && canDefer(*m_completion)) {
-            if (playingGeneration != 0 && m_completion->generation == playingGeneration)
-                return {};
+            if (playingGeneration != 0 && m_completion->generation == playingGeneration) {
+                if (m_deferredPhrasesPublished)
+                    return {};
+                m_deferredPhrasesPublished = true;
+                auto preview = *m_completion;
+                preview.phrasesOnly = true;
+                return preview;
+            }
             if (m_completion->completed) {
                 m_replaced += m_chunks.size();
                 m_chunks.clear();
@@ -231,7 +239,8 @@ public:
     }
     static bool canDefer(const Completion& value)
     {
-        return value.result && value.result->beatFingerprint.contains(QLatin1String(":beat-this-"));
+        return value.completed && value.result
+            && value.result->beatFingerprint.contains(QLatin1String(":beat-this-"));
     }
     void publishProgress(double value, bool active,
                          WaveformAnalyzer::AnalysisGeneration generation)
@@ -371,6 +380,7 @@ private:
     using ChunkKey = std::pair<WaveformAnalyzer::AnalysisGeneration, int>;
     mutable std::mutex m_mutex;
     std::optional<Completion> m_completion;
+    bool m_deferredPhrasesPublished = false;
     std::optional<Status> m_status;
     std::optional<Overview> m_overview;
     std::map<ChunkKey, Chunk> m_chunks;

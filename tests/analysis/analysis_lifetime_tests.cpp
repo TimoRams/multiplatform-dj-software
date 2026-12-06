@@ -231,6 +231,23 @@ int main(int argc, char** argv)
                       "validated completion must discard its obsolete overview publication");
         ok &= require(mailbox.take().has_value(),
                       "validated completion must remain immediately available");
+
+        analysis::AnalysisResult neural;
+        neural.beatFingerprint = QStringLiteral("electronic:beat-this-small0-test");
+        neural.phrases.push_back({QStringLiteral("Intro"), 0.0f, 4.0f, {}, 1.0f});
+        const auto neuralResult = std::make_shared<const analysis::AnalysisResult>(std::move(neural));
+        mailbox.publish({true, 44, QStringLiteral("track.wav"), neuralResult});
+        const auto preview = mailbox.take(44);
+        ok &= require(preview && preview->phrasesOnly && preview->result == neuralResult,
+                      "playing deck must receive the phrases without releasing the neural grid");
+        ok &= require(!mailbox.take(44), "playing deck must not republish the same phrases every tick");
+        const auto idleCompletion = mailbox.take();
+        ok &= require(idleCompletion && !idleCompletion->phrasesOnly && idleCompletion->result == neuralResult,
+                      "idle deck must still receive the full neural result");
+        mailbox.publish({true, 45, QStringLiteral("track.wav"), neuralResult});
+        const auto replacement = mailbox.take(45);
+        ok &= require(replacement && replacement->phrasesOnly && replacement->generation == 45,
+                      "a replacement generation must be able to publish its own phrases");
     }
     {
         CountingReader hourLongReader(60LL * 60LL * 48000LL);

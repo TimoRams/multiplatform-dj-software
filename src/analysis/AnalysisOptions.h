@@ -45,5 +45,13 @@ struct AnalysisOptions {
         }
         return dsp;
     }
+    [[nodiscard]] QString fallbackFingerprint(const QString& actual) const {
+        return actual.section(QStringLiteral("|fallback-for="), 0, 0)
+            + QStringLiteral("|fallback-for=") + fingerprint();
+    }
+    [[nodiscard]] bool needsHybridGrid(const QString& cachedFingerprint) const {
+        return beatEngine != BeatEngine::Classic && cachedFingerprint != fingerprint()
+            && !cachedFingerprint.endsWith(QStringLiteral("|fallback-for=") + fingerprint());
+    }
 };
 }

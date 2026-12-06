@@ -261,11 +261,12 @@ DjEngine::DjEngine(AudioDeviceService& audioDeviceService, AudioPageCache& audio
     });
 
     connect(m_trackData, &TrackData::segmentsAnalyzed, this, [this]() {
+        if (m_analysisReloadRequired)
+            return;
         const auto segments = m_trackData->getSegments();
-        m_currentSegments = segmentsToVariantList(segments);
-        emit segmentsChanged();
+        publishDisplayedSegments(segmentsToVariantList(segments));
 
-        if (m_libraryDb && !m_currentTrackId.isEmpty() && !m_analysisReloadRequired
+        if (m_libraryDb && !m_readOnlyExternalTrack && !m_currentTrackId.isEmpty()
             && !m_libraryDb->libraryAnalysisPending(m_currentTrackId))
             m_libraryDb->updateTrackSegments(m_currentTrackId, segments);
     });
@@ -650,11 +651,22 @@ void DjEngine::beginWaveformReanalysis(const QString& filePath)
 
 void DjEngine::onLibraryAnalysisStored(const QString& trackId)
 {
-    if (m_hasTrack && !m_readOnlyExternalTrack && trackId == m_currentTrackId && !m_analysisReloadRequired) {
+    if (!m_hasTrack || m_readOnlyExternalTrack || !m_libraryDb || trackId != m_currentTrackId)
+        return;
+    if (!m_analysisReloadRequired) {
         m_analysisReloadRequired = true;
         emit analysisReloadNoticeChanged();
     }
 }
+    publishDisplayedSegments(m_libraryDb->trackSegmentsForTrack(trackId));
+}
+
+void DjEngine::publishDisplayedSegments(QVariantList segments)
+{
+    if (m_currentSegments == segments)
+        return;
+    m_currentSegments = std::move(segments);
+    emit segmentsChanged();
 
 void DjEngine::finishWaveformReanalysis(const QString& filePath)
 {
@@ -718,8 +730,13 @@ void DjEngine::onWaveformControlTick(const ControlTickContext& context)
                 const QFileInfo current(completion->filePath);
                 if (result->identity.fileSize == static_cast<std::uint64_t>(std::max<qint64>(0, current.size()))
                     && result->identity.fileModifiedMs == current.lastModified().toMSecsSinceEpoch()) {
-                    m_trackData->applyAnalysisResult(*result);
-                    m_trackData->reportAnalysisProgress(1.0, false);
+                    if (completion->phrasesOnly) {
+                        if (!m_analysisReloadRequired && !result->phrases.empty()
+                            && m_trackData->analysisPhrasesMatchGrid(*result))
+                            publishDisplayedSegments(segmentsToVariantList(result->phrases));
+                    } else if (m_trackData->applyAnalysisResult(*result, m_analysisReloadRequired)) {
+                        m_trackData->reportAnalysisProgress(1.0, false);
+                    }
                 }
             }
         }
@@ -1001,14 +1018,18 @@ bool DjEngine::hydrateLibraryStateForTrack(const QString& rawPath, double durati
         || (hasSectionedAnalysis && cachedAnalysis.sectionVersions.beatGridCurrent());
     const bool keyIsCurrent = analysisVersionIsCurrent
         || (hasSectionedAnalysis && cachedAnalysis.sectionVersions.keyCurrent());
-    const bool phraseIsCurrent = analysisVersionIsCurrent
-        || (hasSectionedAnalysis && cachedAnalysis.sectionVersions.phraseCurrent());
+    // The aggregate generation predates independent phrase updates. Missing section metadata
+    // cannot certify this phrase map, even when the cached grid can be reused.
+    const bool phraseIsCurrent = hasSectionedAnalysis && cachedAnalysis.sectionVersions.phraseCurrent();
     if (foundDatabaseAnalysis
         && (beatGridIsCurrent || keyIsCurrent || phraseIsCurrent || userGridMustBePreserved)) {
         // This return value gates whether the analyzer is launched.  Retained
         // key/phrase data must not accidentally suppress a requested stale
         // beat-grid refresh.
-        hasDatabaseAnalysis = beatGridIsCurrent || userGridMustBePreserved;
+        const auto options = SettingsManager::getInstance().analysisOptions();
+        hasDatabaseAnalysis = userGridMustBePreserved
+            || (beatGridIsCurrent && !cachedAnalysis.beatGrid.empty()
+                && !options.needsHybridGrid(cachedAnalysis.beatFingerprint));
         m_trackData->setAnalysisProvenance(cachedAnalysis.sectionVersions, cachedAnalysis.beatFingerprint, cachedAnalysis.keyFingerprint);
         m_currentSegments = phraseIsCurrent
             ? m_libraryDb->trackSegmentsForTrack(m_currentTrackId) : QVariantList();

@@ -141,12 +141,12 @@ int main(int argc, char** argv)
     const auto finishReload = deckSource.indexOf(QStringLiteral("void DjEngine::finishWaveformReanalysis"));
     const auto reload = deckSource.mid(beginReload, finishReload - beginReload);
     ok &= require(beginReload >= 0 && finishReload > beginReload
-                      && reload.indexOf(QStringLiteral("shutdownAndJoin()"))
+                      && reload.contains(QStringLiteral("requestCancel()"))
+                      && reload.indexOf(QStringLiteral("requestCancel()"))
                           < reload.indexOf(QStringLiteral("beginVisualTrackLoad"))
-                      && reload.contains(QStringLiteral("m_trackLoader.currentGeneration()"))
-                      && !reload.contains(QStringLiteral("loadTrack("))
-                      && !reload.contains(QStringLiteral("m_transport->")),
-                  "reanalysis stops old waveform writers and resets visuals without reloading audio");
+                      && reload.contains(QStringLiteral("m_transport->trackGeneration()"))
+                      && !reload.contains(QStringLiteral("loadTrack(")),
+                  "waveform rebuild cancels the old writer without reloading audio");
     const auto noticeBegin = deckSource.indexOf(QStringLiteral("void DjEngine::onLibraryAnalysisStored"));
     const auto notice = deckSource.mid(noticeBegin, finishReload - noticeBegin);
     ok &= require(librarySource.contains(QStringLiteral("m_trackData->createAnalysisSeed(), m_current.options, true"))
@@ -154,10 +154,11 @@ int main(int argc, char** argv)
                       && !librarySource.contains(QStringLiteral("emit waveformInvalidationStarted"))
                       && !librarySource.contains(QStringLiteral("emit waveformInvalidationFinished"))
                       && noticeBegin >= 0 && finishReload > noticeBegin
-                      && notice.contains(QStringLiteral("trackId == m_currentTrackId"))
+                      && notice.contains(QStringLiteral("trackId != m_currentTrackId"))
+                      && notice.contains(QStringLiteral("publishDisplayedSegments(m_libraryDb->trackSegmentsForTrack(trackId))"))
                       && !notice.contains(QStringLiteral("m_trackData->"))
                       && !notice.contains(QStringLiteral("m_transport->")),
-                  "stored library analysis notifies the matching deck without replacing its loaded data");
+                  "stored library analysis refreshes the matching deck's phrase display without replacing transport data");
     ok &= require(transportSource.contains(QStringLiteral("generation == safeThis->m_reanalyzedVisualGeneration"))
                       && transportSource.contains(QStringLiteral("acceptLoadedWaveform")),
                   "waveform rebuilds reject stale loader publications");

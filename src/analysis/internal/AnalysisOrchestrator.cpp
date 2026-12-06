@@ -123,7 +123,7 @@ bool runAnalysisOrchestrator(const AnalysisOrchestratorInput& input)
                 return true;
             }
         }
-        const bool preservePrevious = m_trackData->hasBeatGrid();
+        const bool preservePrevious = m_trackData->hasAnalyzedBeatGrid();
         const auto reason = prediction.error.isEmpty()
             ? QStringLiteral("Neural predictions did not pass grid validation") : prediction.error;
         diagnostics.insert(QStringLiteral("fallbackReason"), reason);
@@ -137,6 +137,8 @@ bool runAnalysisOrchestrator(const AnalysisOrchestratorInput& input)
             ? text("Bestehendes Beatgrid beibehalten · %1").arg(neuralFailure)
             : text("Wechsel zu Classic DSP · %1").arg(neuralFailure));
         qWarning() << "[Beat This]" << reason << (preservePrevious ? "retaining existing grid" : "using Classic DSP");
+        if (preservePrevious)
+            m_trackData->markHybridFallback(input.options);
         return preservePrevious;
 #else
         Q_UNUSED(features);
@@ -145,8 +147,9 @@ bool runAnalysisOrchestrator(const AnalysisOrchestratorInput& input)
         Q_UNUSED(electronic);
         if (analyzeGrid && input.options.beatEngine != analysis::BeatEngine::Classic) {
             neuralFailure = text("%1 ist in diesem Build nicht verfügbar").arg(selectedEngine);
-            if (m_trackData->hasBeatGrid()) {
+            if (m_trackData->hasAnalyzedBeatGrid()) {
                 m_trackData->reportBeatResult(text("Bestehendes Beatgrid beibehalten · %1").arg(neuralFailure));
+                m_trackData->markHybridFallback(input.options);
                 return true;
             }
         }
@@ -180,6 +183,8 @@ bool runAnalysisOrchestrator(const AnalysisOrchestratorInput& input)
                 const qint64 first = static_cast<qint64>(std::llround(fitted.beats.front().positionSec * sampleRate));
                 m_trackData->setBpmData(fitted.bpm, first, sampleRate, std::move(fitted.beats), confidence, std::move(fitted.grid));
                 m_trackData->markBeatAnalysis(classicOptions);
+                if (neuralRequested)
+                    m_trackData->markHybridFallback(input.options);
             }
             reportClassic(validGrid);
         }
@@ -353,7 +358,11 @@ bool runAnalysisOrchestrator(const AnalysisOrchestratorInput& input)
                                             std::move(fitted.beats),
                                             confidence,
                                             std::move(fitted.grid));
-                    if (gridPublishable) m_trackData->markBeatAnalysis(classicOptions);
+                    if (gridPublishable) {
+                        m_trackData->markBeatAnalysis(classicOptions);
+                        if (neuralRequested)
+                            m_trackData->markHybridFallback(input.options);
+                    }
                 }
 
                 QString candidateLog;

@@ -1,5 +1,7 @@
 #pragma once
 
+#include <array>
+
 #include <QString>
 #include <QStringList>
 #include <QVector>
@@ -30,11 +32,11 @@ struct AnalysisSectionVersions final {
     std::uint32_t overview = 2;
     std::uint32_t beatGrid = 3;
     std::uint32_t key = 1;
-    std::uint32_t phrase = 2;
+    std::uint32_t phrase = 5;
     std::uint32_t renderArtifacts = 1;
 
     [[nodiscard]] static constexpr AnalysisSectionVersions current() noexcept
-    { return {2, 2, 2, 3, 1, 2, 1}; }
+    { return {2, 2, 2, 3, 1, 5, 1}; }
 
     [[nodiscard]] constexpr bool waveformCurrent() const noexcept
     {
@@ -124,6 +126,10 @@ using TempoNode = TrackData::TempoNode;
 using BeatGridInfo = TrackData::BeatGridInfo;
 
 struct AnalysisFeatures {
+    struct HarmonicFrame {
+        double timeSec = 0.0;
+        std::array<float, 12> pitchClasses{};
+    };
     double sampleRate = 44100.0;
     int frameSize = 2048;
     int hopSize = 512;
@@ -137,6 +143,7 @@ struct AnalysisFeatures {
     std::vector<float> transientStrength;
     std::vector<float> energyNovelty;
     std::vector<float> onsetStrength;
+    std::vector<HarmonicFrame> harmony;
 
     double frameToSeconds(size_t frame) const {
         return (static_cast<double>(frame) * static_cast<double>(hopSize)) / sampleRate;

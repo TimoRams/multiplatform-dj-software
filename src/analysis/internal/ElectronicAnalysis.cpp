@@ -1,4 +1,5 @@
 #include "ElectronicAnalysis.h"
+#include "PitchClassProfile.h"
 #include <juce_dsp/juce_dsp.h>
 #include <algorithm>
 #include <cmath>
@@ -375,7 +376,12 @@ ElectronicFeatures extractElectronicFeatures(juce::AudioFormatReader& reader,
                 for (float& x : bands) x = std::log1p(x);
                 out.bands[targetIndex] = bands;
             }
-            if ((frame + 1) % 4096 == 0) { spectrum(4096, keyFft); addChroma(magnitude, out.chroma); }
+            if ((frame + 1) % 4096 == 0) {
+                spectrum(4096, keyFft);
+                addChroma(magnitude, out.chroma);
+                features.harmony.push_back({(frame + 1 - 2048) / sr,
+                    detail::pitchClassProfile(magnitude, sr / 4096)});
+            }
         }
         if (progress) progress(static_cast<double>(frame) / length);
     }

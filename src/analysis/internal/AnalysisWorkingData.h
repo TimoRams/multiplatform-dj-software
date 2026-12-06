@@ -95,6 +95,10 @@ public:
         m_sections.beatGrid = options.profile == AnalysisProfile::Electronic ? 4 : 3;
         m_beatFingerprint = options.fingerprint();
     }
+    void markHybridFallback(const AnalysisOptions& requested) {
+        m_beatFingerprint = requested.fallbackFingerprint(m_beatFingerprint);
+    }
+    bool hasAnalyzedBeatGrid() const { return hasBeatGrid() && !m_beatFingerprint.isEmpty(); }
     void markKeyAnalysis(const AnalysisOptions& options) {
         m_sections.key = options.profile == AnalysisProfile::Electronic ? 2 : 1;
         m_keyFingerprint = options.dspFingerprint();
