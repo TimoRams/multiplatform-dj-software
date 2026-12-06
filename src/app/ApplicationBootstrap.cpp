@@ -1065,12 +1065,6 @@ int runApplication(int argc, char *argv[])
                         auto* chooser = window->findChild<QObject*>(QStringLiteral("workspaceStartupChooser"));
                         auto* libraryHeader = window->findChild<QObject*>(QStringLiteral("libraryWorkspaceHeader"));
                         auto* browser = libraryHeader ? libraryHeader->property("browser").value<QObject*>() : nullptr;
-                        const auto selectSource = [browser](bool usb) {
-                            return browser && QMetaObject::invokeMethod(browser, "selectLibrarySource",
-                                                                        Q_ARG(QVariant, QVariant(usb)))
-                                && browser->property("activeTab").toString()
-                                    == (usb ? QStringLiteral("usb") : QStringLiteral("library"));
-                        };
                         const auto verifyLibraryBrowser = [browser] {
                             if (!browser)
                                 return false;
@@ -1123,15 +1117,23 @@ int runApplication(int argc, char *argv[])
                         const auto sourceRailAligned = [window] {
                             const auto* rail = window->findChild<QQuickItem*>(QStringLiteral("librarySourceRail"));
                             const auto* local = window->findChild<QQuickItem*>(QStringLiteral("librarySourceLocal"));
+                            const auto* rb = window->findChild<QQuickItem*>(QStringLiteral("libraryRailRbLibrary"));
                             const auto* usb = window->findChild<QQuickItem*>(QStringLiteral("librarySourceUsb"));
-                            const auto* header = window->findChild<QQuickItem*>(QStringLiteral("sourceSelectorButton"));
+                            const auto* header = window->findChild<QQuickItem*>(QStringLiteral("libraryWorkspaceSourceButton"));
+                            const auto* decks = window->findChild<QQuickItem*>(QStringLiteral("libraryWorkspaceDecks"));
                             const auto side = header ? header->width() : 0;
-                            return rail && local && usb && rail->isVisible() && side > 0
-                                && rail->size() == QSizeF(side, window->height())
-                                && rail->mapToScene({0, 0}) == QPointF(0, 0)
-                                && local->size() == QSizeF(side, side) && usb->size() == local->size()
-                                && local->mapToScene({0, 0}) == QPointF(0, 0)
-                                && usb->mapToScene({0, 0}) == QPointF(0, side);
+                            if (!rail || !local || !rb || !usb || !decks || !rail->isVisible() || side <= 0)
+                                return false;
+                            const auto railOrigin = rail->mapToScene({0, 0});
+                            return decks->width() == window->width() && decks->mapToScene({0, 0}).x() == 0
+                                && header->mapToScene({0, 0}) == QPointF(0, 0)
+                                && rail->width() == side && railOrigin.x() == 0
+                                && railOrigin.y() >= decks->mapToScene({0, decks->height()}).y()
+                                && local->width() == side && local->height() > 0 && usb->size() == local->size()
+                                && local->mapToScene({0, 0}) == railOrigin
+                                && rail->isAncestorOf(rb)
+                                && (!rb->isVisible() || rb->mapToScene({0, 0}) == railOrigin + QPointF(0, local->height()))
+                                && usb->mapToScene({0, 0}) == railOrigin + QPointF(0, local->height() * (rb->isVisible() ? 2 : 1));
                         };
                         QTemporaryDir dropDirectory;
                         const auto deliverLibraryDrop = [&runtime, window, libraryHeader, browser, &capture,
@@ -1195,9 +1197,18 @@ int runApplication(int argc, char *argv[])
                             if (!scrub || !audioFixture.startRecording(dropDirectory.path()))
                                 return false;
                             juce::AudioBuffer<float> samples(2, 512);
-                            samples.clear();
-                            for (int block = 0; block < 64; ++block)
+                            for (int block = 0; block < 384; ++block) {
+                                for (int frame = 0; frame < 512; ++frame) {
+                                    const double time = (block * 512 + frame) / 48000.0;
+                                    const double beat = std::fmod(time, 0.46875);
+                                    const float sample = static_cast<float>(
+                                        0.65 * std::exp(-12.0 * beat) * std::sin(314.159 * time)
+                                        + 0.12 * std::sin(2764.60 * time));
+                                    samples.setSample(0, frame, sample);
+                                    samples.setSample(1, frame, sample);
+                                }
                                 audioFixture.capture(samples, 512);
+                            }
                             audioFixture.stopRecording();
                             runtime.deckA->loadTrack(audioFixture.filePath());
                             timer.restart();
@@ -1287,14 +1298,20 @@ int runApplication(int argc, char *argv[])
                             if (!firstPad->isVisible())
                                 return false;
 
+                            auto* parts = libraryHeader->findChild<QQuickItem*>(QStringLiteral("librarySongParts"));
+                            const auto* player = qobject_cast<QQuickItem*>(libraryHeader);
+                            if (!parts || !player || !parts->isVisible() || parts->height() <= 0)
+                                return false;
+                            const auto playerSize = player->size();
+                            const auto partsPosition = parts->mapToScene({0, 0});
                             runtime.deckA->getTrackData()->setSegmentsData({
                                 {QStringLiteral("Intro"), 0.0f, 0.3f, QStringLiteral("#167da5"), 0.0f},
                                 {QStringLiteral("Drop"), 0.3f, 0.6f, QStringLiteral("#a54b16"), 0.0f}
                             });
                             QCoreApplication::processEvents();
-                            auto* parts = libraryHeader->findChild<QQuickItem*>(QStringLiteral("librarySongParts"));
-                            if (!parts || !parts->isVisible() || parts->width() <= 0.0) {
-                                std::fprintf(stderr, "[startup-smoke] Library song parts did not appear\n");
+                            if (!parts->isVisible() || parts->width() <= 0.0 || player->size() != playerSize
+                                || parts->mapToScene({0, 0}) != partsPosition || parts->childItems().size() < 2) {
+                                std::fprintf(stderr, "[startup-smoke] Library song parts did not appear in the reserved row\n");
                                 return false;
                             }
 
@@ -1310,6 +1327,35 @@ int runApplication(int argc, char *argv[])
                                 std::fprintf(stderr, "[startup-smoke] Library source rail does not align with the header tile\n");
                                 return false;
                             }
+                            const auto* sidebar = browser->findChild<QQuickItem*>(QStringLiteral("workspaceCollectionSidebar"));
+                            const auto* externalSidebar = browser->findChild<QQuickItem*>(QStringLiteral("workspaceExternalSidebar"));
+                            if (!sidebar || !sidebar->isVisible() || !externalSidebar
+                                || browser->findChild<QQuickItem*>(QStringLiteral("workspaceLibraryTabs"))) {
+                                qCritical() << "[startup-smoke] Library browser must not duplicate the rail's Local and RB tiles";
+                                return false;
+                            }
+                            const auto* rail = browser->findChild<QQuickItem*>(QStringLiteral("librarySourceRail"));
+                            const auto* localTile = rail ? rail->findChild<QQuickItem*>(QStringLiteral("librarySourceLocal")) : nullptr;
+                            if (!localTile)
+                                return false;
+                            browser->setProperty("searchText", QStringLiteral("Deck"));
+                            for (const auto& entry : {std::pair{"libraryRailFiles", "files"},
+                                                     std::pair{"libraryRailStreaming", "streaming"},
+                                                     std::pair{"libraryRailHealth", "health"}}) {
+                                const auto* item = rail->findChild<QQuickItem*>(QString::fromLatin1(entry.first));
+                                if (!item || !item->isVisible() || !rail->isAncestorOf(item))
+                                    return false;
+                                tap(item);
+                                if (browser->property("activeTab").toString() != QString::fromLatin1(entry.second)
+                                    || !item->property("checked").toBool() || localTile->property("checked").toBool()
+                                    || sidebar->isVisible())
+                                    return false;
+                            }
+                            tap(localTile);
+                            if (browser->property("activeTab").toString() != QStringLiteral("library")
+                                || browser->property("searchText").toString() != QStringLiteral("Deck") || !sidebar->isVisible())
+                                return false;
+                            browser->setProperty("searchText", QString{});
                             const auto* overviewResize = libraryHeader->findChild<QQuickItem*>(QStringLiteral("libraryOverviewResize"));
                             if (!overviewResize || !overviewResize->isVisible()
                                 || !overview->property("rectified").toBool() || overview->property("renderStyle").toInt() != 0) {
@@ -1399,13 +1445,164 @@ int runApplication(int argc, char *argv[])
                                 return false;
                             }
                             capture(QStringLiteral("library-preparation"));
+
+                            auto* workspaceDecks = window->findChild<QObject*>(QStringLiteral("libraryWorkspaceDecks"));
+                            const auto requestLayout = [workspaceDecks](bool dual) {
+                                return workspaceDecks && QMetaObject::invokeMethod(workspaceDecks, "requestLayout",
+                                    Q_ARG(QVariant, QVariant(dual)));
+                            };
+                            auto* route = window->findChild<QObject*>(QStringLiteral("libraryRouteDialog"));
+                            const auto prepRoute = [window] { return window->property("libraryPreparationRoute").toBool(); };
+                            if (!route || !prepRoute() || !requestLayout(true) || !route->property("visible").toBool()
+                                || !prepRoute() || !QMetaObject::invokeMethod(route, "reject")
+                                || !prepRoute() || !requestLayout(true) || !QMetaObject::invokeMethod(route, "accept")
+                                || prepRoute())
+                                return false;
+                            const auto oldSize = window->size();
+                            window->resize(1920, 1080);
+                            capture(QStringLiteral("library-dual-empty-b-1920x1080"));
+                            const auto secondPath = dropDirectory.filePath(QStringLiteral("Deck B.wav"));
+                            if (!QFile::copy(audioFixture.filePath(), secondPath))
+                                return false;
+                            const auto* secondHeader = window->findChild<QQuickItem*>(QStringLiteral("libraryWorkspaceDeckB"));
+                            const auto* secondDrop = secondHeader
+                                ? secondHeader->findChild<QQuickItem*>(QStringLiteral("libraryTrackDrop")) : nullptr;
+                            QCoreApplication::processEvents();
+                            if (!secondDrop || !secondDrop->isVisible() || secondDrop->width() <= 0 || secondDrop->height() <= 0)
+                                return false;
+                            const auto secondPosition = secondDrop->mapToScene(
+                                {secondDrop->width() / 2, secondDrop->height() / 2}).toPoint();
+                            QMimeData secondData;
+                            secondData.setUrls({QUrl::fromLocalFile(secondPath)});
+                            QDragEnterEvent enterB(secondPosition, Qt::CopyAction, &secondData, Qt::LeftButton, Qt::NoModifier);
+                            QCoreApplication::sendEvent(window, &enterB);
+                            QDropEvent dropB(QPointF(secondPosition), Qt::CopyAction, &secondData, Qt::LeftButton, Qt::NoModifier);
+                            QCoreApplication::sendEvent(window, &dropB);
+                            if (!enterB.isAccepted() || !dropB.isAccepted()) {
+                                std::fprintf(stderr, "[startup-smoke] Dual Deck B drag and drop was rejected\n");
+                                return false;
+                            }
+                            timer.restart();
+                            while (!runtime.deckB->hasTrack() && timer.elapsed() < 2500) {
+                                QCoreApplication::processEvents();
+                                QThread::msleep(2);
+                            }
+                            if (!runtime.deckB->hasTrack() || runtime.deckB->trackFilePath() != secondPath
+                                || runtime.deckA->trackFilePath() != audioFixture.filePath()) {
+                                std::fprintf(stderr, "[startup-smoke] Deck B did not load: %s\n",
+                                             qPrintable(runtime.deckB->trackLoadError()));
+                                return false;
+                            }
+                            runtime.deckB->storeHotCue(0);
+                            runtime.deckB->editCuePad(0, QStringLiteral("First beat"), QStringLiteral("#72baff"));
+                            QCoreApplication::processEvents();
+                            auto* second = window->findChild<QQuickItem*>(QStringLiteral("libraryWorkspaceDeckB"));
+                            const auto item = [](QObject* parent, const char* name) {
+                                return parent ? parent->findChild<QQuickItem*>(QString::fromLatin1(name)) : nullptr;
+                            };
+                            const auto scenePos = [](const QQuickItem* target) { return target->mapToScene({0, 0}); };
+                            auto* waveA = item(libraryHeader, "libraryScrollingWaveform");
+                            auto* waveB = item(second, "libraryScrollingWaveform");
+                            auto* overviewA = item(libraryHeader, "libraryOverviewWaveform");
+                            auto* overviewB = item(second, "libraryOverviewWaveform");
+                            auto* padBankB = second ? second->findChild<QObject*>(QStringLiteral("libraryHotCuePads")) : nullptr;
+                            QQuickItem* padB = nullptr;
+                            if (padBankB)
+                                QMetaObject::invokeMethod(padBankB, "itemAt", Q_RETURN_ARG(QQuickItem*, padB), Q_ARG(int, 0));
+                            const auto* syncB = item(second, "libraryDeckSync");
+                            const auto* quantizeB = item(second, "libraryDeckQuantize");
+                            if (!waveA || !waveB || !overviewA || !overviewB || !padB
+                                || !padB->property("populated").toBool()
+                                || padB->property("cueLabel").toString() != QStringLiteral("First beat")
+                                || padB->property("accentColor").value<QColor>() != QColor(QStringLiteral("#72baff"))
+                                || !syncB || !quantizeB || scenePos(syncB).y() + syncB->height() > scenePos(quantizeB).y()
+                                || std::abs(scenePos(waveA).x() - scenePos(waveB).x()) > 1.0
+                                || std::abs(waveA->width() - waveB->width()) > 1.0
+                                || !(scenePos(overviewA).y() < scenePos(waveA).y()
+                                    && scenePos(waveA).y() < scenePos(waveB).y()
+                                    && scenePos(waveB).y() < scenePos(overviewB).y()
+                                    && scenePos(overviewB).y() < scenePos(padB).y())) {
+                                std::fprintf(stderr, "[startup-smoke] Dual waveforms are not mirrored or pads did not update\n");
+                                return false;
+                            }
+                            for (const auto& size : {QSize(1920, 1080), QSize(1280, 720), QSize(1440, 900),
+                                                     QSize(2560, 1440), QSize(2560, 1080)}) {
+                                window->resize(size);
+                                capture(QStringLiteral("library-dual-%1x%2").arg(size.width()).arg(size.height()));
+                            }
+                            runtime.deckB->play();
+                            const bool wasPlaying = runtime.deckB->isPlaying();
+                            const auto cursorBeforeExpand = browser->property("browserCursorIndex");
+                            const auto columnsBeforeExpand = browser->property("columnOrder").value<QJSValue>().toVariant();
+                            window->setProperty("libraryBrowserExpanded", true);
+                            QCoreApplication::processEvents();
+                            QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+                            const auto* expandedB = window->findChild<QQuickItem*>(QStringLiteral("libraryWorkspaceDeckB"));
+                            if (!wasPlaying || prepRoute() || !runtime.deckB->isPlaying() || waveA->isVisible()
+                                || browser->property("browserCursorIndex") != cursorBeforeExpand
+                                || browser->property("columnOrder").value<QJSValue>().toVariant() != columnsBeforeExpand
+                                || (expandedB && expandedB->isVisible())) {
+                                std::fprintf(stderr, "[startup-smoke] Expand did not preserve Dual playback or hide decks (started=%d, playing=%d, A visible=%d, B visible=%d)\n",
+                                             wasPlaying, runtime.deckB->isPlaying(), waveA->isVisible(),
+                                             expandedB && expandedB->isVisible());
+                                return false;
+                            }
+                            window->resize(1920, 1080);
+                            capture(QStringLiteral("library-expanded-1920x1080"));
+                            if (!requestLayout(true) || prepRoute() || window->property("libraryBrowserExpanded").toBool()
+                                || !requestLayout(false) || !QMetaObject::invokeMethod(route, "accept") || !prepRoute())
+                                return false;
+                            runtime.deckB->pause();
+                            runtime.deckB->ejectTrack();
+                            const auto regularPlaylist = runtime.libraryDb->createPlaylist(QStringLiteral("Warm-up"));
+                            const auto smartPlaylist = runtime.libraryDb->createSmartCollection(
+                                QStringLiteral("High energy"), QStringLiteral("[]"));
+                            if (regularPlaylist.isEmpty() || smartPlaylist.isEmpty()
+                                || !QMetaObject::invokeMethod(browser, "loadPlaylists")
+                                || !QMetaObject::invokeMethod(browser, "loadSmartCollections"))
+                                return false;
+                            QCoreApplication::processEvents();
+                            const auto* playlistHeading = sidebar->findChild<QQuickItem*>(QStringLiteral("libraryPlaylistHeading"));
+                            if (!playlistHeading)
+                                return false;
+                            const auto playlistSiblings = playlistHeading->parentItem()->childItems();
+                            const auto regular = std::find_if(playlistSiblings.cbegin(), playlistSiblings.cend(), [](const auto* item) {
+                                return item->objectName() == QStringLiteral("libraryPlaylistRow");
+                            });
+                            const auto smart = std::find_if(playlistSiblings.cbegin(), playlistSiblings.cend(), [](const auto* item) {
+                                return item->objectName() == QStringLiteral("librarySmartPlaylistRow");
+                            });
+                            const auto* regularIcon = regular != playlistSiblings.cend()
+                                ? (*regular)->template findChild<QQuickItem*>(QStringLiteral("libraryRegularPlaylistIcon")) : nullptr;
+                            if (!regularIcon || smart == playlistSiblings.cend()
+                                || regularIcon->property("kind").toString() != QStringLiteral("playlist")
+                                || (*smart)->property("vectorIcon").toString() != QStringLiteral("smartPlaylist")
+                                || (*regular)->y() <= playlistHeading->y() || (*smart)->y() <= playlistHeading->y()) {
+                                qCritical() << "[startup-smoke] Regular and smart playlists do not share a heading with distinct icons";
+                                return false;
+                            }
+                            for (const auto& size : {QSize(1280, 720), QSize(1440, 900), QSize(1920, 1080), QSize(2560, 1440)}) {
+                                window->resize(size);
+                                capture(QStringLiteral("library-single-%1x%2").arg(size.width()).arg(size.height()));
+                            }
+                            const auto* sourceButton = window->findChild<QQuickItem*>(QStringLiteral("libraryWorkspaceSourceButton"));
+                            if (!sourceButton)
+                                return false;
+                            tap(sourceButton);
+                            QCoreApplication::processEvents();
+                            if (!window->property("sourcePageActive").toBool() || !prepRoute())
+                                return false;
+                            capture(QStringLiteral("library-source-selection"));
+                            tap(sourceButton);
+                            if (window->property("sourcePageActive").toBool())
+                                return false;
+                            window->resize(oldSize);
                             return true;
                         };
                         if (!window->property("workspaceChoicePending").toBool()
                             || !chooser || !QMetaObject::invokeMethod(chooser, "workspaceSelected",
                                                                      Q_ARG(QString, QStringLiteral("library")))
                             || window->property("workspaceMode").toString() != QStringLiteral("library")
-                            || !selectSource(true) || !selectSource(false)
                             || !verifyLibraryBrowser()
                             || !selectStartupWorkspace(QStringLiteral("library"))
                             || !libraryHeader || libraryHeader->property("deck").value<QObject*>() != runtime.deckA.get()

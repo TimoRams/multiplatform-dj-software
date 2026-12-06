@@ -9,13 +9,6 @@ Item {
     property alias librarySection: librarySection
     readonly property var autoPlayController: typeof automix !== "undefined" ? automix : null
 
-    function updateLibraryPlayback() {
-        if (appWindow.libraryWorkspaceActive && autoPlayController && autoPlayController.enabled)
-            autoPlayController.enabled = false
-        if (appWindow.workspaceDeck)
-            appWindow.workspaceDeck.setLibraryPlayback(appWindow.libraryWorkspaceActive)
-    }
-
     function toggleAutoPlay() {
         const ctl = autoPlayController
         if (!ctl)
@@ -23,7 +16,7 @@ Item {
         if (ctl.enabled) {
             ctl.enabled = false
         } else if (ctl.startVisibleList(librarySection.autoPlayRows(), librarySection.autoPlaySelectedRow())
-                   && appWindow.libraryWorkspaceActive) {
+                   && appWindow.libraryPreparationRoute) {
             // The preparation workspace has a single-deck audio route.
             appWindow.selectWorkspace("performance")
             appWindow.showLibrary = true
@@ -428,10 +421,22 @@ Item {
             sourceComponent: Component {
                 SourcePage {
                     appWindow: window
-                    activeSourceType: librarySection.activeTab === "usb" ? "usb" : "local"
-                    activeDeviceId: deviceLibraryManager ? deviceLibraryManager.selectedDeviceId : ""
+                    managedSelection: window.libraryWorkspaceActive
+                    activeDeviceId: managedSelection ? librarySection.workspacePhysicalSourceId
+                        : deviceLibraryManager ? deviceLibraryManager.selectedDeviceId : ""
+                    activeSourceType: activeDeviceId && activeDeviceId !== "local-rb"
+                        && librarySection.activeTab === "usb" ? "usb" : "local"
                     onLibraryRequested: {
-                        librarySection.activeTab = "library"
+                        if (managedSelection)
+                            librarySection.openWorkspaceCollection()
+                        else
+                            librarySection.activeTab = "library"
+                        window.activeMainTab = "library"
+                        window.showLibrary = true
+                    }
+                    onProviderRequested: deviceId => {
+                        if (!librarySection.openWorkspaceProvider(deviceId))
+                            return
                         window.activeMainTab = "library"
                         window.showLibrary = true
                     }
@@ -473,6 +478,15 @@ Item {
                 anchors.rightMargin: 8
                 spacing: 12
 
+                Text {
+                    Layout.maximumWidth: parent.width * 0.3
+                    text: librarySection.workspaceSourceLabel
+                    textFormat: Text.PlainText
+                    elide: Text.ElideRight
+                    color: UiTheme.textPrimary
+                    font.family: UiTheme.uiFontFamily
+                    font.pixelSize: 11
+                }
                 Text {
                     visible: librarySection.workspaceVisibleTrackCount >= 0
                     text: visible ? qsTr("%n Track(s)", "", librarySection.workspaceVisibleTrackCount) : ""

@@ -59,8 +59,19 @@ surfaces inside that height. Navigation buttons inset their surfaces by
 Row spacing gives neighboring focus halos room. The All-in-One Library places
 its Artist, Album and other category tiles directly under the header's source
 tile. The category rail has the same 56 px width and scrolls on short layouts.
-The dedicated Library Workspace uses this geometry for its Local and USB
-tiles. Use neutral selected surfaces for navigation, transparent idle surfaces and 22 px
+The dedicated Library Workspace keeps the Source tile at the upper left. The
+players span the full width; the Collection, USB Devices and Sync Manager rail
+starts below the players. Local opens the native BrockDJ collection; when
+detected, the local rekordbox library has its own RB Library tile on the same
+rail as USB, Files, Streaming, Collection Health and Sync. Collection
+groups regular and smart playlists under
+one heading. Both playlist icons use horizontal bars; the smart variant adds
+an S. The Source page separates locations from their libraries. Collection and
+local rekordbox open separately, without importing music. The local rekordbox
+row has a separate refresh icon on its trailing edge. Each USB volume offers the indexed
+rekordbox format (OneLibrary preferred, legacy fallback), not two copies of its
+tracks. Sync Manager offers explicit playlist-file export, not USB database sync.
+Use neutral selected surfaces for navigation, transparent idle surfaces and 22 px
 separators at group boundaries. Use a segmented group for mutually exclusive
 choices such as the two-deck and four-deck selector. The View popup uses
 trailing switches so labels line up with the layout selector. Quick access
@@ -160,13 +171,24 @@ build-tests/bin/BrockDJ --ci-startup-smoke-test
 ```
 
 The app capture covers the populated Library preparation view and its BPM
-dialog, header navigation hover, quick access, View and latency popups,
+dialog, the mirrored Dual Deck layout and Expanded Library, header navigation hover, quick access, View and latency popups,
 source selection, sampler, effects, and development tools. It also covers
 the performance layout at 1280×720, 1280×800, 1366×768, 1920×1080, 2560×1440
 and 3840×2160, plus four-deck and All-in-One layouts and Settings. Set
 `QT_SCALE_FACTOR=1.25` for fractional display scaling. The component fixtures
 exercise application UI scaling independently of display scaling and cover
 long titles, waveform surroundings, sample states and active controls.
+
+Single Deck uses the direct Deck A preparation route. Dual Deck uses the
+existing performance mixer, including channel routing and headphone cue;
+confirming a layout change that also changes the route does not move or stop
+the transports. Expanded Library leaves the route unchanged and restores the
+previous deck layout. The selected deck layout and Dual splitter height are
+saved separately from the browser's search, columns, and navigation state.
+Compact, Standard and Comfortable density adjust row height without
+replacing the column table or changing its configured columns. The Library
+toolbar keeps search visible and moves analysis and columns into Actions
+when horizontal space is limited.
 
 The existing `analysis_lifetime` failure concerns MP0 waveform publication.
 The stem waveform animation test requires a hardware scene graph.

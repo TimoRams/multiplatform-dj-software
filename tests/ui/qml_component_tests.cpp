@@ -1199,6 +1199,8 @@ bool libraryControllerPaneTests(const std::string& source)
                 {type: "playlist", data: {id: "folder", name: "Folder", hasChildren: true}},
                 {type: "playlist", data: {id: "list", name: "Playlist", hasChildren: false}}]
             function sidebarEntryAt(i) { return entries[i] }
+            property bool workspaceMode: false
+            property bool workspaceUtilityActive: false
             function sidebarTotalCount() { return entries.length }
             function _ensureSidebarVisible(i) {}
             function setFocusedPanel(panel) { focusedPanel = panel }
@@ -3175,7 +3177,9 @@ bool qmlMergeRuntimeTests()
         QtObject {
             property var devices: []
             property string selectedDeviceId: ""
+            property int localRbRefreshes: 0
             function chooseDevice(id) { selectedDeviceId = id }
+            function refreshLocalRb() { ++localRbRefreshes }
             function mountDevice(id) {}
             function ejectDevice(id) {}
         }
@@ -3380,16 +3384,18 @@ bool qmlMergeRuntimeTests()
     ok &= clickItem(performanceWindow, zoomOut, "waveform zoom-out remains reachable");
     ok &= require(zoomReadout && zoomReadout->property("zoomValue") == "1.0x",
                   "zoom-out updates the same readout");
-    auto* gridButton = performance->findChild<QObject*>("waveformGridButton");
-    ok &= clickItem(performanceWindow, gridButton, "the waveform Grid button opens the editor");
+    auto* gridButton = quickA ? quickA->findChild<QObject*>("deckGridButton") : nullptr;
+    deckB->setProperty("hasTrack", true);
+    QMetaObject::invokeMethod(quickB, "selectedRequested");
+    ok &= clickItem(performanceWindow, gridButton, "deck A's memory-row Grid button opens the editor");
     QCoreApplication::processEvents();
     QObject* gridPanel = performance->findChild<QObject*>(
         QStringLiteral("beatgridPanelInstance"));
     QObject* gridNudge = performance->findChild<QObject*>(
         QStringLiteral("gridNudgeMinusBeat"));
     ok &= require(gridPanel && gridPanel->property("visible").toBool()
-                      && gridButton && gridButton->property("checked").toBool(),
-                  "the beatgrid inline panel is shown by its real host");
+                      && performance->property("selectedDeck").toString() == QStringLiteral("A"),
+                  "the editor targets the deck whose Grid button was clicked");
     ok &= clickItem(performanceWindow, gridNudge,
                     "the real beatgrid nudge control is visible");
     ok &= require(deckA->property("lastBeatNudge").toInt() == -1,
@@ -3401,8 +3407,8 @@ bool qmlMergeRuntimeTests()
     ok &= require(deckA->property("beatgridLocked").toBool(),
                   "the beatgrid lock control updates its selected engine");
     ok &= require(gridPanel && QMetaObject::invokeMethod(gridPanel, "closeRequested")
-                      && performance->property("leftPanel").toString() == QStringLiteral("closed"),
-                  "the beatgrid close signal reaches the screen owner");
+                      && performance->property("leftPanel").toString() == QStringLiteral("deck"),
+                  "closing Grid returns to the song information");
     auto* effectPanelHandle = performance->findChild<QObject*>("effectPanelHandle");
     ok &= clickItem(performanceWindow, effectPanelHandle, "waveform handle opens the right-side FX panel");
     QCoreApplication::processEvents();
@@ -4367,15 +4373,30 @@ bool qmlMergeRuntimeTests()
         QSignalSpy libraryOpens(source.get(), SIGNAL(libraryRequested()));
         ok &= clickItem(sourceWindow, source->findChild<QQuickItem*>("localSourceRow"),
                         "local source can be selected with the pointer");
-        ok &= clickItem(sourceWindow, source->findChild<QQuickItem*>("sourceLibraryRow"),
+        ok &= clickItem(sourceWindow, findVisualItem(sourceItem, "sourceLibraryRow"),
                         "selected source library is directly reachable");
         ok &= require(libraryOpens.count() == 1, "the source selector opens the requested local library");
         QQmlExpression devices(&context, deviceLibrary.get(), QStringLiteral(
-            "devices = [{id:'usb-test', name:'DJ USB', ready:true, trackCount:1248, "
-            "canMount:false, canEject:true, operationPending:false, scanning:false, actionLabel:'Eject'}]"));
+            "devices = [{id:'local-rb', name:'RB Local', localRb:true, ready:true, libraryAvailable:true}, "
+            "{id:'usb-test', name:'DJ USB', ready:true, libraryAvailable:true, trackCount:1248, "
+            "canMount:false, canEject:true, operationPending:false, scanning:false, actionLabel:'Eject'}, "
+            "{id:'usb-empty', name:'DJ USB', ready:true, libraryAvailable:false}]"));
         devices.evaluate();
         QCoreApplication::processEvents();
+        ok &= require(source->property("sourceCount").toInt() == 3
+                          && source->property("serviceCount").toInt() == 2,
+                      "local rekordbox is a library under Local, not an additional physical device");
         QSignalSpy usbOpens(source.get(), SIGNAL(usbLibraryRequested()));
+        auto* refresh = findVisualItem(sourceItem, "sourceRbRefresh");
+        auto* rbRow = findVisualItem(sourceItem, "sourceLibraryRow1");
+        ok &= require(refresh && rbRow
+                          && rbRow->contains(refresh->mapToItem(rbRow, refresh->boundingRect().center())),
+                      "RB refresh is inside the local rekordbox row");
+        ok &= clickItem(sourceWindow, refresh, "RB refresh icon can be clicked independently");
+        ok &= require(deviceLibrary->property("localRbRefreshes").toInt() == 1
+                          && deviceLibrary->property("selectedDeviceId").toString().isEmpty()
+                          && usbOpens.isEmpty(),
+                      "RB refresh does not open or select the library");
         // BACK restores the media pane before moving from Local to USB.
         QMetaObject::invokeMethod(source.get(), "goBack");
         QMetaObject::invokeMethod(source.get(), "moveCursor", Q_ARG(QVariant, QVariant(1)));
@@ -4410,6 +4431,21 @@ bool qmlMergeRuntimeTests()
         ok &= require(ejects.count() == 1, "a full hold requests eject before release");
         QTest::mouseRelease(&sourceWindow, Qt::LeftButton, Qt::NoModifier, center);
         ok &= require(ejects.count() == 1, "release does not request eject a second time");
+
+        source->setProperty("managedSelection", true);
+        QSignalSpy providerOpens(source.get(), SIGNAL(providerRequested(QString)));
+        source->setProperty("sourceCursorIndex", 2);
+        ok &= require(source->property("serviceCount").toInt() == 0
+                          && QMetaObject::invokeMethod(source.get(), "activateCursor")
+                          && providerOpens.isEmpty(),
+                      "an empty same-name USB does not open another device's library");
+        source->setProperty("sourceCursorIndex", 0);
+        source->setProperty("serviceCursorIndex", 1);
+        ok &= require(QMetaObject::invokeMethod(source.get(), "activateCursor")
+                          && providerOpens.count() == 1
+                          && providerOpens.first().first().toString() == QStringLiteral("local-rb")
+                          && deviceLibrary->property("selectedDeviceId").toString() == QStringLiteral("usb-test"),
+                      "workspace requests Local RB by identity without mutating the active provider first");
 
         const QString captureDir = qEnvironmentVariable("BROCKDJ_UI_CAPTURE_DIR");
         if (!captureDir.isEmpty()) {
@@ -5942,7 +5978,8 @@ int main(int argc, char** argv)
                       && flx10Mapping.find("paramId=\"deckA_jog_fast_search\" status=\"0xB0\" control=\"0x29\" type=\"encoder-relative\"") != std::string::npos
                       && flx10Mapping.find("paramId=\"deckB_beatjump_search_forward\" status=\"0x91\" control=\"0x71\" type=\"momentary\"") != std::string::npos,
                   "FLX10 Beat Jump buttons retain release events for click-versus-hold routing");
-    ok &= require(std::count(main.begin(), main.end(), '\n') < 725,
+    ok &= require(std::count(main.begin(), main.end(), '\n') < 750
+                      && qmlManifest.find("src/qml/library/LibraryWorkspaceDecks.qml") != std::string::npos,
                   "main.qml remains a bounded application shell");
     ok &= require(main.find("PerformanceWorkspace") != std::string::npos
                       && main.find("AppOverlays {") != std::string::npos

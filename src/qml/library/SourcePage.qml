@@ -8,8 +8,10 @@ Rectangle {
     required property var appWindow
     property string activeSourceType: "local"
     property string activeDeviceId: ""
+    property bool managedSelection: false
     signal libraryRequested()
     signal usbLibraryRequested()
+    signal providerRequested(string deviceId)
     signal sourceBackRequested()
 
     readonly property color selectionSurface: UiTheme.browserSelectionSurface
@@ -22,13 +24,33 @@ Rectangle {
     property int sourceCursorIndex: 0
     property int serviceCursorIndex: 0
     readonly property var devices: typeof deviceLibraryManager !== "undefined"
-                                 && deviceLibraryManager ? deviceLibraryManager.devices : []
+                                 && deviceLibraryManager ? deviceLibraryManager.devices.filter(device => !device.localRb) : []
+    readonly property var localRb: typeof deviceLibraryManager !== "undefined" && deviceLibraryManager
+        ? deviceLibraryManager.devices.find(device => device.localRb) || null : null
     readonly property int sourceCount: 1 + devices.length
-    readonly property int serviceCount: 1
+    readonly property var selectedDevice: devices[sourceCursorIndex - 1] || null
+    readonly property var services: {
+        if (sourceCursorIndex === 0) {
+            const rows = [{id: "collection", title: qsTr("BrockDJ Library"), detail: qsTr("Native tracks and playlists"), icon: "library"}]
+            if (localRb)
+                rows.push({id: "local-rb", title: qsTr("RB Local Library"), detail: localRb.status || qsTr("Read-only library"), icon: "library"})
+            return rows
+        }
+        const device = selectedDevice
+        if (!device || !device.ready)
+            return []
+        const rows = []
+        if (device.libraryAvailable) {
+            rows.push({id: device.id, title: device.libraryType === "rekordboxDeviceLibraryPlus"
+                ? qsTr("OneLibrary") : qsTr("RB Device Library"), detail: device.status || qsTr("Tracks and playlists"), icon: "library"})
+        }
+        return rows
+    }
+    readonly property int serviceCount: services.length
 
     function selectedSourceLabel() {
         if (sourceCursorIndex === 0)
-            return "LOCAL"
+            return qsTr("Local")
         var device = devices[sourceCursorIndex - 1]
         return device ? (device.name || "USB") : "USB"
     }
@@ -40,8 +62,12 @@ Rectangle {
     function selectUsbLibrary(deviceId) {
         if (typeof deviceLibraryManager === "undefined" || !deviceLibraryManager)
             return
-        deviceLibraryManager.chooseDevice(deviceId)
-        usbLibraryRequested()
+        if (managedSelection)
+            providerRequested(deviceId)
+        else {
+            deviceLibraryManager.chooseDevice(deviceId)
+            usbLibraryRequested()
+        }
     }
 
     function ensureSourceCursor() {
@@ -72,6 +98,8 @@ Rectangle {
             if (sourceCursorIndex > 0)
                 deviceList.positionViewAtIndex(sourceCursorIndex - 1, ListView.Contain)
         } else {
+            if (!serviceCount)
+                return
             serviceCursorIndex = Math.max(0, Math.min(serviceCount - 1,
                                                        serviceCursorIndex + delta))
         }
@@ -87,12 +115,10 @@ Rectangle {
         var device = devices[sourceCursorIndex - 1]
         if (!device || typeof deviceLibraryManager === "undefined" || !deviceLibraryManager)
             return
-        if (device.ready) {
+        if (serviceCount > 0) {
             sourcePane = "services"
             serviceCursorIndex = 0
         }
-        else if (device.localRb && device.locked)
-            localRbUnlock.open()
         else if (device.canMount && !device.operationPending)
             deviceLibraryManager.mountDevice(device.id)
     }
@@ -138,16 +164,15 @@ Rectangle {
     }
 
     function activateServiceCursor() {
-        if (serviceCursorIndex !== 0)
+        const service = services[serviceCursorIndex]
+        if (!service)
             return
-        if (sourceCursorIndex === 0) {
+        if (service.id === "collection")
             selectLocalLibrary()
-            return
-        }
-
-        var device = devices[sourceCursorIndex - 1]
-        if (device && device.ready)
-            selectUsbLibrary(device.id)
+        else if (service.id === "local-rb" && localRb.locked)
+            localRbUnlock.open()
+        else if (service.id !== "local-rb" || localRb.libraryAvailable !== false)
+            selectUsbLibrary(service.id)
     }
 
     function activateCursor() {
@@ -158,20 +183,13 @@ Rectangle {
     }
 
     function selectSourceItem(index) {
-        if (sourcePane !== "sources" || sourceCursorIndex !== index) {
-            sourcePane = "sources"
-            sourceCursorIndex = index
-            return
-        }
-        activateSourceCursor()
+        sourcePane = "sources"
+        sourceCursorIndex = index
     }
 
     function selectServiceItem(index) {
-        if (sourcePane !== "services" || serviceCursorIndex !== index) {
-            sourcePane = "services"
-            serviceCursorIndex = index
-            return
-        }
+        sourcePane = "services"
+        serviceCursorIndex = index
         activateServiceCursor()
     }
 
@@ -205,9 +223,14 @@ Rectangle {
         ensureSourceCursor()
     }
 
-    onSourceCursorIndexChanged: rememberSourceCursor()
+    onSourceCursorIndexChanged: { serviceCursorIndex = 0; rememberSourceCursor() }
     onDevicesChanged: restoreSourceCursor()
-    onVisibleChanged: if (visible && navigationReady) forceActiveFocus()
+    onServiceCountChanged: serviceCursorIndex = Math.max(0, Math.min(serviceCursorIndex, serviceCount - 1))
+    onVisibleChanged: if (visible && navigationReady) {
+        syncCursorToActiveSource()
+        sourcePane = "sources"
+        forceActiveFocus()
+    }
     Component.onCompleted: {
         syncCursorToActiveSource()
         navigationReady = true
@@ -262,12 +285,12 @@ Rectangle {
         id: browser
         width: Math.min(parent.width - 40, 1040)
         anchors.top: parent.top; anchors.bottom: parent.bottom
-        anchors.topMargin: 20; anchors.bottomMargin: 20
+        anchors.topMargin: 12; anchors.bottomMargin: 12
         anchors.horizontalCenter: parent.horizontalCenter
 
         Item {
             id: heading
-            width: parent.width; height: 56
+            width: parent.width; height: 44
             Column {
                 spacing: 5
                 Text {
@@ -275,7 +298,7 @@ Rectangle {
                     font.pixelSize: 24; font.weight: Font.DemiBold
                 }
                 Text {
-                    text: "Choose where to browse your music."
+                    text: qsTr("Choose a location, then open one of its libraries.")
                     color: UiTheme.textSecondary; font.pixelSize: 12
                 }
             }
@@ -292,14 +315,16 @@ Rectangle {
         }
 
         RowLayout {
-            anchors.top: heading.bottom; anchors.topMargin: 16
-            anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
+            anchors.top: heading.bottom; anchors.topMargin: 8
+            anchors.left: parent.left; anchors.right: parent.right
+            height: Math.min(parent.height - heading.height - 8,
+                             Math.max(208, 122 + Math.min(7, root.devices.length) * 50))
             spacing: 16
 
             Rectangle {
                 id: sourcePanel
                 Layout.preferredWidth: Math.min(400, browser.width * 0.43)
-                Layout.preferredHeight: Math.min(parent.height, Math.max(196, 48 + root.sourceCount * 68 + (root.devices.length === 0 ? 64 : 0)))
+                Layout.fillHeight: true
                 Layout.alignment: Qt.AlignTop
                 color: UiTheme.inspectorSurface; radius: UiTheme.popupRadius
                 border.color: UiTheme.borderSubtle
@@ -312,7 +337,7 @@ Rectangle {
                         Text {
                             anchors.left: parent.left; anchors.leftMargin: 8
                             anchors.verticalCenter: parent.verticalCenter
-                            text: "MEDIA"; color: UiTheme.textLabel
+                            text: qsTr("DEVICES & LOCATIONS"); color: UiTheme.textLabel
                             font.pixelSize: 10; font.weight: Font.DemiBold; font.letterSpacing: 1
                         }
                         Text {
@@ -324,9 +349,10 @@ Rectangle {
                     }
                     Rectangle {
                         objectName: "localSourceRow"
-                        Layout.fillWidth: true; Layout.preferredHeight: 60; Layout.minimumHeight: 60
+                        Layout.fillWidth: true; Layout.preferredHeight: 46
                         readonly property bool focused: root.sourcePane === "sources" && root.sourceCursorIndex === 0
-                        color: focused ? root.selectionSurface : UiTheme.inspectorInset
+                        color: root.sourceCursorIndex === 0 ? root.selectionSurface
+                            : localMouse.containsMouse ? UiTheme.surfaceRaised : UiTheme.inspectorInset
                         border.color: focused ? root.selectionAccent : "transparent"
                         radius: UiTheme.controlRadius
                         MediaIcon {
@@ -341,13 +367,15 @@ Rectangle {
                             anchors.verticalCenter: parent.verticalCenter
                             spacing: 4
                             Text {
-                                width: parent.width; text: "Local collection"
+                                width: parent.width; text: qsTr("Local")
                                 color: UiTheme.textPrimary; font.pixelSize: 14; font.weight: Font.DemiBold
                                 elide: Text.ElideRight
                             }
-                            Text { text: "Internal library"; color: UiTheme.textSecondary; font.pixelSize: 11 }
+                            Text { text: qsTr("This computer"); color: UiTheme.textSecondary; font.pixelSize: 11 }
                         }
                         MouseArea {
+                            id: localMouse
+                            hoverEnabled: true
                             anchors.fill: parent; cursorShape: Qt.PointingHandCursor
                             onClicked: root.selectSourceItem(0)
                         }
@@ -371,11 +399,12 @@ Rectangle {
                             required property var modelData
                             required property int index
                             readonly property bool focused: root.sourcePane === "sources" && root.sourceCursorIndex === index + 1
-                            width: ListView.view.width; height: 64; radius: UiTheme.controlRadius
-                            color: focused ? root.selectionSurface : UiTheme.inspectorInset
+                            width: ListView.view.width; height: 46; radius: UiTheme.controlRadius
+                            color: root.sourceCursorIndex === index + 1 ? root.selectionSurface
+                                : locationMouse.containsMouse ? UiTheme.surfaceRaised : UiTheme.inspectorInset
                             border.color: focused ? root.selectionAccent : "transparent"
                             MediaIcon {
-                                kind: modelData.localRb ? "library" : "usb"; width: 24; height: 24
+                                kind: "usb"; width: 24; height: 24
                                 anchors.left: parent.left; anchors.leftMargin: 13
                                 anchors.verticalCenter: parent.verticalCenter
                                 ink: parent.focused ? root.selectionAccent : UiTheme.textSecondary
@@ -387,16 +416,17 @@ Rectangle {
                                 Text {
                                     width: parent.width
                                     text: modelData.name || ("USB " + (index + 1))
+                                    textFormat: Text.PlainText
                                     color: UiTheme.textPrimary; font.pixelSize: 14; font.weight: Font.DemiBold
                                     elide: Text.ElideRight
                                 }
                                 Text {
                                     width: parent.width
-                                    text: modelData.localRb ? modelData.status
-                                          : modelData.operationPending ? modelData.status
-                                          : modelData.scanning ? "Scanning library…"
-                                          : modelData.ready ? ((modelData.trackCount || 0) + " tracks · USB " + (index + 1))
-                                          : (modelData.status || "Not mounted")
+                                    text: modelData.operationPending ? modelData.status
+                                          : modelData.scanning ? qsTr("Scanning library…")
+                                          : modelData.libraryAvailable ? qsTr("%n track(s) · USB %1", "", modelData.trackCount || 0).arg(index + 1)
+                                          : (modelData.status || qsTr("No supported library"))
+                                    textFormat: Text.PlainText
                                     color: UiTheme.textSecondary; font.pixelSize: 10
                                     elide: Text.ElideRight
                                 }
@@ -413,31 +443,12 @@ Rectangle {
                                 onEjectRequested: deviceLibraryManager.ejectDevice(modelData.id)
                             }
                             MouseArea {
+                                id: locationMouse
+                                hoverEnabled: true
                                 anchors.left: parent.left; anchors.top: parent.top; anchors.bottom: parent.bottom
                                 anchors.right: deviceAction.left
                                 cursorShape: Qt.PointingHandCursor
-                                acceptedButtons: Qt.LeftButton | Qt.RightButton
-                                onClicked: mouse => {
-                                    if (mouse.button === Qt.RightButton) {
-                                        if (modelData.localRb) localRbMenu.popup()
-                                    } else if (modelData.localRb && modelData.locked) {
-                                        root.selectSourceItem(index + 1)
-                                        localRbUnlock.open()
-                                    } else root.selectSourceItem(index + 1)
-                                }
-                                Menu {
-                                    id: localRbMenu
-                                    MenuItem {
-                                        visible: modelData.locked
-                                        height: visible ? implicitHeight : 0
-                                        text: qsTr("Unlock library")
-                                        onTriggered: localRbUnlock.open()
-                                    }
-                                    MenuItem {
-                                        text: qsTr("Refresh library")
-                                        onTriggered: deviceLibraryManager.refreshLocalRb()
-                                    }
-                                }
+                                onClicked: root.selectSourceItem(index + 1)
                             }
                         }
                         Text {
@@ -451,74 +462,106 @@ Rectangle {
 
             Rectangle {
                 id: servicePanel
-                Layout.fillWidth: true; Layout.preferredHeight: 236
-                Layout.alignment: Qt.AlignTop
-                readonly property var device: root.sourceCursorIndex > 0 ? root.devices[root.sourceCursorIndex - 1] : null
-                readonly property bool ready: root.sourceCursorIndex === 0 || (device && device.ready)
+                Layout.fillWidth: true; Layout.fillHeight: true
                 color: UiTheme.inspectorSurface; radius: UiTheme.popupRadius
                 border.color: UiTheme.borderSubtle
-                Column {
-                    anchors.left: parent.left; anchors.right: parent.right
-                    anchors.top: parent.top; anchors.margins: 20
-                    spacing: 10
+                ColumnLayout {
+                    anchors.fill: parent; anchors.margins: 12
+                    spacing: 6
                     Text {
-                        text: "BROWSE"; color: UiTheme.textLabel
+                        text: qsTr("AVAILABLE LIBRARIES"); color: UiTheme.textLabel
                         font.pixelSize: 10; font.weight: Font.DemiBold; font.letterSpacing: 1
                     }
                     Text {
-                        width: parent.width
-                        text: root.sourceCursorIndex === 0 ? "Local collection" : root.selectedSourceLabel()
-                        color: UiTheme.textPrimary; font.pixelSize: 22; font.weight: Font.DemiBold
+                        Layout.fillWidth: true
+                        text: root.selectedSourceLabel()
+                        textFormat: Text.PlainText
+                        color: UiTheme.textPrimary; font.pixelSize: 16; font.weight: Font.DemiBold
                         elide: Text.ElideRight
                     }
                     Text {
-                        width: parent.width
-                        text: servicePanel.ready ? "Tracks and playlists, ready to browse."
-                                                 : servicePanel.device && servicePanel.device.localRb
-                                                 ? servicePanel.device.status
-                                                 : "Mount this device to browse its library."
+                        Layout.fillWidth: true
+                        visible: root.serviceCount === 0
+                        text: root.selectedDevice && root.selectedDevice.status
+                            ? root.selectedDevice.status : qsTr("No supported library is available.")
+                        textFormat: Text.PlainText
                         color: UiTheme.textSecondary; font.pixelSize: 12
                         wrapMode: Text.WordWrap
                     }
-                }
-                Rectangle {
-                    objectName: "sourceLibraryRow"
-                    readonly property bool focused: root.sourcePane === "services" && root.serviceCursorIndex === 0
-                    anchors.left: parent.left; anchors.right: parent.right
-                    anchors.bottom: parent.bottom; anchors.margins: 12
-                    height: 66; radius: UiTheme.controlRadius
-                    color: focused ? root.selectionSurface : UiTheme.inspectorInset
-                    border.color: focused ? root.selectionAccent : UiTheme.borderSubtle
-                    opacity: servicePanel.ready ? 1 : 0.5
-                    MediaIcon {
-                        kind: "library"; width: 26; height: 26
-                        anchors.left: parent.left; anchors.leftMargin: 14
-                        anchors.verticalCenter: parent.verticalCenter
-                        ink: parent.focused ? root.selectionAccent : UiTheme.textSecondary
-                    }
-                    Column {
-                        anchors.left: parent.left; anchors.leftMargin: 54
-                        anchors.right: parent.right; anchors.rightMargin: 26
-                        anchors.verticalCenter: parent.verticalCenter; spacing: 4
-                        Text {
-                            text: "Open library"; color: UiTheme.textPrimary
-                            font.pixelSize: 14; font.weight: Font.DemiBold
+                    Repeater {
+                        model: root.services
+                        Item {
+                            id: serviceRow
+                            required property var modelData
+                            required property int index
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 46
+                            readonly property bool isLocalRb: modelData.id === "local-rb"
+
+                            Button {
+                                anchors.fill: parent
+                                objectName: serviceRow.index === 0 ? "sourceLibraryRow" : "sourceLibraryRow" + serviceRow.index
+                                text: serviceRow.modelData.title
+                                emphasized: root.sourcePane === "services" && root.serviceCursorIndex === serviceRow.index
+                                enabled: !serviceRow.isLocalRb || (root.localRb
+                                    && (root.localRb.locked || root.localRb.libraryAvailable !== false))
+                                variant: "outline"
+                                rightPadding: serviceRow.isLocalRb ? reloadButton.width + 2 * UiTheme.space2 : leftPadding
+                                Accessible.description: serviceRow.modelData.detail
+                                ToolTip.visible: hovered && !reloadButton.hovered
+                                ToolTip.text: serviceRow.modelData.detail
+                                contentItem: RowLayout {
+                                    spacing: 10
+                                    UiIcon {
+                                        Layout.preferredWidth: UiTheme.controlIcon
+                                        Layout.preferredHeight: UiTheme.controlIcon
+                                        kind: serviceRow.modelData.icon
+                                        ink: UiTheme.textSecondary
+                                    }
+                                    ColumnLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 2
+                                        Text {
+                                            Layout.fillWidth: true
+                                            text: serviceRow.modelData.title
+                                            color: UiTheme.textPrimary
+                                            font.family: UiTheme.uiFontFamily
+                                            font.pixelSize: UiTheme.fontMetadata + 2
+                                            font.weight: Font.DemiBold
+                                            elide: Text.ElideRight
+                                        }
+                                        Text {
+                                            Layout.fillWidth: true
+                                            text: serviceRow.modelData.detail
+                                            textFormat: Text.PlainText
+                                            color: UiTheme.textSecondary
+                                            font.family: UiTheme.uiFontFamily
+                                            font.pixelSize: UiTheme.fontMetadata
+                                            elide: Text.ElideRight
+                                        }
+                                    }
+                                }
+                                onClicked: root.selectServiceItem(serviceRow.index)
+                            }
+
+                            IconButton {
+                                id: reloadButton
+                                objectName: serviceRow.isLocalRb ? "sourceRbRefresh" : ""
+                                visible: serviceRow.isLocalRb
+                                anchors.right: parent.right
+                                anchors.rightMargin: UiTheme.space2
+                                anchors.verticalCenter: parent.verticalCenter
+                                glyph: "refresh"
+                                variant: "ghost"
+                                density: "compact"
+                                Accessible.name: qsTr("Refresh RB Library")
+                                ToolTip.visible: hovered
+                                ToolTip.text: Accessible.name
+                                onClicked: deviceLibraryManager.refreshLocalRb()
+                            }
                         }
-                        Text {
-                            width: parent.width; text: "Browse tracks and playlists"
-                            color: UiTheme.textSecondary; font.pixelSize: 11; elide: Text.ElideRight
-                        }
                     }
-                    Text {
-                        anchors.right: parent.right; anchors.rightMargin: 12
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: "›"; color: UiTheme.textSecondary; font.pixelSize: 22
-                    }
-                    MouseArea {
-                        anchors.fill: parent; enabled: servicePanel.ready
-                        cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-                        onClicked: root.selectServiceItem(0)
-                    }
+                    Item { Layout.fillHeight: true }
                 }
             }
         }

@@ -1252,6 +1252,28 @@ void DjEngine::setHotCueColor(int index, const QString& colorHex)
     emit hotCuesChanged();
 }
 
+void DjEngine::editCuePad(int index, const QString& label, const QString& colorHex)
+{
+    const QColor parsedColor(colorHex);
+    if (!m_hasTrack || !parsedColor.isValid())
+        return;
+    const QString name = label.trimmed().left(80);
+    const QString color = parsedColor.name();
+    if (isLoopCuePad(index)) {
+        auto& slot = savedLoopAt(index);
+        slot.label = name.isEmpty() ? QStringLiteral("LOOP %1").arg(index + 1) : name;
+        slot.color = color;
+        persistSavedLoopSlot(index);
+        emit savedLoopsChanged();
+    } else if (isHotCuePad(index)) {
+        auto& slot = slotAt(index);
+        slot.label = name.isEmpty() ? QStringLiteral("HOT CUE %1").arg(index + 1) : name;
+        slot.color = color;
+        persistHotCueSlot(index);
+        emit hotCuesChanged();
+    }
+}
+
 
 
 

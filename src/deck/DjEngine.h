@@ -319,6 +319,7 @@ public:
     [[nodiscard]] Q_INVOKABLE bool hasStorableLoopRegion() const;
     [[nodiscard]] Q_INVOKABLE bool isLoopCuePad(int index) const;
     Q_INVOKABLE void setHotCueColor(int index, const QString& colorHex);
+    Q_INVOKABLE void editCuePad(int index, const QString& label, const QString& colorHex);
     Q_INVOKABLE void storeMemoryCue(const QString& label = {});
     Q_INVOKABLE void renameMemoryCue(int index, const QString& label);
     Q_INVOKABLE void deleteMemoryCue(int index);
@@ -894,10 +895,10 @@ private:
     bool m_quantizeEnabled = false;
     bool m_seekPreviewActive = false;
     double m_seekPreviewPosition = 0.0;
-    bool m_quantizedOverviewSeekPending = false;
     QElapsedTimer m_overviewSeekWait;
     void serviceOverviewSeek();
     void finishOverviewSeek();
+    bool m_quantizedOverviewSeekPending = false;
 
     // Quantized cue trigger: when quantize is on and the deck is playing, a hot
     // cue / cue press is deferred to the next beat so the jump lands exactly on
@@ -970,8 +971,8 @@ private:
     void completeScratchRelease(bool allowInertia);
     void restorePostScrubPlaybackState(double finalCursorSeconds);
     void syncAnalyzerRealtimeInteractionHint() noexcept;
-    [[nodiscard]] engine::scratch::ScratchLoopCtx scratchLoopCtx() const noexcept;
     void publishDisplayedSegments(QVariantList segments);
+    [[nodiscard]] engine::scratch::ScratchLoopCtx scratchLoopCtx() const noexcept;
     void updateScrubPlayheadAnchor();
     void tickScratchPhysics();
     void decayJogNudge();

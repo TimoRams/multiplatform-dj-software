@@ -26,6 +26,7 @@ Rectangle {
 
     // ── External API ───────────────────────────────────────────────────────
     readonly property bool workspaceMode: window && window.libraryWorkspaceActive === true
+    readonly property bool workspaceDualDeck: workspaceMode && window.libraryDualDeck === true
     property bool workspaceTreeVisible: true
     readonly property var columnSpecs: ({
         artwork: { label: qsTr("Cover"), width: 44 },
@@ -52,7 +53,7 @@ Rectangle {
     property real columnOffset: 0
     readonly property var visibleColumns: columnOrder.filter(key => !hiddenColumns.includes(key))
     readonly property real totalColumnWidth: visibleColumns.reduce((total, key) => total + columnWidth(key), 0)
-    readonly property bool workspaceColumnTable: workspaceMode && trackViewMode === "compact"
+    readonly property bool workspaceColumnTable: workspaceMode
         && (activeTab === "library" || activeTab === "playlist" || (activeTab === "usb" && usbTrackViewVisible))
 
     function numericColumn(key) {
@@ -68,9 +69,19 @@ Rectangle {
         return Math.max(0, viewWidth - 16 - (viewWidth >= 520 ? 36 : 6))
     }
 
+    function columnSettingsKey() {
+        return activeTab === "usb" && workspaceExternalSourceId
+            ? "libraryColumns/" + workspaceExternalSourceId : "libraryColumns"
+    }
+
     function restoreColumns() {
+        columnOrder = defaultColumnOrder
+        hiddenColumns = defaultHiddenColumns
+        columnWidths = ({})
+        if (typeof settingsManager === "undefined" || !settingsManager)
+            return
         try {
-            const layout = JSON.parse(settingsManager.getUiState("libraryColumns", "{}"))
+            const layout = JSON.parse(settingsManager.getUiState(columnSettingsKey(), "{}"))
             const order = Array.isArray(layout.order) ? layout.order.filter(key => defaultColumnOrder.includes(key)) : []
             if (order.length > 0 && !order.includes("waveform"))
                 order.splice(order.indexOf("artist") + 1, 0, "waveform")
@@ -93,7 +104,7 @@ Rectangle {
     }
 
     function saveColumns() {
-        saveWorkspacePanelSetting("libraryColumns", JSON.stringify({
+        saveWorkspacePanelSetting(columnSettingsKey(), JSON.stringify({
             order: columnOrder, hidden: hiddenColumns, widths: columnWidths
         }))
     }
@@ -130,7 +141,7 @@ Rectangle {
     }
 
     property bool workspaceInspectorVisible: true
-    readonly property bool workspaceInspectorAvailable: workspaceMode && width + Design.UiTheme.sourceTileSide >= 1120
+    readonly property bool workspaceInspectorAvailable: workspaceMode && width >= 1120
     property int workspaceTreeWidth: 216
     property int workspaceInspectorWidth: 214
     readonly property int workspaceTreeLimit: Math.max(154, Math.min(360, Math.floor(width * 0.34)))
@@ -191,6 +202,24 @@ Rectangle {
     }
 
     property string workspaceLocalTab: "library"
+    readonly property bool workspaceUtilityActive: workspaceMode && isWorkspaceUtility(activeTab)
+    readonly property bool workspaceCollectionActive: activeTab !== "usb" && !workspaceUtilityActive
+
+    function isWorkspaceUtility(tab) {
+        return tab === "files" || tab === "streaming" || tab === "health"
+    }
+
+    function openWorkspaceUtility(tab) {
+        if (!isWorkspaceUtility(tab) || activeTab === tab)
+            return
+        if (workspaceCollectionActive || (activeTab === "usb" && workspaceProviderReady && !pendingWorkspaceBrowseRestore))
+            rememberWorkspaceBrowse()
+        ++workspaceBrowseGeneration
+        pendingWorkspaceBrowseRestore = null
+        activeTab = tab
+        searchText = ""
+        setFocusedPanel("tracks")
+    }
     property var workspaceUsbExpanded: ({})
     property int workspaceCollectionRevision: 0
     property int workspaceExternalRevision: 0
@@ -215,34 +244,142 @@ Rectangle {
         return currentListTracks[browserCursorIndex] || ({})
     }
 
-    function loadWorkspaceTrack(path, trackId) {
-        loadTrackToDeck("A", path, trackId)
+    function loadWorkspaceTrack(path, trackId, deckLetter = "A") {
+        if (deckLetter === "A" || (deckLetter === "B" && workspaceDualDeck))
+            loadTrackToDeck(deckLetter, path, trackId)
     }
 
-    function selectLibrarySource(usb) {
-        if ((activeTab === "usb") === usb)
+    readonly property var workspaceDevices: typeof deviceLibraryManager !== "undefined" && deviceLibraryManager
+        ? deviceLibraryManager.devices : []
+    readonly property var workspaceLocalRb: workspaceDevices.find(device => device.localRb) || null
+    readonly property bool workspaceLocalRbActive: activeTab === "usb" && workspaceExternalSourceId === "local-rb"
+    readonly property var workspaceUsbDevices: workspaceDevices.filter(device => !device.localRb)
+    property string workspaceExternalSourceId: ""
+    readonly property string workspacePhysicalSourceId: activeTab === "usb" && workspaceExternalSourceId !== "local-rb"
+        ? workspaceExternalSourceId : ""
+    readonly property var workspaceActiveProvider: workspaceDevices.find(device => device.id === workspaceExternalSourceId) || null
+    readonly property bool workspaceProviderReady: !!workspaceActiveProvider && workspaceActiveProvider.ready
+        && workspaceActiveProvider.libraryAvailable && deviceLibraryManager.selectedDeviceId === workspaceExternalSourceId
+    property var workspaceBrowseStates: ({})
+    property int workspaceBrowseGeneration: 0
+
+    function workspaceBrowseList() {
+        return activeTab === "usb" ? usbTrackList : activeTab === "playlist" ? plTrackList
+            : activeTab === "library" ? libTrackList : varlistTrackList
+    }
+
+    function rememberWorkspaceBrowse() {
+        const external = activeTab === "usb"
+        const key = external ? workspaceExternalSourceId : "collection"
+        if (!key)
             return
-        if (usb) {
-            workspaceLocalTab = activeTab
-            activeTab = "usb"
-            openWorkspaceUsbIfReady()
-        } else {
-            activeTab = workspaceLocalTab
+        const list = workspaceBrowseList()
+        workspaceBrowseStates[key] = {
+            search: searchText, row: browserCursorIndex, track: activeTrackId, y: list.contentY, offset: columnOffset,
+            panel: focusedPanel,
+            playlist: external ? usbPreviewPlaylistId : "", folders: workspaceUsbExpanded,
+            browseMode: usbBrowseMode, focusArea: usbFocusArea, level: usbPlaylistLevelId,
+            playlistRow: usbPrimaryCursorIndex, origin: usbPlaylistTrackOrigin,
+            sort: external && deviceLibraryManager ? deviceLibraryManager.sortField : "",
+            ascending: external && deviceLibraryManager ? deviceLibraryManager.sortAscending : true
         }
+        if (!external)
+            workspaceLocalTab = activeTab
+    }
+
+    function restoreWorkspaceBrowse(key, state, list) {
+        if (!state)
+            return
+        searchText = state.search
+        const generation = workspaceBrowseGeneration
+        function restore() {
+            if (generation !== workspaceBrowseGeneration
+                    || (activeTab === "usb" ? workspaceExternalSourceId : "collection") !== key)
+                return
+            if (key !== "collection" && !workspaceProviderReady)
+                return
+            activeTrackId = state.track
+            browserCursorIndex = state.row
+            ensureActiveTrackForCurrentTab()
+            setFocusedPanel(state.panel)
+            columnOffset = state.offset
+            list.contentY = Math.max(list.originY, Math.min(list.originY + Math.max(0, list.contentHeight - list.height), state.y))
+        }
+        pendingWorkspaceBrowseRestore = key !== "collection" && deviceLibraryManager.trackRowsLoading ? restore : null
+        if (!pendingWorkspaceBrowseRestore)
+            Qt.callLater(restore)
+    }
+    property var pendingWorkspaceBrowseRestore: null
+
+    function openWorkspaceCollection() {
+        if (workspaceCollectionActive)
+            return
+        if (activeTab === "usb" && workspaceProviderReady && !pendingWorkspaceBrowseRestore)
+            rememberWorkspaceBrowse()
+        ++workspaceBrowseGeneration
+        pendingWorkspaceBrowseRestore = null
+        const state = workspaceBrowseStates.collection
+        searchText = state ? state.search : ""
+        activeTab = workspaceLocalTab
+        restoreColumns()
+        restoreWorkspaceBrowse("collection", state, workspaceBrowseList())
+    }
+
+    function openWorkspaceProvider(id) {
+        const device = workspaceDevices.find(entry => entry.id === id)
+        if (!device || !device.ready || device.locked || device.libraryAvailable === false)
+            return false
+        if (activeTab === "usb" && workspaceExternalSourceId === id && usbBrowseMode !== "source"
+                && deviceLibraryManager.selectedDeviceId === id)
+            return true
+        if (workspaceCollectionActive || (activeTab === "usb" && workspaceProviderReady
+                && usbBrowseMode !== "source" && !pendingWorkspaceBrowseRestore))
+            rememberWorkspaceBrowse()
+        ++workspaceBrowseGeneration
+        pendingWorkspaceBrowseRestore = null
+        workspaceExternalSourceId = id
+        workspaceProviderDetached = false
+        const state = workspaceBrowseStates[id]
+        resetUsbNavigation()
+        deviceLibraryManager.chooseDevice(id)
+        workspaceUsbExpanded = state ? state.folders : ({})
+        searchText = state ? state.search : ""
+        activeTab = "usb"
+        setFocusedPanel("tracks")
+        restoreColumns()
+        deviceLibraryManager.setFilterText(searchText)
+        const playlist = state && deviceLibraryManager.currentPlaylists.find(entry => entry.id === state.playlist)
+        if (playlist && state.browseMode === "playlistTracks")
+            openUsbPlaylistTracks(playlist, state.origin)
+        else if (state && state.browseMode === "playlists") {
+            openUsbPlaylists()
+            usbPlaylistLevelId = state.level
+            usbPrimaryCursorIndex = state.playlistRow
+        } else
+            openUsbAllTracks()
+        if (state)
+            usbFocusArea = state.focusArea
+        if (state && state.sort)
+            deviceLibraryManager.setSort(state.sort, state.ascending)
+        restoreWorkspaceBrowse(id, state, usbTrackList)
+        return true
     }
 
     function openWorkspaceUsbIfReady() {
         if (!workspaceMode || activeTab !== "usb" || !deviceLibraryManager)
             return
-        const needsDevice = !deviceLibraryManager.selectedDeviceId
-        if (needsDevice) {
-            const ready = deviceLibraryManager.devices.find(device => device.ready)
-            if (ready)
-                deviceLibraryManager.chooseDevice(ready.id)
+        const device = workspaceActiveProvider
+        if (device && device.libraryAvailable && !device.locked) {
+            if (deviceLibraryManager.selectedDeviceId !== device.id || workspaceProviderDetached)
+                openWorkspaceProvider(device.id)
+        } else if (usbBrowseMode !== "source") {
+            ++workspaceBrowseGeneration
+            pendingWorkspaceBrowseRestore = null
+            workspaceProviderDetached = true
+            resetUsbNavigation()
         }
-        if (deviceLibraryManager.selectedDeviceReady && (needsDevice || !usbTrackViewVisible))
-            openUsbAllTracks()
     }
+    property bool workspaceProviderDetached: false
 
     function workspaceUsbFolderOpen(entry) {
         return workspaceUsbExpanded[entry.id] === true
@@ -265,7 +402,7 @@ Rectangle {
         return names.join("  /  ")
     }
 
-    readonly property var workspaceUsbTree: workspaceMode && activeTab === "usb"
+    readonly property var workspaceUsbTree: workspaceMode && activeTab === "usb" && workspaceProviderReady
         ? buildWorkspaceUsbTree(usbAllPlaylists, workspaceUsbExpanded) : []
 
     function buildWorkspaceUsbTree(playlists, expanded) {
@@ -294,7 +431,12 @@ Rectangle {
         return rows
     }
 
-    onWorkspaceModeChanged: if (workspaceMode) openWorkspaceUsbIfReady()
+    onWorkspaceModeChanged: if (workspaceMode) {
+        if (activeTab === "usb" && !workspaceExternalSourceId && deviceLibraryManager)
+            workspaceExternalSourceId = deviceLibraryManager.selectedDeviceId
+        openWorkspaceUsbIfReady()
+        restoreColumns()
+    }
 
     property string activeTab:         "library"  // "library" | "playlist" | "files" | "streaming" | "usb"
     property string librarySubTab:     "allSongs"
@@ -338,8 +480,15 @@ Rectangle {
         if (!bankSlotAvailable(slot))
             return
         if (!slot.device) {
+            if (workspaceMode)
+                openWorkspaceCollection()
             const playlist = allPlaylists.find(function(entry) { return entry.id === slot.id })
             aioOpenPlaylist(playlist.id, playlist.name)
+            return
+        }
+        if (workspaceMode) {
+            if (openWorkspaceProvider(slot.device))
+                openUsbPlaylistTracks(usbPlaylistById(slot.id), "source")
             return
         }
         activeTab = "usb"
@@ -514,17 +663,27 @@ Rectangle {
     readonly property color textMeta:    Design.UiTheme.textLabel
     readonly property color textNav:     Design.UiTheme.textSecondary
 
-    readonly property int rowH:       workspaceMode ? 30 : 34
-    readonly property int rowHNormal: 64
-    readonly property int hdrH:       34
-    readonly property int toolbarH:   touchMode ? 56 : 48
+    readonly property int rowH:       workspaceMode ? (workspaceViewMode === "normal" ? 36
+        : workspaceViewMode === "standard" ? 30 : 24) : 34
+    readonly property int hdrH:       workspaceMode ? 28 : 34
+    readonly property int toolbarH:   workspaceMode ? 40 : touchMode ? 56 : 48
     readonly property int sidebarW:   touchMode ? 0 : workspaceMode ? Math.min(workspaceTreeWidth, workspaceTreeLimit) : 216
     property string viewMode: "compact"
     property string workspaceViewMode: "compact"
     property string aioViewMode: "normal"
-    readonly property string trackViewMode: workspaceMode ? workspaceViewMode : touchMode ? aioViewMode : viewMode
+    readonly property string trackViewMode: workspaceMode ? "compact" : touchMode ? aioViewMode : viewMode
+    readonly property string workspaceSourceLabel: activeTab === "playlist" ? currentPlaylistName
+        : activeTab === "smartcoll" ? currentSmartCollectionName
+        : activeTab === "usb" ? (workspaceMode && !workspaceProviderReady
+            ? qsTr("Library unavailable") : deviceLibraryManager ? deviceLibraryManager.selectedDeviceName : qsTr("USB"))
+        : activeTab === "library" ? qsTr("All Tracks")
+        : activeTab === "favorites" ? qsTr("Favorites") : activeTab === "history" ? qsTr("History")
+        : activeTab === "queue" ? qsTr("Queue") : activeTab === "crate" ? qsTr("Prepare Crate")
+        : activeTab === "files" ? qsTr("Local folders") : qsTr("Collection")
 
     function setWorkspaceViewMode(mode) {
+        if (!["compact", "standard", "normal"].includes(mode))
+            return
         workspaceViewMode = mode
         saveWorkspacePanelSetting("libraryWorkspaceViewMode", mode)
     }
@@ -579,7 +738,7 @@ Rectangle {
                 return 56
             return 80
         }
-        return trackViewMode === "normal" ? rowHNormal : rowH
+        return trackViewMode === "normal" ? 64 : rowH
     }
 
     function isExternalTrack(trackId) {
@@ -754,16 +913,17 @@ Rectangle {
     }
 
     function openUsbAllTracks() {
-        if (!deviceLibraryManager)
+        if (!deviceLibraryManager || (workspaceMode && !workspaceProviderReady))
             return
         usbBrowseMode = "tracks"
         usbFocusArea = "tracks"
+        usbPreviewPlaylistId = ""
         deviceLibraryManager.chooseTracks()
         Qt.callLater(function() { ensureActiveTrackForCurrentTab() })
     }
 
     function openUsbPlaylists() {
-        if (!deviceLibraryManager)
+        if (!deviceLibraryManager || (workspaceMode && !workspaceProviderReady))
             return
         usbBrowseMode = "playlists"
         usbFocusArea = "primary"
@@ -775,7 +935,7 @@ Rectangle {
     }
 
     function openUsbPlaylistTracks(playlist, origin) {
-        if (!playlist || playlist.folder || !deviceLibraryManager)
+        if (!playlist || playlist.folder || !deviceLibraryManager || (workspaceMode && !workspaceProviderReady))
             return
         usbBrowseMode = "playlistTracks"
         usbFocusArea = "tracks"
@@ -820,6 +980,11 @@ Rectangle {
     }
 
     function usbNavigateBack() {
+        if (workspaceMode && (!workspaceProviderReady || usbBrowseMode === "tracks"
+                || (usbBrowseMode === "playlists" && !usbPlaylistLevelId))) {
+            window.openLibrarySourceView()
+            return
+        }
         if (usbFocusArea === "tracks") {
             if (usbBrowseMode === "playlistTracks") {
                 usbBrowseMode = "playlists"
@@ -860,6 +1025,10 @@ Rectangle {
     }
 
     function navigateBrowserBack() {
+        if (workspaceUtilityActive && focusedPanel === "sidebar") {
+            openWorkspaceCollection()
+            return
+        }
         if (activeTab === "usb") {
             usbNavigateBack()
             return
@@ -2041,9 +2210,9 @@ Rectangle {
         }
 
         var bottomIndex = index - bottomStart
-        if (bottomIndex === 0) return { type: "nav", tab: "files",     item: navFiles }
-        if (bottomIndex === 1) return { type: "nav", tab: "streaming", item: navStreaming }
-        if (bottomIndex === 2) return { type: "nav", tab: "health",    item: navHealth }
+        if (bottomIndex === 0) return { type: "nav", tab: "files", item: workspaceMode ? sourceRail.filesTile : navFiles }
+        if (bottomIndex === 1) return { type: "nav", tab: "streaming", item: workspaceMode ? sourceRail.streamingTile : navStreaming }
+        if (bottomIndex === 2) return { type: "nav", tab: "health", item: workspaceMode ? sourceRail.healthTile : navHealth }
         return null
     }
 
@@ -2257,7 +2426,7 @@ Rectangle {
 
     function _ensureSidebarVisible(index) {
         var entry = sidebarEntryAt(index)
-        if (!entry || !entry.item) return
+        if (!entry || !entry.item || (workspaceMode && entry.type === "nav" && isWorkspaceUtility(entry.tab))) return
         var item = entry.item
         var itemY  = item.y
         var itemH  = item.height
@@ -2274,6 +2443,10 @@ Rectangle {
         var entry = sidebarEntryAt(sidebarCursorIndex)
         if (!entry) return
         if (entry.type === "nav") {
+            if (workspaceMode && isWorkspaceUtility(entry.tab)) {
+                openWorkspaceUtility(entry.tab)
+                return
+            }
             activeTab = entry.tab
             if (entry.tab === "library") librarySubTab = "allSongs"
             focusedPanel = "sidebar"
@@ -2367,8 +2540,9 @@ Rectangle {
             restoreColumns()
             aioViewMode = settingsManager.getUiState("libraryAioViewMode", "normal") === "compact"
                 ? "compact" : "normal"
-            workspaceViewMode = settingsManager.getUiState("libraryWorkspaceViewMode", "compact") === "normal"
-                ? "normal" : "compact"
+            const density = settingsManager.getUiState("libraryWorkspaceViewMode", "compact")
+            workspaceViewMode = ["compact", "standard", "normal"].includes(density) ? density : "compact"
+            workspaceTreeVisible = settingsManager.getUiState("libraryTreeVisible", "true") !== "false"
             titleFraction = Math.max(0.2, Math.min(0.8, Number(settingsManager.getUiState("libraryTitleFraction", "0.52")) || 0.52))
             try {
                 const slots = JSON.parse(settingsManager.getUiState("playlistBank", "[]"))
@@ -2435,6 +2609,20 @@ Rectangle {
                     if (libraryRoot.activeTab === "usb")
                         libraryRoot.ensureActiveTrackForCurrentTab()
                 })
+            }
+            function onTrackRowsLoadingChanged() {
+                if (!deviceLibraryManager.trackRowsLoading && libraryRoot.pendingWorkspaceBrowseRestore) {
+                    const restore = libraryRoot.pendingWorkspaceBrowseRestore
+                    libraryRoot.pendingWorkspaceBrowseRestore = null
+                    Qt.callLater(restore)
+                }
+            }
+            function onDevicesChanged() { Qt.callLater(libraryRoot.openWorkspaceUsbIfReady) }
+            function onDeviceRemoved(deviceId) {
+                if (libraryRoot.workspaceMode && libraryRoot.activeTab === "usb"
+                        && libraryRoot.workspaceExternalSourceId === deviceId
+                        && libraryRoot.usbBrowseMode !== "source" && !libraryRoot.pendingWorkspaceBrowseRestore)
+                    libraryRoot.rememberWorkspaceBrowse()
             }
         }
     }
@@ -4624,6 +4812,8 @@ Rectangle {
         required property string tabKey
         required property string btnIcon
         required property string btnLabel
+        property string vectorIcon: ""
+        property bool selected: libraryRoot.activeTab === tabKey
         property int badgeCount: -1
         property var customAction: null
         property var onContextMenu: null
@@ -4633,8 +4823,9 @@ Rectangle {
                               && libraryRoot.sidebarCursorActive
                               && libraryRoot.sidebarCursorIndex === cursorIndex
 
-        width: parent ? parent.width : 0; height: 44
-        color: isCursor ? libraryRoot.sidebarSel : "transparent"
+        width: parent ? parent.width : 0; height: libraryRoot.workspaceMode ? 26 : 44
+        color: isCursor || (libraryRoot.workspaceMode && selected) ? libraryRoot.sidebarSel
+            : libraryRoot.workspaceMode && navMa.containsMouse ? libraryRoot.bgRowHover : "transparent"
         Behavior on color { ColorAnimation { duration: 120 } }
 
         Rectangle {
@@ -4654,18 +4845,29 @@ Rectangle {
                 anchors.verticalCenter: parent.verticalCenter
 
                 Text {
+                    visible: !navBtn.vectorIcon
                     anchors.centerIn: parent
                     text: navBtn.btnIcon
                     color: libraryRoot.activeTab === navBtn.tabKey
                            ? libraryRoot.accentBlueLt : libraryRoot.textSecond
                     font.pixelSize: window.sp(11)
                 }
+                Design.UiIcon {
+                    anchors.centerIn: parent
+                    visible: !!navBtn.vectorIcon
+                    kind: navBtn.vectorIcon
+                    width: 16; height: width
+                    ink: navBtn.selected ? libraryRoot.accentBlueLt : libraryRoot.textSecond
+                }
             }
 
             Text {
                 text: navBtn.btnLabel
-                color: libraryRoot.activeTab === navBtn.tabKey
+                color: navBtn.selected
                        ? libraryRoot.textPrimary : libraryRoot.textNav
+                textFormat: Text.PlainText
+                width: Math.max(0, navBtn.width - 56 - (navBtn.badgeCount > 0 ? navBadgeRect.width : 0))
+                elide: Text.ElideRight
                 font.pixelSize: window.sp(12)
                 anchors.verticalCenter: parent.verticalCenter
             }
@@ -4808,7 +5010,14 @@ Rectangle {
         anchors.fill: parent
         spacing: 0
 
+        Design.LibrarySourceRail {
+            id: sourceRail
+            visible: libraryRoot.workspaceMode
+            browser: libraryRoot
+        }
+
         Rectangle {
+            objectName: "workspaceExternalSidebar"
             visible: libraryRoot.workspaceMode && libraryRoot.activeTab === "usb" && libraryRoot.workspaceTreeVisible
             Layout.preferredWidth: libraryRoot.sidebarW
             Layout.minimumWidth: Layout.preferredWidth
@@ -4819,36 +5028,21 @@ Rectangle {
 
             WorkspaceResizeHandle { inspector: false }
 
-            Connections {
-                target: typeof deviceLibraryManager !== "undefined" ? deviceLibraryManager : null
-                function onDevicesChanged() { Qt.callLater(libraryRoot.openWorkspaceUsbIfReady) }
-                function onSelectedDeviceChanged() { libraryRoot.workspaceUsbExpanded = ({}) }
-            }
-
             ColumnLayout {
                 anchors.fill: parent
                 anchors.margins: 8
                 spacing: 6
-                ComboBox {
-                    objectName: "workspaceUsbDevice"
+                Label {
                     Layout.fillWidth: true
-                    model: deviceLibraryManager ? deviceLibraryManager.devices : []
-                    textRole: "name"
-                    currentIndex: deviceLibraryManager && model
-                        ? model.findIndex(device => device.id === deviceLibraryManager.selectedDeviceId) : -1
-                    displayText: currentIndex >= 0 ? currentText : qsTr("Select library source")
-                    onActivated: index => {
-                        const device = model[index]
-                        libraryRoot.resetUsbNavigation()
-                        deviceLibraryManager.chooseDevice(device.id)
-                        libraryRoot.openWorkspaceUsbIfReady()
-                    }
+                    text: libraryRoot.workspaceSourceLabel
+                    textFormat: Text.PlainText
+                    elide: Text.ElideRight
+                    font.bold: true
                 }
                 Design.UsbDeviceAction {
                     id: workspaceDeviceAction
                     Layout.fillWidth: true
-                    device: deviceLibraryManager
-                        ? deviceLibraryManager.devices.find(entry => entry.id === deviceLibraryManager.selectedDeviceId) || ({}) : ({})
+                    device: libraryRoot.workspaceActiveProvider || ({})
                     onMountRequested: deviceLibraryManager.mountDevice(deviceId)
                     onEjectRequested: deviceLibraryManager.ejectDevice(deviceId)
                 }
@@ -4888,7 +5082,7 @@ Rectangle {
                 Design.Button {
                     Layout.fillWidth: true
                     text: qsTr("Alle Tracks")
-                    enabled: deviceLibraryManager && deviceLibraryManager.selectedDeviceReady
+                    enabled: libraryRoot.workspaceProviderReady
                     checked: libraryRoot.usbBrowseMode === "tracks"
                     onClicked: libraryRoot.openUsbAllTracks()
                 }
@@ -5017,11 +5211,12 @@ Rectangle {
         // SIDEBAR
         // ════════════════════════════════════════════════════════════════════
         Rectangle {
+            objectName: "workspaceCollectionSidebar"
             Layout.preferredWidth: libraryRoot.sidebarW
             Layout.minimumWidth: libraryRoot.touchMode ? 0 : libraryRoot.sidebarW
             Layout.maximumWidth: libraryRoot.touchMode ? 0 : libraryRoot.sidebarW
             Layout.fillHeight: true
-            visible: !libraryRoot.touchMode && libraryRoot.activeTab !== "usb"
+            visible: !libraryRoot.touchMode && libraryRoot.workspaceCollectionActive
                      && (!libraryRoot.workspaceMode || libraryRoot.workspaceTreeVisible)
             color: libraryRoot.bgSidebar
             clip: true
@@ -5054,10 +5249,11 @@ Rectangle {
                     id: sidebarColumn
                     width: parent.width
 
-                    Item { width: parent.width; height: 8 }
+                    Item { width: parent.width; height: libraryRoot.workspaceMode ? 2 : 8 }
 
                     // ── SAMMLUNG ─────────────────────────────────────────────
                     Rectangle {
+                        visible: !libraryRoot.workspaceMode
                         width: parent.width; height: 30
                         color: "transparent"
                         Rectangle {
@@ -5083,10 +5279,11 @@ Rectangle {
                         cursorIndex: 0
                     }
 
-                    Item { width: parent.width; height: 4 }
+                    Item { width: parent.width; height: 4; visible: !libraryRoot.workspaceMode }
 
                     // ── TOOLS ─────────────────────────────────────────────────
                     Item {
+                        visible: !libraryRoot.workspaceMode
                         width: parent.width; height: 26
                         Rectangle {
                             anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
@@ -5135,68 +5332,9 @@ Rectangle {
 
                     Item { width: parent.width; height: 4 }
 
-                    // ── SMART COLLECTIONS ─────────────────────────────────────
-                    Rectangle {
-                        width: parent.width; height: 30
-                        color: "transparent"
-                        Rectangle {
-                            anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
-                            height: 1; color: libraryRoot.borderSub
-                        }
-                        Text {
-                            anchors.left: parent.left; anchors.leftMargin: 14
-                            anchors.bottom: parent.bottom; anchors.bottomMargin: 4
-                            text: "SMART"
-                            color: libraryRoot.textDim
-                            font.pixelSize: window.sp(9); font.bold: true; font.letterSpacing: 1.3
-                        }
-                        Rectangle {
-                            anchors.right: parent.right; anchors.rightMargin: 10
-                            anchors.bottom: parent.bottom; anchors.bottomMargin: 4
-                            width: 18; height: 18; radius: 0
-                            color: newScMa.containsMouse ? Design.UiTheme.panelRaised : "transparent"
-                            border.color: newScMa.containsMouse ? libraryRoot.accentBlue : libraryRoot.borderSub
-                            border.width: 1
-                            Text { anchors.centerIn: parent; text: "+"; color: libraryRoot.textSecond; font.pixelSize: window.sp(12) }
-                            MouseArea {
-                                id: newScMa; anchors.fill: parent
-                                hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                                onClicked: createSmartCollDialog.open()
-                            }
-                        }
-                    }
-
-                    Repeater {
-                        id: smartCollRepeater
-                        model: libraryRoot.smartCollections
-                        NavButton {
-                            required property var modelData
-                            required property int index
-                            tabKey: "smartcoll"
-                            btnIcon: "◈"
-                            btnLabel: modelData.name
-                            cursorIndex: libraryRoot.sidebarTopNavCount + index
-                            customAction: function() {
-                                libraryRoot.currentSmartCollectionId   = modelData.id
-                                libraryRoot.currentSmartCollectionName = modelData.name
-                                libraryRoot.loadSmartCollectionTracks(modelData.id)
-                            }
-                            onContextMenu: function(mouse) {
-                                smartCollContextMenu.targetId = modelData.id
-                                smartCollContextMenu.targetName = modelData.name
-                                smartCollContextMenu.targetData = modelData
-                                libraryRoot._popupMenuAt(smartCollContextMenu)
-                            }
-                            readonly property bool isThisSelected:
-                                libraryRoot.activeTab === "smartcoll" &&
-                                libraryRoot.currentSmartCollectionId === modelData.id
-                        }
-                    }
-
-                    Item { width: parent.width; height: 4 }
-
                     // ── PLAYLISTS ─────────────────────────────────────────────
                     Rectangle {
+                        objectName: "libraryPlaylistHeading"
                         width: parent.width; height: 32
                         color: "transparent"
 
@@ -5212,24 +5350,26 @@ Rectangle {
                             font.pixelSize: window.sp(9); font.bold: true; font.letterSpacing: 1.3
                         }
 
-                        Rectangle {
+                        Design.IconButton {
+                            objectName: "libraryAddPlaylist"
+                            glyph: "plus"
+                            density: "compact"
+                            Accessible.name: qsTr("Create playlist")
+                            ToolTip.visible: hovered
+                            ToolTip.text: Accessible.name
                             anchors.right: parent.right; anchors.rightMargin: 10
                             anchors.bottom: parent.bottom; anchors.bottomMargin: 4
-                            width: 22; height: 22; radius: 0
-                            color: addPlaylistHover.containsMouse ? Design.UiTheme.panelRaised : Design.UiTheme.panelInset
-                            border.color: addPlaylistHover.containsMouse ? Design.UiTheme.borderHover : libraryRoot.borderSub
-                            border.width: 1
-
-                            Text {
-                                anchors.centerIn: parent; text: "+"
-                                color: addPlaylistHover.containsMouse ? libraryRoot.textPrimary : libraryRoot.textSecond
-                                font.pixelSize: window.sp(14)
-                            }
-                            MouseArea {
-                                id: addPlaylistHover; anchors.fill: parent
-                                hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                                onClicked: {
-                                    libraryRoot.openCreatePlaylist("", "")
+                            width: 22; height: 22
+                            onClicked: createPlaylistMenu.popup()
+                            Menu {
+                                id: createPlaylistMenu
+                                MenuItem {
+                                    text: qsTr("New playlist")
+                                    onTriggered: libraryRoot.openCreatePlaylist("", "")
+                                }
+                                MenuItem {
+                                    text: qsTr("New smart playlist")
+                                    onTriggered: createSmartCollDialog.open()
                                 }
                             }
                         }
@@ -5261,6 +5401,34 @@ Rectangle {
                         }
                     }
 
+                    Repeater {
+                        id: smartCollRepeater
+                        model: libraryRoot.smartCollections
+                        NavButton {
+                            required property var modelData
+                            required property int index
+                            objectName: "librarySmartPlaylistRow"
+                            tabKey: "smartcoll"
+                            btnIcon: ""
+                            vectorIcon: "smartPlaylist"
+                            btnLabel: modelData.name
+                            cursorIndex: libraryRoot.sidebarTopNavCount + index
+                            selected: libraryRoot.activeTab === "smartcoll"
+                                && libraryRoot.currentSmartCollectionId === modelData.id
+                            customAction: function() {
+                                libraryRoot.currentSmartCollectionId = modelData.id
+                                libraryRoot.currentSmartCollectionName = modelData.name
+                                libraryRoot.loadSmartCollectionTracks(modelData.id)
+                            }
+                            onContextMenu: function(mouse) {
+                                smartCollContextMenu.targetId = modelData.id
+                                smartCollContextMenu.targetName = modelData.name
+                                smartCollContextMenu.targetData = modelData
+                                libraryRoot._popupMenuAt(smartCollContextMenu)
+                            }
+                        }
+                    }
+
                     // ── Playlist tree ────────────────────────────────────────
                     Repeater {
                         id: sidebarPlaylistRepeater
@@ -5268,6 +5436,7 @@ Rectangle {
 
                         Rectangle {
                             id: plRow
+                            objectName: "libraryPlaylistRow"
                             required property var modelData
                             required property int index
 
@@ -5324,10 +5493,11 @@ Rectangle {
                                     visible: !modelData.hasChildren && modelData.depth > 0
                                     width: 11; height: 1
                                 }
-                                Text {
-                                    text: "☰"
-                                    color: isSelected ? libraryRoot.accentBlue : libraryRoot.textDim
-                                    font.pixelSize: window.sp(10)
+                                Design.UiIcon {
+                                    objectName: "libraryRegularPlaylistIcon"
+                                    kind: "playlist"
+                                    ink: isSelected ? libraryRoot.accentBlue : libraryRoot.textSecond
+                                    width: 16; height: width
                                     anchors.verticalCenter: parent.verticalCenter
                                 }
                                 Text {
@@ -5477,49 +5647,41 @@ Rectangle {
                         }
                     }
 
-                    Item { width: parent.width; height: 8 }
-
-                    // ── QUELLEN ──────────────────────────────────────────────
-                    Item {
-                        width: parent.width; height: 30
-                        Rectangle {
-                            anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
-                            height: 1; color: libraryRoot.borderSub
-                        }
-                        Text {
-                            anchors.left: parent.left; anchors.leftMargin: 14
-                            anchors.bottom: parent.bottom; anchors.bottomMargin: 4
-                            text: "QUELLEN"
-                            color: libraryRoot.textDim
-                            font.pixelSize: window.sp(9); font.bold: true; font.letterSpacing: 1.3
-                        }
+                    Rectangle {
+                        visible: !libraryRoot.workspaceMode
+                        width: parent.width; height: 1
+                        color: libraryRoot.borderSub
                     }
-
                     NavButton {
                         id: navFiles
+                        visible: !libraryRoot.workspaceMode
+                        objectName: "libraryNavFiles"
                         tabKey: "files"
-                        btnIcon: "≡"
-                        btnLabel: "Files"
-                        cursorIndex: libraryRoot.sidebarTopNavCount + libraryRoot.sidebarSmartCollCount + libraryRoot.visiblePlaylists.length
+                        btnIcon: ""
+                        vectorIcon: "folder"
+                        btnLabel: qsTr("Dateien")
+                        cursorIndex: libraryRoot.sidebarPlaylistStartIndex + libraryRoot.visiblePlaylists.length
                     }
-
                     NavButton {
                         id: navStreaming
+                        visible: !libraryRoot.workspaceMode
+                        objectName: "libraryNavStreaming"
                         tabKey: "streaming"
-                        btnIcon: "◎"
-                        btnLabel: "Streaming"
-                        cursorIndex: libraryRoot.sidebarTopNavCount + libraryRoot.sidebarSmartCollCount + libraryRoot.visiblePlaylists.length + 1
+                        btnIcon: ""
+                        vectorIcon: "streaming"
+                        btnLabel: qsTr("Streaming")
+                        cursorIndex: navFiles.cursorIndex + 1
                     }
-
                     NavButton {
                         id: navHealth
+                        visible: !libraryRoot.workspaceMode
                         objectName: "libraryNavHealth"
                         tabKey: "health"
-                        btnIcon: "✚"
-                        btnLabel: "Sammlung prüfen"
-                        cursorIndex: libraryRoot.sidebarTopNavCount + libraryRoot.sidebarSmartCollCount + libraryRoot.visiblePlaylists.length + 2
+                        btnIcon: ""
+                        vectorIcon: "collectionCheck"
+                        btnLabel: qsTr("Sammlung prüfen")
+                        cursorIndex: navFiles.cursorIndex + 2
                     }
-
                     Item { width: parent.width; height: 12 }
                 }
             }
@@ -5759,12 +5921,14 @@ Rectangle {
 
             // ── Toolbar ────────────────────────────────────────────────────
             Rectangle {
+                id: desktopToolbar
                 Layout.fillWidth: true
                 Layout.minimumHeight: libraryRoot.activeTab === "usb" ? 0 : libraryRoot.toolbarH
                 Layout.preferredHeight: libraryRoot.activeTab === "usb" ? 0 : libraryRoot.toolbarH
                 Layout.maximumHeight: libraryRoot.activeTab === "usb" ? 0 : libraryRoot.toolbarH
                 visible: libraryRoot.activeTab !== "usb"
                 color: libraryRoot.bgToolbar
+                readonly property bool narrow: libraryRoot.workspaceMode && width < 660
 
                 Rectangle {
                     anchors.bottom: parent.bottom; anchors.left: parent.left; anchors.right: parent.right
@@ -5817,6 +5981,7 @@ Rectangle {
                     // ── Tab icon + title ───────────────────────────────────
                     Row {
                         id: libraryToolbarTitle
+                        visible: !desktopToolbar.narrow
                         Layout.alignment: Qt.AlignVCenter
                         Layout.preferredWidth: libraryRoot.workspaceMode ? libraryToolbarLabel.implicitWidth : implicitWidth
                         Layout.minimumWidth: libraryRoot.workspaceMode ? 64 : implicitWidth
@@ -5879,7 +6044,7 @@ Rectangle {
                     Rectangle {
                         width: 1; height: 16; color: libraryRoot.borderMain
                         Layout.alignment: Qt.AlignVCenter
-                        visible: libraryRoot.activeTab === "library" || libraryRoot.activeTab === "playlist"
+                        visible: !desktopToolbar.narrow && (libraryRoot.activeTab === "library" || libraryRoot.activeTab === "playlist")
                     }
 
                     // ── Analyse button (combined with progress fill) ────────
@@ -5893,7 +6058,7 @@ Rectangle {
                         border.color: libraryAnalyzer && libraryAnalyzer.running
                                       ? libraryRoot.accentBlue : libraryRoot.borderSub
                         border.width: 1
-                        visible: libraryRoot.activeTab === "library" || libraryRoot.activeTab === "playlist"
+                        visible: !desktopToolbar.narrow && (libraryRoot.activeTab === "library" || libraryRoot.activeTab === "playlist")
 
                         Behavior on border.color { ColorAnimation { duration: 200 } }
 
@@ -5969,8 +6134,9 @@ Rectangle {
                     }
 
                     Design.Button {
-                        visible: libraryRoot.workspaceColumnTable
+                        visible: libraryRoot.workspaceColumnTable && !desktopToolbar.narrow
                         text: qsTr("Spalten")
+                        density: "compact"
                         labelSize: 11
                         onClicked: libraryRoot.openColumnMenu()
                     }
@@ -5981,6 +6147,7 @@ Rectangle {
                     Design.Button {
                         visible: libraryRoot.workspaceMode && workspaceTools.actions.length > 0
                         text: qsTr("Aktionen")
+                        density: "compact"
                         labelSize: 11
                         onClicked: libraryRoot._popupMenuAt(workspaceTools)
                     }
@@ -6145,30 +6312,19 @@ Rectangle {
                     }
 
                     // ── Filter button (library tab) ────────────────────────
-                    Rectangle {
+                    Design.IconButton {
                         Layout.preferredWidth: libraryRoot.touchMode ? 44 : 30
                         Layout.preferredHeight: libraryRoot.touchMode ? 40 : 32
                         Layout.alignment: Qt.AlignVCenter
-                        radius: Design.UiTheme.controlRadius
-                        color: libraryRoot.filterPanelOpen ? libraryRoot.bgRowActive
-                             : filterBtnMa.containsMouse ? libraryRoot.bgSidebarHv : libraryRoot.bgBase
-                        border.color: libraryRoot.filtersActive ? libraryRoot.accentBlue : libraryRoot.borderSub
-                        border.width: 1
+                        density: "compact"
+                        glyph: "filter"
+                        variant: "outline"
+                        emphasized: libraryRoot.filterPanelOpen || libraryRoot.filtersActive
+                        Accessible.name: qsTr("Track filters")
+                        ToolTip.visible: hovered
+                        ToolTip.text: Accessible.name
                         visible: libraryRoot.activeTab === "library"
-
-                        Text {
-                            anchors.centerIn: parent
-                            text: "⧩"
-                            color: libraryRoot.filtersActive ? libraryRoot.accentBlueLt : libraryRoot.textSecond
-                            font.pixelSize: window.sp(12)
-                        }
-                        MouseArea {
-                            id: filterBtnMa
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: libraryRoot.filterPanelOpen = !libraryRoot.filterPanelOpen
-                        }
+                        onClicked: libraryRoot.filterPanelOpen = !libraryRoot.filterPanelOpen
                     }
 
                     // ── Smart collection edit (smartcoll tab) ─────────────
@@ -6343,7 +6499,7 @@ Rectangle {
                             text: libraryModel && libraryModel.filterBpmMin > 0
                                   ? String(libraryModel.filterBpmMin) : ""
                             onEditingFinished: {
-                                if (libraryModel)
+                                if (libraryModel && (!libraryRoot.workspaceMode || visible))
                                     libraryModel.setFilterBpmMin(parseFloat(text) || 0)
                             }
                         }
@@ -7708,8 +7864,16 @@ Rectangle {
                                     Design.Button {
                                         visible: libraryRoot.workspaceColumnTable
                                         text: qsTr("Spalten")
+                                        density: "compact"
                                         labelSize: 11
                                         onClicked: libraryRoot.openColumnMenu()
+                                    }
+                                    Design.Button {
+                                        visible: libraryRoot.workspaceMode
+                                        text: qsTr("Density")
+                                        density: "compact"
+                                        labelSize: 11
+                                        onClicked: libraryRoot._popupMenuAt(workspaceDensityMenu)
                                     }
                                 }
                             }
@@ -7805,14 +7969,17 @@ Rectangle {
                                     }
                                     Text {
                                         anchors.horizontalCenter: parent.horizontalCenter
-                                        text: "NONE SELECTED"
+                                        text: libraryRoot.workspaceMode && !libraryRoot.workspaceProviderReady
+                                            ? qsTr("Library unavailable") : qsTr("No tracks selected")
                                         color: libraryRoot.textPrimary
                                         font.pixelSize: window.sp(17); font.bold: true
                                         font.letterSpacing: 1.2
                                     }
                                     Text {
                                         anchors.horizontalCenter: parent.horizontalCenter
-                                        text: "Select ALL TRACKS or PLAYLIST"
+                                        text: libraryRoot.workspaceMode && !libraryRoot.workspaceProviderReady
+                                            ? qsTr("Reconnect the device or choose another library from Source.")
+                                            : qsTr("Select All Tracks or a playlist.")
                                         color: libraryRoot.textSecond
                                         font.pixelSize: window.sp(10)
                                     }
@@ -8323,6 +8490,21 @@ Rectangle {
             if (!libraryRoot.workspaceMode)
                 return []
             const items = []
+            if (desktopToolbar.narrow && (libraryRoot.activeTab === "library" || libraryRoot.activeTab === "playlist")
+                    && libraryRoot.analysisJob) {
+                items.push({ label: libraryRoot.analysisJob.running ? qsTr("Stop analysis") : qsTr("Analyze tracks"),
+                    handler: () => libraryRoot.analysisJob.running
+                        ? libraryRoot.analysisJob.cancel() : libraryRoot.startAnalyzeCurrentView() })
+            }
+            if (desktopToolbar.narrow && libraryRoot.workspaceColumnTable)
+                items.push({ label: qsTr("Columns…"), handler: () => libraryRoot.openColumnMenu() })
+            if (libraryRoot.workspaceCanImport)
+                items.push({ label: qsTr("Import playlist or rekordbox XML…"), handler: () => libraryRoot.openWorkspaceImport() })
+            if (libraryRoot.workspaceCanExport)
+                items.push({ label: qsTr("Export playlist…"), handler: () => libraryRoot.openWorkspacePlaylistExport() })
+            items.push({ label: qsTr("Row density: %1").arg(libraryRoot.workspaceViewMode === "normal"
+                ? qsTr("Comfortable") : libraryRoot.workspaceViewMode === "standard" ? qsTr("Standard") : qsTr("Compact")),
+                handler: () => libraryRoot._popupMenuAt(workspaceDensityMenu) })
             const ctl = libraryRoot.stemsController
             if (ctl && libraryRoot.activeTab !== "streaming" && libraryRoot.activeTab !== "health") {
                 items.push({
@@ -8342,13 +8524,25 @@ Rectangle {
     }
 
     WorkspaceActionMenu {
+        id: workspaceDensityMenu
+        actions: [
+            { label: qsTr("Compact"), handler: () => libraryRoot.setWorkspaceViewMode("compact") },
+            { label: qsTr("Standard"), handler: () => libraryRoot.setWorkspaceViewMode("standard") },
+            { label: qsTr("Comfortable"), handler: () => libraryRoot.setWorkspaceViewMode("normal") }
+        ]
+    }
+
+    WorkspaceActionMenu {
         id: workspaceTrackMenu
         objectName: "workspaceTrackContextMenu"
         readonly property bool usb: libraryRoot.isExternalTrack(libraryRoot.ctxTrackId)
         actions: {
             const items = []
             if (libraryRoot.ctxFilePath || usb)
-                items.push({ label: qsTr("In Deck 1 laden"), handler: () => loadContextTrack.triggered() })
+                items.push({ label: qsTr("Load to Deck A"), handler: () => loadContextTrack.triggered() })
+            if (libraryRoot.workspaceDualDeck && (libraryRoot.ctxFilePath || usb))
+                items.push({ label: qsTr("Load to Deck B"), handler: () =>
+                    libraryRoot.loadWorkspaceTrack(libraryRoot.ctxFilePath, libraryRoot.ctxTrackId, "B") })
             if (usb) {
                 if (libraryRoot.ctxTrackId.startsWith("rekordbox:") && libraryRoot.ctxUsbNeedsRepair)
                     items.push({ label: qsTr("USB-Track reparieren…"), handler: () => libraryRoot.openUsbAudioRepair() })

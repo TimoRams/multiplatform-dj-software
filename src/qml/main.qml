@@ -55,9 +55,20 @@ ApplicationWindow {
     property bool workspaceChoicePending: false
     readonly property bool libraryWorkspaceActive: workspaceMode === "library"
     readonly property var workspaceDeck: typeof deckA !== "undefined" ? deckA : null
-    onLibraryWorkspaceActiveChanged: if (performanceWorkspace) performanceWorkspace.updateLibraryPlayback()
-    onWorkspaceDeckChanged: if (workspaceDeck) workspaceDeck.setLibraryPlayback(libraryWorkspaceActive)
+    property bool libraryDualDeck: false
+    property bool libraryBrowserExpanded: false
+    property int libraryDeckHeight: 308
+    readonly property bool libraryPreparationRoute: libraryWorkspaceActive && !libraryDualDeck
+    onLibraryPreparationRouteChanged: updateLibraryAudioRoute()
+    onWorkspaceDeckChanged: updateLibraryAudioRoute()
     onStartupReadyChanged: if (startupReady) initializeWorkspace()
+
+    function updateLibraryAudioRoute() {
+        if (libraryPreparationRoute && typeof automix !== "undefined" && automix && automix.enabled)
+            automix.enabled = false
+        if (workspaceDeck)
+            workspaceDeck.setLibraryPlayback(libraryPreparationRoute)
+    }
 
     function initializeWorkspace() {
         const mode = settingsManager ? settingsManager.getUiState("startupWorkspace", "ask") : "ask"
@@ -97,7 +108,7 @@ ApplicationWindow {
     readonly property bool allInOnePanelActive: libraryWorkspaceActive || (window.allInOneMode && window.activeMainTab !== "performance") || utilityPageActive
     readonly property bool libraryPanelActive: window.allInOneMode && window.activeMainTab === "library"
     readonly property bool settingsPanelActive: !libraryWorkspaceActive && window.allInOneMode && window.activeMainTab === "settings"
-    readonly property bool sourcePageActive: !libraryWorkspaceActive && window.activeMainTab === "source"
+    readonly property bool sourcePageActive: window.activeMainTab === "source"
     readonly property bool effectiveLibraryVisible: libraryWorkspaceActive || (!utilityPageActive && (window.allInOneMode ? window.libraryPanelActive : window.showLibrary))
     readonly property bool sourcePanelActive: window.sourcePageActive
     readonly property bool aioTwoDeckWaveformSlots:
@@ -168,6 +179,10 @@ ApplicationWindow {
     }
 
     function toggleAllInOneLibrary() {
+        if (libraryWorkspaceActive) {
+            libraryBrowserExpanded = !libraryBrowserExpanded
+            return
+        }
         if (!allInOneMode) {
             showLibrary = activeMainTab === "library" ? !showLibrary : true
             activeMainTab = showLibrary ? "library" : "performance"
@@ -396,6 +411,12 @@ ApplicationWindow {
 
     Component.onCompleted: {
         window._restoreUiState()
+        if (settingsManager) {
+            libraryDualDeck = settingsManager.getUiState("libraryDeckLayout", "single") === "dual"
+            libraryDeckHeight = Math.max(260, Math.min(520,
+                Number(settingsManager.getUiState("libraryDeckHeight", "308")) || 308))
+        }
+        updateLibraryAudioRoute()
         if (typeof linkManager !== "undefined" && linkManager !== null)
             linkManager.enabledChanged.connect(window._handleLinkEnabledChanged)
     }
@@ -548,7 +569,7 @@ ApplicationWindow {
             if (window.exitPromptVisible || window.workspaceChoicePending)
                 return
             if (window.libraryWorkspaceActive) {
-                libraryWorkspaceHeader.togglePlayback()
+                libraryDecks.togglePlayback()
                 return
             }
             if (window.allInOneMode)
@@ -679,39 +700,21 @@ ApplicationWindow {
             z: 10
         }
 
-        RowLayout {
+        LibraryWorkspaceDecks {
+            id: libraryDecks
+            objectName: "libraryWorkspaceDecks"
+            Layout.fillWidth: true
+            appWindow: window
+            browser: performanceWorkspace.librarySection
+            onSettingsRequested: topHeader.showStandaloneSettings()
+            onAutoPlayRequested: performanceWorkspace.toggleAutoPlay()
+        }
+
+        PerformanceWorkspace {
+            id: performanceWorkspace
             Layout.fillWidth: true
             Layout.fillHeight: true
-            spacing: 0
-
-            LibrarySourceRail {
-                visible: window.libraryWorkspaceActive
-                browser: performanceWorkspace.librarySection
-            }
-
-            ColumnLayout {
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                spacing: 0
-                LibraryWorkspaceHeader {
-                    id: libraryWorkspaceHeader
-                    visible: window.libraryWorkspaceActive
-                    Layout.fillWidth: true
-                    browser: performanceWorkspace.librarySection
-                    deck: window.workspaceDeck
-                    waveformZoom: window.waveformZoom
-                    onPerformanceRequested: window.selectWorkspace("performance")
-                    onSettingsRequested: topHeader.showStandaloneSettings()
-                    onAutoPlayRequested: performanceWorkspace.toggleAutoPlay()
-                }
-
-                PerformanceWorkspace {
-                    id: performanceWorkspace
-                    Layout.fillWidth: true
-                    Layout.fillHeight: true
-                    appWindow: window
-                }
-            }
+            appWindow: window
         }
     }
 
