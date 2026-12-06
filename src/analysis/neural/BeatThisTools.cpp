@@ -173,8 +173,13 @@ void testPublication(BeatEngine engine)
     AnalyzerResultMailbox mailbox;
     auto ready = std::make_shared<const AnalysisResult>(result);
     mailbox.publish({true, 23, QStringLiteral("track.wav"), ready});
-    require(!mailbox.take(23), "A playing deck received a new neural grid");
-    require(mailbox.take().has_value(), "The deferred neural grid was lost");
+    const auto preview = mailbox.take(23);
+    require(preview && preview->phrasesOnly && preview->result == ready,
+            "A playing deck must receive a phrase preview without applying the neural grid");
+    require(!mailbox.take(23), "The deferred analysis was delivered again during playback");
+    const auto completion = mailbox.take();
+    require(completion && !completion->phrasesOnly && completion->result == ready,
+            "The full neural grid was not delivered after playback stopped");
 
     TrackData data;
     auto imported = result.beatGrid;
