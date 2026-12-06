@@ -47,12 +47,12 @@
 
 #if JUCE_JACK && (JUCE_LINUX || JUCE_BSD)
 #include <jack/jack.h>
+#endif
 
 namespace {
 constexpr double kMinLoopBeats = 1.0 / 64.0;
 constexpr double kMaxLoopBeats = 4096.0;
 } // namespace
-#endif
 
 
 void DjEngine::activateLoopRange(double inSec, double outSec, bool jumpToIn)
