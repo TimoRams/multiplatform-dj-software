@@ -494,10 +494,16 @@ bool sourceReadOnlyAudit()
             readers.remove(repair, end - repair);
         }
         for (const QString& token : forbidden) {
-            // Explicit opt-in audio repair can create missing folders. The
-            // remaining restrictions also apply to the repair entry point.
-            const auto& audited = token == QLatin1String(".mkdir(") ? readers : text;
-            if (audited.contains(token)) {
+            // Only opt-in audio repair can create folders or delete its own temp file.
+            QString checked = token == QLatin1String(".mkdir(") ? readers : text;
+            if (token == QLatin1String("QFile::remove") && readers != text) {
+                const auto tempCleanup = checked.indexOf(QStringLiteral("QFile::remove(stagedPath);"),
+                    checked.indexOf(QLatin1String("ReadResult DeviceSource::restoreAudioFilename(")));
+                const auto repairEnd = checked.indexOf(QLatin1String("AnalysisReader::Result DeviceSource::readAnalysisReadOnly("));
+                if (tempCleanup >= 0 && tempCleanup < repairEnd)
+                    checked.remove(tempCleanup, QStringLiteral("QFile::remove(stagedPath);").size());
+            }
+            if (checked.contains(token)) {
                 std::cerr << "Forbidden Rekordbox source token: "
                           << token.toStdString() << '\n';
                 return false;
@@ -958,7 +964,10 @@ int main(int argc, char** argv)
             track.artist = QStringLiteral("Test Artist");
             ok &= require(!restore(false).ok && !QFile::exists(original),
                           "repair must honor disabled write access");
-            ok &= require(restore(true).ok && QFileInfo(original).size() == QFileInfo(alias).size()
+            const auto repaired = restore(true);
+            if (!repaired.ok)
+                std::cerr << "Initial FAT repair: " << repaired.error.toStdString() << '\n';
+            ok &= require(repaired.ok && QFileInfo(original).size() == QFileInfo(alias).size()
                               && QFile::exists(alias),
                           "repair must restore the exact exported path and preserve the alias");
             ok &= require(!restore(true).ok && QFile::exists(original),
@@ -1341,7 +1350,9 @@ int main(int argc, char** argv)
         ok &= require(saveFile(literal, QByteArray("literal percent audio")), "write a literal percent escape in a filename");
         track.relativeAudioPath = QStringLiteral("/Contents/Neue Musik/CAFÉ%20Mix.mp3");
         rekordbox::DeviceSource::resolveTrackMedia(relocated.path(), track);
-        ok &= require(track.audioPath == QFileInfo(literal).canonicalFilePath(),
+        QFile resolvedLiteral(track.audioPath);
+        ok &= require(resolvedLiteral.open(QIODevice::ReadOnly)
+                          && resolvedLiteral.readAll() == QByteArray("literal percent audio"),
                       "prefer a literal filename over percent decoding");
 
         const auto duplicate = relocated.filePath(QStringLiteral("Other/Café Mix.mp3"));
