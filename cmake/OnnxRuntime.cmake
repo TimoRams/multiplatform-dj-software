@@ -158,7 +158,7 @@ elseif(APPLE)
     else()
         set(_ort_macho_arch arm64)
     endif()
-    execute_process(COMMAND lipo -verify_arch "${_ort_macho_arch}" "${ONNXRUNTIME_LIBRARY}"
+    execute_process(COMMAND lipo "${ONNXRUNTIME_LIBRARY}" -verify_arch "${_ort_macho_arch}"
         COMMAND_ERROR_IS_FATAL ANY)
     execute_process(COMMAND otool -D "${ONNXRUNTIME_LIBRARY}"
         OUTPUT_VARIABLE _ort_identity OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)

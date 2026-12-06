@@ -1599,6 +1599,8 @@ int runApplication(int argc, char *argv[])
                             window->resize(oldSize);
                             return true;
                         };
+                        runtime.settingsManager->setUiState(QStringLiteral("startupWorkspace"), QStringLiteral("ask"));
+                        QMetaObject::invokeMethod(window, "initializeWorkspace");
                         if (!window->property("workspaceChoicePending").toBool()
                             || !chooser || !QMetaObject::invokeMethod(chooser, "workspaceSelected",
                                                                      Q_ARG(QString, QStringLiteral("library")))
