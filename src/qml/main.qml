@@ -71,7 +71,7 @@ ApplicationWindow {
     }
 
     function initializeWorkspace() {
-        const mode = settingsManager ? settingsManager.getUiState("startupWorkspace", "ask") : "ask"
+        const mode = settingsManager ? settingsManager.getUiState("startupWorkspace", "performance") : "performance"
         if (mode === "library" || mode === "performance")
             selectWorkspace(mode)
         else

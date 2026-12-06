@@ -3014,7 +3014,7 @@ Item {
             Item {
                 id: workspaceSettings
                 property string startupMode: settingsManager && settingsManager.getUiState
-                    ? settingsManager.getUiState("startupWorkspace", "ask") : "ask"
+                    ? settingsManager.getUiState("startupWorkspace", "performance") : "performance"
 
                 ColumnLayout {
                     anchors.left: parent.left
