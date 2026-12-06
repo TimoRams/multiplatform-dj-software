@@ -2,6 +2,11 @@
 
 [← Overview](../README.md) · [Installation](installation.md)
 
+Playback loads use the existing export index and read the selected track's cue
+and grid sidecars. Full cross-export validation runs before a metadata write,
+not every time a track is opened. The overview waveform preloads decoded audio
+at the drag target without moving the audible playhead before release.
+
 BrockDJ can browse USB libraries exported by rekordbox™ using legacy DeviceSQL
 and OneLibrary / Device Library Plus exports. This is an independent
 compatibility feature, not a manufacturer certification or endorsement.

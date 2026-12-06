@@ -171,6 +171,7 @@ private:
         std::optional<rekordbox::Playlist> localPlaylist;
         quint64 localRevision = 0;
         bool allTracks = false;
+        bool allowEditSnapshot = false;
         QString filter;
         QString sortField;
         bool sortAscending = true;

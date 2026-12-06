@@ -565,8 +565,7 @@ TrackLoadResult DeckTrackLoader::prepare(const Request& request)
     const QSemaphoreReleaser gateRelease(loadGate());
 
     const juce::File file(result.canonicalPath.toStdString());
-    // Loader metadata/previews share one bounded, non-playback reader.  The
-    // AudioPageCache opens the sole long-lived playback decoder after install.
+    // Reuse this decoder for playback after probing and reading tags.
     std::unique_ptr<juce::AudioFormatReader> reader(m_formatManager.createReaderFor(file));
     if (!reader) {
         auto stream = file.createInputStream();
@@ -599,7 +598,10 @@ TrackLoadResult DeckTrackLoader::prepare(const Request& request)
                     QStringLiteral("The first audio samples of %1 could not be decoded.").arg(info.fileName()));
 
     result.metadata = readMetadata(*reader, result.canonicalPath, file);
-    if (m_autoCueEnabled.load()) {
+    const bool hasImportedMainCue = request.external
+        && !request.external->analysis.memoryCues.isEmpty()
+        && request.external->analysis.memoryCues.front().positionSec >= 0.0;
+    if (m_autoCueEnabled.load() && !hasImportedMainCue) {
         const float threshold = std::pow(10.0f, m_autoCueThresholdDb.load() / 20.0f);
         juce::AudioBuffer<float> scan(std::min(2, static_cast<int>(reader->numChannels)), 4096);
         const auto limit = std::min<juce::int64>(reader->lengthInSamples, static_cast<juce::int64>(reader->sampleRate * 120));

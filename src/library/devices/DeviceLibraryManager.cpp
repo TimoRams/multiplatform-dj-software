@@ -313,7 +313,6 @@ struct DeviceLibraryManager::UsbEditSession {
     // Used only by the device worker after the session is published.
     QByteArray revision;
     rekordbox::Analysis currentAnalysis;
-    QString metadataWriteRestriction;
     qint64 gridOffsetMs = 0;
     int bpm100 = 0;
 };
@@ -1252,6 +1251,7 @@ void DeviceLibraryManager::publishDevices()
                         : (libraryKind == rekordbox::DeviceLibraryKind::DeviceLibraryPlus
                                ? QStringLiteral("rekordboxDeviceLibraryPlus")
                                : QStringLiteral("genericUsb")));
+        item.insert(QStringLiteral("libraryAvailable"), static_cast<bool>(state.index));
         item.insert(QStringLiteral("badge"),
                     state.kind == rekordbox::DeviceLibraryKind::GenericUsb
                         ? QStringLiteral("USB") : QStringLiteral("LIBRARY"));
@@ -1359,11 +1359,33 @@ void DeviceLibraryManager::workerLoop(bool localBrowser)
                     && decodedDuration <= 4'000'000
                     && (writeTrack.durationSec <= 0 || std::abs(decodedDuration - writeTrack.durationSec) <= 2.0);
                 if (durationValid) writeTrack.durationSec = decodedDuration;
-                auto result = durationValid ? rekordbox::AnalysisWriter{}.write(task.editSession->index->mountPath,
-                    writeTrack, task.editSession->revision, desired,
-                    offset - task.editSession->gridOffsetMs, allowed, targetBpm)
-                    : rekordbox::AnalysisWriter::Result{};
-                if (!durationValid) result.error = QStringLiteral("USB audio duration differs from its library; reload before editing");
+                rekordbox::AnalysisWriter::Result result;
+                if (!durationValid) {
+                    result.error = QStringLiteral("USB audio duration differs from its library; reload before editing");
+                } else if (!allowed()) {
+                    result.error = QStringLiteral("USB editing is disabled");
+                } else {
+                    // Full export validation (including coexisting legacy exports)
+                    // is required for writes, not for playing a track.
+                    const auto& root = task.editSession->index->mountPath;
+                    const auto fresh = rekordbox::DeviceSource{}.readIndexReadOnly(root, task.deviceId);
+                    if (!fresh.ok) {
+                        result.error = fresh.error;
+                    } else if (!fresh.index.metadataWriteRestriction.isEmpty()) {
+                        result.error = fresh.index.metadataWriteRestriction;
+                    } else {
+                        const auto row = fresh.index.trackBySourceAwareId.constFind(writeTrack.sourceAwareId);
+                        if (row == fresh.index.trackBySourceAwareId.cend()
+                            || fresh.index.tracks.at(*row).audioPath != writeTrack.audioPath
+                            || fresh.index.tracks.at(*row).analysisPath != writeTrack.analysisPath) {
+                            result.error = QStringLiteral("USB track identity changed; reload before editing");
+                        } else {
+                            result = rekordbox::AnalysisWriter{}.write(root, writeTrack,
+                                task.editSession->revision, desired,
+                                offset - task.editSession->gridOffsetMs, allowed, targetBpm);
+                        }
+                    }
+                }
                 writeResult = result;
                 if (result.ok) {
                     task.editSession->track.durationSec = writeTrack.durationSec;
@@ -1583,8 +1605,6 @@ void DeviceLibraryManager::workerLoop(bool localBrowser)
 
         rekordbox::Track track;
         QByteArray editRevisionBefore;
-        QString editRestriction;
-        bool editIdentityValid = true;
         rekordbox::AnalysisReader::Result result;
         if (task.index && (task.index->kind == rekordbox::DeviceLibraryKind::LocalRb
                            || m_usbReadAllowed.load())) {
@@ -1606,19 +1626,8 @@ void DeviceLibraryManager::workerLoop(bool localBrowser)
                                                    .arg(track.relativeAudioPath);
                     }
                     if (!track.analysisPath.isEmpty()) {
-                        if (!track.audioPathRecovered && m_usbWriteAllowed->load()) {
+                        if (task.allowEditSnapshot && !track.audioPathRecovered && m_usbWriteAllowed->load()) {
                             editRevisionBefore = rekordbox::AnalysisWriter::revision(task.index->mountPath, track);
-                            const auto fresh = rekordbox::DeviceSource{}.readIndexReadOnly(task.index->mountPath, task.deviceId);
-                            if (!fresh.ok) {
-                                editIdentityValid = false;
-                            } else {
-                                const auto current = fresh.index.trackBySourceAwareId.constFind(task.trackId);
-                                editIdentityValid = current != fresh.index.trackBySourceAwareId.cend()
-                                    && fresh.index.tracks.at(*current).audioPath == track.audioPath
-                                    && fresh.index.tracks.at(*current).analysisPath == track.analysisPath;
-                                editRestriction = fresh.index.metadataWriteRestriction;
-                                if (editIdentityValid) track = fresh.index.tracks.at(*current);
-                            }
                             // Writable sessions must not use an mtime-only cache:
                             // FAT timestamps can alias two different cue revisions.
                             result = rekordbox::DeviceSource{}.readAnalysisReadOnly(*task.index, task.trackId);
@@ -1640,10 +1649,9 @@ void DeviceLibraryManager::workerLoop(bool localBrowser)
         session->index = task.index;
         session->track = track;
         session->currentAnalysis = result.analysis;
-        session->metadataWriteRestriction = editRestriction;
         if (!result.analysis.beats.isEmpty())
             session->bpm100 = qRound(result.analysis.beats.front().bpm * 100);
-        if (result.ok && editIdentityValid && m_usbWriteAllowed->load() && !editRevisionBefore.isEmpty()
+        if (result.ok && m_usbWriteAllowed->load() && !editRevisionBefore.isEmpty()
             && editRevisionBefore == rekordbox::AnalysisWriter::revision(task.index->mountPath, track))
             session->revision = editRevisionBefore;
         QMetaObject::invokeMethod(this,
@@ -2214,6 +2222,7 @@ void DeviceLibraryManager::requestDeckLoad(const QString& sourceAwareTrackId,
     task.deckLetter = deckLetter;
     task.trackId = sourceAwareTrackId;
     task.index = index;
+    task.allowEditSnapshot = !localRb && !device->volumeReadOnly && index->metadataWriteRestriction.isEmpty();
     {
         std::lock_guard lock(m_workerMutex);
         std::erase_if(m_tasks, [this, &deckLetter](const WorkerTask& pending) {
@@ -2609,10 +2618,6 @@ void DeviceLibraryManager::requestUsbEdits(const QString& sessionId, quint64 seq
         || device->index->tracks.at(*currentRow).audioPath != session->track.audioPath
         || device->index->tracks.at(*currentRow).analysisPath != session->track.analysisPath) {
         reject(QStringLiteral("USB track identity changed; reload before editing"));
-        return;
-    }
-    if (!session->metadataWriteRestriction.isEmpty()) {
-        reject(session->metadataWriteRestriction);
         return;
     }
     if (!device->index->metadataWriteRestriction.isEmpty()) {

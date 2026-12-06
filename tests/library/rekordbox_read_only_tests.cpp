@@ -1531,6 +1531,7 @@ int main(int argc, char** argv)
             }
             foundGeneric = foundGeneric
                 || (device.value(QStringLiteral("badge")) == QStringLiteral("USB")
+                    && !device.value(QStringLiteral("libraryAvailable")).toBool()
                     && device.value(QStringLiteral("libraryType"))
                            == QStringLiteral("genericUsb"));
             foundPlus = foundPlus

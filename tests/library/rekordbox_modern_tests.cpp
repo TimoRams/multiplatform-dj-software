@@ -189,6 +189,8 @@ bool runRekordboxModernTests()
         }
         const auto devices = manager.devices();
         ok &= check(!manager.busy() && devices.size() == 1
+                        && devices[0].toMap().value(QStringLiteral("libraryAvailable")).toBool()
+                        && devices[0].toMap().value(QStringLiteral("libraryType")) == QStringLiteral("rekordboxDeviceLibraryPlus")
                         && devices[0].toMap().value(QStringLiteral("status")).toString()
                                .contains(QStringLiteral("2 tracks")),
                     "modern-only device is discovered and indexed asynchronously");
