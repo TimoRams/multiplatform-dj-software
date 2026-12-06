@@ -63,7 +63,7 @@ sudo apt install -y \
   qml6-module-qtqml qml6-module-qtqml-models \
   qml6-module-qtqml-workerscript qml6-module-qtquick \
   qml6-module-qtquick-controls qml6-module-qtquick-dialogs qml6-module-qtquick-layouts \
-  qml6-module-qtquick-templates qml6-module-qtquick-window \
+  qml6-module-qtquick-shapes qml6-module-qtquick-templates qml6-module-qtquick-window \
   libasound2-dev libjack-jackd2-dev libusb-1.0-0-dev \
   libtag1-dev librubberband-dev libsqlcipher-dev libfftw3-dev \
   libavformat-dev libavcodec-dev libavutil-dev \
