@@ -863,13 +863,13 @@ void SettingsManager::setStemsEnabled(bool enabled)
 
 bool SettingsManager::stemsGpuAcceleration() const
 {
-    return getUiState(QStringLiteral("stemsGpuAcceleration"), QStringLiteral("0")) == QLatin1String("1");
+    return getUiState(QStringLiteral("stemsGpuAcceleration"), QStringLiteral("1")) == QLatin1String("1");
 }
 
 void SettingsManager::setStemsGpuAcceleration(bool enabled)
 {
     const QString value = enabled ? QStringLiteral("1") : QStringLiteral("0");
-    if (getUiState(QStringLiteral("stemsGpuAcceleration"), QStringLiteral("0")) == value)
+    if (getUiState(QStringLiteral("stemsGpuAcceleration"), QStringLiteral("1")) == value)
         return;
     setUiState(QStringLiteral("stemsGpuAcceleration"), value);
     emit stemsGpuAccelerationChanged();

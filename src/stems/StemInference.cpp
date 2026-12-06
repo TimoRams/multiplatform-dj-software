@@ -172,6 +172,30 @@ private:
         std::fprintf(stderr, "[stems] %s; using CPU\n", m_warning.c_str());
     }
 
+#if ORT_API_VERSION >= 23 && (defined(__linux__) || defined(_WIN32))
+    // NVIDIA GPUs through the bundled CUDA provider; needs the CUDA 13 runtime and cuDNN 9.
+    bool tryCuda(Ort::SessionOptions& options)
+    {
+        const auto providers = Ort::GetAvailableProviders();
+        if (std::find(providers.begin(), providers.end(), "CUDAExecutionProvider") == providers.end())
+            return false;
+        try {
+            Ort::CUDAProviderOptions cuda;
+            cuda.Update({
+                {"device_id", "0"},
+                {"arena_extend_strategy", "kSameAsRequested"},
+                {"cudnn_conv_algo_search", "HEURISTIC"},
+            });
+            options.AppendExecutionProvider_CUDA_V2(*cuda);
+        } catch (const Ort::Exception& error) {
+            std::fprintf(stderr, "[stems] CUDA provider unavailable: %s\n", error.what());
+            return false;
+        }
+        m_backend = "CUDA NVIDIA GPU";
+        return true;
+    }
+#endif
+
     void configureGpu(Ort::SessionOptions& options, const StemInferenceOptions& config)
     {
 #if defined(__APPLE__)
@@ -187,8 +211,11 @@ private:
         });
         m_backend = "CoreML CPU/GPU";
 #elif ORT_API_VERSION >= 23 && (defined(__linux__) || defined(_WIN32))
+        if (tryCuda(options)) {
+            return;
+        }
         if (config.openVinoLibraryPath.empty()) {
-            warn("OpenVINO GPU plugin is not installed (see stems setup instructions)");
+            warn("No NVIDIA CUDA runtime and no OpenVINO GPU plugin found (see stems setup instructions)");
             return;
         }
         const auto nativePath = pathFromUtf8(config.openVinoLibraryPath);
