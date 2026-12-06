@@ -30,6 +30,13 @@ LED output. Keeping jog contents on HID does not mean removing that session
 handshake. No MIDI time, BPM, or cue-needle output should be added to this
 display mode without a separate compatibility test.
 
+Opening the screen interface does not confirm that firmware accepts reports.
+The connection remains in `CONNECTING` until the first complete output report
+is delivered. A failure before delivery consumes the existing bounded retry
+budget; only a confirmed session resets it. On Linux the display transport
+claims the HID interface without resetting the USB configuration used by audio
+and MIDI.
+
 FX LCD contents are not implemented. The existing effect selectors control
 application effects, but that input mapping does not define the output format
 for the physical FX display.

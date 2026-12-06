@@ -60,6 +60,7 @@ public:
     bool setJogCueTest(int deck, int flags, int state, int code, const QVariantMap& options = {});
 
     bool isConnected() const { return m_connected; }
+    bool displayReady() const { return m_connected && m_displayReady; }
     bool keepAliveActive() const { return m_connected && m_keepAliveEnabled; }
     QString status() const { return m_status; }
 
@@ -316,6 +317,7 @@ private:
     int m_nextUploadDeck = 1;
     std::atomic<bool> m_shuttingDown { false };
     bool m_connected = false;
+    bool m_displayReady = false;
     QPointer<DjEngine> m_deckA;
     QPointer<DjEngine> m_deckB;
     QPointer<DjEngine> m_deckC;
@@ -348,6 +350,7 @@ private:
     bool m_hidWriterRunning = false;
     std::atomic<bool> m_hidWriteHealthy { true };
     std::atomic<bool> m_hidWriteFailurePending { false };
+    std::atomic<bool> m_firstHidReportPending { false };
     std::atomic<int> m_hidWriteError { 0 };
     std::atomic<int> m_hidWriteTransferred { 0 };
     std::atomic<bool> m_hidStateRefreshPending { false };

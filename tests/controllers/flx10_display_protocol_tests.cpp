@@ -69,6 +69,20 @@ void connectionRetriesRequireAReason()
     policy.enable(""); policy.failed(ConnectionFailure::Absent, 0);
     poll("", 10000000); assert(opened == 4);
     poll("replugged", 10000001); assert(opened == 5);
+
+    // An opened interface can still fail its first report. Only confirmed
+    // report delivery should restore the full reconnect budget.
+    policy.enable("screen");
+    policy.failed(ConnectionFailure::Transient, 0);
+    assert(policy.shouldAttempt("screen", 5000));
+    policy.failed(ConnectionFailure::Transient, 5100);
+    assert(!policy.shouldAttempt("screen", 10100));
+    assert(policy.shouldAttempt("screen", 20100));
+    policy.failed(ConnectionFailure::Transient, 20200);
+    assert(!policy.retryPending());
+    policy.connected();
+    policy.failed(ConnectionFailure::Transient, 20300);
+    assert(policy.shouldAttempt("screen", 25300));
 }
 
 void waveformRefreshDeliversTheFinalPublication()

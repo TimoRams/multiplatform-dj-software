@@ -87,7 +87,8 @@ QString ControllerIntegrationManager::flx10ConnectionState() const
 {
     if (!m_flx10Enabled || m_shuttingDown) return QStringLiteral("DISABLED");
     if (m_attempting) return QStringLiteral("CONNECTING");
-    if (m_flx10.isConnected()) return QStringLiteral("CONNECTED");
+    if (m_flx10.isConnected())
+        return m_flx10.displayReady() ? QStringLiteral("CONNECTED") : QStringLiteral("CONNECTING");
     if (m_retryPolicy.failure() == flx10::ConnectionFailure::Absent) return QStringLiteral("WAITING_FOR_DEVICE");
     if (m_retryPolicy.retryPending()) return QStringLiteral("WAITING_TO_RETRY");
     return QStringLiteral("ACTION_REQUIRED");
@@ -95,10 +96,13 @@ QString ControllerIntegrationManager::flx10ConnectionState() const
 
 void ControllerIntegrationManager::observeFlx10Status()
 {
-    if (!m_attempting && m_flx10Enabled && !m_shuttingDown
-        && m_wasConnected && !m_flx10.isConnected()) {
-        m_wasConnected = false;
-        m_retryPolicy.failed(m_flx10.connectionFailure(), m_retryClock.elapsed());
+    if (!m_attempting && m_flx10Enabled && !m_shuttingDown) {
+        if (m_flx10.displayReady())
+            m_retryPolicy.connected();
+        else if (m_wasConnected && !m_flx10.isConnected()) {
+            m_wasConnected = false;
+            m_retryPolicy.failed(m_flx10.connectionFailure(), m_retryClock.elapsed());
+        }
     }
     emit flx10StatusChanged();
 }
@@ -109,8 +113,8 @@ void ControllerIntegrationManager::attemptFlx10Connection(bool quiet)
     m_attempting = true;
     if (!quiet) emit flx10StatusChanged();
     const bool connected = m_flx10.start(quiet);
-    if (connected) m_retryPolicy.connected();
-    else m_retryPolicy.failed(m_flx10.connectionFailure(), m_retryClock.elapsed());
+    if (!connected) m_retryPolicy.failed(m_flx10.connectionFailure(), m_retryClock.elapsed());
+    else if (m_flx10.displayReady()) m_retryPolicy.connected();
     m_wasConnected = connected;
     m_attempting = false;
     emit flx10StatusChanged();

@@ -84,8 +84,7 @@ bool DDJFLX10Controller::start(bool quiet)
     if (!initialiseUsb())
         return false;
 
-    // Device-wide vendor activation belongs to the Linux path only. macOS
-    // leaves that job to the installed audio driver and never opens USB.
+    // Device-wide vendor activation belongs to the Linux path only.
 #if defined(Q_OS_LINUX)
     sendVendorUnlock();
 #endif
@@ -128,6 +127,9 @@ bool DDJFLX10Controller::start(bool quiet)
     // thread would run for the whole session without a position source.
     captureDeckPlayheadSinks();
     startDisplayThread();
+    m_displayReady = false;
+    setStatus(QStringLiteral("DDJ-FLX10: waiting for first HID display report"));
+    m_keepAliveEnabled = sequencerMidiReady || !m_midiPort.isEmpty();
     m_connectionFailure = flx10::ConnectionFailure::None;
     setConnected(true);
     m_clockStartMs = QDateTime::currentMSecsSinceEpoch();
@@ -171,19 +173,15 @@ bool DDJFLX10Controller::start(bool quiet)
     // its own 200 Hz thread rather than on any Qt timer. This tick only feeds
     // that thread the slow-changing half of the state and drives the jog ring.
     sendStateTick();
+    if (!m_connected)
+        return false;
     m_displayFeedActive.store(true, std::memory_order_release);
     m_stateTimer.start();
-    m_keepAliveEnabled = sequencerMidiReady || !m_midiPort.isEmpty();
     if (m_keepAliveEnabled) {
         sendKeepAlive();
         m_keepAliveTimer.start();
     }
 
-#if defined(Q_OS_MACOS)
-    setStatus(QStringLiteral("DDJ-FLX10: shared macOS HID output started (screen rendering not verified; requires vendor-driver activation)"));
-#else
-    setStatus(QStringLiteral("DDJ-FLX10: HID display active"));
-#endif
     return true;
 #else
     setConnected(false);
@@ -1143,6 +1141,14 @@ void DDJFLX10Controller::sendStateTick()
     reportHidWriteFailure();
     if (!m_hidWriteHealthy.load(std::memory_order_acquire))
         return;
+    if (m_firstHidReportPending.exchange(false, std::memory_order_acq_rel)) {
+        m_displayReady = true;
+#if defined(Q_OS_MACOS)
+        setStatus(QStringLiteral("DDJ-FLX10: shared macOS HID output active (screen rendering not verified)"));
+#else
+        setStatus(QStringLiteral("DDJ-FLX10: HID display active"));
+#endif
+    }
     if (m_hidStateRefreshPending.exchange(false, std::memory_order_acq_rel)) {
         for (int deck = 1; deck <= 2; ++deck)
             resetDisplayPacketState(deck);

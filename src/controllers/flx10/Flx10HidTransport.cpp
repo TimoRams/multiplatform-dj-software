@@ -122,8 +122,9 @@ bool DDJFLX10Controller::initialiseUsb()
         return false;
     }
 
+    // Setting the already active configuration resets endpoints and can
+    // disrupt the kernel MIDI interface used to activate the displays.
     libusb_set_auto_detach_kernel_driver(m_handle, 1);
-    libusb_set_configuration(m_handle, 1);
     return true;
 #elif defined(Q_OS_MACOS)
     m_nativeHid = std::make_unique<Flx10MacHidTransport>();
@@ -155,6 +156,9 @@ bool DDJFLX10Controller::sendVendorUnlock()
                                                    0,
                                                    500);
         anyOk = anyOk || result >= 0;
+        if (result < 0)
+            qWarning() << "[DDJ-FLX10] USB display activation command failed"
+                       << Qt::hex << command.index << Qt::dec << libusb_error_name(result);
         QThread::msleep(5);
     }
     QThread::msleep(250);
@@ -317,6 +321,7 @@ void DDJFLX10Controller::startHidWriter()
         m_hidWriterRunning = true;
         m_hidWriteHealthy.store(true, std::memory_order_release);
         m_hidWriteFailurePending.store(false, std::memory_order_release);
+        m_firstHidReportPending.store(false, std::memory_order_release);
         m_hidWriteError.store(0, std::memory_order_release);
         m_hidWriteTransferred.store(0, std::memory_order_release);
         m_displaySnapshotsPublished.store(0, std::memory_order_relaxed);
@@ -396,6 +401,7 @@ void DDJFLX10Controller::hidWriterLoop()
     } scheduleGuard {m_nativeHid.get()};
 #endif
     int consecutiveDroppedPackets = 0;
+    bool deliveredFirstReport = false;
     HidPacketFairness fairness;
     std::array<PadReports, 5> pendingPadReports;
     std::array<int, 5> pendingGridEntries {};
@@ -465,6 +471,10 @@ void DDJFLX10Controller::hidWriterLoop()
         }
 
         if (result == 0 && transferred == packetBytes.size()) {
+            if (!deliveredFirstReport) {
+                deliveredFirstReport = true;
+                m_firstHidReportPending.store(true, std::memory_order_release);
+            }
             consecutiveDroppedPackets = 0;
             const int reportDeck = static_cast<unsigned char>(packetBytes[0]) >> 4;
             if (reportDeck >= 1 && reportDeck <= 4) {
@@ -543,6 +553,8 @@ void DDJFLX10Controller::hidWriterLoop()
             continue;
         }
 
+        qWarning() << "[DDJ-FLX10] HID report failed" << packetBytes.left(2).toHex()
+                   << result << transferred;
         m_hidWriteError.store(result, std::memory_order_release);
         m_hidWriteTransferred.store(transferred, std::memory_order_release);
         m_hidWriteHealthy.store(false, std::memory_order_release);
@@ -569,8 +581,8 @@ void DDJFLX10Controller::reportHidWriteFailure()
                   .arg(static_cast<quint32>(result), 8, 16, QLatin1Char('0'))
                   .arg(transferred));
 #else
-    setStatus(QStringLiteral("DDJ-FLX10: disconnected (%1, %2 bytes); waiting for hotplug reconnect")
-                  .arg(result)
+    setStatus(QStringLiteral("DDJ-FLX10: display transfer failed (%1, %2 bytes). Reconnect the controller or use Refresh.")
+                  .arg(QString::fromLatin1(libusb_error_name(result)))
                   .arg(transferred));
 #endif
 }
