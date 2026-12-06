@@ -2,11 +2,14 @@
 
 [← Project overview](../README.md)
 
+BrockDJ supports Linux, macOS and Windows x64. Windows support is under active
+development and is not yet as stable as Linux or macOS.
+
 ## Getting started
 
 | Guide | Contents |
 | --- | --- |
-| [Installation](installation.md) | Linux and macOS dependencies, build commands, updates and tests |
+| [Installation](installation.md) | Linux, macOS and Windows x64 dependencies, build commands, updates and tests |
 | [Features](features.md) | Decks, mixing, performance, library, sampler and hardware |
 | [USB compatibility](usb.md) | Export-library reading, optional cue updates and safe grid shifts |
 | [Stems](stems.md) | Model setup, stem toggles and FX pads, preanalysis and experimental GPU support |

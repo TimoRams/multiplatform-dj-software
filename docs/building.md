@@ -425,6 +425,9 @@ transport contract, not vendor-driver compatibility on a particular device.
 
 ## Windows x64
 
+Windows x64 is supported and under active development, but is not yet as
+stable as Linux or macOS.
+
 Use a Visual Studio 2022 x64 developer shell. Install Qt 6.8.x built for
 `win64_msvc2022_64`, CMake and Ninja. Clone vcpkg at the baseline recorded in
 `vcpkg.json`, bootstrap it, and set `VCPKG_ROOT`:

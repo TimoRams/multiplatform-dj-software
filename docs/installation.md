@@ -3,10 +3,12 @@
 [← Overview](../README.md) · [Detailed build guide](building.md)
 
 
-There are no prebuilt releases yet, so BrockDJ is built from source with plain
-CMake. You need:
+This guide covers building BrockDJ from source on Linux, macOS and Windows x64.
+Windows support is under active development and is not yet as stable as Linux
+or macOS. You need:
 
-- a C++23 compiler (GCC 13+, or Clang from a recent Xcode)
+- a C++23 compiler (GCC 13+ on Linux, Clang from a recent Xcode on macOS,
+  or Visual Studio 2022 with MSVC on Windows)
 - CMake 3.28+ and, optionally, Ninja
 - Qt 6.4+ including Qt Shader Tools
 
@@ -90,6 +92,23 @@ With stems enabled, Apple Silicon builds require macOS 14 or newer, and Intel
 builds require macOS 13.4 or newer. Builds with
 `-DBROCKDJ_ENABLE_STEMS=OFF -DBROCKDJ_ENABLE_BEAT_THIS=OFF` can target macOS 13.0.
 
+### Windows x64
+
+Install MSVC 2022, Qt 6.8.x for MSVC (`win64_msvc2022_64`), CMake and Ninja.
+In a Visual Studio 2022 x64 developer shell, follow the
+[Windows build setup](building.md#windows-x64) to configure vcpkg and generate
+the icon resources before building. Add the Qt `bin` directory to `PATH` so
+the app can find the Qt DLLs.
+
+```powershell
+cmake --preset ci-windows-x64
+cmake --build --preset ci-windows-x64
+.\build-ci-windows-x64\bin\BrockDJ.exe
+```
+
+Use `ctest --preset ci-windows-x64` to run the Windows test suite. If you prefer
+to try a CI build, see the [Windows ZIP](packaging.md#windows-zip).
+
 ### Updating
 
 ```bash
@@ -99,6 +118,9 @@ git submodule update --init --recursive
 cmake -S . -B build
 cmake --build build
 ```
+
+On Windows, use the `ci-windows-x64` configure and build commands above after
+updating Git and the submodules.
 
 ### Build options
 
@@ -112,7 +134,7 @@ cmake --build build
 | `-DBROCKDJ_ENABLE_BEAT_THIS=OFF` | Build without neural beat analysis |
 | `-DBROCKDJ_REQUIRE_BEAT_THIS=ON` | Require the runtime and bundled Small model |
 
-Run the tests in a separate build directory:
+On Linux and macOS, run the tests in a separate build directory:
 
 ```bash
 cmake -S . -B build-tests -G Ninja -DBUILD_TESTING=ON

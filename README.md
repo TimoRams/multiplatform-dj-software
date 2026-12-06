@@ -2,7 +2,7 @@
 
 # BrockDJ
 
-**Open-source DJ software for Linux and macOS, built with C++23, JUCE and Qt 6.**
+**Open-source DJ software for Linux, macOS and Windows x64, built with C++23, JUCE and Qt 6.**
 
 Four decks, CDJ-style performance tools, stem separation, a sampler with a step
 sequencer and Pioneer DDJ-FLX10 support.
@@ -11,7 +11,7 @@ sequencer and Pioneer DDJ-FLX10 support.
 ![License](https://img.shields.io/badge/license-AGPL--3.0-blue?style=flat-square)
 ![C++](https://img.shields.io/badge/C%2B%2B-23-informational?style=flat-square)
 ![Qt](https://img.shields.io/badge/Qt-6-41CD52?style=flat-square)
-![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS-lightgrey?style=flat-square)
+![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows%20x64-lightgrey?style=flat-square)
 
 [Features](docs/features.md) · [Installation](docs/installation.md) · [Documentation](docs/README.md)
 
@@ -34,7 +34,7 @@ Explore the [full feature overview](docs/features.md).
 
 ## Get started
 
-Build BrockDJ from source on Linux or macOS with the
+Build BrockDJ from source on Linux, macOS or Windows x64 with the
 [installation guide](docs/installation.md). It covers dependencies, building,
 updating and running tests. To enable stem separation, follow the
 [stems setup guide](docs/stems.md). CMake fetches the pinned Microsoft ONNX Runtime
@@ -50,9 +50,11 @@ BrockDJ is under active development, primarily by a single developer with
 assistance from AI tools. The focus is on functionality, performance and
 stability; expect bugs, unfinished features and larger changes.
 
-Linux is the primary development platform, macOS is actively supported, and
-Windows is not actively maintained. **BrockDJ is a working name** — name ideas
-are welcome in an issue or discussion.
+Linux is the primary development platform, and macOS is actively supported.
+**Windows x64 is now supported**, but it's not yet as stable as the Linux and
+macOS builds. I'm actively working on improving Windows stability.
+
+**BrockDJ is a working name** — name ideas are welcome in an issue or discussion.
 
 ## License
 

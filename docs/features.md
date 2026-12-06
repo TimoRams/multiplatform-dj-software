@@ -2,6 +2,8 @@
 
 [← Overview](../README.md) · [Installation](installation.md)
 
+BrockDJ runs on Linux, macOS and Windows x64. Windows support is under active
+development and is not yet as stable as Linux or macOS.
 
 ### Decks and mixing
 

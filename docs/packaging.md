@@ -170,6 +170,9 @@ closure and final signature checks remain mandatory.
 
 ## Windows ZIP
 
+The Windows x64 ZIP is a supported CI artifact. The Windows build is under
+active development and is not yet as stable as the Linux and macOS builds.
+
 Windows uses MSVC 2022, Qt's `win64_msvc2022_64` package and the pinned vcpkg
 manifest. `scripts/ci/package-windows.ps1` runs `windeployqt` with `src/qml`,
 excluding the SQL-driver category and copying only the required QSQLITE driver
