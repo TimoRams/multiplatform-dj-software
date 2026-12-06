@@ -22,6 +22,7 @@
 #include "stems/StemTrackData.h"
 #include "stems/StemSeparationService.h"
 #include "stems/Utf8Path.h"
+#include "waveform/render/ScrollingWaveformItem.h"
 #include <QThread>
 #include <QElapsedTimer>
 #include "controllers/midi/MidiControllerManager.h"
@@ -36,6 +37,7 @@
 #include <QQmlComponent>
 #include <QQmlContext>
 #include <QQmlEngine>
+#include <QQuickWindow>
 #include <QProcess>
 #include <QSqlDatabase>
 #include <QSqlError>
@@ -47,6 +49,7 @@
 #include <QtGlobal>
 #include <cmath>
 #include <algorithm>
+#include <cstdio>
 #include <memory>
 
 namespace {
@@ -62,7 +65,7 @@ public:
 
 int fail(const QString& message)
 {
-    qCritical().noquote() << "[ci-smoke]" << message;
+    std::fprintf(stderr, "[ci-smoke] %s\n", qPrintable(message));
     return 1;
 }
 
@@ -383,6 +386,64 @@ bool testLiveDeckFeatures(QString& error)
         deck.setLibraryDatabase(&database);
         deck.loadTrack(fixture.filePath());
         if (!require(wait([&] { return deck.hasTrack(); }), "local deck fixture did not load")) return false;
+        if (qEnvironmentVariableIsSet("BROCKDJ_SMOKE_WAVEFORM_CAPTURE")) {
+            QQuickWindow window;
+            window.resize(480, 160);
+            window.setColor(Qt::black);
+            auto* clip = new QQuickItem(window.contentItem());
+            clip->setSize(QSizeF(480, 160));
+            clip->setClip(true);
+            auto* waveform = new ScrollingWaveformItem(clip);
+            waveform->setSize(QSizeF(480, 160));
+            waveform->setEngine(&deck);
+            TrackData::BeatMarker downbeat;
+            downbeat.positionSec = 0.0;
+            downbeat.isDownbeat = true;
+            downbeat.beatInBar = 1;
+            deck.getTrackData()->publishWaveformOverview(256, 128,
+                                                          QVector<TrackData::RgbWaveformFrame>(32));
+            window.show();
+            const auto checkNumbers = [&](const std::vector<TrackData::BeatMarker>& grid,
+                                          const char* failure) {
+                deck.getTrackData()->setBpmData(120.0, 0, 48000, grid);
+                for (const bool split : {false, true}) {
+                    clip->setHeight(split ? 80 : 160);
+                    waveform->setClipUpperHalf(split);
+                    if (!require(wait([&] {
+                        waveform->requestUpdate();
+                        const auto capture = window.grabWindow();
+                        if (capture.isNull())
+                            return false;
+                        const double scale = capture.width() / 480.0;
+                        const double bottom = clip->height();
+                        return std::all_of(grid.begin(), grid.end(), [&](const auto& beat) {
+                            const double markerX = waveform->width() * waveform->playheadPosition()
+                                + beat.positionSec * waveform->effectivePixelsPerSecond();
+                            for (int y = int((bottom - 16) * scale); y < int((bottom - 2) * scale); ++y) {
+                                for (int x = int((markerX - 32) * scale); x < int((markerX - 4) * scale); ++x) {
+                                    const auto pixel = capture.pixelColor(x, y);
+                                    if (pixel.red() > 230 && pixel.green() > 230 && pixel.blue() > 230)
+                                        return true;
+                                }
+                            }
+                            return false;
+                        });
+                    }), failure)) return false;
+                }
+                return true;
+            };
+            waveform->setPixelsPerPoint(2.0f);
+            downbeat.barNumber = 0;
+            auto secondDownbeat = downbeat;
+            secondDownbeat.positionSec = 96.0 / waveform->effectivePixelsPerSecond();
+            secondDownbeat.barNumber = 48;
+            if (!checkNumbers({downbeat, secondDownbeat}, "bar zero or colliding bar number did not render"))
+                return false;
+            waveform->setPixelsPerPoint(0.006f);
+            downbeat.barNumber = 2;
+            if (!checkNumbers({downbeat}, "sparse bar number did not render at wide zoom"))
+                return false;
+        }
         {
             LibraryPreviewPlayer preview(clock, cache);
             preview.prepareToPlay(512, 44100);
@@ -1583,11 +1644,66 @@ bool testAnalysisSettingsAndPersistence(QString& error)
         };
         const auto previousCacheDir = qgetenv("XDG_CONFIG_HOME");
         qputenv("XDG_CONFIG_HOME", directory.path().toUtf8());
+        properties.getUserSettings()->removeValue("UI/beatAnalysisEngine");
+        const auto defaults = settings.analysisOptions();
+        juce::AudioFormatManager formats;
+        formats.registerBasicFormats();
+        WaveformAnalyzer::ResultPtr refreshed;
+        {
+            WaveformAnalyzer analyzer(&formats);
+            analyzer.setCompletionCallback([&](bool completed, auto, const QString&, auto result) {
+                if (completed)
+                    refreshed = std::move(result);
+            });
+            analyzer.startAnalysis(trackPath, 0.0, 1, seeded, defaults, false, true);
+            (void)analyzer.waitForThreadToExit(20000);
+            analyzer.shutdownAndJoin();
+        }
+        const bool defaultUpgradeWorks = defaults.beatEngine == analysis::BeatEngine::Small
+            && refreshed && refreshed->beatFingerprint == defaults.fingerprint()
+            && std::abs(refreshed->bpm - 120.0) < 1.0 && !refreshed->phrases.empty();
+        AudioDeviceService devices;
+        AudioPageCache cache(16 * 1024 * 1024);
+        AudioEngine bus(cache);
+        ControlClock clock;
+        engine::sync::SyncCoordinator sync;
+        bus.prepareToPlay(512, 48000);
+        DjEngine deck(devices, cache, bus.deck(0), clock, sync, 0);
+        deck.setLibraryDatabase(&database);
+        deck.loadTrack(trackPath);
+        const auto waitDeck = [&](auto ready) {
+            QElapsedTimer timer;
+            timer.start();
+            while (!ready() && timer.elapsed() < 20000) {
+                QCoreApplication::processEvents();
+                clock.advanceForTesting(0.004);
+                QThread::msleep(1);
+            }
+            return ready();
+        };
+        const bool loaded = waitDeck([&] { return deck.hasTrack(); });
+        deck.play();
+        const bool phrasesWhilePlaying = loaded && waitDeck([&] { return !deck.currentSegments().isEmpty(); })
+            && deck.isPlaying() && deck.getTrackData()->getBpm() == seeded.bpm;
+        // Make it possible to distinguish the stored reanalysis from the phrase preview.
+        deck.getTrackData()->setSegmentsData({{QStringLiteral("Old phrase"), 0.0f, 8.0f, {}, 1.0f}});
         settings.setBeatAnalysisEngine(QStringLiteral("classic"));
         const bool overrideWorks = runLibraryAnalysis(QStringLiteral("small"))
             && settings.beatAnalysisEngine() == QLatin1String("classic");
+        const QVariantList storedPhrases = database.trackSegmentsForTrack(trackId);
+        const bool reanalysisUpdatesPlayingDeck = deck.isPlaying() && !storedPhrases.isEmpty()
+            && storedPhrases.front().toMap().value("label") != QStringLiteral("Old phrase")
+            && deck.currentSegments() == storedPhrases && deck.getTrackData()->getBpm() == seeded.bpm;
+        deck.pause();
+        for (int tick = 0; tick < 5; ++tick)
+            clock.advanceForTesting(0.004);
+        const bool olderDeckResultDidNotWin = deck.currentSegments() == storedPhrases
+            && deck.getTrackData()->getBpm() == seeded.bpm;
         settings.setBeatAnalysisEngine(QStringLiteral("small"));
         const bool preferenceWorks = runLibraryAnalysis({});
+        deck.prepareForShutdown();
+        bus.releaseResources();
+        deck.releaseTransportReaders();
         if (previousCacheDir.isNull()) qunsetenv("XDG_CONFIG_HOME");
         else qputenv("XDG_CONFIG_HOME", previousCacheDir);
         if (!require(defaultUpgradeWorks, "default Hybrid must replace a seeded Classic grid and rebuild its phrases")
@@ -1648,66 +1764,11 @@ bool testFxManagerControls(QString& error)
     if (!require(deck1BPropertyIndex >= 0 && deck2BPropertyIndex >= 0 &&
                      enabledPropertyIndex >= 0,
                  QStringLiteral("FxManager QObject properties are missing")))
-        properties.getUserSettings()->removeValue("UI/beatAnalysisEngine");
-        const auto defaults = settings.analysisOptions();
-        juce::AudioFormatManager formats;
-        formats.registerBasicFormats();
-        WaveformAnalyzer::ResultPtr refreshed;
-        {
-            WaveformAnalyzer analyzer(&formats);
-            analyzer.setCompletionCallback([&](bool completed, auto, const QString&, auto result) {
-                if (completed)
-                    refreshed = std::move(result);
-            });
-            analyzer.startAnalysis(trackPath, 0.0, 1, seeded, defaults, false, true);
-            (void)analyzer.waitForThreadToExit(20000);
-            analyzer.shutdownAndJoin();
-        }
-        const bool defaultUpgradeWorks = defaults.beatEngine == analysis::BeatEngine::Small
-            && refreshed && refreshed->beatFingerprint == defaults.fingerprint()
-            && std::abs(refreshed->bpm - 120.0) < 1.0 && !refreshed->phrases.empty();
-        AudioDeviceService devices;
-        AudioPageCache cache(16 * 1024 * 1024);
-        AudioEngine bus(cache);
-        ControlClock clock;
-        engine::sync::SyncCoordinator sync;
-        bus.prepareToPlay(512, 48000);
-        DjEngine deck(devices, cache, bus.deck(0), clock, sync, 0);
-        deck.setLibraryDatabase(&database);
-        deck.loadTrack(trackPath);
-        const auto waitDeck = [&](auto ready) {
-            QElapsedTimer timer;
-            timer.start();
-            while (!ready() && timer.elapsed() < 20000) {
-                QCoreApplication::processEvents();
-                clock.advanceForTesting(0.004);
-                QThread::msleep(1);
-            }
-            return ready();
-        };
-        const bool loaded = waitDeck([&] { return deck.hasTrack(); });
-        deck.play();
-        const bool phrasesWhilePlaying = loaded && waitDeck([&] { return !deck.currentSegments().isEmpty(); })
-            && deck.isPlaying() && deck.getTrackData()->getBpm() == seeded.bpm;
-        // Make it possible to distinguish the stored reanalysis from the phrase preview.
-        deck.getTrackData()->setSegmentsData({{QStringLiteral("Old phrase"), 0.0f, 8.0f, {}, 1.0f}});
         return false;
     const QMetaProperty deck1BProperty =
         metaObject->property(deck1BPropertyIndex);
-        const QVariantList storedPhrases = database.trackSegmentsForTrack(trackId);
-        const bool reanalysisUpdatesPlayingDeck = deck.isPlaying() && !storedPhrases.isEmpty()
-            && storedPhrases.front().toMap().value("label") != QStringLiteral("Old phrase")
-            && deck.currentSegments() == storedPhrases && deck.getTrackData()->getBpm() == seeded.bpm;
-        deck.pause();
-        for (int tick = 0; tick < 5; ++tick)
-            clock.advanceForTesting(0.004);
-        const bool olderDeckResultDidNotWin = deck.currentSegments() == storedPhrases
-            && deck.getTrackData()->getBpm() == seeded.bpm;
     const QMetaProperty deck2BProperty =
         metaObject->property(deck2BPropertyIndex);
-        deck.prepareForShutdown();
-        bus.releaseResources();
-        deck.releaseTransportReaders();
     if (!require(deck1BProperty.isValid() && deck1BProperty.isWritable() &&
                      deck2BProperty.isValid() && deck2BProperty.isWritable(),
                  QStringLiteral("FxManager deck assignment property is not writable")) ||

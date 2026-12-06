@@ -77,12 +77,15 @@
   beat-phase offset against the other deck in the same row (A/B or C/D).
   Left means behind; right means ahead. Both tracks need a beatgrid and must
   be playing. The offset clears when either deck pauses or reaches track end.
-- The scrolling waveform uses 3-pixel beat ticks and 4-pixel red downbeat
-  ticks (physical pixels). Close zoom adds lighter half-, quarter-, and
+- The scrolling waveform connects its top and bottom beat ticks with thin
+  white lines. Bold white bar numbers sit at the bottom left of each
+  labeled downbeat, including bar zero and negative bars. Wide zoom spaces
+  numbers by their actual screen positions, even on irregular grids.
+  Close zoom adds lighter half-, quarter-, and
   eighth-beat ticks without changing the track's beatgrid. Zooming out prioritizes
   visible audio tiles and can immediately reuse cached detail at recent
-  zoom levels. A bright top strip spans the active loop and shows its length
-  when there is room.
+  zoom levels. White lines mark the loop boundaries; a bright top strip
+  spans the active loop and shows its length when there is room.
 - At close zoom the scrolling waveform interpolates between measured
   envelopes instead of repeating wide steps. Deeper zoom uses a smooth,
   peak-bounded curve for the two contours and fades the fill. Wider views

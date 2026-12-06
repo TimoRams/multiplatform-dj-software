@@ -43,9 +43,6 @@ int main()
     const auto curveSource = waveform_render::renderTileRasterSourceSpan(curveSpan, 8.0, 1000);
     ok &= require(curveSource.sourceBegin == 126 && curveSource.sourceEnd == 258,
                   "close-zoom tile revisions cover all lines that affect the boundary tangents");
-    const auto closeGrid = waveform_render::beatGridDensity(264.0, 128.0);
-    const auto distantGrid = waveform_render::beatGridDensity(20.0, 128.0);
-    const auto extremeGrid = waveform_render::beatGridDensity(6.72, 240.0);
     ok &= require(waveform_render::beatGridSubdivisions(143.99) == 1
                       && waveform_render::beatGridSubdivisions(144.0) == 2
                       && waveform_render::beatGridSubdivisions(215.99) == 2
@@ -69,19 +66,14 @@ int main()
     ok &= require(screenEdge.visible && centre.visible && !guard.visible
                       && centre.rank < screenEdge.rank && screenEdge.rank < guard.rank,
                   "zoom raster and upload order fills the visible screen before the guard band");
-    ok &= require(closeGrid.showRegularBeats && closeGrid.downbeatStride == 1
-                      && closeGrid.labelStride == 1,
-                  "normal zoom preserves beat ticks and bar numbers");
-    ok &= require(!distantGrid.showRegularBeats && distantGrid.downbeatStride == 1
-                      && distantGrid.labelStride == 2,
-                  "zooming out keeps all downbeats and numbers every second bar");
-    ok &= require(!extremeGrid.showRegularBeats && extremeGrid.downbeatStride == 2
-                      && extremeGrid.labelStride == 8
-                      && waveform_render::showBeatGridBar(1, extremeGrid.labelStride)
-                      && waveform_render::showBeatGridBar(9, extremeGrid.labelStride)
-                      && !waveform_render::showBeatGridBar(8, extremeGrid.labelStride)
-                      && waveform_render::showBeatGridBar(-7, extremeGrid.labelStride),
-                  "extreme zoom thins downbeats and keeps labels anchored to bar one");
+    ok &= require(waveform_render::showRegularBeatGridTicks(264.0, 128.0)
+                      && !waveform_render::showRegularBeatGridTicks(20.0, 128.0)
+                      && !waveform_render::showRegularBeatGridTicks(6.72, 240.0),
+                  "regular beat ticks thin at wide zoom");
+    waveform_render::DownbeatSpacing barLabels;
+    ok &= require(barLabels.accept(-45.0, 48.0) && !barLabels.accept(2.0, 48.0)
+                      && barLabels.accept(3.0, 48.0) && barLabels.accept(200.0, 48.0),
+                  "bar labels thin by actual pixel spacing even on irregular grids");
     ok &= require(waveform_render::validatedPlayheadPosition(-1.0) == 0.2
                       && waveform_render::validatedPlayheadPosition(1.0) == 0.5
                       && waveform_render::validatedPlayheadPosition(
@@ -746,6 +738,11 @@ int main()
     // the same total intensity and the same centroid as the true position at
     // every phase; a hard core snapped each beat independently (jiggle).
     for (const double dpr : {1.0, 1.25, 1.5, 2.0, 3.0}) {
+        for (const double numberWidth : {10.0, 32.0, 56.0}) {
+            const double left = waveform_render::downbeatNumberLeft(200.0, numberWidth, dpr);
+            ok &= require(std::abs((200.0 - (left + numberWidth)) * dpr - 4.0) < 1e-9,
+                          "downbeat numbers stay left of the marker with a fixed physical gap");
+        }
         for (const double physicalWidth : {1.0, 3.0, 4.0}) {
             for (int phaseStep = 0; phaseStep < 64; ++phaseStep) {
                 const double physicalCentre = 200.0 + phaseStep / 64.0;

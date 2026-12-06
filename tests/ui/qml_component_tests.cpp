@@ -42,6 +42,7 @@ class ScrollingWaveformItemStub : public QQuickItem
     Q_PROPERTY(qreal playheadPosition READ playheadPosition WRITE setPlayheadPosition)
     Q_PROPERTY(bool rasterWorkEnabled READ rasterWorkEnabled WRITE setRasterWorkEnabled)
     Q_PROPERTY(bool slipPreview READ slipPreview WRITE setSlipPreview)
+    Q_PROPERTY(bool clipUpperHalf MEMBER m_clipUpperHalf)
     Q_PROPERTY(bool rectified READ rectified WRITE setRectified)
     Q_PROPERTY(bool contentReady READ contentReady CONSTANT)
     Q_PROPERTY(qreal effectivePixelsPerSecond READ effectivePixelsPerSecond CONSTANT)
@@ -81,6 +82,7 @@ private:
     qreal m_playheadPosition = 0.5;
     bool m_rasterWorkEnabled = true;
     bool m_slipPreview = false;
+    bool m_clipUpperHalf = false;
     bool m_rectified = false;
 };
 

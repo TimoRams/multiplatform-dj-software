@@ -109,6 +109,12 @@ constexpr std::size_t kWaveformNodePoolSize
     = waveform_render::kWaveformTilePoolSize;
 constexpr std::size_t kCueLabelNodePoolSize = 9;
 constexpr std::size_t kDownbeatLabelNodePoolSize = 48;
+constexpr double kDownbeatTickGap = 8.0;
+
+double downbeatLabelGap(double width)
+{
+    return std::max(48.0, width * 2.5 / (kDownbeatLabelNodePoolSize - 1));
+}
 constexpr std::uint64_t kDefaultTextureUploadBudgetBytesPerFrame =
     2ull * 1024ull * 1024ull;
 constexpr std::uint64_t kMaximumTextureUploadBudgetBytesPerFrame =
@@ -307,8 +313,8 @@ struct WaveformSceneNode final : QSGClipNode {
         // every high-resolution tile and prevents transparent loading holes.
         regularBeats = makeLineNode(timeline);
         downbeats = makeLineNode(timeline);
-        loopEdges = makeLineNode(timeline);
         loopTab = makeTriangleNode(timeline);
+        loopEdges = makeLineNode(timeline);
         cueLines = makeLineNode(timeline);
     }
 
@@ -695,7 +701,7 @@ void updateTimelineBadge(QSGSimpleTextureNode*& node,
                                double originLine,
                                double pixelsPerLine,
                                double devicePixelRatio,
-                               qreal top,
+                               qreal verticalAnchor,
                                QString& cachedText,
                                QColor& cachedColor,
                                QRectF& localRect,
@@ -711,9 +717,13 @@ void updateTimelineBadge(QSGSimpleTextureNode*& node,
     const qreal dpr = std::max(1.0, devicePixelRatio);
     const double x = waveform_render::snappedTimelineX(
         label.linePosition, originLine, pixelsPerLine, devicePixelRatio);
-    // Keep the downbeat itself unobstructed: the counter follows immediately
-    // to the right of the red marker instead of sitting on top of it.
-    const qreal markerGap = loopBadge ? 0.0 : 4.0 / dpr;
+    const auto positionText = [&] {
+        if (loopBadge)
+            localRect.moveTopLeft(QPointF(x, verticalAnchor));
+        else
+            localRect.moveBottomLeft(QPointF(
+                waveform_render::downbeatNumberLeft(x, localRect.width(), dpr), verticalAnchor));
+    };
 
     // Same reasoning as replaceCueLabelNode: a rebase often leaves every
     // visible bar number unchanged (e.g. a hot-cue edit invalidates
@@ -721,18 +731,19 @@ void updateTimelineBadge(QSGSimpleTextureNode*& node,
     // upload when this slot's bar number and colour are still the same.
     if (node && cachedText == label.text && cachedColor == label.color && cachedDpr == dpr
         && !localRect.isEmpty()) {
-        localRect.moveTopLeft(QPointF(x + markerGap, top));
+        positionText();
         node->setRect(localRect);
         return;
     }
 
-    constexpr qreal badgeHeight = 14.0;
     QFont font;
-    font.setBold(true);
-    font.setPixelSize(loopBadge ? 10 : 8);
+    font.setWeight(loopBadge ? QFont::Bold : QFont::Black);
+    font.setPixelSize(loopBadge ? 10 : 13);
     const QFontMetrics metrics(font);
-    const qreal badgeWidth = std::clamp<qreal>(
-        static_cast<qreal>(metrics.horizontalAdvance(label.text) + 8), 16.0, loopBadge ? 96.0 : 38.0);
+    const qreal badgeHeight = loopBadge ? 14.0 : metrics.height() + 2.0;
+    const qreal badgeWidth = loopBadge
+        ? std::clamp<qreal>(metrics.horizontalAdvance(label.text) + 8, 16.0, 96.0)
+        : metrics.horizontalAdvance(label.text) + 4.0;
     const QSize texels(static_cast<int>(std::ceil(badgeWidth * dpr)),
                        static_cast<int>(std::ceil(badgeHeight * dpr)));
     QImage image(texels, QImage::Format_ARGB32_Premultiplied);
@@ -741,16 +752,8 @@ void updateTimelineBadge(QSGSimpleTextureNode*& node,
 
     QPainter painter(&image);
     painter.setRenderHint(QPainter::Antialiasing, true);
-    QColor accent = label.color.isValid() ? label.color : QColor(242, 62, 72);
-    accent.setAlpha(215);
-    if (!loopBadge) {
-        painter.setBrush(QColor(13, 16, 22, 218));
-        painter.setPen(QPen(accent, 1.0));
-        painter.drawRoundedRect(QRectF(0.5, 0.5, badgeWidth - 1.0, badgeHeight - 1.0),
-                                2.5, 2.5);
-    }
     painter.setFont(font);
-    painter.setPen(loopBadge ? label.color : QColor(246, 247, 250, 238));
+    painter.setPen(label.color);
     painter.drawText(QRectF(1.5, 0.0, badgeWidth - 3.0, badgeHeight),
                      Qt::AlignCenter, label.text);
     painter.end();
@@ -765,8 +768,8 @@ void updateTimelineBadge(QSGSimpleTextureNode*& node,
     auto* textureNode = assignTextureNode(node, texture, parent, insertBefore);
     textureNode->setOwnsTexture(true);
     textureNode->setFiltering(QSGTexture::Linear);
-    localRect = QRectF(QPointF(x + markerGap, top),
-                       QSizeF(texels.width() / dpr, texels.height() / dpr));
+    localRect.setSize(QSizeF(texels.width() / dpr, texels.height() / dpr));
+    positionText();
     textureNode->setRect(localRect);
     cachedText = label.text;
     cachedColor = label.color;
@@ -1150,6 +1153,15 @@ void ScrollingWaveformItem::setRasterWorkEnabled(bool enabled)
     emit rasterWorkEnabledChanged();
     if (enabled)
         scheduleTileUpdate();
+}
+
+void ScrollingWaveformItem::setClipUpperHalf(bool enabled)
+{
+    if (m_clipUpperHalf == enabled)
+        return;
+    m_clipUpperHalf = enabled;
+    emit clipUpperHalfChanged();
+    invalidateGeometry();
 }
 
 void ScrollingWaveformItem::setSlipPreview(bool enabled)
@@ -1949,14 +1961,16 @@ QSGNode* ScrollingWaveformItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNod
             const double gridEndSec = static_cast<double>(scene->windowEndLine)
                 / snapshot->linesPerSecond;
             const auto beats = visibleBeatGrid(*trackData, gridStartSec, gridEndSec, true);
-            const auto density = waveform_render::beatGridDensity(
-                pixelsPerSecond, trackData->getBpm(),
-                bounds.width() * 2.5 / (kDownbeatLabelNodePoolSize - 1));
+            const bool showRegularBeats =
+                waveform_render::showRegularBeatGridTicks(pixelsPerSecond, trackData->getBpm());
+            const double labelGap = downbeatLabelGap(bounds.width());
+            waveform_render::DownbeatSpacing downbeatSpacing;
+            waveform_render::DownbeatSpacing labelSpacing;
             std::vector<MarkerLine> regularBeats;
             std::vector<MarkerLine> downbeats;
-            if (density.showRegularBeats)
-                regularBeats.reserve(beats.size() * 2);
-            downbeats.reserve((beats.size() / 4 + 1) * 2 / density.downbeatStride);
+            if (showRegularBeats)
+                regularBeats.reserve(beats.size() * 3);
+            downbeats.reserve((beats.size() / 4 + 1) * 3);
             std::array<bool, kDownbeatLabelNodePoolSize> usedLabelSlots{};
             // Labels use fixed-size fonts in logical pixels. A DPR change
             // still requires repainting their textures at the new resolution.
@@ -1967,14 +1981,23 @@ QSGNode* ScrollingWaveformItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNod
             const float height = static_cast<float>(bounds.height());
             const auto verticalLayout = waveform_render::verticalMarkerLayout(height);
             const float edgeInset = static_cast<float>(1.0 / dpr);
+            // The audible pane retains full-height waveform geometry in Slip,
+            // but its parent clips the lower half. Anchor markers to the visible edge.
+            const float gridHeight = m_clipUpperHalf ? height * 0.5f : height;
             const auto appendTicks = [&](auto& markers, double seconds, QColor color,
                                          float length, float width) {
                 const double line = seconds * snapshot->linesPerSecond;
-                markers.push_back({line, color, edgeInset, edgeInset + length, width});
-                markers.push_back({line, color, height - edgeInset - length, height - edgeInset, width});
+                const float topEnd = std::min(edgeInset + length, gridHeight * 0.5f);
+                const float bottomStart = gridHeight - topEnd;
+                const float inset = std::min(edgeInset, topEnd);
+                markers.push_back({line, color, inset, topEnd, width});
+                if (bottomStart > topEnd)
+                    markers.push_back({line, QColor(255, 255, 255, color.alpha() * 2 / 5),
+                                       topEnd, bottomStart, 1.0f});
+                markers.push_back({line, color, bottomStart, gridHeight - inset, width});
             };
-            const qreal labelTop = waveform_render::physicalPixelSnap(
-                1.0 / dpr + verticalLayout.downbeatTickLength + 2.0, dpr);
+            const qreal labelBottom = waveform_render::physicalPixelSnap(
+                gridHeight - edgeInset, dpr);
             for (std::size_t index = 0; index < beats.size(); ++index) {
                 const auto& beat = beats[index];
                 if (index + 1 < beats.size() && beat.isBeat && beats[index + 1].isBeat) {
@@ -2002,9 +2025,10 @@ QSGNode* ScrollingWaveformItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNod
                 if (beat.positionSec < gridStartSec || beat.positionSec > gridEndSec)
                     continue;
                 const bool isDownbeat = beat.isDownbeat || beat.beatInBar == 1;
+                const double x = (beat.positionSec - gridStartSec) * pixelsPerSecond;
                 if (isDownbeat
-                        ? !waveform_render::showBeatGridBar(beat.barNumber, density.downbeatStride)
-                        : !density.showRegularBeats)
+                        ? !downbeatSpacing.accept(x, kDownbeatTickGap)
+                        : !showRegularBeats)
                     continue;
                 const float tickLength = isDownbeat
                     ? verticalLayout.downbeatTickLength
@@ -2016,20 +2040,25 @@ QSGNode* ScrollingWaveformItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNod
                 auto& markers = isDownbeat ? downbeats : regularBeats;
                 const double linePosition = beat.positionSec * snapshot->linesPerSecond;
                 appendTicks(markers, beat.positionSec, color, tickLength, markerWidth);
-                if (!isDownbeat || beat.barNumber <= 0
-                    || !waveform_render::showBeatGridBar(beat.barNumber, density.labelStride))
+                if (!isDownbeat || !labelSpacing.accept(x, labelGap))
                     continue;
-                // Keep the same texture slot for each bar as the guarded
-                // window slides. Only newly entering bars need an upload.
-                const auto slot = static_cast<std::size_t>(
-                    (beat.barNumber - 1) / density.labelStride) % usedLabelSlots.size();
+                // Bar identifiers may repeat in a sparse or imported grid.
+                // Keep the preferred cache slot when possible, but never drop
+                // a fitting label just because its slot is already in use.
+                auto slot = static_cast<std::size_t>(beat.barNumber) % usedLabelSlots.size();
+                const auto firstSlot = slot;
+                while (usedLabelSlots[slot]) {
+                    slot = (slot + 1) % usedLabelSlots.size();
+                    if (slot == firstSlot)
+                        break;
+                }
                 if (usedLabelSlots[slot])
                     continue;
                 usedLabelSlots[slot] = true;
                 updateTimelineBadge(
-                    scene->downbeatLabels[slot], {linePosition, color, QString::number(beat.barNumber)},
+                    scene->downbeatLabels[slot], {linePosition, Qt::white, QString::number(beat.barNumber)},
                     window(), scene->timeline, scene->loopEdges, scene->renderOriginLine,
-                    pixelsPerLine, dpr, labelTop, scene->downbeatLabelTexts[slot],
+                    pixelsPerLine, dpr, labelBottom, scene->downbeatLabelTexts[slot],
                     scene->downbeatLabelColors[slot], scene->downbeatLabelRects[slot],
                     scene->downbeatLabelDprs[slot]);
             }
@@ -2147,7 +2176,7 @@ QSGNode* ScrollingWaveformItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNod
         std::size_t loopEdgeCount = 0;
         if (loopVisible) {
             const int fillAlpha = loopAppearance == 2 ? 22 : (loopAppearance == 1 ? 14 : 9);
-            const int edgeAlpha = loopAppearance == 2 ? 190 : (loopAppearance == 1 ? 150 : 95);
+            const QColor edgeColor(255, 255, 255, loopAppearance == 2 ? 255 : 185);
             const float x0 = static_cast<float>(waveform_render::snappedTimelineX(
                 loopInLine, scene->renderOriginLine, pixelsPerLine, dpr));
             const float x1 = static_cast<float>(waveform_render::snappedTimelineX(
@@ -2166,9 +2195,9 @@ QSGNode* ScrollingWaveformItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNod
                                        loopTabColor.red(), loopTabColor.green(), loopTabColor.blue(), 255);
             }
             loopEdges[loopEdgeCount++] = {
-                loopInLine, QColor(70, 190, 255, edgeAlpha), 0.0f, h};
+                loopInLine, edgeColor, 0.0f, h, 3.0f};
             loopEdges[loopEdgeCount++] = {
-                loopOutLine, QColor(70, 190, 255, edgeAlpha), 0.0f, h};
+                loopOutLine, edgeColor, 0.0f, h, 3.0f};
         } else {
             loopGeometry->allocate(0);
             tabGeometry->allocate(0);
@@ -2265,21 +2294,23 @@ QVariantList ScrollingWaveformItem::beatLabels() const
         ? std::max(1.0, window()->effectiveDevicePixelRatio()) : 1.0;
     const double viewportCenter = waveform_render::viewportPhysicalPixelCenter(
         width, dpr, position);
-    const auto density = waveform_render::beatGridDensity(
-        pixelsPerSecond, m_engine->getTrackData()->getBpm(),
-        width * 2.5 / (kDownbeatLabelNodePoolSize - 1));
-    double previousX = -std::numeric_limits<double>::infinity();
+    const bool showRegularBeats = waveform_render::showRegularBeatGridTicks(
+        pixelsPerSecond, m_engine->getTrackData()->getBpm());
+    const double labelGap = downbeatLabelGap(width);
+    waveform_render::DownbeatSpacing downbeatSpacing;
+    waveform_render::DownbeatSpacing labelSpacing;
+    waveform_render::DownbeatSpacing regularSpacing;
     for (const auto& beat : beats) {
         const bool isDownbeat = beat.isDownbeat || beat.beatInBar == 1;
-        if (isDownbeat
-                ? beat.barNumber <= 0 || !waveform_render::showBeatGridBar(beat.barNumber, density.labelStride)
-                : !density.showRegularBeats || density.labelStride > 1)
-            continue;
         const double x = viewportCenter
             + (beat.positionSec - playheadSec) * pixelsPerSecond;
-        if (x < 0.0 || x > width || x - previousX < 20.0)
+        if (x < 0.0 || x > width)
             continue;
-        previousX = x;
+        if (isDownbeat
+                ? !downbeatSpacing.accept(x, kDownbeatTickGap)
+                    || !labelSpacing.accept(x, labelGap)
+                : !showRegularBeats || !regularSpacing.accept(x, 20.0))
+            continue;
         QVariantMap marker;
         marker.insert(QStringLiteral("x"), x);
         marker.insert(QStringLiteral("text"),

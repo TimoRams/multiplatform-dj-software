@@ -306,6 +306,7 @@ Item {
                 id: waveItem
                 width: parent.width
                 height: deckRect.height
+                clipUpperHalf: root.slipRendererReady
                 engine: root.engine
                 pixelsPerPoint: root.waveformZoom
                 playheadPosition: root.playheadPosition

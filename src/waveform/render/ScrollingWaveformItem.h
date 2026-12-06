@@ -41,6 +41,7 @@ class ScrollingWaveformItem : public QQuickItem
     Q_PROPERTY(bool rasterWorkEnabled READ rasterWorkEnabled WRITE setRasterWorkEnabled
                NOTIFY rasterWorkEnabledChanged)
     Q_PROPERTY(bool slipPreview READ slipPreview WRITE setSlipPreview NOTIFY slipPreviewChanged)
+    Q_PROPERTY(bool clipUpperHalf READ clipUpperHalf WRITE setClipUpperHalf NOTIFY clipUpperHalfChanged)
     Q_PROPERTY(bool contentReady READ contentReady NOTIFY contentReadyChanged)
     QML_ELEMENT
 
@@ -74,6 +75,8 @@ public:
     void setRasterWorkEnabled(bool enabled);
     [[nodiscard]] bool slipPreview() const noexcept { return m_slipPreview; }
     void setSlipPreview(bool enabled);
+    [[nodiscard]] bool clipUpperHalf() const noexcept { return m_clipUpperHalf; }
+    void setClipUpperHalf(bool enabled);
     [[nodiscard]] bool contentReady() const noexcept
     {
         return m_contentReady.load(std::memory_order_acquire);
@@ -103,6 +106,7 @@ signals:
     void playheadPositionChanged();
     void rasterWorkEnabledChanged();
     void slipPreviewChanged();
+    void clipUpperHalfChanged();
     void contentReadyChanged();
 
 protected:
@@ -136,6 +140,7 @@ private:
     bool m_slipPreview = false;
     float m_pixelsPerPoint = 0.22f;
     std::atomic<double> m_playheadPosition{0.5};
+    bool m_clipUpperHalf = false;
     // Scene-graph scale belongs to this waveform instance. Keeping a local
     // snapshot prevents another deck's engine state (or a render-thread read
     // during its update) from leaking into this item's horizontal scale.

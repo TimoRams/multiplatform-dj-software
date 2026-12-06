@@ -19,33 +19,28 @@ namespace waveform_render {
 inline constexpr std::int64_t kWaveformStrokePitchPhysicalPixels = 1;
 inline constexpr std::size_t kWaveformTilePoolSize = 24;
 
-struct BeatGridDensity {
-    bool showRegularBeats = true;
-    int downbeatStride = 1;
-    int labelStride = 1;
-};
-
-inline BeatGridDensity beatGridDensity(double pixelsPerSecond, double bpm,
-                                       double minimumLabelGap = 48.0) noexcept
+inline bool showRegularBeatGridTicks(double pixelsPerSecond, double bpm) noexcept
 {
-    if (!(pixelsPerSecond > 0.0) || !std::isfinite(bpm) || bpm <= 0.0)
-        return {};
-    const double beatSpacing = pixelsPerSecond * 60.0 / bpm;
-    const double barSpacing = beatSpacing * 4.0;
-    const auto strideFor = [barSpacing](double gap) {
-        int stride = 1;
-        while (stride < (1 << 30) && stride * barSpacing < gap)
-            stride *= 2;
-        return stride;
-    };
-    return {beatSpacing >= 12.0, strideFor(8.0),
-            strideFor(std::max(48.0, minimumLabelGap))};
+    return !(pixelsPerSecond > 0.0) || !std::isfinite(bpm) || bpm <= 0.0
+        || pixelsPerSecond * 60.0 / bpm >= 12.0;
 }
 
-inline bool showBeatGridBar(int barNumber, int stride) noexcept
+struct DownbeatSpacing {
+    bool accept(double x, double minimumGap) noexcept
+    {
+        if (x - previousX < minimumGap)
+            return false;
+        previousX = x;
+        return true;
+    }
+
+private:
+    double previousX = -std::numeric_limits<double>::infinity();
+};
+
+inline double downbeatNumberLeft(double markerX, double numberWidth, double dpr) noexcept
 {
-    // Anchor the thinning to the track, including during reverse scrolling.
-    return (static_cast<std::int64_t>(barNumber) - 1) % stride == 0;
+    return markerX - numberWidth - 4.0 / std::max(1.0, dpr);
 }
 
 inline int beatGridSubdivisions(double intervalPixels) noexcept
