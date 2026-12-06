@@ -22,6 +22,7 @@ printf '%s  %s\n' "$checksum" "$archive_name" | sha256sum --check
 tar -xf "$archive_name"
 cd "${archive_name%.tar.xz}"
 
+# shellcheck disable=SC2054 # commas are FFmpeg's own list syntax
 options=(
     --disable-all --disable-autodetect --disable-network --disable-x86asm
     --enable-shared --disable-static --enable-avutil --enable-avcodec --enable-avformat
