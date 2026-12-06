@@ -95,6 +95,8 @@ public:
         AudioCacheReleaseMode mode = AudioCacheReleaseMode::Deferred);
     [[nodiscard]] AudioPageReadGuard tryGetPage(const AudioCacheHandle& handle,
                                                 std::int64_t pageIndex) const noexcept;
+    [[nodiscard]] bool isPageRequestPending(const AudioCacheHandle& handle,
+                                            std::int64_t pageIndex) const noexcept;
     bool requestPage(const AudioCacheHandle& handle, std::int64_t pageIndex,
                      AudioCachePriority priority) noexcept;
     bool requestRange(const AudioCacheHandle& handle, std::int64_t firstPage,

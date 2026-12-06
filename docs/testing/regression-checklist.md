@@ -432,8 +432,12 @@ worker shutdown. There is no cross-launch parsed-analysis cache.
   must not seek until release; the lower half of the scrolling waveform and the
   orange overview marker must preview the target. With Quantize enabled, both
   preview and committed jump must land on the same nearest beat, and releasing
-  between beats must keep the source playing until the next beat boundary before
-  switching phase-aligned to the target.
+  between beats must keep the source playing until the next beat boundary with
+  decoded destination audio ready before switching phase-aligned to the target.
+  On a slow USB, release immediately after a long drag and listen for a gap:
+  playback should continue from the old position until the target is ready. If
+  the cache cannot prepare the destination, the pending seek should time out
+  rather than switch to silence. Repeat with a cancelled drag and a track swap.
 - With two phase-aligned decks at the same effective BPM (including Sync), apply
   repeated 4-beat jumps forward and backward from the development controls. The
   decks must retain their original beat phase without accumulating offset. With

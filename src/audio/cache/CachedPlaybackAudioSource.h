@@ -30,6 +30,8 @@ public:
     // Control-thread cue/seek preparation. Requests the destination before the
     // next audio callback so a cold mid-track jump does not begin with silence.
     void prefetchForSeek(juce::int64 position) noexcept;
+    [[nodiscard]] bool prepareOverviewSeek(juce::int64 position, bool committed,
+                                           bool reverse) noexcept;
     [[nodiscard]] juce::int64 getNextReadPosition() const override;
     [[nodiscard]] juce::int64 getTotalLength() const override;
     [[nodiscard]] bool isLooping() const override;
@@ -52,6 +54,7 @@ private:
 
     AudioPageCache& m_cache;
     AudioCacheHandle m_handle;
+    std::int64_t m_overviewPreviewPage = -1; // control thread only
     std::atomic<juce::int64> m_position{0};
     std::atomic<bool> m_reverse{false}, m_loopEnabled{false};
     std::atomic<juce::int64> m_loopIn{0}, m_loopOut{0};

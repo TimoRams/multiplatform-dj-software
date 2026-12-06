@@ -408,6 +408,19 @@ AudioPageReadGuard AudioPageCache::tryGetPage(const AudioCacheHandle& handle,
     return AudioPageReadGuard(page, &slot.readers);
 }
 
+bool AudioPageCache::isPageRequestPending(const AudioCacheHandle& handle,
+                                          std::int64_t pageIndex) const noexcept
+{
+    if (!handle.isValid() || pageIndex < 0 || pageIndex >= handle.pageCount())
+        return false;
+    const auto* entry = static_cast<const Impl::Entry*>(handle.m_token);
+    if (entry->id != handle.id() || entry->generation.load(std::memory_order_acquire) != handle.generation()
+        || !entry->active.load(std::memory_order_acquire))
+        return false;
+    const auto state = entry->pageSlots[static_cast<size_t>(pageIndex)].state.load(std::memory_order_acquire);
+    return state == 1 || state == 3;
+}
+
 bool AudioPageCache::requestPage(const AudioCacheHandle& handle, std::int64_t pageIndex,
                                   AudioCachePriority priority) noexcept
 {

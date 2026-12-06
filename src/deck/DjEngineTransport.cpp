@@ -201,6 +201,7 @@ void DjEngine::resetTrackLoadState()
     const bool seekPreviewWasActive = m_seekPreviewActive;
     m_seekPreviewActive = false;
     m_seekPreviewPosition = 0.0;
+    m_overviewSeekWait.invalidate();
     m_quantizedOverviewSeekPending = false;
     if (seekPreviewWasActive)
         emit seekPreviewChanged();
@@ -487,6 +488,8 @@ void DjEngine::setPositionInternal(double progress, bool resetSlipPosition,
             return;
         if (movedLoop) {
             m_cueLoopController.activeLoop() = *movedLoop;
+            if (!region.active)
+                applyLoopRangeToAudioSource();
             emit loopChanged();
         }
         if (m_playLogged && (newPos < previousPos - 15.0 || newPos <= len * 0.10)) {
@@ -633,8 +636,10 @@ bool DjEngine::slipPreviewActive() const
 
 void DjEngine::beginSeekPreview(float progress)
 {
-    if (!m_hasTrack || m_transport->trackLengthSeconds() <= 0.0)
+    if (!m_hasTrack || m_usbCacheInterrupted || !std::isfinite(progress)
+        || m_transport->trackLengthSeconds() <= 0.0)
         return;
+    m_overviewSeekWait.invalidate();
     if (m_quantizedOverviewSeekPending) {
         m_quantizedOverviewSeekPending = false;
         m_cueLoopController.cancelCueJump();
@@ -661,6 +666,7 @@ void DjEngine::updateSeekPreview(float progress)
     if (m_quantizeEnabled)
         position = quantizedBeatAt(position);
     position = std::clamp(position, 0.0, length);
+    (void)m_audioPipeline->prepareOverviewSeek(position, false, m_transport->reverse());
     if (qFuzzyCompare(m_seekPreviewPosition, position))
         return;
     m_seekPreviewPosition = position;
@@ -669,8 +675,39 @@ void DjEngine::updateSeekPreview(float progress)
 
 void DjEngine::commitSeekPreview()
 {
+    if (!m_seekPreviewActive || m_quantizedOverviewSeekPending || m_overviewSeekWait.isValid())
+        return;
+    m_overviewSeekWait.start();
+    serviceOverviewSeek();
+}
+
+void DjEngine::serviceOverviewSeek()
+{
     if (!m_seekPreviewActive)
         return;
+    if (m_usbCacheInterrupted) {
+        cancelSeekPreview();
+        return;
+    }
+    if (m_overviewSeekWait.isValid() && m_overviewSeekWait.hasExpired(1500)) {
+        qWarning() << "[DjEngine] Overview seek timed out waiting for decoded audio";
+        cancelSeekPreview();
+        return;
+    }
+    const bool ready = m_audioPipeline->prepareOverviewSeek(
+        m_seekPreviewPosition, m_overviewSeekWait.isValid() || m_quantizedOverviewSeekPending,
+        m_transport->reverse());
+    if (!ready)
+        return;
+    if (m_quantizedOverviewSeekPending && !m_transport->audioRunning()) {
+        m_cueLoopController.cancelCueJump();
+        m_quantizedOverviewSeekPending = false;
+        finishOverviewSeek();
+        return;
+    }
+    if (!m_overviewSeekWait.isValid())
+        return;
+    m_overviewSeekWait.invalidate();
     const double length = m_transport->trackLengthSeconds();
     const double target = m_seekPreviewPosition;
 
@@ -681,6 +718,14 @@ void DjEngine::commitSeekPreview()
         return;
     }
 
+    finishOverviewSeek();
+}
+
+void DjEngine::finishOverviewSeek()
+{
+    const double length = m_transport->trackLengthSeconds();
+    const double target = m_seekPreviewPosition;
+    m_overviewSeekWait.invalidate();
     m_seekPreviewActive = false;
     if (length > 0.0)
         setPositionInternal(target / length, true);
@@ -691,6 +736,7 @@ void DjEngine::cancelSeekPreview()
 {
     if (!m_seekPreviewActive)
         return;
+    m_overviewSeekWait.invalidate();
     if (m_quantizedOverviewSeekPending) {
         cancelQuantizedCueJump();
         return;

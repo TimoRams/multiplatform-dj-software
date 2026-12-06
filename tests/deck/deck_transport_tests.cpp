@@ -367,13 +367,37 @@ int main(int argc, char** argv)
     transport.seekToSeconds(-0.02);
     ok &= require(transport.snapshot().preRollPositionSeconds < 0.0, "negative seek retained");
     transport.setReverse(true);
-    ok &= require(transport.snapshot().reverse, "reverse remains defined in pre-roll");
-    transport.setPlaybackRate(8.0);
-    transport.beginPreRoll(-0.01);
+    transport.setPlaying(true);
     std::this_thread::sleep_for(std::chrono::milliseconds(3));
+    transport.updateControlState({}, false, false);
+    ok &= require(transport.snapshot().audiblePositionSeconds < -0.02 && !transport.audioRunning(),
+                  "reverse progresses silently into pre-roll");
+    transport.setPlaying(false);
+    transport.setReverse(false);
+    transport.adoptScratchHandoffPosition(-1.0);
+    ok &= require(std::abs(transport.positionSeconds() + 1.0) < 1.0e-9,
+                  "paused scratch release preserves its signed cursor");
+    transport.setPlaying(true);
+    transport.seekToSeconds(-0.02);
+    transport.setPlaybackRate(8.0);
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    const auto wrappedPreRoll = transport.updateControlState({true, -0.1, -0.01}, false, false);
+    ok &= require(!wrappedPreRoll.leftPreRoll && transport.positionSeconds() >= -0.1
+                      && transport.positionSeconds() < -0.01 && !transport.audioRunning(),
+                  "a wholly negative loop wraps without starting the reader");
+    transport.seekToSeconds(-0.01);
+    std::this_thread::sleep_for(std::chrono::milliseconds(4));
     const auto preRollUpdate = transport.updateControlState({}, false, false);
-    ok &= require(preRollUpdate.leftPreRoll && transport.snapshot().audiblePositionSeconds == 0.0,
-                  "pre-roll crosses sample zero");
+    ok &= require(preRollUpdate.leftPreRoll && transport.snapshot().audiblePositionSeconds >= 0.0
+                      && transport.audioRunning(),
+                  "leaving the loop lets pre-roll cross zero into the audio reader");
+    transport.setPlaybackRate(1.0);
+    transport.seekToSeconds(0.24);
+    render(deck.graph, 4);
+    const auto crossingLoop = transport.updateControlState({true, -0.1, 0.25}, false, false);
+    ok &= require(crossingLoop.enteredPreRoll && transport.positionSeconds() < 0.0
+                      && !transport.audioRunning(),
+                  "a loop crossing zero returns from audible playback to silent pre-roll");
     transport.setPlaying(false);
 
     transport.seekToSeconds(0.1);

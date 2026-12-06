@@ -79,10 +79,11 @@ Item {
     }
     readonly property real displayedTimeSeconds: (showRemainingTime
                                                   ? Math.max(0, duration - displayedPlaybackSeconds)
-                                                  : displayedPlaybackSeconds) * tempoTimeScale
+                                                  : Math.abs(displayedPlaybackSeconds)) * tempoTimeScale
     readonly property int displayedWholeSeconds: Math.floor(displayedTimeSeconds)
     readonly property int displayedMilliseconds: Math.floor((displayedTimeSeconds - displayedWholeSeconds) * 1000 + 0.00001)
-    readonly property string displayedTimeSign: !hasTrack || duration <= 0 ? "-" : (showRemainingTime ? "-" : " ")
+    readonly property string displayedTimeSign: !hasTrack || duration <= 0 || showRemainingTime
+                                               || displayedPlaybackSeconds < 0 ? "-" : " "
     readonly property string displayedTimeClock: !hasTrack || duration <= 0 ? "---:--"
                                                 : Math.floor(displayedWholeSeconds / 60).toString().padStart(3, "0")
                                                  + ":" + (displayedWholeSeconds % 60).toString().padStart(2, "0")
@@ -102,7 +103,7 @@ Item {
             return 0
         var visualPosition = engine.getVisualPositionQml()
         if (isFinite(visualPosition))
-            return Math.max(0, Math.min(duration, visualPosition))
+            return Math.min(duration, visualPosition)
 
         var progress = Number(engine.progress)
         if (isFinite(progress))
@@ -323,7 +324,8 @@ Item {
                 objectName: "deckInfoTrackTitle"
                 anchors.left: parent.left
                 anchors.leftMargin: root.valuePx(68, 46)
-                anchors.right: onAirBadge.visible ? onAirBadge.left : parent.right
+                anchors.right: touchCueMode.visible ? touchCueMode.left
+                              : onAirBadge.visible ? onAirBadge.left : parent.right
                 anchors.rightMargin: root.valuePx(16, 9)
                 anchors.top: parent.top
                 anchors.topMargin: root.valuePx(9, 5)
@@ -349,6 +351,23 @@ Item {
                 wrapMode: Text.NoWrap
                 elide: Text.ElideRight
                 maximumLineCount: 1
+            }
+
+            Button {
+                id: touchCueMode
+                objectName: "deckTouchCue"
+                anchors.top: parent.top
+                anchors.topMargin: root.valuePx(2, 1)
+                anchors.right: onAirBadge.visible ? onAirBadge.left : parent.right
+                height: root.valuePx(30, 20)
+                width: root.valuePx(96, 72)
+                visible: root.hasTrack && overviewSeekArea.preview !== null
+                checkable: true
+                text: qsTr("Touch Cue")
+                ToolTip.visible: hovered
+                ToolTip.text: overviewSeekArea.preview && overviewSeekArea.preview.error
+                    ? overviewSeekArea.preview.error
+                    : qsTr("Hold a point on the overview to preview it in headphones.")
             }
 
             Rectangle {
@@ -912,12 +931,15 @@ Item {
                     }
                 }
                 onPositionChanged: (mouse) => {
-                    if (pressed && !cueGesture)
+                    if (pressed && !cueGesture && root.engine)
                         root.engine.updateSeekPreview(normalizedPosition(mouse.x))
                 }
-                onReleased: {
+                onReleased: mouse => {
                     if (cueGesture) endCue()
-                    else root.engine.commitSeekPreview()
+                    else if (root.engine) {
+                        root.engine.updateSeekPreview(normalizedPosition(mouse.x))
+                        root.engine.commitSeekPreview()
+                    }
                 }
                 onCanceled: {
                     if (cueGesture) endCue()
@@ -937,69 +959,6 @@ Item {
                     color: root.functionOrange
                     anchors.verticalCenter: parent.verticalCenter
                     font.pixelSize: 9
-                }
-                ComboBox {
-                    id: quantizeGridSize
-                    visible: root.hasTrack && root.engine && root.engine.quantizeEnabled === true
-                    readonly property var beatValues: [1, 0.5, 0.25, 0.125]
-                    model: ["Q 1", "Q ½", "Q ¼", "Q ⅛"]
-                    currentIndex: root.engine ? Math.max(0, beatValues.indexOf(root.engine.quantizeBeats)) : 0
-                    width: 54
-                    height: Math.min(overviewArea.height, 22)
-                    onActivated: root.engine.quantizeBeats = beatValues[currentIndex]
-                    Accessible.name: "Quantize beat value"
-                }
-                Button {
-                    visible: root.hasTrack && !!root.engine && !!root.engine.saveHotCueBank
-                    text: "BANK"
-                    height: Math.min(overviewArea.height, 22)
-                    onClicked: cueBankMenu.open()
-                    Popup {
-                        id: cueBankMenu
-                        property string status: ""
-                        contentItem: ColumnLayout {
-                            Repeater {
-                                model: 4
-                                RowLayout {
-                                    required property int index
-                                    Label { text: "Bank " + (parent.index + 1) }
-                                    Button {
-                                        text: "Recall"
-                                        onClicked: {
-                                            cueBankMenu.status = root.engine.recallHotCueBank(parent.index)
-                                                ? "" : "Bank unavailable for this track"
-                                            if (!cueBankMenu.status) cueBankMenu.close()
-                                        }
-                                    }
-                                    Button {
-                                        text: "Save"
-                                        onClicked: {
-                                            cueBankMenu.status = root.engine.saveHotCueBank(parent.index)
-                                                ? "" : "Bank could not be saved"
-                                            if (!cueBankMenu.status) cueBankMenu.close()
-                                        }
-                                    }
-                                }
-                            }
-                            Label {
-                                visible: !!cueBankMenu.status
-                                text: cueBankMenu.status
-                            }
-                        }
-                    }
-                    ToolTip.visible: hovered && cueBankMenu.status.length > 0
-                    ToolTip.text: cueBankMenu.status
-                }
-                Button {
-                    id: touchCueMode
-                    visible: root.hasTrack && overviewSeekArea.preview !== null
-                    checkable: true
-                    text: checked ? "TOUCH CUE ON" : "TOUCH CUE"
-                    ToolTip.visible: hovered
-                    ToolTip.text: overviewSeekArea.preview && overviewSeekArea.preview.error
-                        ? overviewSeekArea.preview.error
-                        : "Hold a point on the overview to preview it in headphones."
-                    height: Math.min(overviewArea.height, 22)
                 }
             }
         }

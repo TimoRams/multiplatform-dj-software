@@ -149,9 +149,42 @@ bool checkStemPlayback(AudioPageCache& cache, const AudioCacheHandle& handle,
 static_assert(noexcept(std::declval<CachedPlaybackAudioSource&>().getNextAudioBlock(
     std::declval<const juce::AudioSourceChannelInfo&>())));
 
+static bool testOverviewSeek(const QTemporaryDir& dir)
+{
+    const QString path = dir.filePath("overview.wav");
+    constexpr auto pageSize = AudioPage::kSamplesPerChannel;
+    if (!require(writeWave(path, 48000, 2, 40 * pageSize), "distant overview fixture"))
+        return false;
+    AudioPageCache cache(16 * 1024 * 1024);
+    const auto handle = cache.openTrack({path});
+    CachedPlaybackAudioSource source(cache, handle);
+    bool ok = require(!source.prepareOverviewSeek(10 * pageSize, false, false),
+                      "drag starts warming a cold target");
+    ok &= require(waitPage(cache, handle, 10), "drag warms PCM before release");
+    ok &= require(source.getNextReadPosition() == 0, "drag does not move the playback cursor");
+    constexpr auto finalTarget = 28 * pageSize - 8;
+    ok &= require(!source.prepareOverviewSeek(finalTarget, true, false),
+                  "cold release is not ready to switch playback");
+    ok &= require(cache.waitForPageRange(handle, 27, 29, std::chrono::seconds(5)),
+                  "release warms the latest target and its forward window");
+    ok &= require(source.prepareOverviewSeek(finalTarget, true, false)
+                      && source.getNextReadPosition() == 0,
+                  "ready target leaves the cursor alone until the transport seeks");
+    juce::AudioBuffer<float> output(2, 512);
+    source.setCommandedReadPosition(finalTarget);
+    source.getNextAudioBlock({&output, 0, 512});
+    ok &= require(source.cacheStats().starvationBlocks == 0
+                      && output.getMagnitude(0, 512) > 0.1f
+                      && source.getNextReadPosition() == finalTarget + 512,
+                  "first audio block after release crosses the page boundary without a cache gap");
+    return ok;
+}
+
 int main(int argc, char** argv)
 {
     QCoreApplication app(argc, argv); bool ok = true; QTemporaryDir dir;
+    if (app.arguments().contains(QStringLiteral("--overview-seek")))
+        return testOverviewSeek(dir) ? 0 : 1;
     const QString stereo = dir.filePath("stereo.wav"), mono = dir.filePath("mono.wav");
     const QString highRate = dir.filePath("96k.wav"), ultraRate = dir.filePath("192k.wav");
     ok &= require(writeWave(stereo, 48000, 2, 50000), "stereo fixture");

@@ -90,7 +90,12 @@
   envelopes instead of repeating wide steps. Deeper zoom uses a smooth,
   peak-bounded curve for the two contours and fades the fill. Wider views
   keep peak-preserving aggregation; missing analysis is not interpolated over.
-- Touch Cue from a loaded deck and Touch Preview from the track list. Mini waveforms use cached overview data.
+- **Touch Cue** is next to the loaded deck's title and previews a held point on
+  its overview in headphones. **Grid** is beside the memory cue buttons in the
+  song sidebar. Touch Preview from the track list is unchanged.
+- Rewind and scratching can move up to 32 seconds before the track. This
+  preroll is silent, supports loops before or across the start, and hands off
+  to the audio reader when playback reaches the file.
 
 ### Sampler and sequencer
 

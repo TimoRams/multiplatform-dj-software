@@ -636,8 +636,11 @@ int main(int argc, char** argv)
                   "loop wraps in cache-backed scratch");
     scratch.setLoopRange(0, 0, false);
     scratch.setReadPositionSamples(-1000);
+    scratch.snapSmoothedRate(-1.0);
     scratch.processBlock(-1.0, {&loopOut, 0, 512});
-    ok &= require(scratch.readPosition() >= 0, "negative pre-roll never requests negative samples");
+    ok &= require(scratch.readPosition() < -1000
+                      && loopOut.getMagnitude(0, loopOut.getNumSamples()) == 0.0f,
+                  "scratch travels backwards in pre-roll without reading audible samples");
 
     auto monoHandle = cache.openTrack({mono});
     ok &= require(waitResident(cache, monoHandle, 0, 1), "mono pages resident");

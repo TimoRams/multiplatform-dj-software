@@ -1398,6 +1398,7 @@ target_compile_definitions(BrockDJ_cached_playback_tests PRIVATE
 )
 target_compile_features(BrockDJ_cached_playback_tests PRIVATE cxx_std_23)
 add_test(NAME cached_playback COMMAND BrockDJ_cached_playback_tests)
+add_test(NAME overview_seek_cache COMMAND BrockDJ_cached_playback_tests --overview-seek)
 
 add_executable(BrockDJ_time_stretch_tests
     tests/audio/time_stretch_tests.cpp

@@ -83,13 +83,9 @@ void DjEngine::activateLoopRange(double inSec, double outSec, bool jumpToIn)
     applyLoopRangeToAudioSource();
 
     if (jumpToIn) {
-        const double pos = std::max(0.0, in);
-        m_transport->seekAudioToSeconds(pos);
-        m_transport->setHeldPosition(pos);
-        setSnapAnchor(pos, true);
-        armVisualSeekSettle();
+        m_transport->seekToSeconds(in, false);
         if (m_analyzer && m_analyzer->isThreadRunning())
-            m_analyzer->setSeekHint(pos);
+            m_analyzer->setSeekHint(std::max(0.0, in));
         emit progressChanged();
     }
 
@@ -319,7 +315,7 @@ void DjEngine::startLoopAt(double startSec, double lengthBeats)
 
     double start = std::clamp(startSec, -PRE_ROLL_SECONDS, trackLen);
     if (m_quantizeEnabled)
-        start = quantizedBeatAt(start);
+        start = std::clamp(quantizedBeatAt(start), -PRE_ROLL_SECONDS, trackLen);
 
     const double beatDur = beatDurationAround(start);
     if (beatDur <= 1e-4)
@@ -700,12 +696,13 @@ void DjEngine::beginFastSearch()
         return;
 
     m_fastSearchPositionSeconds = std::clamp(
-        getVisualPosition(), 0.0, trackLen);
+        getVisualPosition(), -PRE_ROLL_SECONDS, trackLen);
     m_fastSearchPublishedPositionSeconds.store(
         m_fastSearchPositionSeconds, std::memory_order_release);
     m_fastSearchActive.store(true, std::memory_order_release);
     // Keep play intent, but stop the normal reader. Otherwise the transport,
     // loop and sync clocks continue advancing an older cursor between seeks.
+    m_transport->cancelPreRoll();
     m_transport->stopAudio();
     if (m_audioPipeline->mixerPtr())
         m_audioPipeline->mixer().setSearchMuted(true);
@@ -726,15 +723,15 @@ void DjEngine::fastSearchBySeconds(double deltaSeconds)
     // Accumulate against our requested cursor. The audio playhead snapshot may
     // lag a burst of MIDI frames and must not erase earlier wheel deltas.
     m_fastSearchPositionSeconds = std::clamp(
-        m_fastSearchPositionSeconds + deltaSeconds, 0.0, trackLen);
+        m_fastSearchPositionSeconds + deltaSeconds, -PRE_ROLL_SECONDS, trackLen);
     m_fastSearchPublishedPositionSeconds.store(
         m_fastSearchPositionSeconds, std::memory_order_release);
     // This seek variant does not restart the reader. Repeated normal setPosition
     // calls did, which let its stale cursor race the next wheel delta.
     m_transport->seekAudioToSeconds(m_fastSearchPositionSeconds);
-    m_trackLoader.setWaveformSeekHint(m_fastSearchPositionSeconds);
+    m_trackLoader.setWaveformSeekHint(std::max(0.0, m_fastSearchPositionSeconds));
     if (m_analyzer && m_analyzer->isThreadRunning())
-        m_analyzer->setSeekHint(m_fastSearchPositionSeconds);
+        m_analyzer->setSeekHint(std::max(0.0, m_fastSearchPositionSeconds));
     emit progressChanged();
 }
 
@@ -745,10 +742,10 @@ void DjEngine::endFastSearch()
 
     // Commit once more before yielding position authority. This final handoff
     // is durable for paused and playing decks alike.
-    m_transport->seekAudioToSeconds(m_fastSearchPositionSeconds);
     m_fastSearchPublishedPositionSeconds.store(
         m_fastSearchPositionSeconds, std::memory_order_release);
     m_fastSearchActive.store(false, std::memory_order_release);
+    m_transport->seekToSeconds(m_fastSearchPositionSeconds);
     if (m_audioPipeline->mixerPtr())
         m_audioPipeline->mixer().setSearchMuted(false);
     ensureTransportRunningForPlayIntent();
@@ -1035,8 +1032,9 @@ void DjEngine::cancelQuantizedCueJump()
     m_pendingBeatJump = false;
     m_pendingBeatJumpBeats = 0.0;
     m_cueLoopController.cancelCueJump();
-    if (m_quantizedOverviewSeekPending) {
+    if (m_quantizedOverviewSeekPending || m_overviewSeekWait.isValid()) {
         m_quantizedOverviewSeekPending = false;
+        m_overviewSeekWait.invalidate();
         if (m_seekPreviewActive) {
             m_seekPreviewActive = false;
             emit seekPreviewChanged();
@@ -1062,11 +1060,10 @@ bool DjEngine::serviceQuantizedCueJump()
 
     if (m_quantizedOverviewSeekPending) {
         m_quantizedOverviewSeekPending = false;
-        m_seekPreviewActive = false;
-        emit seekPreviewChanged();
-        const double length = m_transport->trackLengthSeconds();
-        if (length > 0.0)
-            setPositionInternal(*target / length, true);
+        if (m_audioPipeline->prepareOverviewSeek(*target, true, m_transport->reverse()))
+            finishOverviewSeek();
+        else
+            m_overviewSeekWait.start();
         return true;
     }
 

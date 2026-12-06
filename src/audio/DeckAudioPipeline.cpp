@@ -401,6 +401,14 @@ void DeckAudioPipeline::seekToSeconds(double seconds, double sourceReference) no
     m_impl->seekGeneration.fetch_add(1, std::memory_order_acq_rel);
 }
 
+bool DeckAudioPipeline::prepareOverviewSeek(double seconds, bool committed, bool reverse) noexcept
+{
+    const auto rate = m_impl->handle.sampleRate();
+    return m_impl->playback && rate > 0.0
+        && m_impl->playback->prepareOverviewSeek(
+            static_cast<juce::int64>(std::llround(seconds * rate)), committed, reverse);
+}
+
 bool DeckAudioPipeline::isRangeCached(double start, double end) const noexcept
 {
     const auto& handle = m_impl->handle;

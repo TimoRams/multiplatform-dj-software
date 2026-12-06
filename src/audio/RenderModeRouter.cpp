@@ -3,6 +3,7 @@
 #include "audio/cache/CachedPlaybackAudioSource.h"
 #include "audio/internal/HermiteResamplingAudioSource.h"
 #include "audio/internal/HermiteKernel.h"
+#include "domain/DomainTypes.h"
 
 #include <utility>
 
@@ -125,12 +126,12 @@ void RenderModeRouter::beginScratch(double anchorSeconds,
     m_startAtPlaybackBoundary.store(usePlaybackBoundary && realtimeGeneration != 0,
                                     std::memory_order_relaxed);
 
-    const double audioAnchorSec = std::max(0.0, anchorSeconds);
-    const double audioAnchorSamples = audioAnchorSec * trackSampleRate;
-    const double targetSamples = audioAnchorSec * trackSampleRate;
-    m_scratchResampler.prefetchAround(audioAnchorSamples);
+    const double anchor = std::clamp(anchorSeconds, -TransportLimits::kPreRollSeconds,
+                                     std::max(0.0, trackLengthSeconds));
+    const double targetSamples = anchor * trackSampleRate;
+    m_scratchResampler.prefetchAround(targetSamples);
     m_lastScratchPrefetchPage.store(
-        static_cast<std::int64_t>(audioAnchorSamples)
+        static_cast<std::int64_t>(std::max(0.0, targetSamples))
             / AudioPage::kSamplesPerChannel,
         std::memory_order_relaxed);
     const double playbackSpeed = m_reverse.load(std::memory_order_relaxed)
@@ -140,9 +141,9 @@ void RenderModeRouter::beginScratch(double anchorSeconds,
     m_platter.reset(targetSamples, trackSampleRate);
     m_pointerTrajectory.reset(m_pointerScratchClock(),
                               targetSamples);
-    m_controller.startScratch(audioAnchorSamples, wasPlayingBeforeScratch, playbackSpeed);
+    m_controller.startScratch(targetSamples, wasPlayingBeforeScratch, playbackSpeed);
     m_controller.setHandPositionSec(anchorSeconds);
-    m_startPositionSeconds.store(audioAnchorSec, std::memory_order_relaxed);
+    m_startPositionSeconds.store(anchor, std::memory_order_relaxed);
     m_startSampleRate.store(std::max(1.0, trackSampleRate), std::memory_order_relaxed);
     m_startLengthSeconds.store(std::max(0.0, trackLengthSeconds), std::memory_order_relaxed);
     m_startCommandGeneration.fetch_add(1, std::memory_order_release);
@@ -296,10 +297,10 @@ void RenderModeRouter::submitReleaseDeltaSeconds(double deltaSeconds, double dtS
 void RenderModeRouter::syncScratchReadPosition(double displaySec, double trackSampleRate) noexcept
 {
     const double sr = std::max(1.0, trackSampleRate);
-    const double audioSec = std::max(0.0, displaySec);
-    const double audioSamples = audioSec * sr;
+    const double cursor = std::max(-TransportLimits::kPreRollSeconds, displaySec);
+    const double audioSamples = cursor * sr;
 
-    m_readerSyncPositionSeconds.store(audioSec, std::memory_order_relaxed);
+    m_readerSyncPositionSeconds.store(cursor, std::memory_order_relaxed);
     m_readerSyncSampleRate.store(sr, std::memory_order_relaxed);
     m_readerSyncGeneration.fetch_add(1, std::memory_order_release);
     m_controller.syncReadPositionSamples(audioSamples);
@@ -686,6 +687,8 @@ bool RenderModeRouter::applyReaderHandoff(double positionSeconds,
 
     const double sr = std::max(1.0, trackSampleRate);
     const double position = std::max(0.0, positionSeconds);
+    if (releaseOwned && positionSeconds < 0.0)
+        m_normalPlaybackEnabled.store(false, std::memory_order_release);
     m_tempoTimeline.reset(position * m_outputSampleRate, signedDeckTempoRatio());
     m_timelineReady = true;
     m_readerHandoffGeneration.fetch_add(1, std::memory_order_acq_rel);
@@ -973,7 +976,7 @@ void RenderModeRouter::consumePendingAudioCommands() noexcept
         const double length = m_startLengthSeconds.load(std::memory_order_relaxed);
         const double position = std::clamp(startAtPlaybackBoundary
             ? m_playbackBlockPositionSeconds : m_startPositionSeconds.load(std::memory_order_relaxed),
-            0.0, length);
+            -TransportLimits::kPreRollSeconds, length);
         if (startAtPlaybackBoundary)
             m_scratchDisplayFollowsAudio.store(true, std::memory_order_release);
         m_scratchResampler.setTrackLengthSamples(length * sr);
@@ -1079,16 +1082,17 @@ void RenderModeRouter::consumePendingAudioCommands() noexcept
     const auto syncGeneration = m_readerSyncGeneration.load(std::memory_order_acquire);
     if (syncGeneration != m_appliedReaderSyncGeneration) {
         const double sr = std::max(1.0, m_readerSyncSampleRate.load(std::memory_order_relaxed));
-        const double position = std::max(0.0, m_readerSyncPositionSeconds.load(std::memory_order_relaxed));
+        const double position = m_readerSyncPositionSeconds.load(std::memory_order_relaxed);
+        const double filePosition = std::max(0.0, position);
         const auto transportSamplePos = static_cast<juce::int64>(
-            std::llround(position * std::max(1.0, m_outputSampleRate)));
+            std::llround(filePosition * std::max(1.0, m_outputSampleRate)));
         m_scratchResampler.reset(position * sr);
         m_audioScratchReadPositionSamples.store(position * sr, std::memory_order_release);
         if (m_positionableTransportSource)
             m_positionableTransportSource->setNextReadPosition(transportSamplePos);
         if (auto* playback = m_playbackSource.load(std::memory_order_acquire)) {
             playback->setCommandedReadPosition(static_cast<juce::int64>(
-                std::llround(position * sr)));
+                std::llround(filePosition * sr)));
         }
         if (m_hermite) {
             applyDeckTempoToHermite();

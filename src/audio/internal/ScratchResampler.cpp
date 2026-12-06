@@ -1,4 +1,5 @@
 #include "audio/internal/ScratchResampler.h"
+#include "domain/DomainTypes.h"
 
 #include <algorithm>
 #include <cmath>
@@ -356,10 +357,11 @@ double ScratchResampler::wrapPosition(double pos) const noexcept
         return m_loopInSample + o;
     }
 
+    const double minimum = -TransportLimits::kPreRollSeconds * m_trackSampleRate;
     if (m_trackLengthSamples <= 1.0)
-        return std::max(0.0, pos);
+        return std::max(minimum, pos);
 
-    return std::clamp(pos, 0.0, m_trackLengthSamples - 1.0);
+    return std::clamp(pos, minimum, m_trackLengthSamples - 1.0);
 }
 
 void ScratchResampler::windowMargins(double rate,
@@ -510,7 +512,7 @@ bool ScratchResampler::refillWindowFromCache(double rate, int outputBlockSize) n
         kMaximumSourceBufferSamples / AudioPage::kSamplesPerChannel + 4;
     std::array<AudioPageReadGuard, kMaximumWindowPages> pages;
     const auto currentPage = AudioPage::pageIndexForSample(
-        static_cast<std::int64_t>(wrapPosition(m_readPos)));
+        static_cast<std::int64_t>(std::max(0.0, wrapPosition(m_readPos))));
     std::size_t pagesUsed = 0;
     bool complete = true;
     for (int spanIndex = 0; spanIndex < spanCount; ++spanIndex) {
@@ -630,6 +632,8 @@ bool ScratchResampler::ensureWindow(double rate, int outputBlockSize) noexcept
         + minRate * static_cast<double>(blockSamples) - pad;
     const double maxPos = m_readPos
         + maxRate * static_cast<double>(blockSamples) + pad;
+    if (!m_loopActive && maxPos < 0.0)
+        return true;
     const double clampedMin = m_loopActive ? minPos : std::max(0.0, minPos);
     const double clampedMax = !m_loopActive && m_trackLengthSamples > 1.0
         ? std::min(m_trackLengthSamples - 1.0, maxPos)
@@ -756,6 +760,12 @@ void ScratchResampler::writeScratchOutput(float* out0, float* out1, int index,
                                           bool ready, double rate,
                                           double normalRate, bool audibleMotion) noexcept
 {
+    if (m_readPos < 0.0 && !m_loopActive) {
+        m_starvationGain = 0.0f;
+        if (out0) out0[index] = 0.0f;
+        if (out1) out1[index] = 0.0f;
+        return;
+    }
     const float step = 1.0f / static_cast<float>(kStarvationFadeSamples);
     if (ready) {
         if (m_starvationGain <= 0.0f) m_recoveryEvents.fetch_add(1, std::memory_order_relaxed);
@@ -907,10 +917,9 @@ double ScratchResampler::processScratchTracking(double targetPosSamples,
         return 0.0;
     }
 
-    // No audio before t=0 — keep the read head at the start during pre-roll while
-    // the visible (negative) playhead is published separately by the UI thread.
     const double targetPosition = targetPosSamples + m_trackingTargetOffset;
-    const double target = m_loopActive ? targetPosition : std::max(0.0, targetPosition);
+    const double target = m_loopActive ? targetPosition
+        : std::max(-TransportLimits::kPreRollSeconds * m_trackSampleRate, targetPosition);
 
     const double outSr = std::max(1.0, m_outputSampleRate);
     const double dt = 1.0 / outSr;

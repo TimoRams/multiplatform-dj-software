@@ -578,6 +578,7 @@ void DjEngine::onTransportControlTick(const ControlTickContext& context)
         && m_audioPipeline->renderModeRouter().normalPlaybackHandoffPending())
         return;
 
+    serviceOverviewSeek();
     if (m_transport->audioRunning())
         serviceQuantizedCueJump();
     serviceArmedLoops();
@@ -657,7 +658,6 @@ void DjEngine::onLibraryAnalysisStored(const QString& trackId)
         m_analysisReloadRequired = true;
         emit analysisReloadNoticeChanged();
     }
-}
     publishDisplayedSegments(m_libraryDb->trackSegmentsForTrack(trackId));
 }
 
@@ -667,6 +667,7 @@ void DjEngine::publishDisplayedSegments(QVariantList segments)
         return;
     m_currentSegments = std::move(segments);
     emit segmentsChanged();
+}
 
 void DjEngine::finishWaveformReanalysis(const QString& filePath)
 {

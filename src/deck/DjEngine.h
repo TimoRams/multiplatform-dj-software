@@ -160,7 +160,6 @@ public:
     // Silent pre-roll zone before track start (t=0): waveform/beatgrid extends backward,
     // audio output is silence (JUCE transport stays at 0 during pre-roll).
     static constexpr double PRE_ROLL_SECONDS = TransportLimits::kPreRollSeconds;
-    static constexpr double SCRATCH_PRE_ROLL_SECONDS = PRE_ROLL_SECONDS * 4.0;
     /** Stop Qt timers and waveform analysis before QML / MIDI teardown. */
     void prepareForShutdown();
     /** Detach file readers from scratch/transport; call after audio device is closed. */
@@ -214,7 +213,7 @@ public:
     [[nodiscard]] double waveformPointsPerSecond() const { return WAVEFORM_POINTS_PER_SECOND; }
 
     // Scratch: bridge PD physics + Hermite pull. Waveform/turntable → setScrubPosition; MIDI → scratchBySeconds.
-    Q_INVOKABLE void pauseForScrub(double anchorPositionSec = -1.0);
+    Q_INVOKABLE void pauseForScrub(double anchorPositionSec = std::numeric_limits<double>::quiet_NaN());
     Q_INVOKABLE void scratchBySeconds(double deltaSeconds, bool vinylOneToOnePosition = false);
     void scratchBySecondsTimed(double deltaSeconds,
                                double eventIntervalSeconds,
@@ -896,6 +895,9 @@ private:
     bool m_seekPreviewActive = false;
     double m_seekPreviewPosition = 0.0;
     bool m_quantizedOverviewSeekPending = false;
+    QElapsedTimer m_overviewSeekWait;
+    void serviceOverviewSeek();
+    void finishOverviewSeek();
 
     // Quantized cue trigger: when quantize is on and the deck is playing, a hot
     // cue / cue press is deferred to the next beat so the jump lands exactly on
@@ -969,9 +971,9 @@ private:
     void restorePostScrubPlaybackState(double finalCursorSeconds);
     void syncAnalyzerRealtimeInteractionHint() noexcept;
     [[nodiscard]] engine::scratch::ScratchLoopCtx scratchLoopCtx() const noexcept;
+    void publishDisplayedSegments(QVariantList segments);
     void updateScrubPlayheadAnchor();
     void tickScratchPhysics();
-    void publishDisplayedSegments(QVariantList segments);
     void decayJogNudge();
     void emitPlaybackStateChanged() {
         emit progressChanged(); emit vuLevelChanged(); emit gainReductionChanged();

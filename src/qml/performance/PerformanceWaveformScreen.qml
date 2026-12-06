@@ -43,7 +43,7 @@ Item {
     readonly property real deckBY: deckAHeight + separatorHeight
 
     function toggleDeckPanel() { leftPanel = leftPanel === "deck" ? "closed" : "deck" }
-    function openGrid() { leftPanel = "grid" }
+    function openGrid(deck) { selectedDeck = deck; leftPanel = "grid" }
     function closeLeftPanel() { leftPanel = "closed" }
 
     component PerformanceText: Text {
@@ -684,6 +684,19 @@ Item {
                         }
                     }
                 }
+                Button {
+                    objectName: "deckGridButton"
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    Layout.preferredWidth: 1
+                    Layout.preferredHeight: 32
+                    Layout.maximumHeight: 32
+                    text: qsTr("Grid")
+                    labelSize: 10
+                    enabled: root.engine && root.engine.hasTrack
+                    Accessible.name: qsTr("Edit beatgrid")
+                    onClicked: root.gridRequested()
+                }
             }
             Rectangle {
                 objectName: "quantizeRow"
@@ -1300,19 +1313,6 @@ Item {
             onClicked: if (waveformZoomController) waveformZoomController.zoomIn()
         }
 
-        Button {
-            objectName: "waveformGridButton"
-            width: Math.max(UiTheme.px(56), implicitWidth)
-            height: UiTheme.touchTarget
-            text: qsTr("Grid")
-            Accessible.name: qsTr("Edit beatgrid")
-            variant: "outline"
-            checked: root.leftPanel === "grid"
-            accentColor: UiTheme.deckColor(root.selectedDeck)
-            ToolTip.visible: hovered
-            ToolTip.text: Accessible.name
-            onClicked: root.openGrid()
-        }
     }
 
     Item {
@@ -1338,7 +1338,7 @@ Item {
             visible: root.leftPanel === "grid"
             engine: root.selectedEngine
             deckName: root.selectedDeck
-            onCloseRequested: root.closeLeftPanel()
+            onCloseRequested: root.leftPanel = "deck"
         }
 
         Item {
@@ -1352,7 +1352,7 @@ Item {
                     width: parent.width; height: root.deckAHeight
                     engine: root.deckAEngine; deckName: "A"; selected: root.selectedDeck === "A"
                     onSelectedRequested: root.selectedDeck = "A"
-                    onGridRequested: root.openGrid()
+                    onGridRequested: root.openGrid("A")
                 }
                 Rectangle {
                     width: parent.width; y: root.deckAHeight
@@ -1365,7 +1365,7 @@ Item {
                     height: Math.max(0, root.height - y)
                     engine: root.deckBEngine; deckName: "B"; selected: root.selectedDeck === "B"
                     onSelectedRequested: root.selectedDeck = "B"
-                    onGridRequested: root.openGrid()
+                    onGridRequested: root.openGrid("B")
                 }
             }
         }

@@ -86,7 +86,6 @@ bool DeckTransport::setPlaying(bool playing) noexcept
     advanceSlipReverseTimeline();
     m_playRequested = playing;
     if (!playing) {
-        m_preRollActive = false;
         freezeAt(visualPositionSeconds(0.0));
     } else if (m_heldPositionSeconds < 0.0) {
         startPreRoll(m_heldPositionSeconds);
@@ -118,6 +117,8 @@ bool DeckTransport::setReverse(bool enabled) noexcept
 {
     if (m_reverse == enabled)
         return false;
+    if (m_preRollActive)
+        startPreRoll(visualPositionSeconds(0.0));
     m_reverse = enabled;
     m_audioPipeline.setReverse(enabled);
     publishSnapshot();
@@ -192,7 +193,7 @@ void DeckTransport::returnToSlipPosition() noexcept
 {
     if (!m_hasTrack)
         return;
-    seekAudioToSeconds(std::clamp(m_backgroundPositionSeconds, 0.0, m_trackLengthSeconds));
+    seekToSeconds(m_backgroundPositionSeconds);
 }
 
 bool DeckTransport::setPlaybackRate(double rate) noexcept
@@ -203,6 +204,8 @@ bool DeckTransport::setPlaybackRate(double rate) noexcept
     if (std::abs(m_playbackRate - rate) < 1.0e-12)
         return false;
     advanceSlipReverseTimeline();
+    if (m_preRollActive)
+        startPreRoll(visualPositionSeconds(0.0));
     m_playbackRate = rate;
     m_audioPipeline.setPlaybackRate(rate);
     publishSnapshot();
@@ -229,9 +232,12 @@ bool DeckTransport::seekToSeconds(double seconds, bool resetSlipPosition,
         return false;
     const double clamped = std::clamp(seconds, -TransportLimits::kPreRollSeconds,
                                       m_trackLengthSeconds);
-    if (movedLoop && !m_audioPipeline.moveLoop(movedLoop->startSeconds,
-                                               movedLoop->endSeconds, clamped, sourceReference))
+    const bool moveAudioLoop = movedLoop && movedLoop->startSeconds >= 0.0;
+    if (moveAudioLoop && !m_audioPipeline.moveLoop(movedLoop->startSeconds,
+                                                   movedLoop->endSeconds, clamped, sourceReference))
         return false;
+    if (movedLoop && !moveAudioLoop)
+        setLoopRegion({});
     m_preRollActive = false;
     m_atTrackEnd = clamped >= m_trackLengthSeconds - kEndEpsilonSeconds;
     m_audiblePositionSeconds = clamped;
@@ -252,7 +258,7 @@ bool DeckTransport::seekToSeconds(double seconds, bool resetSlipPosition,
         if (m_playRequested)
             startPreRoll(clamped);
     } else {
-        if (!movedLoop)
+        if (!moveAudioLoop)
             m_audioPipeline.seekToSeconds(clamped, sourceReference);
         setSnapAnchor(clamped, true);
         armVisualSeekSettle();
@@ -274,7 +280,7 @@ void DeckTransport::freezeAt(double seconds) noexcept
     if (!std::isfinite(seconds))
         seconds = 0.0;
     m_audioPipeline.setTransportRunning(false);
-    m_audioPipeline.seekToSeconds(seconds);
+    m_audioPipeline.seekToSeconds(std::max(0.0, seconds));
     m_preRollActive = false;
     m_audiblePositionSeconds = seconds;
     m_heldPositionSeconds = seconds;
@@ -375,10 +381,17 @@ DeckTransport::ControlUpdate DeckTransport::updateControlState(
                 m_audiblePositionSeconds = loop.endSeconds;
             } else if (!m_reverse && loop.startSeconds < 0.0
                        && m_audiblePositionSeconds >= loop.endSeconds) {
-                m_audioPipeline.setTransportRunning(false);
-                startPreRoll(loop.startSeconds);
-                result.enteredPreRoll = true;
+                const double offset = std::fmod(m_audiblePositionSeconds - loop.endSeconds,
+                                               loop.endSeconds - loop.startSeconds);
+                const double position = loop.startSeconds + offset;
+                seekToSeconds(position, false);
+                result.enteredPreRoll = position < 0.0;
             }
+        }
+        if (m_reverse && graph.positionSeconds <= 0.0
+            && (!loop.active || loop.startSeconds < 0.0)) {
+            startPreRoll(0.0);
+            result.enteredPreRoll = true;
         }
         if (!m_reverse && !loop.active && m_trackLengthSeconds > 0.0
             && m_audiblePositionSeconds >= m_trackLengthSeconds - kEndEpsilonSeconds) {
@@ -391,22 +404,36 @@ DeckTransport::ControlUpdate DeckTransport::updateControlState(
         result.positionChanged = true;
     } else if (m_preRollActive) {
         const double elapsed = static_cast<double>(m_preRollClock.nsecsElapsed()) * 1.0e-9;
-        double position = m_preRollStartSeconds + elapsed * m_playbackRate;
-        if (loop.active && loop.endSeconds <= 0.0 && loop.endSeconds > loop.startSeconds
-            && position >= loop.endSeconds) {
-            startPreRoll(loop.startSeconds);
-            position = loop.startSeconds;
+        const double elapsedSinceUpdate = static_cast<double>(m_snapClock.nsecsElapsed()) * 1.0e-9;
+        double position = m_preRollStartSeconds + elapsed * m_playbackRate * (m_reverse ? -1.0 : 1.0);
+        bool resumeReader = !m_reverse && position >= 0.0;
+        if (loop.active && loop.startSeconds < 0.0 && loop.endSeconds > loop.startSeconds
+            && (m_reverse ? position <= loop.startSeconds : position >= loop.endSeconds)) {
+            const double length = loop.endSeconds - loop.startSeconds;
+            const double offset = std::fmod(position - loop.startSeconds, length);
+            position = loop.startSeconds + (offset < 0.0 ? offset + length : offset);
+            resumeReader = position >= 0.0;
+            if (!resumeReader)
+                startPreRoll(position);
         }
-        m_audiblePositionSeconds = std::min(position, 0.0);
+        m_audiblePositionSeconds = std::clamp(position, -TransportLimits::kPreRollSeconds, 0.0);
         m_heldPositionSeconds = m_audiblePositionSeconds;
         m_audioPlayhead.store(m_audiblePositionSeconds, std::memory_order_release);
+        if (!m_slipReverseActive) {
+            if (slipDiverted(loop.active || slipCueActive))
+                m_backgroundPositionSeconds = std::min(
+                    m_backgroundPositionSeconds + elapsedSinceUpdate * m_playbackRate, m_trackLengthSeconds);
+            else
+                m_backgroundPositionSeconds = m_audiblePositionSeconds;
+        }
+        m_snapClock.restart();
         result.positionChanged = true;
-        if (position >= 0.0) {
+        if (resumeReader) {
             m_preRollActive = false;
-            m_audiblePositionSeconds = 0.0;
-            m_heldPositionSeconds = 0.0;
-            m_audioPipeline.seekToSeconds(0.0);
-            setSnapAnchor(0.0, true);
+            m_audiblePositionSeconds = std::clamp(position, 0.0, m_trackLengthSeconds);
+            m_heldPositionSeconds = m_audiblePositionSeconds;
+            m_audioPipeline.seekToSeconds(m_audiblePositionSeconds);
+            setSnapAnchor(m_audiblePositionSeconds, true);
             m_audioPipeline.setTransportRunning(true);
             result.leftPreRoll = true;
         }
@@ -497,12 +524,12 @@ void DeckTransport::adoptScratchHandoffPosition(double seconds) noexcept
 {
     if (!std::isfinite(seconds))
         return;
-    const double clamped = std::clamp(seconds, 0.0, m_trackLengthSeconds);
+    const double clamped = std::clamp(seconds, -TransportLimits::kPreRollSeconds, m_trackLengthSeconds);
     m_audiblePositionSeconds = clamped;
     m_heldPositionSeconds = clamped;
     if (!m_slipEnabled)
         m_backgroundPositionSeconds = clamped;
-    setSnapAnchor(clamped, true);
+    setSnapAnchor(clamped, clamped >= 0.0);
     armVisualSeekSettle();
     publishSnapshot();
 }
@@ -549,7 +576,8 @@ double DeckTransport::visualPositionSeconds(double latencyCompensationSeconds) c
 {
     if (m_preRollActive) {
         const double elapsed = static_cast<double>(m_preRollClock.nsecsElapsed()) * 1.0e-9;
-        return std::min(m_preRollStartSeconds + elapsed * m_playbackRate, 0.0);
+        return std::clamp(m_preRollStartSeconds + elapsed * m_playbackRate * (m_reverse ? -1.0 : 1.0),
+                          -TransportLimits::kPreRollSeconds, 0.0);
     }
     const auto graph = m_audioPipeline.transportSnapshot();
     if (!m_reverse && m_trackLengthSeconds > 0.0

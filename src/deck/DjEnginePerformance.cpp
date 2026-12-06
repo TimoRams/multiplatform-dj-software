@@ -177,9 +177,9 @@ void DjEngine::applyScratchNeutralRouting()
 void DjEngine::restorePostScrubPlaybackState(double finalCursorSeconds)
 {
     syncAnalyzerRealtimeInteractionHint();
-    const double audioSec = std::clamp(
+    const double cursor = std::clamp(
         std::isfinite(finalCursorSeconds) ? finalCursorSeconds : 0.0,
-        0.0,
+        -PRE_ROLL_SECONDS,
         m_transport->trackLengthSeconds());
 
     if (m_transport->slipEnabled() && m_transport->playRequested()) {
@@ -189,7 +189,7 @@ void DjEngine::restorePostScrubPlaybackState(double finalCursorSeconds)
     } else {
         // Reader seek, Hermite reset and scratch exit were already committed in
         // one callback. This adopts the callback's acknowledged cursor.
-        m_transport->adoptScratchHandoffPosition(audioSec);
+        m_transport->adoptScratchHandoffPosition(cursor);
     }
 
     m_transport->setAudioReverseOverride(m_transport->reverse());
@@ -243,7 +243,8 @@ void DjEngine::pauseForScrub(double anchorPositionSec)
     // previous grab. Pause followed by a rapid re-grab must not resurrect the
     // pre-pause Playing state.
     const bool wasPlayingBeforeGrab = m_transport->playRequested();
-    const bool grabAtPlaybackBoundary = anchorPositionSec == -1.0
+    const bool hasExplicitAnchor = std::isfinite(anchorPositionSec);
+    const bool grabAtPlaybackBoundary = !hasExplicitAnchor
         && wasPlayingBeforeGrab && visualAtGrab >= 0.0
         && !regrabActiveScratch && !m_transport->preRollActive();
     m_scratch.setReleaseGlide(false);
@@ -256,11 +257,11 @@ void DjEngine::pauseForScrub(double anchorPositionSec)
     m_transport->cancelPreRoll();
 
     const auto clampVirtual = [len](double sec) {
-        return std::clamp(sec, -SCRATCH_PRE_ROLL_SECONDS, len > 0.0 ? len : sec);
+        return std::clamp(sec, -PRE_ROLL_SECONDS, len);
     };
 
     double grabSec = m_transport->heldPosition();
-    if (anchorPositionSec != -1.0) {
+    if (hasExplicitAnchor) {
         grabSec = clampVirtual(anchorPositionSec);
     } else if (regrabActiveScratch) {
         grabSec = m_transport->playheadPositionAtomic();
@@ -369,7 +370,7 @@ void DjEngine::setScrubPosition(double positionSeconds)
                                   positionSeconds,
                                   m_transport->sourceSampleRate(),
                                   len,
-                                  SCRATCH_PRE_ROLL_SECONDS,
+                                  PRE_ROLL_SECONDS,
                                   scratchLoopCtx())) {
         return;
     }

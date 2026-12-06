@@ -94,6 +94,7 @@ public:
     void setTransportRunning(bool running) noexcept;
     void seekToSeconds(double seconds, double sourceReference = -1.0) noexcept;
     bool isRangeCached(double start, double end) const noexcept;
+    [[nodiscard]] bool prepareOverviewSeek(double seconds, bool committed, bool reverse) noexcept;
     enum class CacheRecoveryState { Normal, Armed, Looping, Stopped };
     bool armCacheRecovery(double position, double beatSeconds, double simulatedEnd = -1.0);
     void clearSimulatedCacheRecovery();

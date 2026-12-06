@@ -34,6 +34,37 @@ void CachedPlaybackAudioSource::prefetchForSeek(juce::int64 position) noexcept
     (void)m_cache.requestRange(m_handle, first, last,
                                AudioCachePriority::ScratchNearPlayhead);
 }
+bool CachedPlaybackAudioSource::prepareOverviewSeek(juce::int64 position, bool committed,
+                                                    bool reverse) noexcept
+{
+    if (!m_handle.isValid() || getTotalLength() <= 0)
+        return false;
+    if (position >= getTotalLength() && !reverse)
+        return true; // Forward EOF does not render another audio block.
+    const auto target = AudioPage::pageIndexForSample(
+        std::clamp<juce::int64>(position, 0, getTotalLength() - 1));
+    bool ready = true;
+    for (int offset = 0; offset <= 2; ++offset) {
+        const auto page = target + (reverse ? -offset : offset);
+        if (page < 0 || page >= m_handle.pageCount())
+            break;
+        if (m_cache.tryGetPage(m_handle, page))
+            continue;
+        ready = false;
+        if (committed) {
+            (void)m_cache.requestPage(m_handle, page, AudioCachePriority::PlaybackReadAhead);
+        } else {
+            // At most one speculative request from this deck. The next control
+            // tick uses the newest pointer position, not a queue of drag events.
+            if (!m_cache.isPageRequestPending(m_handle, m_overviewPreviewPage)
+                && m_cache.requestPage(m_handle, page, AudioCachePriority::PausedDeck))
+                m_overviewPreviewPage = page;
+            break;
+        }
+    }
+    return ready;
+}
+
 juce::int64 CachedPlaybackAudioSource::getNextReadPosition() const { return m_position.load(std::memory_order_acquire); }
 juce::int64 CachedPlaybackAudioSource::getTotalLength() const { return std::max<juce::int64>(0, m_handle.lengthInSamples()); }
 bool CachedPlaybackAudioSource::isLooping() const { return m_loopEnabled.load(std::memory_order_acquire); }
