@@ -1,5 +1,9 @@
 # Song parts
 
+For Hybrid analysis, [Music Analysis 2.0](music-analysis.md) describes the
+LinkSeg section model and the separate content-derived phrase markers.
+The following describes the existing Classic DSP classification.
+
 `analysis/SongParts.h` labels the phrase segments from `SongStructure.h` as
 Intro, Verse, Build, Drop, Breakdown, Outro or Silence using relative energy,
 position and the energy trend between neighbouring phrases. The labels are

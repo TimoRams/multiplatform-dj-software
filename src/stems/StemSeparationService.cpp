@@ -246,7 +246,7 @@ std::string StemSeparationService::acceleratorWarning() const
     return m_acceleratorWarning;
 }
 
-std::filesystem::path StemSeparationService::cacheFileFor(const std::string& filePath) const
+static std::filesystem::path cachePath(const std::filesystem::path& directory, const std::string& filePath)
 {
     std::error_code ec;
     auto canonical = std::filesystem::weakly_canonical(pathFromUtf8(filePath), ec);
@@ -264,7 +264,12 @@ std::filesystem::path StemSeparationService::cacheFileFor(const std::string& fil
     std::snprintf(name, sizeof(name), "%016llx%016llx",
                   static_cast<unsigned long long>(fnv1a(key, 14695981039346656037ull)),
                   static_cast<unsigned long long>(fnv1a(key, 0x9e3779b97f4a7c15ull)));
-    return m_config.cacheDir / (std::string(name) + kCacheExtension);
+    return directory / (std::string(name) + kCacheExtension);
+}
+
+std::filesystem::path StemSeparationService::cacheFileFor(const std::string& filePath) const
+{
+    return cachePath(m_config.cacheDir, filePath);
 }
 
 // ---------------------------------------------------------------------------
@@ -710,6 +715,47 @@ struct CacheHeader {
     std::uint64_t checksum;
 };
 
+static bool matchingHeader(const CacheHeader& header, const StemTrackRequest& request)
+{
+    return std::memcmp(header.magic, kCacheMagic, 4) == 0
+        && header.version == StemSeparationService::kCacheVersion
+        && std::isfinite(header.sampleRate) && std::abs(header.sampleRate - request.sampleRate) <= 0.5
+        && header.length == request.lengthSamples
+        && header.stems == kStoredStemCount && header.channels == kStemChannels;
+}
+
+bool StemSeparationService::readAnalysisEnvelope(
+    const std::filesystem::path& directory, const StemTrackRequest& request,
+    const std::function<bool()>& cooperate,
+    const std::function<void(std::span<const std::uint16_t>)>& consume)
+{
+    if (directory.empty() || !validRequest(request)) return false;
+    std::ifstream in(cachePath(directory, request.filePath), std::ios::binary);
+    CacheHeader header {};
+    if (!in.read(reinterpret_cast<char*>(&header), sizeof(header)) || !matchingHeader(header, request))
+        return false;
+    const auto length = static_cast<std::uint64_t>(header.length);
+    auto checksum = 14695981039346656037ull;
+    std::vector<std::uint16_t> buffer(32 * 1024);
+    const auto read = [&](std::uint64_t count, bool envelope) {
+        while (count > 0) {
+            if (!cooperate()) return false;
+            const auto used = static_cast<std::size_t>(std::min<std::uint64_t>(count, buffer.size()));
+            const auto bytes = used * sizeof(std::uint16_t);
+            if (!in.read(reinterpret_cast<char*>(buffer.data()), static_cast<std::streamsize>(bytes)))
+                return false;
+            checksum = fnv1a(buffer.data(), bytes, checksum);
+            if (envelope) consume(std::span<const std::uint16_t>(buffer.data(), used));
+            count -= used;
+        }
+        return true;
+    };
+    const auto bins = (length + kEnvelopeBinSamples - 1) / kEnvelopeBinSamples;
+    return read(length * kStoredStemCount * kStemChannels, false)
+        && read(bins * kStemCount, true)
+        && in.peek() == std::char_traits<char>::eof() && !in.bad() && checksum == header.checksum;
+}
+
 bool StemSeparationService::loadFromCache(Job& job)
 {
     if (m_config.cacheDir.empty())
@@ -731,11 +777,7 @@ bool StemSeparationService::loadFromCache(Job& job)
     };
     CacheHeader header {};
     in.read(reinterpret_cast<char*>(&header), sizeof(header));
-    if (!in || std::memcmp(header.magic, kCacheMagic, 4) != 0
-        || header.version != kCacheVersion
-        || !std::isfinite(header.sampleRate) || std::abs(header.sampleRate - job.request.sampleRate) > 0.5
-        || header.length != job.request.lengthSamples
-        || header.stems != kStoredStemCount || header.channels != kStemChannels)
+    if (!in || !matchingHeader(header, job.request))
         return discardCorruptCache();
     auto data = std::make_shared<StemTrackData>(job.request.trackId, job.request.sampleRate, job.request.lengthSamples);
     auto& raw = data->rawSamplesForLoad();

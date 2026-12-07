@@ -100,3 +100,17 @@ https://huggingface.co/nilsbc/beat-this-onnx/tree/0d66b58ee1b3b42ec5e82334949626
 
 The upstream authors state that their training data includes copyrighted
 music and recordings under limited Creative Commons terms.
+
+LinkSeg 7C is based on the work of Morgan Buisson, Brian McFee and Slim
+Essid, "Using Pairwise Link Prediction and Graph Attention Networks
+for Music Structure Analysis" (ISMIR 2024). BrockDJ embeds the LinkSeg-web ONNX conversion by
+elicwhite under Creative Commons Attribution 4.0 International. The
+ONNX artifact is unchanged. The native preprocessing, decoder and
+reference fixtures are adapted from the MIT-licensed LinkSeg-web port.
+The model manifest and the port copyright and permission notice are
+included in the application's resources.
+
+https://github.com/morgan76/LinkSeg
+https://github.com/elicwhite/LinkSeg-web/tree/694d27356082712dc82a3e06dbf9c7d543c9e399
+https://huggingface.co/elicwhite/linkseg-7c-onnx/tree/b15f9d9f5f68409cbd2cc0e78beb208df497c6f5
+https://creativecommons.org/licenses/by/4.0/

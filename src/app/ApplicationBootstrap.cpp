@@ -911,6 +911,8 @@ int runApplication(int argc, char *argv[])
             ApplicationLifecycle::setQmlContextProperty(engine, QmlContextProperty::MidiClock, runtime.midiClock.get());
             runtime.stems = std::make_unique<StemsController>(&settingsManager);
             runtime.stems->setLibraryDatabase(runtime.libraryDb.get());
+            runtime.libraryAnalysisManager->setStemCacheDirectoryProvider(
+                [stems = QPointer(runtime.stems.get())] { return stems ? stems->cacheDir() : QString{}; });
             for (DjEngine* deck : {runtime.deckA.get(), runtime.deckB.get(), runtime.deckC.get(), runtime.deckD.get()})
                 if (deck) deck->attachStemsController(runtime.stems.get());
             ApplicationLifecycle::setQmlContextProperty(engine, QmlContextProperty::Stems, runtime.stems.get());

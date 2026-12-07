@@ -44,7 +44,8 @@ public:
 
     std::vector<TrackSegment> analyze(const analysis::AnalysisFeatures& features,
                                       const std::vector<TrackData::BeatMarker>& beats,
-                                      double durationSec) const;
+                                      double durationSec,
+                                      std::vector<double>* detectedPhrases = nullptr) const;
 
 private:
     struct PhraseBlock {
@@ -61,6 +62,7 @@ private:
         QString colorHex;
         bool hasSignal = false;
         bool arrangementBoundary = false;
+        bool contentBoundary = false;
     };
 
     std::vector<PhraseBlock> buildBlocks(const std::vector<double>& downbeats,

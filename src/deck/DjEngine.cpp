@@ -65,6 +65,17 @@ QVariantList segmentsToVariantList(const std::vector<TrackSegment>& segments)
         m.insert(QStringLiteral("endTime"), segment.endTime);
         m.insert(QStringLiteral("colorHex"), segment.colorHex);
         m.insert(QStringLiteral("confidence"), segment.confidence);
+        if (!segment.analysisSource.isEmpty()) m.insert(QStringLiteral("analysisSource"), segment.analysisSource);
+        if (segment.boundaryActivation >= 0.f)
+            m.insert(QStringLiteral("boundaryActivation"), segment.boundaryActivation);
+        if (!segment.structureEvidence.isEmpty())
+            m.insert(QStringLiteral("structureEvidence"), segment.structureEvidence);
+        if (!segment.phraseStarts.isEmpty()) {
+            QVariantList starts;
+            starts.reserve(segment.phraseStarts.size());
+            for (const auto start : segment.phraseStarts) starts.append(start);
+            m.insert(QStringLiteral("phraseStarts"), starts);
+        }
         list.push_back(m);
     }
     return list;
@@ -677,7 +688,7 @@ void DjEngine::finishWaveformReanalysis(const QString& filePath)
         return;
     m_analyzer->queueAnalysis(m_trackFilePath, m_transport->audioPositionSeconds(),
         m_transport->trackGeneration(), m_trackData->createAnalysisSeed(),
-        SettingsManager::getInstance().analysisOptions(), true, !m_readOnlyExternalTrack);
+        SettingsManager::getInstance().analysisOptions(), true, !m_readOnlyExternalTrack, analysisVocalStems());
     syncAnalyzerRealtimeInteractionHint();
 }
 
@@ -1061,6 +1072,16 @@ bool DjEngine::hydrateLibraryStateForTrack(const QString& rawPath, double durati
             segment.endTime = static_cast<float>(map.value(QStringLiteral("endTime")).toDouble());
             segment.colorHex = map.value(QStringLiteral("colorHex")).toString();
             segment.confidence = static_cast<float>(map.value(QStringLiteral("confidence")).toDouble());
+            segment.analysisSource = map.value(QStringLiteral("analysisSource")).toString();
+            segment.boundaryActivation = static_cast<float>(
+                map.value(QStringLiteral("boundaryActivation"), -1.f).toDouble());
+            segment.structureEvidence = map.value(QStringLiteral("structureEvidence")).toMap();
+            for (const auto& value : map.value(QStringLiteral("phraseStarts")).toList()) {
+                const double start = value.toDouble();
+                if (start > segment.startTime && start < segment.endTime
+                    && (segment.phraseStarts.isEmpty() || start > segment.phraseStarts.back()))
+                    segment.phraseStarts.append(start);
+            }
             if (segment.endTime > segment.startTime + 0.01f)
                 cachedSegments.push_back(segment);
         }

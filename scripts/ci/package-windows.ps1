@@ -224,3 +224,6 @@ if ($LASTEXITCODE -ne 0) { throw "packaged BrockDJ smoke test failed with exit c
 $env:BROCKDJ_BEAT_THIS_SMALL_PATH = ''
 & $packagedExe --beat-this-smoke
 if ($LASTEXITCODE -ne 0) { throw "packaged Beat This CPU smoke test failed with exit code $LASTEXITCODE" }
+$env:BROCKDJ_LINKSEG_FIXTURES = Join-Path $repoRoot 'tests/analysis/fixtures/linkseg'
+& $packagedExe --linkseg-smoke
+if ($LASTEXITCODE -ne 0) { throw "packaged LinkSeg CPU smoke test failed with exit code $LASTEXITCODE" }

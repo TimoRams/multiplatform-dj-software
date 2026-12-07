@@ -1663,11 +1663,17 @@ bool testAnalysisSettingsAndPersistence(QString& error)
             LibraryAnalysisManager manager;
             manager.setLibraryDatabase(&database);
             bool sawInference = false, sawSaving = false;
+#if BROCKDJ_HAS_LINKSEG
+            bool sawLinkSeg = false;
+#endif
             QObject::connect(&manager, &LibraryAnalysisManager::progressChanged, &manager, [&] {
                 const auto stage = manager.currentStage();
                 sawInference |= stage.contains(QStringLiteral("Beat This! Small"))
                     && stage.contains(QStringLiteral("Beats und Downbeats erkennen"))
                     && stage.contains(QStringLiteral("Fenster 1/1"));
+#if BROCKDJ_HAS_LINKSEG
+                sawLinkSeg |= stage.contains(QStringLiteral("LinkSeg"));
+#endif
                 if (stage == QStringLiteral("Analyse in der Library speichern"))
                     sawSaving |= manager.running() && manager.currentProgress() < 1.0;
             });
@@ -1679,6 +1685,19 @@ bool testAnalysisSettingsAndPersistence(QString& error)
                 QThread::msleep(1);
             }
             LibraryDatabase::AnalysisSnapshot stored;
+#if BROCKDJ_HAS_LINKSEG
+            const auto sections = database.trackSegmentsForTrack(trackId);
+            if (!sawLinkSeg || sections.empty() || !std::ranges::all_of(sections, [](const auto& segment) {
+                    const auto row = segment.toMap();
+                    const auto evidence = row.value(QStringLiteral("structureEvidence")).toMap();
+                    return row.value(QStringLiteral("analysisSource")).toString().startsWith(QLatin1String("linkseg-7c-"))
+                        && evidence.value(QStringLiteral("classification")).toMap()
+                            .contains(QStringLiteral("originalLabel"))
+                        && evidence.value(QStringLiteral("vocal")).toMap()
+                            .contains(QStringLiteral("observedCoverage"));
+                }))
+                return false;
+#endif
             return !manager.running() && manager.completed() == 1 && manager.failed() == 0
                 && sawInference && sawSaving && manager.lastResult().contains(QStringLiteral("Beat This! Small"))
                 && database.tryGetAnalysisData(trackId, &stored)

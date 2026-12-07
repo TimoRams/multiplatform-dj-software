@@ -176,7 +176,21 @@ Window {
                             sourceComponent: ColumnLayout {
                                 spacing: UiTheme.space2
                                 property string report: ""
-                                function refresh() { report = settingsManager.beatAnalysisDiagnostics() }
+                                function refresh() {
+                                    if (reportScope.currentIndex === 0) {
+                                        report = settingsManager.beatAnalysisDiagnostics()
+                                        return
+                                    }
+                                    const deck = [deckA, deckB, deckC, deckD][reportScope.currentIndex - 1]
+                                    const segments = deck ? deck.currentSegments : []
+                                    report = segments.length ? JSON.stringify(segments, null, 2) : ""
+                                }
+                                ComboBox {
+                                    id: reportScope
+                                    model: [qsTr("Latest beat analysis"), qsTr("Deck A structure"), qsTr("Deck B structure"),
+                                        qsTr("Deck C structure"), qsTr("Deck D structure")]
+                                    onActivated: parent.refresh()
+                                }
                                 Component.onCompleted: refresh()
                                 Timer {
                                     interval: 1000
@@ -185,7 +199,8 @@ Window {
                                     onTriggered: parent.refresh()
                                 }
                                 Label {
-                                    text: report.length ? qsTr("Latest neural analysis") : qsTr("No neural analysis recorded yet")
+                                    text: report.length ? "" : qsTr("No analysis recorded yet")
+                                    visible: text.length > 0
                                     color: UiTheme.textPrimary
                                     font.bold: true
                                 }

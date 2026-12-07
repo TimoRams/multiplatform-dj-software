@@ -458,8 +458,7 @@ Item {
                     font.weight: Font.DemiBold
                     font.letterSpacing: 0.6
                 }
-                // Phrase counter: 8 bar blocks of the current 8-bar phrase plus the
-                // next analysed section countdown ("DROP 4" = drop in 4 bars).
+                // Analysed phrase progress together with the next section countdown.
                 Row {
                     id: phraseCounter
                     objectName: "deckPhraseCounter"
@@ -471,6 +470,7 @@ Item {
                     }
                     readonly property bool hasNext: info.valid && info.barsToNextSegment > 0
                                                     && String(info.nextSegmentLabel || "") !== ""
+                    readonly property bool analysedPhrase: info.analysisPhraseProgress !== undefined
                     readonly property bool externalTrack: root.engine && root.engine.readOnlyExternalTrack === true
                     readonly property bool hasSegments: root.engine && root.engine.currentSegments
                                                         && root.engine.currentSegments.length > 0
@@ -486,7 +486,9 @@ Item {
                         text: !phraseCounter.info.valid ? ""
                             : phraseCounter.hasNext
                                 ? String(phraseCounter.info.nextSegmentLabel).toUpperCase() + " " + phraseCounter.info.barsToNextSegment
-                                : "PH " + phraseCounter.info.phraseNumber
+                                : phraseCounter.info.segmentLabel
+                                    ? String(phraseCounter.info.segmentLabel).toUpperCase()
+                                    : qsTr("BAR %1").arg(phraseCounter.info.barNumber)
                         color: phraseCounter.hasNext && phraseCounter.info.barsToNextSegment <= 2
                                ? root.functionOrange : root.secondaryText
                         font.pixelSize: root.valuePx(12, 9)
@@ -500,7 +502,9 @@ Item {
                             model: 8
                             Rectangle {
                                 required property int index
-                                readonly property int bar: phraseCounter.info.valid ? phraseCounter.info.barInPhrase : 0
+                                readonly property int bar: phraseCounter.analysedPhrase
+                                    ? Math.min(8, 1 + Math.floor(8 * phraseCounter.info.analysisPhraseProgress))
+                                    : phraseCounter.info.valid ? phraseCounter.info.barInPhrase : 0
                                 width: root.valuePx(7, 4)
                                 height: root.valuePx(10, 6)
                                 color: index + 1 < bar ? Qt.darker(root.deckAccent, 1.8)
@@ -982,6 +986,7 @@ Item {
             Repeater {
                 model: songPartStrip.parts
                 Rectangle {
+                    id: songPart
                     required property var modelData
                     objectName: "deckSongPart"
                     readonly property real startSec: Number(modelData.startTime) || 0
@@ -994,6 +999,19 @@ Item {
                     radius: 2
                     color: modelData.colorHex || UiTheme.knobTrack
                     opacity: current ? 1.0 : 0.55
+                    Repeater {
+                        model: songPart.modelData.phraseStarts || []
+                        Rectangle {
+                            required property real modelData
+                            x: root.duration > 0
+                                ? Math.round((modelData - songPart.startSec) / root.duration * songPartStrip.width)
+                                : 0
+                            width: 1
+                            height: Math.max(2, songPart.height / 3)
+                            anchors.bottom: songPart.bottom
+                            color: UiTheme.playhead
+                        }
+                    }
                     Text {
                         anchors.fill: parent
                         anchors.leftMargin: 3

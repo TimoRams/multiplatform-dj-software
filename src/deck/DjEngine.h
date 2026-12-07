@@ -39,6 +39,7 @@ class TrackData;
 class WaveformAnalyzer;
 class AnalyzerResultMailbox;
 class CoverArtProvider;
+namespace analysis::vocal { struct StemSource; }
 namespace brockdj::stems { struct StemJobStatus; struct StemWaveformOverlay; }
 class LibraryCoverService;
 namespace engine::sync {
@@ -846,6 +847,7 @@ private:
     [[nodiscard]] bool ensureStemsRequested();
     void pollStems();
     void setStemsError(const QString& error);
+    [[nodiscard]] analysis::vocal::StemSource analysisVocalStems() const;
     QPointer<StemsController> m_stemsController;
     QMetaObject::Connection m_stemsSettingsConnection;
     std::shared_ptr<brockdj::stems::StemJobStatus> m_stemStatus;

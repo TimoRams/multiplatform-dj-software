@@ -151,7 +151,7 @@ jobs:
           if command -v qmake6 >/dev/null 2>&1; then qmake6 -query; else qmake -query; fi
 
       - name: Configure
-        run: cmake --preset ${{ matrix.preset }} -DBROCKDJ_REQUIRE_STEMS=ON -DBROCKDJ_REQUIRE_BEAT_THIS=ON
+        run: cmake --preset ${{ matrix.preset }} -DBROCKDJ_REQUIRE_STEMS=ON -DBROCKDJ_REQUIRE_BEAT_THIS=ON -DBROCKDJ_REQUIRE_LINKSEG=ON
 
       - name: Build
         run: cmake --build --preset ${{ matrix.preset }} --parallel 2
@@ -274,7 +274,7 @@ jobs:
           "$QT_ROOT_DIR/bin/qmake" -query
 
       - name: Configure
-        run: cmake --preset ${{ matrix.preset }} -DBROCKDJ_REQUIRE_STEMS=ON -DBROCKDJ_REQUIRE_BEAT_THIS=ON
+        run: cmake --preset ${{ matrix.preset }} -DBROCKDJ_REQUIRE_STEMS=ON -DBROCKDJ_REQUIRE_BEAT_THIS=ON -DBROCKDJ_REQUIRE_LINKSEG=ON
 
       - name: Build
         run: cmake --build --preset ${{ matrix.preset }} --parallel 2
@@ -426,7 +426,7 @@ jobs:
         shell: pwsh
         run: |
           $env:VCPKG_ROOT = Join-Path $env:GITHUB_WORKSPACE 'vcpkg-pinned'
-          cmake --preset ci-windows-x64 -DBROCKDJ_REQUIRE_STEMS=ON -DBROCKDJ_REQUIRE_BEAT_THIS=ON
+          cmake --preset ci-windows-x64 -DBROCKDJ_REQUIRE_STEMS=ON -DBROCKDJ_REQUIRE_BEAT_THIS=ON -DBROCKDJ_REQUIRE_LINKSEG=ON
           if ($LASTEXITCODE -ne 0) { throw "CMake configure failed with exit code $LASTEXITCODE" }
 
       - name: Build

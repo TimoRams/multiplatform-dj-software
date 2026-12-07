@@ -327,7 +327,10 @@ int main()
             features.midEnergy.push_back(bright ? 0.3f : 0.8f);
             features.highEnergy.push_back(bright ? 0.8f : 0.3f);
         }
-        const auto parts = PhraseAnalyzer().analyze(features, beats, duration);
+        std::vector<double> phraseStarts;
+        const auto parts = PhraseAnalyzer().analyze(features, beats, duration, &phraseStarts);
+        ok &= expect(phraseStarts == std::vector<double>{entry, exit},
+                      "content evidence should expose irregular changes and exclude periodic markers and fills");
         ok &= expect(parts.size() == 3 && parts[0].startTime == 0 && parts[0].endTime == entry
                       && parts[1].startTime == entry && parts[1].endTime == exit
                       && parts[2].startTime == exit && parts[2].endTime == duration
@@ -336,9 +339,9 @@ int main()
                       }), "spectral changes survive equal-energy merging without invented roles or fill boundaries");
         std::fill(features.midEnergy.begin(), features.midEnergy.end(), 0.8f);
         std::fill(features.highEnergy.begin(), features.highEnergy.end(), 0.3f);
-        const auto flat = PhraseAnalyzer().analyze(features, beats, duration);
+        const auto flat = PhraseAnalyzer().analyze(features, beats, duration, &phraseStarts);
         ok &= expect(flat.size() == 1 && flat.front().label == QStringLiteral("Section")
-                      && flat.front().endTime == duration,
+                      && flat.front().endTime == duration && phraseStarts.empty(),
                       "flat material should not get invented phrase boundaries");
     }
     {

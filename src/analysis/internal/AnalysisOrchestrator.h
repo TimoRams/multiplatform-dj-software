@@ -7,6 +7,7 @@
 #include <functional>
 
 #include "analysis/internal/AnalysisWorkingData.h"
+#include "analysis/internal/VocalActivity.h"
 
 namespace analysis_internal {
 
@@ -25,6 +26,8 @@ struct AnalysisOrchestratorInput
     bool analyzeBeatGrid = true;
     bool analyzeKey = true;
     bool analyzePhrases = true;
+    analysis::vocal::StemSource vocalStems;
+    std::function<void(const analysis::vocal::Timeline&)> vocalDiagnostics;
 };
 
 bool runAnalysisOrchestrator(const AnalysisOrchestratorInput& input);

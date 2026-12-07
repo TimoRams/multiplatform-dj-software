@@ -3,6 +3,7 @@
 #include "analysis/internal/AnalysisOrchestrator.h"
 #include "WaveformCache.h"
 #include "analysis/internal/AnalysisWorkingData.h"
+#include "stems/Utf8Path.h"
 #include <QCoreApplication>
 #include <QFileInfo>
 #include <QDebug>
@@ -126,11 +127,12 @@ WaveformAnalyzer::AnalysisGeneration WaveformAnalyzer::startAnalysis(const QStri
                                                                      analysis::AnalysisResult seed,
                                                                      analysis::AnalysisOptions options,
                                                                      bool reanalyzeExisting,
-                                                                     bool analyzePhrases)
+                                                                     bool analyzePhrases,
+                                                                     analysis::vocal::StemSource vocalStems)
 {
     shutdownAndJoin();
     const auto newGeneration = queueAnalysis(filePath, seekHintSec, trackGeneration,
-        std::move(seed), options, reanalyzeExisting, analyzePhrases);
+        std::move(seed), options, reanalyzeExisting, analyzePhrases, std::move(vocalStems));
     startQueuedAnalysisIfIdle();
     return newGeneration;
 }
@@ -138,11 +140,12 @@ WaveformAnalyzer::AnalysisGeneration WaveformAnalyzer::startAnalysis(const QStri
 WaveformAnalyzer::AnalysisGeneration WaveformAnalyzer::queueAnalysis(
     const QString& filePath, double seekHintSec, std::uint64_t trackGeneration,
     analysis::AnalysisResult seed, analysis::AnalysisOptions options,
-    bool reanalyzeExisting, bool analyzePhrases)
+    bool reanalyzeExisting, bool analyzePhrases, analysis::vocal::StemSource vocalStems)
 {
     requestCancel();
+    vocalStems.file = brockdj::stems::pathFromUtf8(filePath.toStdString());
     m_pending = Request{filePath, trackGeneration, std::move(seed), options.normalized(),
-                        reanalyzeExisting, analyzePhrases};
+                        reanalyzeExisting, analyzePhrases, std::move(vocalStems)};
     m_seekHintSec.store(seekHintSec, std::memory_order_relaxed);
     m_jobState.store(AnalysisJobState::Queued, std::memory_order_release);
     return generation();
@@ -167,6 +170,7 @@ void WaveformAnalyzer::startQueuedAnalysisIfIdle()
     m_options = request.options;
     m_reanalyzeExisting = request.reanalyzeExisting;
     m_analyzePhrases = request.analyzePhrases;
+    m_vocalStems = std::move(request.vocalStems);
     ProgressCallback progress;
     { std::lock_guard<std::mutex> lock(m_callbackMutex); progress = m_progressCallback; }
     if (progress) progress(0.0, true, newGeneration);
@@ -576,6 +580,7 @@ void WaveformAnalyzer::run()
             m_reanalyzeExisting || seed.detectedKey.isEmpty(),
             m_analyzePhrases && (m_reanalyzeExisting || seed.phrases.empty()
                 || !seed.sections.phraseCurrent() || analyzeGrid),
+            m_vocalStems
         };
         if (!analysis_internal::runAnalysisOrchestrator(orchestratorInput))
             return;

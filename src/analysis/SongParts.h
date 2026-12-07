@@ -17,7 +17,7 @@ namespace analysis {
     runs.reserve(segments.size());
     for (const auto& segment : segments) {
         st::Level level = st::Level::Mid;
-        if (!st::levelFromEnergyLabel(segment.label.toStdString(), level))
+        if (!segment.analysisSource.isEmpty() || !st::levelFromEnergyLabel(segment.label.toStdString(), level))
             return segments;
         runs.push_back({segment.startTime, segment.endTime, level, segment.confidence});
     }

@@ -320,8 +320,10 @@ std::vector<TrackSegment> PhraseAnalyzer::analyze(juce::AudioFormatReader& reade
 
 std::vector<TrackSegment> PhraseAnalyzer::analyze(const analysis::AnalysisFeatures& features,
                                                   const std::vector<TrackData::BeatMarker>& beats,
-                                                  double durationSec) const
+                                                  double durationSec,
+                                                  std::vector<double>* detectedPhrases) const
 {
+    if (detectedPhrases) detectedPhrases->clear();
     if (features.rms.empty())
         return {};
 
@@ -369,6 +371,10 @@ std::vector<TrackSegment> PhraseAnalyzer::analyze(const analysis::AnalysisFeatur
     }
 
     blocks = groupBlocks(blocks, downbeats.size() >= 2 ? kBarsPerBlock : 1);
+    if (detectedPhrases && downbeats.size() >= 2) {
+        for (const auto& block : blocks)
+            if (block.contentBoundary) detectedPhrases->push_back(block.startTime);
+    }
     normalizeAndLabel(blocks);
     auto segments = classifyParts(blocks, durationSec);
     for (auto& segment : segments) {
@@ -552,6 +558,7 @@ std::vector<PhraseAnalyzer::PhraseBlock> PhraseAnalyzer::groupBlocks(
         block.overallRms = static_cast<float>(overall / span);
         block.lowBandRms = static_cast<float>(low / span);
         block.arrangementBoundary = arrangementBoundary[first];
+        block.contentBoundary = transition[first];
         blocks.push_back(block);
         first = end;
         overall = low = 0.0;

@@ -1,0 +1,18 @@
+{
+  "model": "LinkSeg 7-class ONNX",
+  "file": "linkseg_7c.onnx",
+  "revision": "b15f9d9f5f68409cbd2cc0e78beb208df497c6f5",
+  "download": "https://huggingface.co/elicwhite/linkseg-7c-onnx/resolve/b15f9d9f5f68409cbd2cc0e78beb208df497c6f5/linkseg_7c.onnx",
+  "sha256": "c1dac2e094d260678d0097b85da6f5189abfe87af4b9c6f7adebaf99f4896125",
+  "bytes": 1574039,
+  "license": "CC-BY-4.0",
+  "attribution": "M. Buisson, B. McFee, S. Essid — Using Pairwise Link Prediction and Graph Attention Networks for Music Structure Analysis, ISMIR 2024. ONNX conversion by elicwhite.",
+  "upstream": "https://github.com/morgan76/LinkSeg",
+  "reference": "https://github.com/elicwhite/LinkSeg-web/tree/694d27356082712dc82a3e06dbf9c7d543c9e399",
+  "portLicense": "MIT",
+  "opset": 17,
+  "input": "mel FP32 [N,1,64,64], 22050 Hz mono, 16382-sample beat windows, FFT 1024, hop 256, HTK unnormalized power mel, unclipped power dB with -100 dB floor",
+  "outputs": "bound [N-1], label [N,7], apred [N,N,3]",
+  "classes": ["silence", "verse", "chorus", "intro", "outro", "instrumental", "bridge"],
+  "validatedProviders": ["CPU"]
+}

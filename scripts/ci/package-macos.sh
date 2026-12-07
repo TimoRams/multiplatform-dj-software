@@ -231,3 +231,6 @@ env -u DYLD_LIBRARY_PATH -u DYLD_FALLBACK_LIBRARY_PATH -u DYLD_FRAMEWORK_PATH \
     "$packaged_binary" --ci-smoke-test
 env -u DYLD_LIBRARY_PATH -u DYLD_FALLBACK_LIBRARY_PATH -u DYLD_FRAMEWORK_PATH \
     -u BROCKDJ_BEAT_THIS_SMALL_PATH "$packaged_binary" --beat-this-smoke
+env -u DYLD_LIBRARY_PATH -u DYLD_FALLBACK_LIBRARY_PATH -u DYLD_FRAMEWORK_PATH \
+    BROCKDJ_LINKSEG_FIXTURES="$repo_root/tests/analysis/fixtures/linkseg" \
+    "$packaged_binary" --linkseg-smoke

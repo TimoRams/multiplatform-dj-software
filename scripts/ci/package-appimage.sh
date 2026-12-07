@@ -331,3 +331,6 @@ env -u LD_LIBRARY_PATH -u LD_PRELOAD -u QTDIR -u QT_ROOT_DIR \
     "$extract_root/squashfs-root/AppRun" --ci-smoke-test
 env -u LD_LIBRARY_PATH -u LD_PRELOAD -u QT_PLUGIN_PATH -u QML_IMPORT_PATH \
     -u BROCKDJ_BEAT_THIS_SMALL_PATH "$extract_root/squashfs-root/AppRun" --beat-this-smoke
+env -u LD_LIBRARY_PATH -u LD_PRELOAD -u QT_PLUGIN_PATH -u QML_IMPORT_PATH \
+    BROCKDJ_LINKSEG_FIXTURES="$repo_root/tests/analysis/fixtures/linkseg" \
+    "$extract_root/squashfs-root/AppRun" --linkseg-smoke

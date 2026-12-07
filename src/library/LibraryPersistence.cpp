@@ -52,6 +52,15 @@ QString LibraryDatabase::trackSegmentsToJson(const std::vector<TrackSegment>& se
         obj.insert("endTime", s.endTime);
         obj.insert("colorHex", s.colorHex);
         obj.insert("confidence", s.confidence);
+        if (!s.analysisSource.isEmpty()) obj.insert("analysisSource", s.analysisSource);
+        if (s.boundaryActivation >= 0.f) obj.insert("boundaryActivation", s.boundaryActivation);
+        if (!s.structureEvidence.isEmpty())
+            obj.insert("structureEvidence", QJsonObject::fromVariantMap(s.structureEvidence));
+        if (!s.phraseStarts.isEmpty()) {
+            QJsonArray starts;
+            for (const auto start : s.phraseStarts) starts.append(start);
+            obj.insert("phraseStarts", starts);
+        }
         arr.append(obj);
     }
 
@@ -82,6 +91,10 @@ QVariantList LibraryDatabase::trackSegmentsJsonToVariantList(const QString& json
         m.insert("endTime", o.value("endTime").toDouble());
         m.insert("colorHex", o.value("colorHex").toString());
         m.insert("confidence", o.value("confidence").toDouble());
+        for (const auto* field : {"analysisSource", "boundaryActivation", "phraseStarts", "structureEvidence"}) {
+            if (const auto value = o.value(QLatin1String(field)); !value.isUndefined())
+                m.insert(QLatin1String(field), value.toVariant());
+        }
         result.push_back(m);
     }
 

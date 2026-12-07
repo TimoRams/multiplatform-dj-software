@@ -3,6 +3,7 @@
 
 #include "LibraryDatabase.h"
 #include "app/SettingsManager.h"
+#include "stems/Utf8Path.h"
 
 #include <QDebug>
 #include <QFileInfo>
@@ -263,8 +264,12 @@ void LibraryAnalysisManager::startNext()
                                                   WaveformAnalyzer::ResultPtr result) {
         mailbox->publish({completed, generation, filePath, std::move(result)});
     });
+    analysis::vocal::StemSource vocalStems;
+    if (m_stemCacheDirectory)
+        vocalStems.cacheDirectory = brockdj::stems::pathFromUtf8(m_stemCacheDirectory().toStdString());
     m_currentGeneration = m_analyzer->startAnalysis(
-        m_current.filePath, 0.0, 0, m_trackData->createAnalysisSeed(), m_current.options, m_reanalyze);
+        m_current.filePath, 0.0, 0, m_trackData->createAnalysisSeed(), m_current.options, m_reanalyze,
+        true, std::move(vocalStems));
     m_resultDrainTimer.start();
 }
 

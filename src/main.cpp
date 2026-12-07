@@ -3,6 +3,10 @@
 #include "analysis/neural/BeatThis.h"
 #endif
 
+#if BROCKDJ_HAS_LINKSEG
+#include "analysis/neural/LinkSeg.h"
+#endif
+
 #include <cstring>
 #include <iostream>
 
@@ -15,9 +19,17 @@ int main(int argc, char* argv[])
             return 0;
         }
         if (std::strcmp(argv[index], "--beat-this-smoke") == 0
-            || std::strcmp(argv[index], "--beat-this-benchmark") == 0) {
+            || std::strcmp(argv[index], "--beat-this-benchmark") == 0
+            || std::strcmp(argv[index], "--structure-analysis") == 0) {
 #if BROCKDJ_HAS_BEAT_THIS
             return analysis::beat_this::runTool(argc, argv);
+#else
+            return 1;
+#endif
+        }
+        if (std::strcmp(argv[index], "--linkseg-smoke") == 0) {
+#if BROCKDJ_HAS_LINKSEG
+            return analysis::linkseg::smokeTest(argc, argv);
 #else
             return 1;
 #endif

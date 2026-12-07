@@ -4,6 +4,13 @@
 #include "analysis/internal/AnalysisOrchestrator.h"
 #include "waveform/WaveformAnalyzer.h"
 #include "inference/OnnxRuntimeContext.h"
+#include "stems/Utf8Path.h"
+#if BROCKDJ_HAS_LINKSEG
+#include "analysis/internal/StructureFusion.h"
+#endif
+#if BROCKDJ_HAS_ONNXRUNTIME
+#include "stems/StemSeparationService.h"
+#endif
 
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <QCoreApplication>
@@ -21,6 +28,7 @@
 #include <memory>
 #include <numbers>
 #include <stdexcept>
+#include <thread>
 
 namespace analysis::beat_this {
 namespace {
@@ -464,6 +472,125 @@ int benchmark(const QStringList& arguments, BeatEngine engine)
     return 0;
 }
 
+int analyzeStructure(const QStringList& arguments, BeatEngine engine)
+{
+    const auto path = arguments.value(arguments.indexOf(QStringLiteral("--structure-analysis")) + 1);
+    juce::AudioFormatManager formats;
+    brockdj::audio::registerAudioFormats(formats);
+    std::unique_ptr<juce::AudioFormatReader> reader;
+    if (path == QLatin1String("--synthetic"))
+        reader = std::make_unique<TestReader>(48000, 32, 2);
+    else
+        reader.reset(formats.createReaderFor(juce::File(path.toStdString())));
+    require(reader && reader->sampleRate > 0 && reader->lengthInSamples > 0, "Cannot open audio file");
+    const double duration = reader->lengthInSamples / reader->sampleRate;
+    struct AnalysisThread : juce::Thread {
+        AnalysisThread() : Thread("structure analysis benchmark") {}
+        void run() override {}
+    } worker;
+    AnalysisOptions options;
+    options.beatEngine = arguments.contains(QStringLiteral("--classic")) ? BeatEngine::Classic : engine;
+    if (arguments.contains(QStringLiteral("--legacy"))) options.profile = AnalysisProfile::Legacy;
+    AnalysisWorkingData working;
+    analysis_internal::AnalysisOrchestratorInput input {
+        *reader, &working, worker, 600, reader->lengthInSamples, reader->sampleRate, duration,
+        true, {}, options, true, false, true
+    };
+    input.vocalStems.file = brockdj::stems::pathFromUtf8(path.toStdString());
+    const int cache = arguments.indexOf(QStringLiteral("--stem-cache"));
+    if (cache >= 0) {
+        require(!arguments.value(cache + 1).isEmpty(), "Pass the cache directory after --stem-cache");
+        input.vocalStems.cacheDirectory = brockdj::stems::pathFromUtf8(arguments.value(cache + 1).toStdString());
+    }
+    const int prepare = arguments.indexOf(QStringLiteral("--prepare-stems"));
+    if (prepare >= 0) {
+#if BROCKDJ_HAS_ONNXRUNTIME
+        using namespace brockdj::stems;
+        const auto model = arguments.value(prepare + 1).toStdString();
+        require(!model.empty() && !input.vocalStems.cacheDirectory.empty() && path != QLatin1String("--synthetic"),
+                "Provide the model, --stem-cache and a real audio path");
+        StemSeparationService service({input.vocalStems.cacheDirectory}, [model](std::string& error) {
+            return createOnnxStemInference(model, 3, error);
+        });
+        const auto status = std::make_shared<StemJobStatus>();
+        service.submitPreanalysis(path.toStdString(), status);
+        int lastProgress = -1;
+        while (status->state.load() == StemJobState::Queued || status->state.load() == StemJobState::Separating) {
+            const int progress = static_cast<int>(status->progress.load() * 20);
+            if (progress != lastProgress) {
+                lastProgress = progress;
+                std::cerr << "Stem preanalysis " << progress * 5 << "%\n";
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(25));
+        }
+        if (status->state.load() != StemJobState::Ready)
+            throw std::runtime_error(status->error());
+#else
+        throw std::runtime_error("Stem preanalysis is unavailable in this build");
+#endif
+    }
+    vocal::Timeline vocalTimeline;
+    const bool exportTimeline = arguments.contains(QStringLiteral("--vocal-timeline"));
+    if (exportTimeline)
+        input.vocalDiagnostics = [&](const auto& timeline) { vocalTimeline = timeline; };
+    const auto began = Clock::now();
+    require(analysis_internal::runAnalysisOrchestrator(input), "Structure analysis was cancelled");
+    const auto result = std::move(working).finish({});
+    const double seconds = elapsed(began);
+    QJsonArray beats, downbeats, sections;
+    for (const auto& marker : result.beats) {
+        if (marker.isBeat) beats.append(marker.positionSec);
+        if (marker.isDownbeat) downbeats.append(marker.positionSec);
+    }
+    for (const auto& segment : result.phrases) {
+        QJsonArray phrases;
+        for (const auto start : segment.phraseStarts) phrases.append(start);
+        sections.append(QJsonObject{
+            {QStringLiteral("start"), segment.startTime},
+            {QStringLiteral("end"), segment.endTime},
+            {QStringLiteral("label"), segment.label},
+            {QStringLiteral("source"), segment.analysisSource},
+            {QStringLiteral("evidence"), QJsonObject::fromVariantMap(segment.structureEvidence)},
+            {QStringLiteral("phraseStarts"), phrases}
+        });
+    }
+    QJsonObject report {
+        {QStringLiteral("durationSeconds"), duration}, {QStringLiteral("seconds"), seconds},
+        {QStringLiteral("bpm"), result.bpm}, {QStringLiteral("beatEngine"), result.beatFingerprint},
+        {QStringLiteral("beats"), beats}, {QStringLiteral("downbeats"), downbeats},
+        {QStringLiteral("sections"), sections}
+    };
+#if BROCKDJ_HAS_LINKSEG
+    if (exportTimeline) {
+        QJsonArray frames;
+        for (const auto& frame : vocalTimeline.frames)
+            frames.append(QJsonArray{frame.start, frame.end, frame.vocalShare, frame.available, frame.active, frame.leakage});
+        const auto intervals = [&](const QJsonArray& markers) {
+            QJsonArray output;
+            for (qsizetype i = 0; i < markers.size(); ++i) {
+                const double start = markers[i].toDouble();
+                const double end = i + 1 < markers.size() ? markers[i + 1].toDouble() : duration;
+                auto evidence = QJsonObject::fromVariantMap(vocalEvidence(vocalTimeline.summarize(start, end)));
+                evidence.insert(QStringLiteral("start"), start);
+                evidence.insert(QStringLiteral("end"), end);
+                output.append(evidence);
+            }
+            return output;
+        };
+        report.insert(QStringLiteral("vocalTimeline"), QJsonObject{
+            {QStringLiteral("source"), QString::fromLatin1(vocalTimeline.source)},
+            {QStringLiteral("frameFields"), QJsonArray{QStringLiteral("start"), QStringLiteral("end"),
+                QStringLiteral("vocalShare"), QStringLiteral("available"), QStringLiteral("active"), QStringLiteral("leakage")}},
+            {QStringLiteral("frames"), frames},
+            {QStringLiteral("beats"), intervals(beats)},
+            {QStringLiteral("bars"), intervals(downbeats)}
+        });
+    }
+#endif
+    std::cout << QJsonDocument(report).toJson().constData();
+    return 0;
+}
+
 } // namespace
 
 int runTool(int argc, char** argv)
@@ -475,6 +602,7 @@ int runTool(int argc, char** argv)
     const auto engine = full ? BeatEngine::Full : BeatEngine::Small;
     try {
         if (arguments.contains(QStringLiteral("--beat-this-benchmark"))) return benchmark(arguments, engine);
+        if (arguments.contains(QStringLiteral("--structure-analysis"))) return analyzeStructure(arguments, engine);
         testWindows();
         testPostprocessing();
         testFit();

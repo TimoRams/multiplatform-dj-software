@@ -1384,7 +1384,7 @@ void DjEngine::applyPreparedTrackVisuals(TrackVisualResult result)
         m_analyzer->queueAnalysis(
             result.canonicalPath, m_transport->audioPositionSeconds(),
             result.generation, m_trackData->createAnalysisSeed(),
-            SettingsManager::getInstance().analysisOptions(), false, !m_readOnlyExternalTrack);
+            SettingsManager::getInstance().analysisOptions(), false, !m_readOnlyExternalTrack, analysisVocalStems());
         syncAnalyzerRealtimeInteractionHint();
     }
 
@@ -1572,6 +1572,23 @@ QVariantMap DjEngine::beatDisplayInfo() const
         return m_currentSegments.at(index).toMap().value(QStringLiteral("label")).toString();
     };
     info.insert(QStringLiteral("segmentLabel"), location.current >= 0 ? labelAt(location.current) : QString());
+    if (location.current >= 0) {
+        const auto starts = m_currentSegments.at(location.current).toMap()
+            .value(QStringLiteral("phraseStarts")).toList();
+        if (!starts.isEmpty()) {
+            std::vector<double> boundaries;
+            boundaries.reserve(static_cast<std::size_t>(starts.size()));
+            for (const auto& boundary : starts) boundaries.push_back(boundary.toDouble());
+            const auto bounds = brockdj::phrase::locatePhrase(
+                spans[static_cast<std::size_t>(location.current)], boundaries, position);
+            const double phraseStart = beatAt(bounds.startSeconds);
+            const double phraseEnd = beatAt(bounds.endSeconds);
+            if (phraseEnd > phraseStart) {
+                const double progress = (beatAt(position) - phraseStart) / (phraseEnd - phraseStart);
+                info.insert(QStringLiteral("analysisPhraseProgress"), std::clamp(progress, 0.0, 1.0));
+            }
+        }
+    }
     if (location.next >= 0) {
         const double beats = beatAt(spans[static_cast<std::size_t>(location.next)].startSeconds) - beatAt(position);
         info.insert(QStringLiteral("nextSegmentLabel"), labelAt(location.next));

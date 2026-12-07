@@ -2,7 +2,9 @@
 
 // Phrase counter math shared by the deck display. Pure, unit tested.
 
+#include <algorithm>
 #include <cmath>
+#include <span>
 #include <vector>
 
 namespace brockdj::phrase {
@@ -48,6 +50,17 @@ inline SegmentLocation locateSegment(const std::vector<SegmentStart>& segments, 
             location.next = i;
     }
     return location;
+}
+
+inline SegmentStart locatePhrase(SegmentStart section, std::span<const double> starts, double position) noexcept
+{
+    for (const double boundary : starts) {
+        if (boundary <= position)
+            section.startSeconds = std::max(section.startSeconds, boundary);
+        else
+            section.endSeconds = std::min(section.endSeconds, boundary);
+    }
+    return section;
 }
 
 // Whole bars left until a boundary that is beatsToBoundary beats away; the bar

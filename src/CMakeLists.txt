@@ -12,6 +12,8 @@ target_sources(${PROJECT_NAME} PRIVATE
     analysis/internal/ElectronicAnalysis.cpp
     analysis/internal/AnalysisOrchestrator.h
     analysis/internal/AnalysisOrchestrator.cpp
+    analysis/internal/StructureFusion.cpp
+    analysis/internal/VocalActivity.cpp
 
     # Application
     app/ApplicationBootstrap.cpp

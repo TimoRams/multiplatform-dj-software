@@ -3,6 +3,8 @@
 #include <QLatin1String>
 #include <QString>
 #include <QStringView>
+#include <QVariantMap>
+#include <QVector>
 
 #include <array>
 #include <cstddef>
@@ -90,4 +92,10 @@ struct TrackSegment {
     float endTime = 0.0f;
     QString colorHex;
     float confidence = 0.0f;
+    QString analysisSource;
+    QVector<double> phraseStarts;
+    // Raw LinkSeg boundary activation. A negative value means unavailable.
+    float boundaryActivation = -1.f;
+    // Independent arrangement, vocal, rhythm and classification evidence.
+    QVariantMap structureEvidence;
 };

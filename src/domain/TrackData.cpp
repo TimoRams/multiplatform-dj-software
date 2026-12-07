@@ -1493,8 +1493,13 @@ void TrackData::alignSegmentsToBeatgridLocked()
     };
 
     for (auto& segment : m_segments) {
+        if (segment.analysisSource.startsWith(QLatin1String("linkseg-")))
+            continue; // LinkSeg boundaries can be between beats.
         segment.startTime = nearestAnchor(segment.startTime);
         segment.endTime = std::max(segment.startTime, nearestAnchor(segment.endTime));
+        segment.phraseStarts.removeIf([&](double start) {
+            return start <= segment.startTime || start >= segment.endTime;
+        });
     }
 
     m_segments.erase(std::remove_if(m_segments.begin(), m_segments.end(),

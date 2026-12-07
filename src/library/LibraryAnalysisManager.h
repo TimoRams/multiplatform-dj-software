@@ -37,6 +37,7 @@ public:
     ~LibraryAnalysisManager() override;
 
     void setLibraryDatabase(LibraryDatabase* db);
+    void setStemCacheDirectoryProvider(std::function<QString()> provider) { m_stemCacheDirectory = std::move(provider); }
 
     [[nodiscard]] bool running() const { return m_running; }
     [[nodiscard]] int total() const { return m_total; }
@@ -81,6 +82,7 @@ private:
     void drainAnalysisMailbox();
 
     LibraryDatabase* m_db = nullptr;
+    std::function<QString()> m_stemCacheDirectory;
     juce::AudioFormatManager m_formatManager;
 
     std::deque<QueueItem> m_queue;

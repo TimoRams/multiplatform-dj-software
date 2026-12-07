@@ -117,6 +117,6 @@ When updating Qt, ONNX Runtime, a submodule or the vcpkg baseline:
 4. Inspect packaged runtime dependencies (`ldd`/AppDir, `otool -L`, or
    `dumpbin /dependents`) and reject host-specific absolute paths.
 
-Beat This! and HTDemucs share the pinned runtime. The bundled Small and
+Beat This!, LinkSeg and HTDemucs share the pinned runtime. The bundled Small and
 optional Full beat-tracking models are MIT-licensed. See
 [Beat This! model provenance and CPU scheduling](architecture/beat-this.md).

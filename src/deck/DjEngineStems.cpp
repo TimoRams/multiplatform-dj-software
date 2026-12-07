@@ -1,6 +1,7 @@
 #include "deck/DjEngine.h"
 
 #include "app/SettingsManager.h"
+#include "analysis/internal/VocalActivity.h"
 #include "audio/DeckAudioPipeline.h"
 #include "deck/DeckTransport.h"
 #include "stems/StemMixState.h"
@@ -8,12 +9,29 @@
 #include "stems/StemSeparationService.h"
 #include "stems/StemsController.h"
 #include "stems/StemWaveformOverlay.h"
+#include "stems/Utf8Path.h"
 
 #include <cmath>
 
 using brockdj::stems::Stem;
 using brockdj::stems::StemJobState;
 using brockdj::stems::StemJobStatus;
+
+analysis::vocal::StemSource DjEngine::analysisVocalStems() const
+{
+    analysis::vocal::StemSource source;
+    if (m_stemsController)
+        source.cacheDirectory = brockdj::stems::pathFromUtf8(m_stemsController->cacheDir().toStdString());
+    if (m_audioPipeline && m_stemHandle.isValid()) {
+        const auto state = m_audioPipeline->stemMixState();
+        const auto trackId = m_stemHandle.id();
+        source.live = [state, trackId]() -> std::shared_ptr<const brockdj::stems::StemTrackData> {
+            const auto data = state ? state->current() : nullptr;
+            return data && data->trackId() == trackId ? data : nullptr;
+        };
+    }
+    return source;
+}
 
 void DjEngine::attachStemsController(StemsController* controller)
 {

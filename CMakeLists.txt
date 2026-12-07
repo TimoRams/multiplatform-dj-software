@@ -3,9 +3,10 @@ cmake_minimum_required(VERSION 3.25)
 set(PROJECT_NAME "BrockDJ")
 option(BROCKDJ_ENABLE_STEMS "Build real-time stem separation" ON)
 option(BROCKDJ_ENABLE_BEAT_THIS "Build native neural beat analysis" ON)
+option(BROCKDJ_ENABLE_LINKSEG "Build native LinkSeg song section analysis" ON)
 if(APPLE AND NOT DEFINED CMAKE_OSX_DEPLOYMENT_TARGET)
     set(_brockdj_macos_minimum "13.0")
-    if(BROCKDJ_ENABLE_STEMS OR BROCKDJ_ENABLE_BEAT_THIS)
+    if(BROCKDJ_ENABLE_STEMS OR BROCKDJ_ENABLE_BEAT_THIS OR BROCKDJ_ENABLE_LINKSEG)
         if(CMAKE_OSX_ARCHITECTURES STREQUAL "x86_64" OR
                 (NOT CMAKE_OSX_ARCHITECTURES AND CMAKE_HOST_SYSTEM_PROCESSOR STREQUAL "x86_64"))
             set(_brockdj_macos_minimum "13.4")
@@ -314,7 +315,7 @@ foreach(_obsolete BROCKDJ_BUILD_ONNXRUNTIME ONNXRUNTIME_LIBRARY ONNXRUNTIME_INCL
     unset(${_obsolete} CACHE)
 endforeach()
 set(BROCKDJ_HAS_ONNXRUNTIME 0)
-if(BROCKDJ_ENABLE_STEMS OR BROCKDJ_ENABLE_BEAT_THIS)
+if(BROCKDJ_ENABLE_STEMS OR BROCKDJ_ENABLE_BEAT_THIS OR BROCKDJ_ENABLE_LINKSEG)
     include(cmake/OnnxRuntime.cmake)
 endif()
 if(BROCKDJ_REQUIRE_STEMS AND (NOT BROCKDJ_ENABLE_STEMS OR NOT BROCKDJ_HAS_ONNXRUNTIME))
@@ -561,9 +562,11 @@ endif()
 
 set(BROCKDJ_HAS_BEAT_THIS 0)
 include(cmake/BeatThis.cmake)
+include(cmake/LinkSeg.cmake)
 target_compile_definitions(${PROJECT_NAME} PRIVATE
     BROCKDJ_HAS_ONNXRUNTIME=$<AND:$<BOOL:${BROCKDJ_ENABLE_STEMS}>,$<BOOL:${BROCKDJ_HAS_ONNXRUNTIME}>>
-    BROCKDJ_HAS_BEAT_THIS=${BROCKDJ_HAS_BEAT_THIS})
+    BROCKDJ_HAS_BEAT_THIS=${BROCKDJ_HAS_BEAT_THIS}
+    BROCKDJ_HAS_LINKSEG=${BROCKDJ_HAS_LINKSEG})
 if(BROCKDJ_HAS_BEAT_THIS)
     target_sources(${PROJECT_NAME} PRIVATE
         src/analysis/neural/BeatThis.cpp
@@ -582,6 +585,15 @@ if(BROCKDJ_HAS_BEAT_THIS)
             "${CMAKE_SOURCE_DIR}/assets/models/beat_this/LICENSE"
             "${_beat_runtime_dir}"
         VERBATIM)
+endif()
+if(BROCKDJ_HAS_LINKSEG)
+    target_sources(${PROJECT_NAME} PRIVATE src/analysis/neural/LinkSeg.cpp)
+    set(_linkseg_license "${CMAKE_CURRENT_SOURCE_DIR}/assets/models/linkseg/LICENSE-port.txt")
+    set_source_files_properties("${_linkseg_model}" PROPERTIES QT_RESOURCE_ALIAS linkseg_7c.onnx)
+    set_source_files_properties("${_linkseg_manifest}" PROPERTIES QT_RESOURCE_ALIAS manifest.json)
+    set_source_files_properties("${_linkseg_license}" PROPERTIES QT_RESOURCE_ALIAS LICENSE-port.txt)
+    qt_add_resources(${PROJECT_NAME} linkseg_model PREFIX "/models/linkseg"
+        FILES "${_linkseg_model}" "${_linkseg_manifest}" "${_linkseg_license}")
 endif()
 if(BROCKDJ_HAS_ONNXRUNTIME)
     brockdj_link_onnxruntime(${PROJECT_NAME})
@@ -711,6 +723,11 @@ option(BUILD_TESTING "Build the BrockDJ test suite" OFF)
 include(CTest)
 
 if(BUILD_TESTING)
+if(BROCKDJ_HAS_LINKSEG AND NOT BROCKDJ_TESTS_ONLY)
+    add_test(NAME linkseg_cpu COMMAND ${PROJECT_NAME} --linkseg-smoke)
+    set_tests_properties(linkseg_cpu PROPERTIES TIMEOUT 60
+        ENVIRONMENT "BROCKDJ_LINKSEG_FIXTURES=${CMAKE_CURRENT_SOURCE_DIR}/tests/analysis/fixtures/linkseg")
+endif()
 if(BROCKDJ_HAS_BEAT_THIS)
     add_test(NAME beat_this_cpu COMMAND ${PROJECT_NAME} --beat-this-smoke)
 endif()
@@ -1490,6 +1507,18 @@ if(BROCKDJ_HAS_ONNXRUNTIME AND BROCKDJ_ENABLE_STEMS)
 endif()
 add_test(NAME stem_core COMMAND BrockDJ_stem_core_tests)
 
+add_executable(BrockDJ_structure_fusion_tests
+    tests/analysis/structure_fusion_tests.cpp
+    src/analysis/internal/StructureFusion.cpp
+    src/analysis/internal/VocalActivity.cpp
+    src/stems/StemSeparationService.cpp)
+target_include_directories(BrockDJ_structure_fusion_tests PRIVATE src)
+target_link_libraries(BrockDJ_structure_fusion_tests PRIVATE
+    Qt6::Core Qt6::Gui juce::juce_core juce::juce_audio_basics juce::juce_audio_formats)
+target_compile_definitions(BrockDJ_structure_fusion_tests PRIVATE JUCE_USE_CURL=0 JUCE_WEB_BROWSER=0)
+target_compile_features(BrockDJ_structure_fusion_tests PRIVATE cxx_std_23)
+add_test(NAME structure_fusion COMMAND BrockDJ_structure_fusion_tests)
+
 add_executable(BrockDJ_key_sync_tests
     tests/deck/key_sync_tests.cpp)
 target_include_directories(BrockDJ_key_sync_tests PRIVATE src)
@@ -1540,7 +1569,8 @@ foreach(_target IN ITEMS
         BrockDJ_scratch_cache_tests
         BrockDJ_scratch_motion_tests
         BrockDJ_cached_playback_tests
-        BrockDJ_stem_core_tests)
+        BrockDJ_stem_core_tests
+        BrockDJ_structure_fusion_tests)
     target_link_libraries(${_target} PRIVATE brockdj_audio_formats)
 endforeach()
 
@@ -1595,6 +1625,7 @@ set(_brockdj_executable_targets
     BrockDJ_automix_planner_tests
     BrockDJ_midi_clock_tests
     BrockDJ_stem_core_tests
+    BrockDJ_structure_fusion_tests
     BrockDJ_playlist_files_tests
     BrockDJ_media_io_scheduler_tests
     BrockDJ_audio_thread_scheduling_tests

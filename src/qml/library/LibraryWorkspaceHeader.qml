@@ -656,11 +656,30 @@ Rectangle {
                                 hoverEnabled: true
                                 activeFocusOnTab: width > 0 && visible
                                 Controls.ToolTip.visible: hovered
-                                Controls.ToolTip.text: text
+                                Controls.ToolTip.text: {
+                                    const evidence = modelData.structureEvidence
+                                    if (!evidence) return text
+                                    const voice = evidence.vocal ? evidence.vocal.state : ""
+                                    return [text, evidence.arrangementFunction,
+                                        voice === "Unknown" || voice === text ? "" : voice].filter(value => value).join(" · ")
+                                }
                                 background: Rectangle {
                                     color: part.modelData.colorHex || UiTheme.knobTrack
                                     opacity: part.current || part.hovered ? 1 : 0.65
                                     border.color: part.visualFocus ? UiTheme.focus : "transparent"
+                                    Repeater {
+                                        model: part.modelData.phraseStarts || []
+                                        Rectangle {
+                                            required property real modelData
+                                            x: header.duration > 0
+                                                ? Math.round((modelData - part.startSec) / header.duration * part.parent.width)
+                                                : 0
+                                            width: 1
+                                            height: Math.max(2, part.height / 3)
+                                            anchors.bottom: parent.bottom
+                                            color: UiTheme.playhead
+                                        }
+                                    }
                                 }
                                 contentItem: Text {
                                     leftPadding: 3

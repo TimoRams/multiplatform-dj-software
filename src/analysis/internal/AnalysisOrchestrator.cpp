@@ -3,6 +3,9 @@
 #include "analysis/AnalysisTypes.h"
 #include "analysis/internal/BeatAnalysis.h"
 #include "analysis/internal/ElectronicAnalysis.h"
+#if BROCKDJ_HAS_LINKSEG
+#include "analysis/internal/StructureFusion.h"
+#endif
 #if BROCKDJ_HAS_BEAT_THIS
 #include "analysis/neural/BeatThis.h"
 #include "analysis/neural/BeatThisGrid.h"
@@ -46,6 +49,54 @@ bool runAnalysisOrchestrator(const AnalysisOrchestratorInput& input)
     if (protectedGrid && input.analyzeBeatGrid)
         m_trackData->reportBeatResult(text("Geschütztes Beatgrid beibehalten"));
     const auto selectedEngine = analysis::beatEngineName(input.options.beatEngine);
+    const auto analyzeStructure = [&](const analysis::AnalysisFeatures& features) {
+        m_trackData->reportStage(text("Musikalische Phrasen analysieren"));
+        const auto grid = m_trackData->getBeatGrid();
+        std::vector<double> phraseStarts;
+        auto dsp = PhraseAnalyzer{}.analyze(features, grid, duration, &phraseStarts);
+        const auto attachPhrases = [&](TrackSegment& section) {
+            if (section.label == QLatin1String("Silence")) return;
+            // The interval is open at each end so one transition appears at
+            // only one level, even when the detectors pick nearby timestamps.
+            const auto first = std::upper_bound(phraseStarts.begin(), phraseStarts.end(), section.startTime + 0.25);
+            const auto last = std::lower_bound(first, phraseStarts.end(), section.endTime - 0.25);
+            section.phraseStarts = QVector<double>(first, last);
+        };
+#if BROCKDJ_HAS_LINKSEG
+        if (input.options.beatEngine != analysis::BeatEngine::Classic && grid.size() >= 4
+            && std::ranges::any_of(features.rms, [](float value) { return value > 1e-5f; })) {
+            std::vector<double> beats;
+            beats.reserve(grid.size());
+            for (const auto& marker : grid)
+                if (marker.isBeat) beats.push_back(marker.positionSec);
+            const auto neural = analysis::linkseg::analyze(reader, beats, duration,
+                cooperateWithAudio, threadShouldExit, [&](bool inference, double) {
+                    m_trackData->reportStage(inference
+                        ? text("LinkSeg · Songabschnitte erkennen")
+                        : text("LinkSeg · Schlagfenster vorbereiten"));
+                });
+            if (threadShouldExit()) return;
+            if (!neural.sections.empty()) {
+                m_trackData->reportStage(text("Songabschnitte und Vocal-Aktivität zusammenführen"));
+                const auto vocals = analysis::vocal::readTimeline(input.vocalStems, sampleRate,
+                                                                  totalSamples, cooperateWithAudio);
+                if (threadShouldExit()) return;
+                if (input.vocalDiagnostics) input.vocalDiagnostics(vocals);
+                auto sections = analysis::fuseStructure(neural, features, dsp, vocals);
+                for (auto& section : sections) attachPhrases(section);
+                m_trackData->setSegmentsData(std::move(sections));
+                return;
+            }
+            if (!neural.error.isEmpty()) qWarning() << "[LinkSeg]" << neural.error;
+            m_trackData->reportStage(text("Phrasenanalyse · DSP-Fallback"));
+        }
+#endif
+        for (auto& segment : dsp) {
+            segment.analysisSource = QStringLiteral("brockdj-phrase-dsp-v6");
+            attachPhrases(segment);
+        }
+        m_trackData->setSegmentsData(std::move(dsp));
+    };
     QString neuralFailure;
     const auto reportClassic = [&](bool fitted) {
         auto result = fitted ? text("Classic DSP · Beatgrid erstellt")
@@ -195,9 +246,7 @@ bool runAnalysisOrchestrator(const AnalysisOrchestratorInput& input)
             reportClassic(validGrid);
         }
         if (input.analyzePhrases) {
-            m_trackData->reportStage(text("Phrasen analysieren"));
-            PhraseAnalyzer phrases;
-            m_trackData->setSegmentsData(phrases.analyze(features.rhythm, m_trackData->getBeatGrid(), duration));
+            analyzeStructure(features.rhythm);
         }
         m_trackData->reportAnalysisProgress(.94, true);
         if (input.analyzeKey) {
@@ -404,9 +453,7 @@ bool runAnalysisOrchestrator(const AnalysisOrchestratorInput& input)
 
         if (input.analyzePhrases) {
             if (!cooperateWithAudio()) return false;
-            m_trackData->reportStage(text("Phrasen analysieren"));
-            PhraseAnalyzer phraseAnalyzer;
-            m_trackData->setSegmentsData(phraseAnalyzer.analyze(features, m_trackData->getBeatGrid(), duration));
+            analyzeStructure(features);
         }
     }
 

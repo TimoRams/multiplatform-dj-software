@@ -904,11 +904,26 @@ bool testPreanalysisCacheAndMetadata()
     ok &= require(data && data->trackId() == 99 && data->sampleRate() == rate
                       && data->length() == length && checkStoredMatches(*data, rate, 2.0e-3f),
                   "preanalysed stems retain the correct audio metadata and samples");
+    const StemTrackRequest request{utf8Path(file), 0, rate, length};
+    std::vector<std::uint16_t> analysisEnvelope;
+    const auto copyEnvelope = [&](std::span<const std::uint16_t> bins) {
+        analysisEnvelope.insert(analysisEnvelope.end(), bins.begin(), bins.end());
+    };
+    ok &= require(StemSeparationService::readAnalysisEnvelope(cache.parent_path(), request,
+                      [] { return true; }, copyEnvelope)
+                      && data && analysisEnvelope == data->rawEnvelope(),
+                  "structure analysis streams the same checked cache envelope the deck uses");
+    ok &= require(!StemSeparationService::readAnalysisEnvelope(cache.parent_path(), request,
+                      [] { return false; }, copyEnvelope),
+                  "structure analysis can cancel an envelope read");
     {
         std::fstream bytes(cache, std::ios::in | std::ios::out | std::ios::binary);
         bytes.seekp(-1, std::ios::end);
         bytes.put('\x7f');
     }
+    ok &= require(!StemSeparationService::readAnalysisEnvelope(cache.parent_path(), request,
+                      [] { return true; }, copyEnvelope),
+                  "corrupt envelope cannot be used as evidence");
     auto repair = std::make_shared<StemJobStatus>();
     fx.service->submitPreanalysis(utf8Path(file), repair);
     ok &= require(waitFor([&] { return repair->state.load() == StemJobState::Ready; })

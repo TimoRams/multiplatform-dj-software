@@ -91,6 +91,7 @@ public:
     Q_INVOKABLE void clearCache();
     Q_INVOKABLE void refreshCacheSize();
     Q_INVOKABLE bool hasCachedStems(const QString& filePath) const;
+    QString cacheDir() const;
     Q_INVOKABLE void preanalyzeTracks(const QVariantList& tracks);
     Q_INVOKABLE void preanalyzeTrack(const QString& filePath, const QString& title = {});
     Q_INVOKABLE void preanalyzeAll();
@@ -118,7 +119,6 @@ private:
     void invalidateCacheInventory();
     bool startModelFileDownload();
     void finishDownload();
-    QString cacheDir() const;
     void pollService();
     void startNextPreanalysis();
 

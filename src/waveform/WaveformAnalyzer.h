@@ -20,6 +20,7 @@
 #include <optional>
 #include "TrackData.h"
 #include "analysis/AnalysisTypes.h"
+#include "analysis/internal/VocalActivity.h"
 #include "waveform/WaveformTypes.h"
 
 class WaveformAnalyzer : public juce::Thread
@@ -64,14 +65,16 @@ public:
                                        analysis::AnalysisResult seed = {},
                                        analysis::AnalysisOptions options = {},
                                        bool reanalyzeExisting = false,
-                                       bool analyzePhrases = true);
+                                       bool analyzePhrases = true,
+                                       analysis::vocal::StemSource vocalStems = {});
     // Owner-thread API for live decks: retain only the latest request and
     // launch it once the previous worker has exited.
     AnalysisGeneration queueAnalysis(const QString& filePath, double seekHintSec,
                                      std::uint64_t trackGeneration,
                                      analysis::AnalysisResult seed,
                                      analysis::AnalysisOptions options,
-                                     bool reanalyzeExisting, bool analyzePhrases);
+                                     bool reanalyzeExisting, bool analyzePhrases,
+                                     analysis::vocal::StemSource vocalStems = {});
     void startQueuedAnalysisIfIdle();
     [[nodiscard]] bool hasQueuedAnalysis() const noexcept { return m_pending.has_value(); }
     void requestCancel() noexcept;
@@ -117,6 +120,7 @@ private:
        analysis::AnalysisOptions options;
        bool reanalyzeExisting;
        bool analyzePhrases;
+       analysis::vocal::StemSource vocalStems;
    };
    std::optional<Request> m_pending;
    bool launchWorker();
@@ -134,6 +138,7 @@ private:
    analysis::AnalysisOptions m_options;
    bool m_reanalyzeExisting = false;
    bool m_analyzePhrases = true;
+   analysis::vocal::StemSource m_vocalStems;
    int m_pointsPerSecond;
    std::atomic<double> m_seekHintSec{0.0};
    std::atomic<bool> m_realtimeInteractionActive{false};

@@ -46,6 +46,14 @@ int main()
     l = locateSegment({{90, 150}, {0, 30}, {30, 90}}, 10);
     expect("unsorted", l.current == 1 && l.next == 2);
 
+    const double phrases[] {37, 46, 61};
+    auto phrase = locatePhrase({30, 90}, phrases, 36);
+    expect("first irregular phrase", phrase.startSeconds == 30 && phrase.endSeconds == 37);
+    phrase = locatePhrase({30, 90}, phrases, 46);
+    expect("exact phrase boundary", phrase.startSeconds == 46 && phrase.endSeconds == 61);
+    phrase = locatePhrase({30, 90}, phrases, 89);
+    expect("last irregular phrase", phrase.startSeconds == 61 && phrase.endSeconds == 90);
+
     expect("bars 0", barsUntil(0) == 0);
     expect("bars half beat", barsUntil(0.5) == 1);
     expect("bars exactly 4 beats", barsUntil(4.0) == 1);
