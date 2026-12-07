@@ -2040,7 +2040,8 @@ QSGNode* ScrollingWaveformItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNod
                 auto& markers = isDownbeat ? downbeats : regularBeats;
                 const double linePosition = beat.positionSec * snapshot->linesPerSecond;
                 appendTicks(markers, beat.positionSec, color, tickLength, markerWidth);
-                if (!isDownbeat || !labelSpacing.accept(x, labelGap))
+                if (!isDownbeat || beat.barNumber < 1 || beat.positionSec < 0.0
+                    || !labelSpacing.accept(x, labelGap))
                     continue;
                 // Bar identifiers may repeat in a sparse or imported grid.
                 // Keep the preferred cache slot when possible, but never drop
@@ -2305,6 +2306,8 @@ QVariantList ScrollingWaveformItem::beatLabels() const
         const double x = viewportCenter
             + (beat.positionSec - playheadSec) * pixelsPerSecond;
         if (x < 0.0 || x > width)
+            continue;
+        if (beat.positionSec < 0.0 || (isDownbeat && beat.barNumber < 1))
             continue;
         if (isDownbeat
                 ? !downbeatSpacing.accept(x, kDownbeatTickGap)

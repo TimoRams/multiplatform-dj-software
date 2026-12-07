@@ -433,15 +433,26 @@ bool testLiveDeckFeatures(QString& error)
                 return true;
             };
             waveform->setPixelsPerPoint(2.0f);
-            downbeat.barNumber = 0;
+            downbeat.barNumber = 1;
             auto secondDownbeat = downbeat;
             secondDownbeat.positionSec = 96.0 / waveform->effectivePixelsPerSecond();
-            secondDownbeat.barNumber = 48;
-            if (!checkNumbers({downbeat, secondDownbeat}, "bar zero or colliding bar number did not render"))
+            secondDownbeat.barNumber = 49;
+            if (!checkNumbers({downbeat, secondDownbeat}, "bar one or colliding bar number did not render"))
                 return false;
             waveform->setPixelsPerPoint(0.006f);
             downbeat.barNumber = 2;
             if (!checkNumbers({downbeat}, "sparse bar number did not render at wide zoom"))
+                return false;
+            downbeat.barNumber = -1;
+            waveform->setPixelsPerPoint(2.0f);
+            secondDownbeat.barNumber = 1;
+            if (!checkNumbers({secondDownbeat}, "next positive bar label did not render"))
+                return false;
+            deck.getTrackData()->setBpmData(120.0, 0, 48000, {downbeat, secondDownbeat});
+            if (!require(wait([&] {
+                    const auto labels = waveform->beatLabels();
+                    return labels.size() == 1 && labels.front().toMap().value("text") == QStringLiteral("1");
+                }), "nonpositive bars must not be exposed as timeline numbers"))
                 return false;
         }
         {

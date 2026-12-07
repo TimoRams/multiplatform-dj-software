@@ -81,7 +81,7 @@ development and is not yet as stable as Linux or macOS.
   be playing. The offset clears when either deck pauses or reaches track end.
 - The scrolling waveform connects its top and bottom beat ticks with thin
   white lines. Bold white bar numbers sit at the bottom left of each
-  labeled downbeat, including bar zero and negative bars. Wide zoom spaces
+  labeled downbeat from bar one onward. Pickup and pre-roll ticks carry no bar number. Wide zoom spaces
   numbers by their actual screen positions, even on irregular grids.
   Close zoom adds lighter half-, quarter-, and
   eighth-beat ticks without changing the track's beatgrid. Zooming out prioritizes
