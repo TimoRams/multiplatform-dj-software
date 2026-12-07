@@ -118,7 +118,8 @@ public:
     };
     // 8× the analysis rate (1200 pps). At 48 kHz, 1 bin covers 5 samples.
     // At max zoom (40 px/pt) each bin spans 40/8 = 5 px → sub-pixel with Catmull-Rom.
-    static constexpr int PEAK_POINTS_PER_SECOND = 9600;
+    static constexpr int WAVEFORM_POINTS_PER_SECOND = 1200;
+    static constexpr int PEAK_POINTS_PER_SECOND = 8 * WAVEFORM_POINTS_PER_SECOND;
     static constexpr int SPECTRAL_POINTS_PER_SECOND = 150;
 
     // Fixed bin count for the progressive downsampled overview (built incrementally

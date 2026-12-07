@@ -149,7 +149,7 @@ int main(int argc, char** argv)
                   "waveform rebuild cancels the old writer without reloading audio");
     const auto noticeBegin = deckSource.indexOf(QStringLiteral("void DjEngine::onLibraryAnalysisStored"));
     const auto notice = deckSource.mid(noticeBegin, finishReload - noticeBegin);
-    ok &= require(librarySource.contains(QStringLiteral("m_trackData->createAnalysisSeed(), m_current.options, true"))
+    ok &= require(librarySource.contains(QStringLiteral("m_trackData->createAnalysisSeed(), m_current.options, m_reanalyze"))
                       && !librarySource.contains(QStringLiteral("WaveformCache::invalidateForFile"))
                       && !librarySource.contains(QStringLiteral("emit waveformInvalidationStarted"))
                       && !librarySource.contains(QStringLiteral("emit waveformInvalidationFinished"))

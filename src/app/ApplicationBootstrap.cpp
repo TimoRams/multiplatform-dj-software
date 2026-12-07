@@ -1271,6 +1271,92 @@ int runApplication(int argc, char *argv[])
                                 sendMouse(QEvent::MouseButtonPress, center, Qt::LeftButton, Qt::LeftButton);
                                 sendMouse(QEvent::MouseButtonRelease, center, Qt::LeftButton, Qt::NoButton);
                             };
+                            const auto* analyze = browser->findChild<QQuickItem*>(QStringLiteral("libraryAnalyzeMissing"));
+                            const auto* analyzeOptions = browser->findChild<QQuickItem*>(QStringLiteral("libraryAnalyzeOptions"));
+                            auto* analyzeMenu = browser->findChild<QObject*>(QStringLiteral("libraryAnalyzeOptionsMenu"));
+                            if (!analyze || !analyzeOptions || !analyzeMenu || !analyze->isVisible()
+                                || !analyzeOptions->isVisible()
+                                || analyze->mapToScene({analyze->width(), 0}).x() != analyzeOptions->mapToScene({0, 0}).x()) {
+                                std::fprintf(stderr, "[startup-smoke] Library analysis split control is unavailable\n");
+                                return false;
+                            }
+                            tap(analyzeOptions);
+                            if (!analyzeMenu->property("visible").toBool()) {
+                                std::fprintf(stderr, "[startup-smoke] Analysis dropdown did not open\n");
+                                return false;
+                            }
+                            QMetaObject::invokeMethod(analyzeMenu, "close");
+                            auto* analysisProgress = browser->findChild<QQuickItem*>(QStringLiteral("libraryAnalyzeProgressTrack"));
+                            const auto* divider = browser->findChild<QQuickItem*>(QStringLiteral("libraryAnalyzeDivider"));
+                            const QString previewId = QStringLiteral("startup-preview-fixture");
+                            const QString previewPath = dropDirectory.filePath(QStringLiteral("Preview fixture.wav"));
+                            if (!runtime.libraryDb->addTrack(previewId, QStringLiteral("Preview fixture"), {}, 120, previewPath)
+                                || !runtime.libraryDb->upsertMainCuePoint(previewId, 30.0))
+                                return false;
+                            runtime.libraryAnalysisManager->analyzeTrack(previewId, audioFixture.filePath(), {});
+                            const bool progressSpansDropdown = analysisProgress && divider
+                                && analysisProgress->isVisible() && !analyzeOptions->isEnabled()
+                                && !analyzeOptions->property("background").value<QObject*>()
+                                && analysisProgress->x() + analysisProgress->width()
+                                    == analyzeOptions->x() + analyzeOptions->width() - 1
+                                && divider->y() + divider->height() == analysisProgress->y();
+                            runtime.libraryAnalysisManager->cancel();
+                            if (!progressSpansDropdown) {
+                                std::fprintf(stderr, "[startup-smoke] Analysis progress did not span both segments\n");
+                                return false;
+                            }
+                            const auto findItem = [](auto&& self, QQuickItem* parent, const QString& name) -> QQuickItem* {
+                                if (parent->isVisible() && parent->objectName() == name)
+                                    return parent;
+                                for (auto* child : parent->childItems())
+                                    if (auto* match = self(self, child, name))
+                                        return match;
+                                return nullptr;
+                            };
+                            const auto findPreview = [&](auto&& self, QQuickItem* parent) -> QQuickItem* {
+                                if (parent->isVisible() && parent->objectName() == QStringLiteral("libraryTrackPreview")
+                                    && parent->property("trackPath").toString() == previewPath)
+                                    return parent;
+                                for (auto* child : parent->childItems())
+                                    if (auto* match = self(self, child))
+                                        return match;
+                                return nullptr;
+                            };
+                            auto* quickBrowser = qobject_cast<QQuickItem*>(browser);
+                            QQuickItem* preview = nullptr;
+                            timer.restart();
+                            while (quickBrowser && !preview && timer.elapsed() < 1500) {
+                                QCoreApplication::processEvents();
+                                preview = findPreview(findPreview, quickBrowser);
+                                QThread::msleep(2);
+                            }
+                            const auto markerName = QStringLiteral("libraryPreviewCue");
+                            auto* marker = preview ? findItem(findItem, preview, markerName) : nullptr;
+                            const auto atFraction = [](const QQuickItem* item, double fraction) {
+                                return item && std::abs(item->x() - fraction * item->parentItem()->width()) < .5;
+                            };
+                            if (!atFraction(marker, .25)
+                                || !runtime.libraryDb->upsertMainCuePoint(previewId, 90.0)
+                                || !atFraction(findItem(findItem, preview, markerName), .75)
+                                || !runtime.libraryDb->upsertMainCuePoint(previewId, -1.0)
+                                || findItem(findItem, preview, markerName)) {
+                                std::fprintf(stderr, "[startup-smoke] Waveform thumbnail did not update its cue position\n");
+                                return false;
+                            }
+                            const QSizeF compactPreviewSize = preview->size();
+                            window->setProperty("libraryBrowserExpanded", true);
+                            QCoreApplication::processEvents();
+                            preview = findPreview(findPreview, quickBrowser);
+                            const bool expandedPreview = preview
+                                && preview->width() >= compactPreviewSize.width() + 70
+                                && preview->height() > compactPreviewSize.height();
+                            window->setProperty("libraryBrowserExpanded", false);
+                            runtime.libraryDb->removeTrackFromLibrary(previewId);
+                            QCoreApplication::processEvents();
+                            if (!expandedPreview) {
+                                std::fprintf(stderr, "[startup-smoke] Big Mode did not enlarge the waveform thumbnail\n");
+                                return false;
+                            }
                             tap(cue);
                             tap(firstPad);
                             if (runtime.deckA->mainCueSec() < 0.0

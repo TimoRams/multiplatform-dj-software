@@ -284,7 +284,7 @@ public:
     bool beatgridLockedByUser() const { return m_beatGridInfo.lockedByUser; }
     void setSegmentsData(std::vector<TrackSegment> value) {
         m_segments = std::move(value);
-        if (!m_segments.empty()) m_sections.phrase = AnalysisSectionVersions::current().phrase;
+        if (hasBeatGrid()) m_sections.phrase = AnalysisSectionVersions::current().phrase;
     }
     std::vector<TrackSegment> getSegments() const { return m_segments; }
     void setKeyData(const QString& value) { m_detectedKey = value; }

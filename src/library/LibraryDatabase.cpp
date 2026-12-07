@@ -448,7 +448,8 @@ bool LibraryDatabase::requestAnalysisPersistence(const QString& trackId,
          {QStringLiteral(":type"), gridType},
          {QStringLiteral(":modified"), result.beatGrid.userModified ? 1 : 0},
          {QStringLiteral(":locked"), result.beatGrid.lockedByUser ? 1 : 0},
-         {QStringLiteral(":hasPhrases"), !result.phrases.empty()},
+         {QStringLiteral(":hasPhrases"), !result.phrases.empty()
+             || (writer == AnalysisWriter::Library && result.sections.phraseCurrent())},
          {QStringLiteral(":segments"), trackSegmentsToJson(result.phrases)},
          {QStringLiteral(":id"), trackId}}});
 

@@ -357,13 +357,9 @@ bool LibraryDatabase::removeTrackFromLibrary(const QString& trackId)
     }
 
     // Delete waveform cache files for each known file path.
-    constexpr int kPps = 600;
     for (const QString& fp : std::as_const(filePaths)) {
-        const QString cachePath = WaveformCache::cachePathFor(fp, kPps);
-        if (!cachePath.isEmpty() && QFile::exists(cachePath)) {
-            if (!QFile::remove(cachePath))
-                qWarning() << "[LibraryDatabase] Could not remove waveform cache:" << cachePath;
-        }
+        for (const int pps : {600, TrackData::WAVEFORM_POINTS_PER_SECOND})
+            WaveformCache::invalidateForFile(fp, pps);
     }
 
     scheduleTableModelRefresh();
@@ -469,10 +465,10 @@ QVariantList LibraryDatabase::getAllTrackAnalysisItems(bool includeAnalyzed) con
         "SELECT Tracks.id, COALESCE(Locations.file_path, ''), "
         "       COALESCE(Tracks.title, ''), COALESCE(Tracks.is_analyzed, 0) "
         "FROM Tracks "
-        "JOIN Locations ON Tracks.id = Locations.track_id ";
+        "LEFT JOIN Locations ON Tracks.id = Locations.track_id ";
     if (!includeAnalyzed)
         sql += "WHERE COALESCE(Tracks.is_analyzed, 0) = 0 ";
-    sql += "ORDER BY Tracks.title COLLATE NOCASE ASC";
+    sql += "ORDER BY Tracks.title COLLATE NOCASE ASC, Tracks.id, Locations.file_path";
 
     if (!q.exec(sql)) {
         qWarning() << "[LibraryDatabase] getAllTrackAnalysisItems:" << q.lastError().text();
@@ -503,11 +499,11 @@ QVariantList LibraryDatabase::getPlaylistAnalysisItems(const QString& playlistId
         "       COALESCE(Tracks.title, ''), COALESCE(Tracks.is_analyzed, 0) "
         "FROM PlaylistItems "
         "JOIN Tracks ON PlaylistItems.track_id = Tracks.id "
-        "JOIN Locations ON Tracks.id = Locations.track_id "
+        "LEFT JOIN Locations ON Tracks.id = Locations.track_id "
         "WHERE PlaylistItems.playlist_id = :pid ";
     if (!includeAnalyzed)
         sql += "AND COALESCE(Tracks.is_analyzed, 0) = 0 ";
-    sql += "ORDER BY PlaylistItems.position ASC";
+    sql += "ORDER BY PlaylistItems.position ASC, Locations.file_path";
 
     q.prepare(sql);
     q.bindValue(":pid", playlistId);
@@ -667,6 +663,7 @@ bool LibraryDatabase::upsertCuePoint(const QString& trackId,
         return false;
     }
 
+    emit trackCuesChanged(trackId);
     scheduleBackupSync();
 
     return true;
@@ -687,6 +684,7 @@ bool LibraryDatabase::deleteCuePoint(const QString& trackId, int cueIndex)
         return false;
     }
 
+    emit trackCuesChanged(trackId);
     scheduleBackupSync();
 
     return true;
@@ -814,6 +812,7 @@ bool LibraryDatabase::upsertMainCuePoint(const QString& trackId, double position
         return false;
     }
 
+    emit trackCuesChanged(trackId);
     scheduleBackupSync();
 
     return true;

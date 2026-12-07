@@ -2,6 +2,7 @@
 #include "deck/sync/DeckSync.h"
 #include "audio/AudioEngine.h"
 #include "waveform/WaveformAnalyzer.h"
+#include "waveform/WaveformCache.h"
 #include "audio/formats/AudioFormats.h"
 #include "audio/SamplerController.h"
 #include "app/AutomixController.h"
@@ -1598,6 +1599,24 @@ bool testAnalysisSettingsAndPersistence(QString& error)
             && database.getTrackMeta("analysis-track").value("rating").toInt() == 5
             && database.cuePointsForTrack("analysis-track").size() == 1,
             "rekordbox import overwrote the locked grid or missed metadata")) return false;
+
+        const auto waitForBatch = [](const LibraryAnalysisManager& manager) {
+            QElapsedTimer timer;
+            timer.start();
+            while (manager.running() && timer.elapsed() < 20000) {
+                QCoreApplication::processEvents();
+                QThread::msleep(1);
+            }
+            return !manager.running();
+        };
+        {
+            LibraryAnalysisManager batch;
+            batch.setLibraryDatabase(&database);
+            batch.analyzeAll(false);
+            if (!require(waitForBatch(batch) && batch.total() == 1 && batch.completed() == 1
+                         && batch.skipped() == 1 && batch.failed() == 0,
+                         "missing-only batch must skip the empty file and exclude the analyzed track")) return false;
+        }
 #if BROCKDJ_HAS_BEAT_THIS
         const auto trackPath = directory.filePath(QStringLiteral("neural-reanalysis.wav"));
         const auto writeRhythm = [&] {
@@ -1621,6 +1640,19 @@ bool testAnalysisSettingsAndPersistence(QString& error)
         const auto trackId = QStringLiteral("neural-reanalysis");
         if (!require(writeRhythm() && database.addTrack(trackId, "Reanalysis", "Fixture", 8, trackPath),
                      "cannot create neural reanalysis fixture")) return false;
+        {
+            settings.setBeatAnalysisEngine(QStringLiteral("classic"));
+            LibraryAnalysisManager batch;
+            batch.setLibraryDatabase(&database);
+            batch.analyzeAll(false);
+            LibraryDatabase::AnalysisSnapshot stored;
+            WaveformCache::RenderInfo renderInfo;
+            if (!require(waitForBatch(batch) && batch.total() == 2 && batch.completed() == 2
+                         && batch.skipped() == 1 && batch.failed() == 0
+                         && database.tryGetAnalysisData(trackId, &stored) && stored.isAnalyzed
+                         && WaveformCache::inspectRenderCache(trackPath, TrackData::WAVEFORM_POINTS_PER_SECOND, &renderInfo),
+                         "missing-only batch must analyze available audio and write the deck waveform cache")) return false;
+        }
         auto seeded = automatic;
         seeded.beatFingerprint = analysis::AnalysisOptions{}.dspFingerprint();
         const auto nextWrite = writes + 1;
@@ -1711,7 +1743,21 @@ bool testAnalysisSettingsAndPersistence(QString& error)
         const bool olderDeckResultDidNotWin = deck.currentSegments() == storedPhrases
             && deck.getTrackData()->getBpm() == seeded.bpm;
         settings.setBeatAnalysisEngine(QStringLiteral("small"));
-        const bool preferenceWorks = runLibraryAnalysis({});
+        LibraryAnalysisManager batch;
+        batch.setLibraryDatabase(&database);
+        const bool alternateAdded = database.addTrack(trackId, "Reanalysis", "Fixture", 8,
+                                                      directory.filePath("absent-first-location.wav"));
+        // Re-seed with a different automatic grid so the batch has to replace
+        // it, not just report success using the prior Small fingerprint.
+        const auto batchSeedWrite = writes + 1;
+        const bool seedStored = database.requestAnalysisPersistence(trackId, seeded) && wait(batchSeedWrite);
+        batch.analyzeAll(true);
+        LibraryDatabase::AnalysisSnapshot batchResult;
+        const bool preferenceWorks = waitForBatch(batch) && alternateAdded && seedStored
+            && batch.total() == 3 && batch.completed() == 3 && batch.skipped() == 2 && batch.failed() == 0
+            && database.tryGetAnalysisData(trackId, &batchResult)
+            && batchResult.beatFingerprint == settings.analysisOptions().fingerprint()
+            && std::abs(batchResult.bpm - 120.0) < 1.0;
         deck.prepareForShutdown();
         bus.releaseResources();
         deck.releaseTransportReaders();
@@ -1722,7 +1768,7 @@ bool testAnalysisSettingsAndPersistence(QString& error)
             || !require(overrideWorks, "one-track AI override did not run and store Small independently of Settings")
             || !require(reanalysisUpdatesPlayingDeck, "stored reanalysis must replace old displayed phrases while playback continues")
             || !require(olderDeckResultDidNotWin, "pausing must not replace library reanalysis with an older deck result")
-            || !require(preferenceWorks, "reanalysis did not rerun Small and report inference and database completion"))
+            || !require(preferenceWorks, "batch reanalysis did not replace the old grid using the available alternate location"))
             return false;
 #endif
     }

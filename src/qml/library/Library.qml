@@ -62,7 +62,7 @@ Rectangle {
     }
 
     function columnWidth(key) {
-        return columnWidths[key] || columnSpecs[key].width
+        return columnWidths[key] || (key === "waveform" && widePreview ? 232 : columnSpecs[key].width)
     }
 
     function tableViewportWidth(viewWidth) {
@@ -663,7 +663,7 @@ Rectangle {
     readonly property color textMeta:    Design.UiTheme.textLabel
     readonly property color textNav:     Design.UiTheme.textSecondary
 
-    readonly property int rowH:       workspaceMode ? (workspaceViewMode === "normal" ? 36
+    readonly property int rowH:       workspaceMode ? (widePreview ? 42
         : workspaceViewMode === "standard" ? 30 : 24) : 34
     readonly property int hdrH:       workspaceMode ? 28 : 34
     readonly property int toolbarH:   workspaceMode ? 40 : touchMode ? 56 : 48
@@ -672,6 +672,9 @@ Rectangle {
     property string workspaceViewMode: "compact"
     property string aioViewMode: "normal"
     readonly property string trackViewMode: workspaceMode ? "compact" : touchMode ? aioViewMode : viewMode
+    readonly property bool widePreview: workspaceMode
+        ? workspaceViewMode === "normal" || window.libraryBrowserExpanded === true
+        : trackViewMode === "normal" || window.libraryExpanded === true
     readonly property string workspaceSourceLabel: activeTab === "playlist" ? currentPlaylistName
         : activeTab === "smartcoll" ? currentSmartCollectionName
         : activeTab === "usb" ? (workspaceMode && !workspaceProviderReady
@@ -2038,12 +2041,12 @@ Rectangle {
         savePlaylistSort(currentPlaylistId)
     }
 
-    function startAnalyzeCurrentView() {
-        if (!libraryAnalyzer) return
+    function startAnalyzeCurrentView(includeAnalyzed) {
+        if (!libraryAnalyzer || libraryAnalyzer.running) return
         if (activeTab === "playlist" && currentPlaylistId)
-            libraryAnalyzer.analyzePlaylist(currentPlaylistId, false)
+            libraryAnalyzer.analyzePlaylist(currentPlaylistId, includeAnalyzed === true)
         else
-            libraryAnalyzer.analyzeAll(false)
+            libraryAnalyzer.analyzeAll(includeAnalyzed === true)
     }
 
     function startStemPreanalysisCurrentView() {
@@ -2912,10 +2915,32 @@ Rectangle {
 
     component TrackPreviewCell: Rectangle {
         id: previewCell
+        objectName: "libraryTrackPreview"
         required property string trackPath
+        required property string trackId
+        required property real duration
         required property bool analyzed
         readonly property var player: typeof libraryPreview !== "undefined" ? libraryPreview : null
+        readonly property var cueDb: typeof libraryDb !== "undefined" && !libraryRoot.isExternalTrack(trackId)
+            ? libraryDb : null
         readonly property bool playing: !!player && player.playing && player.currentPath === trackPath
+        property int waveformRevision: 0
+        property int cueRevision: 0
+        readonly property var cues: {
+            const revision = cueRevision
+            if (!visible || !cueDb || !trackId || duration <= 0)
+                return []
+            const hotCues = cueDb.cuePointsForTrack(trackId)
+            const mainCue = cueDb.mainCuePointForTrack(trackId)
+            const markers = []
+            if (mainCue >= 0 && mainCue <= duration)
+                markers.push({ positionSec: mainCue, color: Design.UiTheme.cue })
+            for (const cue of hotCues) {
+                if (cue.positionSec >= 0 && cue.positionSec <= duration)
+                    markers.push(cue)
+            }
+            return markers
+        }
         property real token: 0
         color: Design.UiTheme.panelInset
         clip: true
@@ -2930,15 +2955,28 @@ Rectangle {
         onVisibleChanged: if (!visible) endPreview()
         Component.onDestruction: endPreview()
 
+        Connections {
+            target: previewCell.cueDb
+            function onTrackCuesChanged(trackId) {
+                if (trackId === previewCell.trackId)
+                    ++previewCell.cueRevision
+            }
+            function onAnalysisUpdated(trackId) {
+                if (trackId === previewCell.trackId)
+                    ++previewCell.waveformRevision
+            }
+        }
+
         Image {
             id: previewImage
             anchors.fill: parent
             anchors.margins: 2
             asynchronous: true
+            cache: false
             sourceSize.width: 384
             source: previewCell.visible && previewCell.trackPath
                 ? "image://trackpreview/" + encodeURIComponent(previewCell.trackPath)
-                    + "/" + (previewCell.analyzed ? "1" : "0") : ""
+                    + "/" + (previewCell.analyzed ? "1" : "0") + "-" + previewCell.waveformRevision : ""
             visible: status === Image.Ready && implicitWidth > 1
         }
 
@@ -2950,9 +2988,26 @@ Rectangle {
             font.pixelSize: window.sp(10)
         }
 
+        Item {
+            anchors.fill: previewImage
+            Repeater {
+                model: previewCell.cues
+                delegate: Rectangle {
+                    required property var modelData
+                    objectName: "libraryPreviewCue"
+                    x: Math.max(0, Math.min(parent.width - width,
+                        parent.width * modelData.positionSec / previewCell.duration))
+                    width: 1
+                    height: parent.height
+                    color: modelData.color || Design.UiTheme.cue
+                }
+            }
+        }
+
         Rectangle {
             visible: previewCell.playing
-            x: Math.min(parent.width - width, parent.width * (previewCell.playing ? previewCell.player.progress : 0))
+            x: previewImage.x + Math.min(previewImage.width - width,
+                previewImage.width * (previewCell.playing ? previewCell.player.progress : 0))
             width: 1
             height: parent.height
             color: Design.UiTheme.playhead
@@ -2965,7 +3020,9 @@ Rectangle {
             preventStealing: true
             Accessible.name: qsTr("An dieser Position vorhören")
             onPressed: mouse => {
-                previewCell.token = previewCell.player.beginMomentaryPreview(previewCell.trackPath, mouse.x / width)
+                const position = (mouse.x - previewImage.x) / Math.max(1, previewImage.width)
+                previewCell.token = previewCell.player.beginMomentaryPreview(previewCell.trackPath,
+                    Math.max(0, Math.min(1, position)))
             }
             onReleased: previewCell.endPreview()
             onCanceled: previewCell.endPreview()
@@ -3790,7 +3847,7 @@ Rectangle {
         property string rowAlbum: ""
         property string rowGenre: ""
         property string rowComment: ""
-        property int    rowDurationSec: 0
+        property real   rowDurationSec: 0
         property real   rowBpm: 0
         property string rowKey: ""
         property int    rowBitrateKbps: 0
@@ -4107,6 +4164,8 @@ Rectangle {
                                     && trackCell.x < libraryRoot.columnOffset + libraryRoot.tableViewportWidth(tr.viewWidth)
                                 sourceComponent: TrackPreviewCell {
                                     trackPath: tr.rowFilePath
+                                    trackId: tr.rowTrackId
+                                    duration: tr.rowDurationSec
                                     analyzed: tr.rowIsAnalyzed
                                 }
                             }
@@ -4209,7 +4268,7 @@ Rectangle {
                 text: tr.rowIsHistory && tr.rowPlayedAt > 0
                       ? libraryRoot.formatHistoryTime(tr.rowPlayedAt)
                       : tr.rowDurationSec > 0
-                      ? (Math.floor(tr.rowDurationSec / 60) + ":" + ("0" + (tr.rowDurationSec % 60)).slice(-2))
+                      ? libraryRoot.formatPreviewTime(tr.rowDurationSec)
                       : "—"
                 color: tr.rowIsHistory ? libraryRoot.accentBlueLt
                     : (tr.rowDurationSec > 0 ? libraryRoot.textMeta : libraryRoot.textDim)
@@ -4663,9 +4722,11 @@ Rectangle {
 
                 TrackPreviewCell {
                     visible: !libraryRoot.workspaceColumnTable
-                    width: 68
-                    height: Math.min(24, tr.height)
+                    width: libraryRoot.widePreview ? 116 : 68
+                    height: Math.min(libraryRoot.widePreview ? 34 : 24, tr.height - 4)
                     trackPath: tr.rowFilePath
+                    trackId: tr.rowTrackId
+                    duration: tr.rowDurationSec
                     analyzed: tr.rowIsAnalyzed
                 }
 
@@ -6050,7 +6111,8 @@ Rectangle {
                     // ── Analyse button (combined with progress fill) ────────
                     Rectangle {
                         id: analyzeBtn
-                        Layout.preferredWidth: libraryRoot.workspaceMode ? 98 : libraryRoot.touchMode ? 148 : 176
+                        objectName: "libraryAnalyzeSplitButton"
+                        Layout.preferredWidth: libraryRoot.touchMode ? 186 : 164
                         Layout.preferredHeight: libraryRoot.touchMode ? 40 : 32
                         Layout.alignment: Qt.AlignVCenter
                         radius: 0; clip: true
@@ -6075,6 +6137,7 @@ Rectangle {
                         }
 
                         Rectangle {
+                            objectName: "libraryAnalyzeProgressTrack"
                             anchors.left: parent.left
                             anchors.right: parent.right
                             anchors.bottom: parent.bottom
@@ -6092,7 +6155,8 @@ Rectangle {
                         }
 
                         Row {
-                            anchors.centerIn: parent
+                            anchors.horizontalCenter: analyzeHover.horizontalCenter
+                            anchors.verticalCenter: parent.verticalCenter
                             spacing: 6
 
                             Text {
@@ -6103,13 +6167,13 @@ Rectangle {
                                 anchors.verticalCenter: parent.verticalCenter
                             }
                             Text {
-                                text: libraryAnalyzer && libraryAnalyzer.running ? "Stop" : "Analyse"
+                                text: libraryAnalyzer && libraryAnalyzer.running ? qsTr("Stopp") : qsTr("Alles analysieren")
                                 color: libraryRoot.textPrimary
                                 font.pixelSize: window.sp(10); font.weight: Font.Medium
                                 anchors.verticalCenter: parent.verticalCenter
                             }
                             Text {
-                                visible: !libraryRoot.workspaceMode && libraryAnalyzer !== null && libraryAnalyzer !== undefined
+                                visible: libraryAnalyzer !== null && libraryAnalyzer !== undefined
                                          && libraryAnalyzer.running && libraryAnalyzer.total > 0
                                 text: Math.round((libraryAnalyzer ? libraryAnalyzer.progress : 0) * 100)
                                       + "%  " + Math.min(libraryAnalyzer ? libraryAnalyzer.total : 0,
@@ -6123,12 +6187,62 @@ Rectangle {
 
                         MouseArea {
                             id: analyzeHover
-                            anchors.fill: parent
+                            objectName: "libraryAnalyzeMissing"
+                            anchors.left: parent.left
+                            anchors.right: analyzeOptions.left
+                            anchors.top: parent.top
+                            anchors.bottom: parent.bottom
                             hoverEnabled: true; cursorShape: Qt.PointingHandCursor
                             onClicked: {
                                 if (!libraryAnalyzer) return
                                 if (libraryAnalyzer.running) libraryAnalyzer.cancel()
                                 else libraryRoot.startAnalyzeCurrentView()
+                            }
+                        }
+                        Rectangle {
+                            objectName: "libraryAnalyzeDivider"
+                            anchors.left: analyzeOptions.left
+                            anchors.top: parent.top
+                            anchors.bottom: parent.bottom
+                            anchors.topMargin: analyzeBtn.border.width
+                            anchors.bottomMargin: analyzeBtn.border.width + (libraryRoot.analysisJob && libraryRoot.analysisJob.running ? 2 : 0)
+                            width: 1
+                            color: analyzeBtn.border.color
+                        }
+                        Button {
+                            id: analyzeOptions
+                            objectName: "libraryAnalyzeOptions"
+                            anchors.right: parent.right
+                            anchors.top: parent.top
+                            anchors.bottom: parent.bottom
+                            width: libraryRoot.touchMode ? 40 : 30
+                            text: "▾"
+                            contentItem: Text {
+                                text: analyzeOptions.text
+                                color: !analyzeOptions.enabled ? libraryRoot.textDim
+                                    : analyzeOptions.hovered || analyzeOptions.activeFocus ? libraryRoot.accentBlueLt
+                                    : libraryRoot.textPrimary
+                                horizontalAlignment: Text.AlignHCenter
+                                verticalAlignment: Text.AlignVCenter
+                            }
+                            background: null
+                            Accessible.name: qsTr("Analyseoptionen")
+                            enabled: !!libraryRoot.analysisJob && !libraryRoot.analysisJob.running
+                            onClicked: analyzeOptionsMenu.open()
+
+                            LibraryMenu {
+                                id: analyzeOptionsMenu
+                                objectName: "libraryAnalyzeOptionsMenu"
+                                y: analyzeOptions.height
+                                x: analyzeOptions.width - width
+                                Design.MenuEntry {
+                                    text: qsTr("Nur noch nicht analysierte Tracks")
+                                    onTriggered: libraryRoot.startAnalyzeCurrentView(false)
+                                }
+                                Design.MenuEntry {
+                                    text: qsTr("Alles neu analysieren")
+                                    onTriggered: libraryRoot.startAnalyzeCurrentView(true)
+                                }
                             }
                         }
                     }
@@ -7921,7 +8035,7 @@ Rectangle {
                                     rowAlbum: modelData.album || ""
                                     rowGenre: modelData.genre || ""
                                     rowComment: modelData.comment || ""
-                                    rowDurationSec: Math.round(modelData.durationSec || 0)
+                                    rowDurationSec: modelData.durationSec || 0
                                     rowBpm: modelData.bpm || 0
                                     rowKey: modelData.key || ""
                                     rowBitrateKbps: modelData.bitrateKbps || 0
@@ -8492,9 +8606,12 @@ Rectangle {
             const items = []
             if (desktopToolbar.narrow && (libraryRoot.activeTab === "library" || libraryRoot.activeTab === "playlist")
                     && libraryRoot.analysisJob) {
-                items.push({ label: libraryRoot.analysisJob.running ? qsTr("Stop analysis") : qsTr("Analyze tracks"),
+                items.push({ label: libraryRoot.analysisJob.running ? qsTr("Analyse stoppen") : qsTr("Nur noch nicht analysierte Tracks"),
                     handler: () => libraryRoot.analysisJob.running
-                        ? libraryRoot.analysisJob.cancel() : libraryRoot.startAnalyzeCurrentView() })
+                        ? libraryRoot.analysisJob.cancel() : libraryRoot.startAnalyzeCurrentView(false) })
+                if (!libraryRoot.analysisJob.running)
+                    items.push({ label: qsTr("Alles neu analysieren"),
+                        handler: () => libraryRoot.startAnalyzeCurrentView(true) })
             }
             if (desktopToolbar.narrow && libraryRoot.workspaceColumnTable)
                 items.push({ label: qsTr("Columns…"), handler: () => libraryRoot.openColumnMenu() })

@@ -29,7 +29,6 @@ using namespace brockdj::library;
 namespace {
 
 const QString kLastMissingScanKey = QStringLiteral("health_last_missing_scan");
-constexpr int kWaveformPps = 600;
 
 QString fromTagString(const TagLib::String& value)
 {
@@ -382,11 +381,15 @@ bool LibraryDatabase::relocateMissingTracks(const QString& folderUrlOrPath)
                 q.bindValue(QStringLiteral(":old"), it.key());
                 q.exec();
                 // Keep the cached waveform so the moved file does not need a re-render.
-                const QString oldCache = WaveformCache::cachePathFor(it.key(), kWaveformPps);
-                const QString newCache = WaveformCache::cachePathFor(it.value(), kWaveformPps);
-                if (!oldCache.isEmpty() && !newCache.isEmpty() && QFile::exists(oldCache)
-                    && !QFile::exists(newCache))
-                    QFile::rename(oldCache, newCache);
+                for (const int pps : {600, TrackData::WAVEFORM_POINTS_PER_SECOND}) {
+                    for (const auto cachePath : {WaveformCache::cachePathFor, WaveformCache::renderCachePathFor}) {
+                        const auto oldCache = cachePath(it.key(), pps);
+                        const auto newCache = cachePath(it.value(), pps);
+                        if (oldCache != newCache && QFile::exists(oldCache) && !QFile::exists(newCache)
+                            && !QFile::rename(oldCache, newCache))
+                            qWarning() << "[LibraryDatabase] Could not move waveform cache:" << oldCache;
+                    }
+                }
                 ++relocated;
             }
         }

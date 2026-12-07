@@ -156,7 +156,7 @@ class DjEngine : public QObject
     Q_PROPERTY(QVariantList stemEffects READ stemEffects NOTIFY stemGainsChanged)
 
 public:
-    static constexpr double WAVEFORM_POINTS_PER_SECOND = 1200.0;
+    static constexpr double WAVEFORM_POINTS_PER_SECOND = TrackData::WAVEFORM_POINTS_PER_SECOND;
     // Silent pre-roll zone before track start (t=0): waveform/beatgrid extends backward,
     // audio output is silence (JUCE transport stays at 0 during pre-roll).
     static constexpr double PRE_ROLL_SECONDS = TransportLimits::kPreRollSeconds;

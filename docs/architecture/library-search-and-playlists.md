@@ -68,7 +68,19 @@ ending with `healthTaskFinished(task, result)`:
 | `refreshTagsFromFiles()` | re-reads artist/title for `health:noinfo` tracks with TagLib, falling back to "Artist - Title" file names; only placeholder values are replaced |
 | `removeMissingTracks()` | (synchronous, confirmed in the UI) removes tracks whose every location is missing |
 
-Unanalysed tracks use `libraryAnalyzer.analyzeAll()`. The pure helpers
+The **Alles analysieren** button queues only unanalysed tracks; its dropdown
+also offers **Alles neu analysieren**. In a playlist both actions are scoped to
+that playlist. The batch checks all known locations for a track and reports
+missing files as skipped. A reanalysis recomputes musical metadata without
+removing a manually edited or locked grid. A valid waveform cache is reused;
+uncached waveforms are written at the same resolution used by the decks.
+The progress strip spans both halves of the split button. The expanded browser
+and comfortable row layout use larger waveform previews by default without
+overwriting custom column widths. Local main cues and hot cues update in
+visible previews when they are edited; waveform previews refresh on a new
+analysis result even when the track was already marked as analysed.
+
+The pure helpers
 (`CollectionHealth.*`: filename parsing, relocation matching) are covered by
 `library_search_tests`; the database round trip (scan, ignore, relocate) by the
 CI runtime smoke test.

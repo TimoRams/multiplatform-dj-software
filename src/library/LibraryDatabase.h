@@ -255,6 +255,7 @@ signals:
     void libraryAnalysisStored(const QString& trackId);
     void libraryAnalysisPersistenceFinished(quint64 requestId, bool success, const QString& error);
     void analysisUpdated(const QString& trackId);
+    void trackCuesChanged(const QString& trackId);
     void mirroredDatabaseStatusChanged();
     void recoveryWarningNeededChanged();
     void playlistsChanged();

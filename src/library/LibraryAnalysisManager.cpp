@@ -2,13 +2,13 @@
 #include "LibraryAnalysisManager.h"
 
 #include "LibraryDatabase.h"
-#include "waveform/WaveformCache.h"
 #include "app/SettingsManager.h"
 
 #include <QDebug>
 #include <QFileInfo>
 #include <QMetaObject>
-#include <QPointer>
+#include <QHash>
+#include <utility>
 
 #include <algorithm>
 
@@ -67,8 +67,7 @@ void LibraryAnalysisManager::analyzeAll(bool includeAnalyzed)
     if (!m_db)
         return;
 
-    enqueue(m_db->getAllTrackAnalysisItems(includeAnalyzed),
-            analysis::AnalysisPriority::BackgroundLibrary);
+    enqueue(m_db->getAllTrackAnalysisItems(includeAnalyzed), includeAnalyzed, true);
 }
 
 void LibraryAnalysisManager::analyzePlaylist(const QString& playlistId, bool includeAnalyzed)
@@ -76,8 +75,7 @@ void LibraryAnalysisManager::analyzePlaylist(const QString& playlistId, bool inc
     if (!m_db || playlistId.isEmpty())
         return;
 
-    enqueue(m_db->getPlaylistAnalysisItems(playlistId, includeAnalyzed),
-            analysis::AnalysisPriority::VisibleLibrary);
+    enqueue(m_db->getPlaylistAnalysisItems(playlistId, includeAnalyzed), includeAnalyzed, true);
 }
 
 void LibraryAnalysisManager::analyzeTrack(const QString& trackId,
@@ -91,7 +89,7 @@ void LibraryAnalysisManager::analyzeTrack(const QString& trackId,
     item.insert(QStringLiteral("trackId"), trackId);
     item.insert(QStringLiteral("filePath"), filePath);
     item.insert(QStringLiteral("title"), title);
-    enqueue({item}, analysis::AnalysisPriority::UserSelected, engine);
+    enqueue({item}, true, false, engine);
 }
 
 void LibraryAnalysisManager::clearLastResult()
@@ -125,6 +123,7 @@ void LibraryAnalysisManager::cancel()
     m_total = 0;
     m_completed = 0;
     m_failed = 0;
+    m_skipped = 0;
     m_currentProgress = 0.0;
     m_currentTitle.clear();
     m_status = {};
@@ -137,28 +136,31 @@ void LibraryAnalysisManager::cancel()
         emit progressChanged();
 }
 
-void LibraryAnalysisManager::enqueue(const QVariantList& items, analysis::AnalysisPriority priority,
+void LibraryAnalysisManager::enqueue(const QVariantList& items, bool reanalyze, bool batch,
                                      const QString& engine)
 {
     cancel();
 
     m_cancelRequested = false;
-    m_queue.clear();
+    m_batch = batch;
+    m_reanalyze = reanalyze;
     auto options = SettingsManager::getInstance().analysisOptions();
     if (engine == QLatin1String("small")) options.beatEngine = analysis::BeatEngine::Small;
     else if (engine == QLatin1String("full")) options.beatEngine = analysis::BeatEngine::Full;
     else if (engine == QLatin1String("classic")) options.beatEngine = analysis::BeatEngine::Classic;
-    for (const QVariant& item : items) {
-        const QueueItem q = queueItemFromMap(item.toMap());
-        if (!q.trackId.isEmpty() && !q.filePath.isEmpty()) {
-            auto queued = q;
-            queued.options = options;
-            queued.priority = priority;
-            const QFileInfo info(queued.filePath);
-            queued.key = info.canonicalFilePath() + QLatin1Char('|')
-                + QString::number(info.size()) + QLatin1Char('|')
-                + QString::number(analysis::kCurrentAnalysisVersion) + QLatin1Char('|') + queued.options.fingerprint();
-            (void)m_queue.push(std::move(queued));
+    QHash<QString, std::size_t> byTrackId;
+    for (const auto& value : items) {
+        const auto item = value.toMap();
+        const auto id = item.value(QStringLiteral("trackId")).toString();
+        if (id.isEmpty())
+            continue;
+        const auto index = byTrackId.constFind(id);
+        const auto path = item.value(QStringLiteral("filePath")).toString();
+        if (index == byTrackId.cend()) {
+            byTrackId.insert(id, m_queue.size());
+            m_queue.push_back({id, {}, item.value(QStringLiteral("title")).toString(), {path}, options});
+        } else if (!m_queue[*index].locations.contains(path)) {
+            m_queue[*index].locations.push_back(path);
         }
     }
 
@@ -168,6 +170,8 @@ void LibraryAnalysisManager::enqueue(const QVariantList& items, analysis::Analys
     m_currentProgress = 0.0;
     m_currentTitle.clear();
     m_running = m_total > 0;
+    if (!m_running)
+        m_lastResult = tr("Keine Tracks für diese Analyse gefunden");
     emit stateChanged();
     emit progressChanged();
 
@@ -181,6 +185,9 @@ void LibraryAnalysisManager::startNext()
         return;
 
     if (m_queue.empty()) {
+        if (m_batch)
+            m_lastResult = tr("%1 analysiert · %2 übersprungen · %3 fehlgeschlagen")
+                .arg(m_completed - m_skipped - m_failed).arg(m_skipped).arg(m_failed);
         m_running = false;
         m_currentTitle.clear();
         m_status = {};
@@ -193,29 +200,52 @@ void LibraryAnalysisManager::startNext()
         return;
     }
 
-    const auto next = m_queue.pop();
-    if (!next) return;
-    m_current = *next;
+    m_current = std::move(m_queue.front());
+    m_queue.pop_front();
+    for (const auto& path : std::as_const(m_current.locations)) {
+        const QFileInfo file(path);
+        if (file.isFile() && file.isReadable() && file.size() > 0) {
+            m_current.filePath = path;
+            break;
+        }
+    }
     m_currentProgress = 0.0;
     m_currentTitle = !m_current.title.isEmpty()
         ? m_current.title
-        : QFileInfo(m_current.filePath).completeBaseName();
+        : QFileInfo(m_current.locations.value(0)).completeBaseName();
+    if (m_current.filePath.isEmpty()) {
+        ++m_skipped;
+        ++m_completed;
+        m_lastResult = tr("Übersprungen · keine lesbare Audiodatei · %1").arg(m_currentTitle);
+        emit progressChanged();
+        // Yield between skipped files so an offline drive doesn't freeze the UI.
+        QTimer::singleShot(0, this, [this, generation = m_jobGeneration] {
+            if (m_jobGeneration == generation)
+                startNext();
+        });
+        return;
+    }
     m_status = {tr("Analyse vorbereiten"), {}};
     emit progressChanged();
 
     m_trackData = std::make_unique<TrackData>();
+    m_hadAutomaticGrid = false;
     if (m_db) {
         LibraryDatabase::AnalysisSnapshot snapshot;
         if (m_db->tryGetAnalysisData(m_current.trackId, &snapshot)) {
-            m_trackData->setBpmData(snapshot.bpm, snapshot.firstBeatSample, snapshot.sampleRate,
-                                   snapshot.beatGrid, snapshot.confidence, snapshot.beatGridInfo);
-            m_trackData->setKeyData(snapshot.key);
-            m_trackData->setAnalysisProvenance(snapshot.sectionVersions, snapshot.beatFingerprint, snapshot.keyFingerprint);
+            const bool protectedGrid = snapshot.beatGridInfo.protectedFromAnalysis();
+            m_hadAutomaticGrid = m_reanalyze && !protectedGrid && !snapshot.beatGrid.empty();
+            if (protectedGrid) {
+                m_trackData->setBpmData(snapshot.bpm, snapshot.firstBeatSample, snapshot.sampleRate,
+                                       snapshot.beatGrid, snapshot.confidence, snapshot.beatGridInfo);
+                auto sections = snapshot.sectionVersions;
+                sections.key = sections.phrase = 0;
+                m_trackData->setAnalysisProvenance(sections, snapshot.beatFingerprint, {});
+            }
         }
     }
     m_analyzer = std::make_unique<WaveformAnalyzer>(
-        &m_formatManager,
-        600);
+        &m_formatManager, TrackData::WAVEFORM_POINTS_PER_SECOND);
 
     ++m_jobGeneration;
     m_analysisMailbox = std::make_shared<AnalyzerResultMailbox>();
@@ -234,7 +264,7 @@ void LibraryAnalysisManager::startNext()
         mailbox->publish({completed, generation, filePath, std::move(result)});
     });
     m_currentGeneration = m_analyzer->startAnalysis(
-        m_current.filePath, 0.0, 0, m_trackData->createAnalysisSeed(), m_current.options, true);
+        m_current.filePath, 0.0, 0, m_trackData->createAnalysisSeed(), m_current.options, m_reanalyze);
     m_resultDrainTimer.start();
 }
 
@@ -269,6 +299,15 @@ void LibraryAnalysisManager::drainAnalysisMailbox()
             return;
         const auto& result = completion->result;
         const QFileInfo file(completion->filePath);
+        if (!file.isFile() || !file.isReadable() || file.size() <= 0) {
+            ++m_skipped;
+            finishCurrent(true, tr("Übersprungen · Datei nicht mehr verfügbar"));
+            return;
+        }
+        if (completion->completed && result && m_hadAutomaticGrid && result->beats.empty()) {
+            finishCurrent(false, tr("Kein neues Beatgrid erkannt · bisherige Analyse beibehalten"));
+            return;
+        }
         const bool queued = completion->completed && result && m_db && file.isFile()
             && static_cast<std::uint64_t>(file.size()) == result->identity.fileSize
             && file.lastModified().toMSecsSinceEpoch() == result->identity.fileModifiedMs
@@ -323,7 +362,7 @@ void LibraryAnalysisManager::finishCurrent(bool completed, const QString& error)
         qWarning() << "[LibraryAnalysisManager] Analysis did not finish:" << m_current.filePath;
     }
 
-    const auto result = completed
+    const auto result = completed && !error.isEmpty() ? error : completed
         ? (m_status.beatResult.isEmpty() ? tr("Analyse gespeichert")
             : tr("%1 · Analyse gespeichert").arg(m_status.beatResult))
         : (error.isEmpty() ? tr("Analyse fehlgeschlagen") : error);
@@ -339,13 +378,4 @@ void LibraryAnalysisManager::finishCurrent(bool completed, const QString& error)
     m_trackData.reset();
 
     startNext();
-}
-
-LibraryAnalysisManager::QueueItem LibraryAnalysisManager::queueItemFromMap(const QVariantMap& map)
-{
-    QueueItem item;
-    item.trackId = map.value(QStringLiteral("trackId")).toString();
-    item.filePath = map.value(QStringLiteral("filePath")).toString();
-    item.title = map.value(QStringLiteral("title")).toString();
-    return item;
 }
