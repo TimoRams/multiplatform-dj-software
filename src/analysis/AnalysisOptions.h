@@ -39,8 +39,8 @@ struct AnalysisOptions {
     [[nodiscard]] QString fingerprint() const {
         const auto dsp = dspFingerprint();
         switch (beatEngine) {
-        case BeatEngine::Small: return dsp + QStringLiteral(":beat-this-small0-53fda6e9-v1");
-        case BeatEngine::Full: return dsp + QStringLiteral(":beat-this-final0-a7e2c68b-v1");
+        case BeatEngine::Small: return dsp + QStringLiteral(":beat-this-small0-53fda6e9-v2");
+        case BeatEngine::Full: return dsp + QStringLiteral(":beat-this-final0-a7e2c68b-v2");
         case BeatEngine::Classic: return dsp;
         }
         return dsp;

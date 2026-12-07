@@ -77,10 +77,16 @@ BeatGridFitResult fitGrid(const Peaks& peaks, const AnalysisFeatures& features,
     if (!std::isfinite(peaks.beats.front()) || peaks.beats.front() < 0
         || !std::isfinite(peaks.beats.back()) || peaks.beats.back() > duration + 0.001)
         return result;
+    auto predictions = std::span<const double>(peaks.beats);
+    // The centered frontend includes a terminal frame when the duration
+    // lands exactly on a hop. That frame cannot start a beat in the audio.
+    while (!predictions.empty() && predictions.back() >= duration)
+        predictions = predictions.first(predictions.size() - 1);
+    if (predictions.size() < 8) return result;
     std::vector<double> intervals;
-    intervals.reserve(peaks.beats.size() - 1);
-    for (std::size_t i = 1; i < peaks.beats.size(); ++i) {
-        const double interval = peaks.beats[i] - peaks.beats[i - 1];
+    intervals.reserve(predictions.size() - 1);
+    for (std::size_t i = 1; i < predictions.size(); ++i) {
+        const double interval = predictions[i] - predictions[i - 1];
         if (!std::isfinite(interval) || interval <= 0) return {};
         intervals.push_back(interval);
     }
@@ -90,11 +96,14 @@ BeatGridFitResult fitGrid(const Peaks& peaks, const AnalysisFeatures& features,
         return std::isfinite(bpm) && bpm >= options.minBpm && bpm <= options.maxBpm;
     };
     if (!bpmInRange(60.0 / period)) return {};
-    const auto lattice = fitLattice(peaks.beats, period);
+    const auto lattice = fitLattice(predictions, period);
     const bool constant = lattice.coverage >= .9 && bpmInRange(60.0 / lattice.period);
     constexpr std::size_t beatsPerTempoNode = 8;
     if (!constant && intervals.size() < beatsPerTempoNode * 2) return {};
-    const float support = onsetSupport(features, peaks.beats, period);
+    const float support = onsetSupport(features, predictions, period);
+    std::vector<double> pulseTimes;
+    std::vector<std::size_t> pulseAtPrediction(predictions.size());
+    std::iota(pulseAtPrediction.begin(), pulseAtPrediction.end(), 0);
     std::vector<int> beatIndices;
     if (constant) {
         result.bpm = 60.0 / lattice.period;
@@ -103,12 +112,44 @@ BeatGridFitResult fitGrid(const Peaks& peaks, const AnalysisFeatures& features,
         const int first = static_cast<int>(std::ceil(-lattice.offset / lattice.period));
         const int last = static_cast<int>(std::floor((duration - lattice.offset) / lattice.period));
         for (int i = first; i <= last; ++i) {
+            const double position = lattice.offset + i * lattice.period;
+            if (position >= duration) break;
             BeatMarker marker;
-            marker.positionSec = std::max(0.0, lattice.offset + i * lattice.period);
+            marker.positionSec = std::max(0.0, position);
             result.beats.push_back(marker);
             beatIndices.push_back(i);
         }
     } else {
+        // Repair short integer gaps only if both sides agree on the local
+        // period. A real tempo change, isolated false peak or long beatless
+        // interval is insufficient evidence to synthesize intervening beats.
+        pulseTimes.push_back(predictions.front());
+        std::vector<double> repairedIntervals;
+        int repairedCount = 0;
+        for (std::size_t i = 0; i < intervals.size(); ++i) {
+            int steps = 1;
+            if (i >= 2 && i + 2 < intervals.size()) {
+                const std::array neighbors {intervals[i - 2], intervals[i - 1],
+                                            intervals[i + 1], intervals[i + 2]};
+                const double local = median(neighbors);
+                const double ratio = intervals[i] / local;
+                if (ratio >= 1.8 && ratio <= 4.2
+                    && std::ranges::all_of(neighbors, [local](double value) {
+                        return std::abs(value / local - 1.0) <= 0.12;
+                    })) {
+                    const int multiple = static_cast<int>(std::lround(ratio));
+                    if (std::abs(ratio / multiple - 1.0) <= 0.08)
+                        steps = multiple;
+                }
+            }
+            const double step = intervals[i] / steps;
+            for (int j = 1; j < steps; ++j) pulseTimes.push_back(predictions[i] + j * step);
+            repairedIntervals.insert(repairedIntervals.end(), steps, step);
+            pulseAtPrediction[i + 1] = pulseTimes.size();
+            pulseTimes.push_back(predictions[i + 1]);
+            repairedCount += steps - 1;
+        }
+        intervals = std::move(repairedIntervals);
         // Require repeatable local movement rather than treating isolated peak
         // jitter or a missing beat as a change of tempo.
         double minLocal = period, maxLocal = period;
@@ -125,14 +166,15 @@ BeatGridFitResult fitGrid(const Peaks& peaks, const AnalysisFeatures& features,
             }
             minLocal = std::min(minLocal, localPeriod);
             maxLocal = std::max(maxLocal, localPeriod);
-            result.grid.tempoNodes.push_back({peaks.beats[i], 60.0 / localPeriod, 0.f});
+            result.grid.tempoNodes.push_back({pulseTimes[i], 60.0 / localPeriod, 0.f});
         }
         if ((maxLocal - minLocal) / period < .035) return {};
         result.bpm = 60.0 / period;
-        result.confidence = static_cast<float>(.85 * (1.0 - totalError / intervals.size()) + .15 * support);
+        result.confidence = static_cast<float>(.85 * (1.0 - totalError / intervals.size()) + .15 * support)
+            * (1.f - static_cast<float>(repairedCount) / pulseTimes.size());
         result.grid.type = BeatGridType::DynamicTempo;
         for (auto& node : result.grid.tempoNodes) node.confidence = result.confidence;
-        for (double position : peaks.beats) {
+        for (double position : pulseTimes) {
             BeatMarker marker;
             marker.positionSec = position;
             result.beats.push_back(marker);
@@ -140,22 +182,24 @@ BeatGridFitResult fitGrid(const Peaks& peaks, const AnalysisFeatures& features,
         }
     }
 
-    // Existing DJ consumers model four positions per bar. Only trust neural
-    // downbeats if multiple observed predictions agree with one phase.
-    std::array<int, 4> bars {};
+    std::vector<int> observedDownbeats;
     for (const auto downbeat : peaks.downbeats) {
-        const auto beat = std::lower_bound(peaks.beats.begin(), peaks.beats.end(), downbeat);
-        if (beat == peaks.beats.end() || *beat != downbeat) continue;
-        const auto index = beat - peaks.beats.begin();
-        const auto pulse = constant ? lattice.indices[index] : static_cast<int>(index);
-        ++bars[pulse % 4];
+        const auto beat = std::lower_bound(predictions.begin(), predictions.end(), downbeat);
+        if (beat == predictions.end() || *beat != downbeat) continue;
+        const auto index = beat - predictions.begin();
+        const auto pulse = constant ? lattice.indices[index] : static_cast<int>(pulseAtPrediction[index]);
+        if (observedDownbeats.empty() || pulse > observedDownbeats.back())
+            observedDownbeats.push_back(pulse);
     }
+    constexpr int meter = 4;
+    std::array<int, 4> bars {};
+    for (const int pulse : observedDownbeats) ++bars[pulse % meter];
     const auto best = std::max_element(bars.begin(), bars.end());
-    const int votes = std::accumulate(bars.begin(), bars.end(), 0);
+    const int votes = static_cast<int>(observedDownbeats.size());
     if (result.beats.empty()) return {};
     constexpr float minimumBarConfidence = .42f;
     const bool neuralPhase = *best >= 2 && *best * 4 >= votes * 3;
-    int firstDownbeat = ((static_cast<int>(best - bars.begin()) - beatIndices.front()) % 4 + 4) % 4;
+    int firstDownbeat = ((static_cast<int>(best - bars.begin()) - beatIndices.front()) % meter + meter) % meter;
     for (auto& beat : result.beats) beat.confidence = result.confidence;
     if (neuralPhase) {
         result.downbeatConfidence = static_cast<float>(*best) / votes;
@@ -174,9 +218,9 @@ BeatGridFitResult fitGrid(const Peaks& peaks, const AnalysisFeatures& features,
     for (std::size_t i = 0; i < result.beats.size(); ++i) {
         auto& beat = result.beats[i];
         const int barPulse = static_cast<int>(i) - firstDownbeat;
-        const int withinBar = (barPulse % 4 + 4) % 4;
+        const int withinBar = (barPulse % meter + meter) % meter;
         beat.beatInBar = withinBar + 1;
-        beat.barIndex = (barPulse - withinBar) / 4;
+        beat.barIndex = (barPulse - withinBar) / meter;
         beat.barNumber = beat.barIndex + 1;
         beat.isDownbeat = withinBar == 0 && (neuralPhase || result.downbeatConfidence >= minimumBarConfidence);
     }

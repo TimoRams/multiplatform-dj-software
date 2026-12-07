@@ -1,4 +1,5 @@
 #include "analysis/neural/BeatThis.h"
+#include "analysis/neural/MonoPcm22050.h"
 #include "inference/OnnxRuntimeContext.h"
 
 #include <juce_audio_formats/juce_audio_formats.h>
@@ -41,10 +42,7 @@ struct Frontend {
     juce::dsp::FFT fft {10};
     std::array<float, fftSize> hann {};
     std::array<std::vector<std::pair<int, float>>, melBands> filters;
-    double kernelRatio = 0.0;
-    int radius = 0;
-    std::vector<float> kernels;
-    static constexpr int phases = 512;
+    MonoPcm22050 pcmReader;
 
     Frontend()
     {
@@ -64,96 +62,12 @@ struct Frontend {
         }
     }
 
-    void prepareResampler(double ratio)
-    {
-        if (ratio == kernelRatio) return;
-        kernelRatio = ratio;
-        const double cutoff = std::min(1.0, 1.0 / ratio) * 0.947;
-        radius = ratio == 1.0 ? 0 : static_cast<int>(std::ceil(32.0 / cutoff));
-        if (radius == 0) return;
-        kernels.resize((phases + 1) * (2 * radius + 1));
-        for (int phase = 0; phase <= phases; ++phase) {
-            double sum = 0.0;
-            auto* kernel = kernels.data() + phase * (2 * radius + 1);
-            for (int j = -radius; j <= radius; ++j) {
-                const double offset = j - double(phase) / phases;
-                const double angle = std::numbers::pi * offset;
-                const double sinc = std::abs(angle) < 1e-10 ? cutoff : std::sin(angle * cutoff) / angle;
-                const double x = angle / radius;
-                const double weight = std::abs(offset) <= radius
-                    ? sinc * (0.42 + 0.5 * std::cos(x) + 0.08 * std::cos(2 * x)) : 0.0;
-                kernel[j + radius] = static_cast<float>(weight);
-                sum += weight;
-            }
-            for (int j = 0; j < 2 * radius + 1; ++j) kernel[j] /= static_cast<float>(sum);
-        }
-    }
-
     std::vector<float> features(juce::AudioFormatReader& reader, int first, int count,
                                 const std::function<bool()>& cooperate = {})
     {
-        const double ratio = reader.sampleRate / rate;
-        const auto length = static_cast<qint64>(std::llround(reader.lengthInSamples / ratio));
-        if (length <= 0 || count <= 0) throw std::runtime_error("Empty audio");
-        const auto reflected = [length](qint64 sample) {
-            if (length == 1) return qint64{0};
-            const auto period = 2 * (length - 1);
-            sample = (sample % period + period) % period;
-            return std::min(sample, period - sample);
-        };
-
-        // Absolute resampling coordinates make overlapping segments identical.
-        // Each read contains the full support of the symmetric low-pass filter.
         const qint64 begin = qint64(first) * hop - fftSize / 2;
         const int samples = (count - 1) * hop + fftSize;
-        prepareResampler(ratio);
-        std::vector<float> pcm(samples);
-        std::vector<std::vector<float>> channels(reader.numChannels);
-        std::vector<float*> pointers(reader.numChannels);
-        // Keep decoder memory bounded even for high-rate multichannel sources.
-        // Overlapping reads retain the full FIR support at each block boundary.
-        constexpr int blockSamples = 65'536;
-        for (int block = 0; block < samples; block += blockSamples) {
-            if (cooperate && !cooperate()) throw std::runtime_error("cancelled");
-            const int end = std::min(samples, block + blockSamples);
-            auto minSample = length - 1, maxSample = qint64{0};
-            for (int i = block; i < end; ++i) {
-                const auto index = reflected(begin + i);
-                minSample = std::min(minSample, index);
-                maxSample = std::max(maxSample, index);
-            }
-            const auto sourceStart = static_cast<qint64>(std::floor(minSample * ratio)) - radius;
-            const auto sourceEnd = static_cast<qint64>(std::floor(maxSample * ratio)) + radius + 1;
-            const auto sourceCount = static_cast<int>(sourceEnd - sourceStart);
-            for (std::size_t channel = 0; channel < channels.size(); ++channel) {
-                channels[channel].resize(sourceCount);
-                pointers[channel] = channels[channel].data();
-            }
-            if (!reader.read(pointers.data(), static_cast<int>(pointers.size()), sourceStart, sourceCount))
-                throw std::runtime_error("Cannot decode Beat This audio");
-            auto& mono = channels.front();
-            if (channels.size() > 1) {
-                for (int i = 0; i < sourceCount; ++i) {
-                    double sum = 0.0;
-                    for (const auto& channel : channels) sum += channel[i];
-                    mono[i] = static_cast<float>(sum / channels.size());
-                }
-            }
-            for (int i = block; i < end; ++i) {
-                const double position = reflected(begin + i) * ratio;
-                const auto center = static_cast<qint64>(position);
-                if (radius == 0) {
-                    pcm[i] = mono[center - sourceStart];
-                } else {
-                    const auto phase = std::lround((position - center) * phases);
-                    const auto* kernel = kernels.data() + phase * (2 * radius + 1);
-                    const auto* signal = mono.data() + center - sourceStart - radius;
-                    float sum = 0.0f;
-                    for (int j = 0; j < 2 * radius + 1; ++j) sum += signal[j] * kernel[j];
-                    pcm[i] = sum;
-                }
-            }
-        }
+        const auto pcm = pcmReader.read(reader, begin, samples, MonoPcm22050::Padding::Reflect, cooperate);
         std::vector<float> result(static_cast<std::size_t>(count) * melBands);
         std::array<float, fftSize * 2> data {};
         for (int frame = 0; frame < count; ++frame) {
@@ -300,15 +214,18 @@ std::vector<Window> windows(int frames)
 Peaks decode(const Prediction& prediction)
 {
     if (prediction.beatLogits.size() != prediction.downbeatLogits.size()) return {};
-    Peaks peaks {peakFrames(prediction.beatLogits), peakFrames(prediction.downbeatLogits)};
-    for (auto& downbeat : peaks.downbeats) {
-        if (peaks.beats.empty()) break;
+    Peaks peaks {peakFrames(prediction.beatLogits), {}};
+    if (peaks.beats.empty()) return {};
+    constexpr double maxAssociationFrames = .080 * framesPerSecond;
+    for (const auto downbeat : peakFrames(prediction.downbeatLogits)) {
         auto beat = std::lower_bound(peaks.beats.begin(), peaks.beats.end(), downbeat);
         if (beat != peaks.beats.begin() && (beat == peaks.beats.end()
             || downbeat - *std::prev(beat) <= *beat - downbeat)) --beat;
-        downbeat = *beat;
+        // An isolated off-beat activation must not cast a vote for bar phase.
+        if (beat != peaks.beats.end() && std::abs(downbeat - *beat) <= maxAssociationFrames
+            && (peaks.downbeats.empty() || peaks.downbeats.back() != *beat))
+            peaks.downbeats.push_back(*beat);
     }
-    peaks.downbeats.erase(std::unique(peaks.downbeats.begin(), peaks.downbeats.end()), peaks.downbeats.end());
     for (auto& seconds : peaks.beats) seconds /= framesPerSecond;
     for (auto& seconds : peaks.downbeats) seconds /= framesPerSecond;
     return peaks;

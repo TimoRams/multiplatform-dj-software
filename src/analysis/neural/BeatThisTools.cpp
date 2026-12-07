@@ -107,11 +107,16 @@ void testPostprocessing()
     require(decode(prediction).beats.empty(), "Silence logits should not trigger a beat");
     prediction.beatLogits[2] = prediction.beatLogits[3] = 1.f;
     prediction.beatLogits[28] = 2.f;
-    prediction.downbeatLogits[8] = prediction.downbeatLogits[17] = 1.f;
+    prediction.downbeatLogits[5] = prediction.downbeatLogits[17] = prediction.downbeatLogits[30] = 1.f;
     prediction.downbeatLogits[11] = .5f;
     const auto peaks = decode(prediction);
     require(peaks.beats == std::vector<double>{.05, .56}, "Peak pooling or adjacent-peak consolidation failed");
     require(peaks.downbeats == peaks.beats, "Downbeat association failed");
+    prediction.downbeatLogits[30] = -1.f;
+    require(decode(prediction).downbeats == std::vector<double>{.05},
+            "Off-beat activations must not be snapped to a distant beat");
+    std::fill(prediction.beatLogits.begin(), prediction.beatLogits.end(), -1.f);
+    require(decode(prediction).downbeats.empty(), "A downbeat requires a nearby beat");
 }
 
 void testFit()
@@ -128,6 +133,12 @@ void testFit()
     require(fit.beats.size() >= 80 && fit.beats[2].isDownbeat, "Neural downbeats did not set bar phase");
 
     peaks = {};
+    for (int i = 0; i <= 16; ++i) peaks.beats.push_back(i * 0.5);
+    fit = fitGrid(peaks, {}, {}, 8.0);
+    require(fit.beats.size() == 16 && fit.beats.back().positionSec == 7.5,
+            "The padded terminal inference frame created a beat outside the audio");
+
+    peaks = {};
     double time = .2;
     for (int i = 0; i <= 48; ++i) {
         peaks.beats.push_back(time);
@@ -138,6 +149,13 @@ void testFit()
     require(fit.grid.type == BeatGridType::DynamicTempo && fit.beats.size() == peaks.beats.size()
             && fit.grid.tempoNodes.front().bpm > fit.grid.tempoNodes.back().bpm,
             "A multi-tempo grid lost tempo nodes or beat positions");
+    const auto missing = peaks.beats[13];
+    peaks.beats.erase(peaks.beats.begin() + 13);
+    fit = fitGrid(peaks, {}, {}, time);
+    require(fit.grid.type == BeatGridType::DynamicTempo && fit.beats.size() == 49
+            && std::abs(fit.beats[13].positionSec - missing) < 1e-6
+            && fit.beats[12].isDownbeat && fit.beats[16].isDownbeat,
+            "Repairing a missing beat in a dynamic grid shifted its bar phase");
     require(fitGrid({}, {}, {}, 1).beats.empty(), "An empty prediction generated a grid");
 }
 

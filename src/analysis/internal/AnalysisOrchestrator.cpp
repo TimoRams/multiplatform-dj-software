@@ -103,6 +103,7 @@ bool runAnalysisOrchestrator(const AnalysisOrchestratorInput& input)
                 diagnostics.insert(QStringLiteral("gridType"), fitted.grid.type == TrackData::BeatGridType::DynamicTempo
                     ? QStringLiteral("dynamic") : QStringLiteral("constant"));
                 diagnostics.insert(QStringLiteral("gridConfidence"), fitted.confidence);
+                diagnostics.insert(QStringLiteral("downbeatConfidence"), fitted.downbeatConfidence);
                 diagnostics.insert(QStringLiteral("totalSeconds"),
                     std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count());
                 publishDiagnostics(std::move(diagnostics));
@@ -114,6 +115,9 @@ bool runAnalysisOrchestrator(const AnalysisOrchestratorInput& input)
                         << "beats=" << peaks.beats.size() << "downbeats=" << peaks.downbeats.size()
                         << "final BPM=" << fitted.bpm << "grid type=" << static_cast<int>(fitted.grid.type)
                         << "confidence=" << fitted.confidence
+                        << "downbeat confidence=" << fitted.downbeatConfidence
+                        << "frontend seconds=" << prediction.frontendSeconds
+                        << "inference seconds=" << prediction.inferenceSeconds
                         << "seconds=" << std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count();
                 m_trackData->setBpmData(fitted.bpm, firstSample, sampleRate, std::move(fitted.beats),
                                         confidence, std::move(fitted.grid));
@@ -136,7 +140,9 @@ bool runAnalysisOrchestrator(const AnalysisOrchestratorInput& input)
         m_trackData->reportBeatResult(preservePrevious
             ? text("Bestehendes Beatgrid beibehalten · %1").arg(neuralFailure)
             : text("Wechsel zu Classic DSP · %1").arg(neuralFailure));
-        qWarning() << "[Beat This]" << reason << (preservePrevious ? "retaining existing grid" : "using Classic DSP");
+        qWarning() << "[Beat This]" << input.options.fingerprint() << reason
+                   << "duration=" << duration
+                   << (preservePrevious ? "retaining existing grid" : "using Classic DSP");
         if (preservePrevious)
             m_trackData->markHybridFallback(input.options);
         return preservePrevious;
