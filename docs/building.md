@@ -28,7 +28,7 @@ dependency. All three Signalsmith projects are MIT-licensed; their canonical
 license files remain in the pinned submodules.
 
 The configured CI matrix covers Linux x86_64, Linux ARM64, macOS Apple
-Silicon, macOS Intel and Windows x64. Each platform job is configured to
+Silicon, macOS Intel, Windows x64 and Windows ARM64. Each platform job is configured to
 build, test, deploy and smoke-test its package on pull requests, main-branch
 pushes, version tags and manual dispatches. This matrix is not a claim that
 all platform runs have passed. Package artifacts are uploaded only for
@@ -423,14 +423,26 @@ document interface 5 and unnumbered 128-byte output reports;
 defines shared opens and separate report IDs. These sources establish the
 transport contract, not vendor-driver compatibility on a particular device.
 
-## Windows x64
+## Windows
 
-Windows x64 is supported and under active development, but is not yet as
-stable as Linux or macOS.
+Install CMake, Ninja, Git, and Visual Studio 2022 or newer with the
+**Desktop development with C++** workload and a Windows SDK. On Windows 11
+on Arm, include the **MSVC ARM64 build tools** and open an **ARM64 Native Tools
+Command Prompt**. On x64, use the x64 Native Tools Command Prompt. Start
+PowerShell inside that shell to run the following commands.
 
-Use a Visual Studio 2022 x64 developer shell. Install Qt 6.8.x built for
-`win64_msvc2022_64`, CMake and Ninja. Clone vcpkg at the baseline recorded in
-`vcpkg.json`, bootstrap it, and set `VCPKG_ROOT`:
+Install Qt 6.8.x with Qt Shader Tools for the matching MSVC target. Use
+`win64_msvc2022_arm64` on Windows on Arm and `win64_msvc2022_64` on x64.
+Set `CMAKE_PREFIX_PATH` to that kit's directory and prepend its `bin`
+directory to `PATH`. For example, with Qt 6.8.3 on ARM64:
+
+```powershell
+$env:CMAKE_PREFIX_PATH = 'C:/Qt/6.8.3/msvc2022_arm64'
+$env:PATH = "$env:CMAKE_PREFIX_PATH/bin;$env:PATH"
+```
+
+Clone vcpkg at the baseline recorded in `vcpkg.json`, bootstrap it, and set
+`VCPKG_ROOT`:
 
 ```powershell
 git clone https://github.com/microsoft/vcpkg.git C:\vcpkg
@@ -439,8 +451,16 @@ C:\vcpkg\bootstrap-vcpkg.bat -disableMetrics
 $env:VCPKG_ROOT = 'C:\vcpkg'
 ```
 
-The CMake toolchain automatically installs the manifest dependencies for the
-`x64-windows` triplet:
+The CMake toolchain automatically installs the manifest dependencies.
+For ARM64, both the target and host vcpkg triplets are `arm64-windows`:
+
+```powershell
+cmake --preset ci-windows-arm64
+cmake --build --preset ci-windows-arm64 --parallel 2
+ctest --preset ci-windows-arm64
+```
+
+For x64, use the `x64-windows` triplet through the x64 preset:
 
 ```powershell
 cmake --preset ci-windows-x64
@@ -448,8 +468,12 @@ cmake --build --preset ci-windows-x64 --parallel 2
 ctest --preset ci-windows-x64
 ```
 
-Do not combine MinGW Qt with the MSVC build. The CI and supported Windows
-configuration consistently use MSVC 2022 and `win64_msvc2022_64` Qt.
+To build and run from CLion on ARM64, select an MSVC toolchain with an ARM64
+target and an environment that loads `vcvarsall.bat arm64` and sets the Qt and
+vcpkg paths above. Enable the `ci-windows-arm64` CMake preset with that toolchain.
+Select the `BrockDJ` CMake Application target and keep **Build** enabled under
+**Before launch**. The green Run button builds and starts the app.
+
 On a fresh checkout, install Inkscape and ImageMagick and generate the icon
 resources before configuring:
 

@@ -30,7 +30,7 @@ The required Qt 6 components are:
 Qt WebEngine, Qt PDF, Qt Quick3D, Qt Virtual Keyboard and other large optional
 modules are not part of BrockDJ's dependency surface or deployment.
 
-CI uses Qt 6.8.3 for Linux x86_64, both macOS architectures and Windows x64.
+CI uses Qt 6.8.3 for Linux x86_64, both macOS architectures, and Windows x64 and ARM64.
 Linux ARM64 uses the native Ubuntu 24.04 Qt packages because the Qt online
 installer does not provide an equivalent Linux desktop ARM64 archive.
 The CMake contract requires Qt 6.4 or newer. The Ubuntu 24.04 ARM64 CI build
@@ -58,7 +58,7 @@ after the configure check succeeds.
 | ALSA | Linux only, required | native audio/MIDI backend |
 | JACK | Linux only, optional when discovered | JACK audio backend |
 | libusb | Linux only, optional when discovered | direct FLX10 HID support |
-| ONNX Runtime | SHA-256-pinned Microsoft NuGet package: 1.31.1 for Linux x64/ARM64, Apple Silicon and Windows x64; 1.23.2 for Intel macOS | Beat This! and background stem separation; MIT |
+| ONNX Runtime | SHA-256-pinned Microsoft NuGet package: 1.31.1 for Linux x64/ARM64, Apple Silicon and Windows x64/ARM64; 1.23.2 for Intel macOS | Beat This! and background stem separation; MIT |
 | OpenVINO execution-provider plugin 1.8.1 | optional per-user SHA-256-pinned wheel via `scripts/fetch-stems-openvino.py`; Linux/Windows x64, ORT 1.23+ | experimental Intel GPU stems; plugin MIT, OpenVINO/TBB Apache-2.0 and bundled third-party notices |
 
 The repository records the JUCE, Link and Signalsmith commits in Git. CI always
@@ -78,6 +78,10 @@ libkeyfinder through the pinned vcpkg registry baseline; the vcpkg port also
 depends on FFTW3.
 
 ## Windows manifest
+
+Use native MSVC and Qt for the same Windows architecture. The ARM64 preset
+uses `arm64-windows` for both vcpkg host tools and target libraries.
+See the [Windows build setup](building.md#windows) for setup commands.
 
 `vcpkg.json` is the only Windows third-party manifest. Its immutable registry
 baseline is:

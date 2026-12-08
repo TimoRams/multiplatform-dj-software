@@ -20,7 +20,7 @@ offers retry and lets the DJ explicitly reset the mix.
 ## Setup
 
 The build uses SHA-256-pinned Microsoft ONNX Runtime packages. CMake stages
-version 1.31.1 for Linux x64/ARM64, Apple Silicon and Windows x64, and
+version 1.31.1 for Linux x64/ARM64, Apple Silicon and Windows x64/ARM64, and
 version 1.23.2 for Intel macOS under `<build>/onnxruntime`. CPU inference is
 available on every target. The macOS libraries also include CoreML and require
 macOS 14.0 on Apple Silicon or 13.4 on Intel. BrockDJ disables ONNX Runtime

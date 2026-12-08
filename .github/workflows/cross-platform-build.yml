@@ -324,9 +324,30 @@ jobs:
           compression-level: 0
 
   build-windows:
-    name: Windows x64
+    name: Windows ${{ matrix.label }}
     needs: workflow-lint
-    runs-on: windows-2025
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            label: x64
+            runner: windows-2025
+            msvc_arch: x64
+            qt_host: windows
+            qt_arch: win64_msvc2022_64
+            pe_machine: '8664'
+            artifact: BrockDJ-windows-x86_64
+          - arch: arm64
+            label: ARM64
+            runner: windows-11-arm
+            msvc_arch: arm64
+            msvc_toolset: '14.44'
+            qt_host: windows_arm64
+            qt_arch: win64_msvc2022_arm64
+            pe_machine: AA64
+            artifact: BrockDJ-windows-arm64
     timeout-minutes: 180
     env:
       VCPKG_ROOT: ${{ github.workspace }}/vcpkg-pinned
@@ -366,7 +387,8 @@ jobs:
       - name: Enable MSVC developer environment
         uses: ilammy/msvc-dev-cmd@v1.13.0
         with:
-          arch: x64
+          arch: ${{ matrix.msvc_arch }}
+          toolset: ${{ matrix.msvc_toolset }}
 
       - name: Restore pinned vcpkg path
         shell: pwsh
@@ -381,7 +403,8 @@ jobs:
         uses: jurplel/install-qt-action@v4.3.1
         with:
           version: ${{ env.QT_VERSION }}
-          arch: win64_msvc2022_64
+          host: ${{ matrix.qt_host }}
+          arch: ${{ matrix.qt_arch }}
           modules: qtshadertools
           cache: true
 
@@ -389,8 +412,8 @@ jobs:
         uses: actions/cache@v5
         with:
           path: vcpkg-binary-cache
-          key: vcpkg-windows-x64-${{ env.VCPKG_COMMIT }}-${{ hashFiles('vcpkg.json') }}
-          restore-keys: vcpkg-windows-x64-${{ env.VCPKG_COMMIT }}-
+          key: vcpkg-windows-${{ matrix.arch }}-${{ env.VCPKG_COMMIT }}-${{ hashFiles('vcpkg.json') }}
+          restore-keys: vcpkg-windows-${{ matrix.arch }}-${{ env.VCPKG_COMMIT }}-
 
       - name: Bootstrap pinned vcpkg
         shell: pwsh
@@ -407,8 +430,8 @@ jobs:
       - name: Show Windows toolchain
         shell: pwsh
         run: |
-          if ($env:VSCMD_ARG_TGT_ARCH -ne 'x64') {
-            throw "Expected x64 MSVC environment, got '$env:VSCMD_ARG_TGT_ARCH'"
+          if ($env:VSCMD_ARG_TGT_ARCH -ne '${{ matrix.arch }}') {
+            throw "Expected ${{ matrix.arch }} MSVC environment, got '$env:VSCMD_ARG_TGT_ARCH'"
           }
           cl.exe /?
           if ($LASTEXITCODE -ne 0) { throw "cl.exe failed with exit code $LASTEXITCODE" }
@@ -426,13 +449,13 @@ jobs:
         shell: pwsh
         run: |
           $env:VCPKG_ROOT = Join-Path $env:GITHUB_WORKSPACE 'vcpkg-pinned'
-          cmake --preset ci-windows-x64 -DBROCKDJ_REQUIRE_STEMS=ON -DBROCKDJ_REQUIRE_BEAT_THIS=ON -DBROCKDJ_REQUIRE_LINKSEG=ON
+          cmake --preset ci-windows-${{ matrix.arch }} -DBROCKDJ_REQUIRE_STEMS=ON -DBROCKDJ_REQUIRE_BEAT_THIS=ON -DBROCKDJ_REQUIRE_LINKSEG=ON
           if ($LASTEXITCODE -ne 0) { throw "CMake configure failed with exit code $LASTEXITCODE" }
 
       - name: Build
         shell: pwsh
         run: |
-          cmake --build --preset ci-windows-x64 --parallel 2
+          cmake --build --preset ci-windows-${{ matrix.arch }} --parallel 2
           if ($LASTEXITCODE -ne 0) { throw "CMake build failed with exit code $LASTEXITCODE" }
 
       - name: Test
@@ -442,19 +465,19 @@ jobs:
           QT_QPA_PLATFORM: offscreen
         shell: pwsh
         run: |
-          ctest --preset ci-windows-x64
+          ctest --preset ci-windows-${{ matrix.arch }}
           if ($LASTEXITCODE -ne 0) { throw "CTest failed with exit code $LASTEXITCODE" }
 
       - name: Validate architecture and headless startup
         shell: pwsh
         run: |
-          $binary = 'build-ci-windows-x64/bin/BrockDJ.exe'
+          $binary = 'build-ci-windows-${{ matrix.arch }}/bin/BrockDJ.exe'
           $headers = & dumpbin.exe /nologo /headers $binary
           if ($LASTEXITCODE -ne 0) { throw "dumpbin failed with exit code $LASTEXITCODE" }
-          if (-not ($headers | Select-String -Quiet '8664 machine \(x64\)')) {
-            throw 'BrockDJ.exe is not an x64 executable'
+          if (-not ($headers | Select-String -Quiet '^\s*${{ matrix.pe_machine }} machine\b')) {
+            throw 'BrockDJ.exe is not a ${{ matrix.arch }} executable'
           }
-          $env:PATH = "$env:GITHUB_WORKSPACE\build-ci-windows-x64\vcpkg_installed\x64-windows\bin;$env:PATH"
+          $env:PATH = "$env:GITHUB_WORKSPACE\build-ci-windows-${{ matrix.arch }}\vcpkg_installed\${{ matrix.arch }}-windows\bin;$env:PATH"
           & $binary --version
           if ($LASTEXITCODE -ne 0) { throw "BrockDJ --version failed with exit code $LASTEXITCODE" }
           $env:QT_QPA_PLATFORM = 'offscreen'
@@ -466,26 +489,27 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
           ./scripts/ci/package-windows.ps1 `
-            -Executable build-ci-windows-x64/bin/BrockDJ.exe `
-            -VcpkgBin build-ci-windows-x64/vcpkg_installed/x64-windows/bin `
+            -Executable build-ci-windows-${{ matrix.arch }}/bin/BrockDJ.exe `
+            -VcpkgBin build-ci-windows-${{ matrix.arch }}/vcpkg_installed/${{ matrix.arch }}-windows/bin `
             -QmlDir src/qml `
-            -Output dist/BrockDJ-Windows-x64.zip
+            -Architecture ${{ matrix.arch }} `
+            -Output dist/BrockDJ-Windows-${{ matrix.label }}.zip
           if ($LASTEXITCODE -ne 0) { throw "Windows packaging failed with exit code $LASTEXITCODE" }
 
       - name: Upload failed Windows test diagnostics
         if: ${{ failure() && steps.ctest.outcome == 'failure' }}
         uses: actions/upload-artifact@v7
         with:
-          name: test-diagnostics-BrockDJ-windows-x86_64
-          path: build-ci-windows-x64/Testing/Temporary/*.log
+          name: test-diagnostics-${{ matrix.artifact }}
+          path: build-ci-windows-${{ matrix.arch }}/Testing/Temporary/*.log
           if-no-files-found: error
 
       - name: Upload Windows package
         if: env.PACKAGE_ARTIFACTS == 'true'
         uses: actions/upload-artifact@v7
         with:
-          name: BrockDJ-windows-x86_64
-          path: dist/BrockDJ-Windows-x64.zip
+          name: ${{ matrix.artifact }}
+          path: dist/BrockDJ-Windows-${{ matrix.label }}.zip
           if-no-files-found: error
           compression-level: 0
 

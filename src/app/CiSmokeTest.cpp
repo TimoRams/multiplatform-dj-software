@@ -1647,11 +1647,18 @@ bool testAnalysisSettingsAndPersistence(QString& error)
             batch.analyzeAll(false);
             LibraryDatabase::AnalysisSnapshot stored;
             WaveformCache::RenderInfo renderInfo;
-            if (!require(waitForBatch(batch) && batch.total() == 2 && batch.completed() == 2
+            const bool finished = waitForBatch(batch);
+            if (!require(finished && batch.total() == 2 && batch.completed() == 2
                          && batch.skipped() == 1 && batch.failed() == 0
                          && database.tryGetAnalysisData(trackId, &stored) && stored.isAnalyzed
                          && WaveformCache::inspectRenderCache(trackPath, TrackData::WAVEFORM_POINTS_PER_SECOND, &renderInfo),
-                         "missing-only batch must analyze available audio and write the deck waveform cache")) return false;
+                         "missing-only batch must analyze available audio and write the deck waveform cache")) {
+                qWarning() << "Batch finished:" << finished << "total:" << batch.total()
+                           << "completed:" << batch.completed() << "skipped:" << batch.skipped()
+                           << "failed:" << batch.failed() << "analyzed:" << stored.isAnalyzed
+                           << "stage:" << batch.currentStage() << "last result:" << batch.lastResult();
+                return false;
+            }
         }
         auto seeded = automatic;
         seeded.beatFingerprint = analysis::AnalysisOptions{}.dspFingerprint();

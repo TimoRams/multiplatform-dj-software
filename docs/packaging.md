@@ -1,12 +1,12 @@
 # Packaging and CI artifacts
 
 Each native platform job builds, tests, deploys and smoke-tests its final
-package in the same environment. Linux and macOS retain architecture matrices;
-Windows uses the same build-and-package job. This avoids intermediate
+package in the same environment. Linux, macOS and Windows each use an
+architecture matrix. This avoids intermediate
 executable artifacts and repeated dependency provisioning. There is no
 `continue-on-error`; a failed platform is a failed workflow.
 
-The workflow is configured to run workflow lint plus all five complete
+The workflow is configured to run workflow lint plus all six complete
 build/package checks on pull requests. Final package artifacts are uploaded
 only for pushes to `main`, `v*` tags and manual `workflow_dispatch` runs;
 pull requests exercise deployment and launch the package without publishing
@@ -26,13 +26,14 @@ configuration. Linux uses `librsvg` and ImageMagick, macOS uses Homebrew
 | macOS Apple Silicon | `BrockDJ-macos-arm64` | `BrockDJ-macOS-Apple-Silicon.zip` |
 | macOS Intel | `BrockDJ-macos-x86_64` | `BrockDJ-macOS-Intel.zip` |
 | Windows x64 | `BrockDJ-windows-x86_64` | `BrockDJ-Windows-x64.zip` |
+| Windows ARM64 | `BrockDJ-windows-arm64` | `BrockDJ-Windows-ARM64.zip` |
 
 Every upload uses `if-no-files-found: error`, and each packaging script rejects
 a missing or empty output before upload.
 
 ## Beat This! and Stems in CI and packages
 
-The five release jobs also require `-DBROCKDJ_REQUIRE_BEAT_THIS=ON`. The stage
+The six release jobs also require `-DBROCKDJ_REQUIRE_BEAT_THIS=ON`. The stage
 contains the pinned Small model, manifest and MIT license at
 `models/beat_this` beside the Windows executable,
 `usr/share/brockdj/models/beat_this` in the AppImage, and
@@ -47,7 +48,7 @@ the pinned Microsoft ONNX Runtime package during configuration with
 Linux x86_64 jobs install Qt Shader Tools
 alongside the same Qt version used to build the application.
 
-The five native platform jobs also download the application's HT-Demucs model
+The six native platform jobs also download the application's HT-Demucs model
 with `scripts/ci/fetch-stem-model.sh`, checking the same pinned SHA-256 used by
 the in-app downloader. Their `stem_core` test runs real CPU inference on
 synthetic audio and checks the resulting stems, not just the fake-model tests.
@@ -170,11 +171,10 @@ closure and final signature checks remain mandatory.
 
 ## Windows ZIP
 
-The Windows x64 ZIP is a supported CI artifact. The Windows build is under
-active development and is not yet as stable as the Linux and macOS builds.
-
-Windows uses MSVC 2022, Qt's `win64_msvc2022_64` package and the pinned vcpkg
-manifest. `scripts/ci/package-windows.ps1` runs `windeployqt` with `src/qml`,
+Download the ZIP for your Windows architecture, extract it, and run
+`BrockDJ.exe` from the extracted folder. Both CI jobs use MSVC, the pinned
+vcpkg manifest, and matching Qt kits (`win64_msvc2022_64` for x64 and
+`win64_msvc2022_arm64` for ARM64). `scripts/ci/package-windows.ps1` runs `windeployqt` with `src/qml`,
 excluding the SQL-driver category and copying only the required QSQLITE driver
 from the same Qt installation. Unused Mimer, ODBC and PostgreSQL drivers and
 their vendor SDK dependencies are not packaged. Offscreen is explicitly
@@ -183,15 +183,12 @@ all three required plugins are checked before dependency inspection.
 The script then follows `dumpbin /dependents` for every staged PE image, including Qt
 platform and QML plugin DLLs. It copies only referenced DLLs from the vcpkg or
 Qt runtime directories. Referenced MSVC runtime DLLs are also resolved from
-the active toolchain's `VCToolsRedistDir/x64/Microsoft.VC*.CRT` directories,
-since `windeployqt` may copy only the redistributable installer. Those DLLs
-are bundled app-locally and undergo the same dependency and x64 checks;
-an installed runner runtime is not accepted as a substitute. Unresolved
-non-system dependencies and non-x64 PE images fail packaging. The script
-does not copy the entire vcpkg `bin` directory.
-The unused `vc_redist.x64.exe` installer is removed from staging before PE
-inspection; its bootstrap architecture is not the runtime DLL architecture.
-No application executable or DLL is excluded from the x64 checks.
+the active toolchain's `VCToolsRedistDir/<architecture>/Microsoft.VC*.CRT`
+directories and bundled app-locally. Every staged executable and DLL is
+checked against the target architecture. The only permitted external
+non-system DLLs are the named NVIDIA runtime dependencies of the optional
+CUDA and TensorRT providers. Users who enable NVIDIA acceleration install
+those libraries separately.
 
 The completed ZIP is extracted into a clean temporary directory and its
 `BrockDJ.exe --ci-smoke-test` must pass with Qt/developer paths removed from
@@ -231,4 +228,15 @@ export BROCKDJ_FFMPEG_DISTRIBUTION_DIR="$ffmpeg_prefix/share/brockdj-ffmpeg"
   -VcpkgBin build-ci-windows-x64/vcpkg_installed/x64-windows/bin `
   -QmlDir src/qml `
   -Output dist/BrockDJ-Windows-x64.zip
+```
+
+In an ARM64 developer shell with `QT_ROOT_DIR` pointing to the ARM64 Qt kit:
+
+```powershell
+./scripts/ci/package-windows.ps1 `
+  -Executable build-ci-windows-arm64/bin/BrockDJ.exe `
+  -VcpkgBin build-ci-windows-arm64/vcpkg_installed/arm64-windows/bin `
+  -QmlDir src/qml `
+  -Architecture arm64 `
+  -Output dist/BrockDJ-Windows-ARM64.zip
 ```

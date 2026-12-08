@@ -394,7 +394,26 @@ else()
         libs/signalsmith-linear signalsmith-linear/linear.h)
 endif()
 
-if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/libs/signalsmith-dsp/CMakeLists.txt")
+if(MSVC AND CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "ARM64"
+   AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/libs/signalsmith-dsp/perf.h")
+    # The pinned header uses a #warning directive unsupported by MSVC.
+    # Keep the compatibility edit in the build tree so clean checkouts work.
+    set(_dsp_source "${CMAKE_CURRENT_SOURCE_DIR}/libs/signalsmith-dsp")
+    set(_dsp_build "${CMAKE_CURRENT_BINARY_DIR}/signalsmith-dsp")
+    file(GLOB _dsp_headers CONFIGURE_DEPENDS
+        RELATIVE "${_dsp_source}" "${_dsp_source}/*.h" "${_dsp_source}/include/signalsmith-dsp/*.h")
+    list(REMOVE_ITEM _dsp_headers perf.h)
+    foreach(_header IN LISTS _dsp_headers)
+        configure_file("${_dsp_source}/${_header}" "${_dsp_build}/${_header}" COPYONLY)
+    endforeach()
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_dsp_source}/perf.h")
+    file(READ "${_dsp_source}/perf.h" _dsp_perf)
+    string(REPLACE "#\tif __cplusplus >= 202302L"
+        "#\tif !defined(_MSC_VER) && __cplusplus >= 202302L" _dsp_perf "${_dsp_perf}")
+    file(CONFIGURE OUTPUT "${_dsp_build}/perf.h" CONTENT "${_dsp_perf}" @ONLY)
+    add_library(signalsmith-dsp INTERFACE)
+    target_include_directories(signalsmith-dsp INTERFACE "${_dsp_build}/include")
+elseif(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/libs/signalsmith-dsp/CMakeLists.txt")
     add_subdirectory(libs/signalsmith-dsp EXCLUDE_FROM_ALL)
 else()
     _rdbj_add_signalsmith_header_target(signalsmith-dsp
@@ -495,9 +514,14 @@ target_include_directories(${PROJECT_NAME} PRIVATE
     src/app
 )
 
+set(_brockdj_build_arch "${CMAKE_SYSTEM_PROCESSOR}")
+if(WIN32 AND MSVC AND CMAKE_CXX_COMPILER_ARCHITECTURE_ID)
+    set(_brockdj_build_arch "${CMAKE_CXX_COMPILER_ARCHITECTURE_ID}")
+endif()
+
 target_compile_definitions(${PROJECT_NAME} PRIVATE
     BROCKDJ_VERSION="${PROJECT_VERSION}"
-    BROCKDJ_BUILD_ARCH="${CMAKE_SYSTEM_PROCESSOR}"
+    BROCKDJ_BUILD_ARCH="${_brockdj_build_arch}"
     JUCE_USE_CURL=0
     JUCE_WEB_BROWSER=0
     JUCE_USE_MP3AUDIOFORMAT=1

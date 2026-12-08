@@ -8,8 +8,10 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QScopeGuard>
 #include <juce_dsp/juce_dsp.h>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <iostream>
 #include <numeric>
@@ -125,14 +127,19 @@ std::vector<Ort::Value> runModel(std::span<float> mel, int64_t beats, const std:
     constexpr std::array outputNames {"bound", "label", "apred"};
     auto& model = session();
     Ort::RunOptions run;
-    std::jthread interrupt([&](std::stop_token stop) {
-        while (!stop.stop_requested()) {
+    std::atomic<bool> finished{false};
+    std::thread interrupt([&] {
+        while (!finished.load(std::memory_order_relaxed)) {
             if (cancelled()) {
                 try { run.SetTerminate(); } catch (const Ort::Exception&) {}
                 return;
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(15));
         }
+    });
+    const auto joinInterrupt = qScopeGuard([&] {
+        finished.store(true, std::memory_order_relaxed);
+        interrupt.join();
     });
     return model.Run(run, inputNames.data(), &input, 1, outputNames.data(), outputNames.size());
 }

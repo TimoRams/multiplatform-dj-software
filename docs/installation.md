@@ -3,7 +3,7 @@
 [← Overview](../README.md) · [Detailed build guide](building.md)
 
 
-This guide covers building BrockDJ from source on Linux, macOS and Windows x64.
+This guide covers building BrockDJ from source on Windows (x64 and ARM64), macOS (Intel and Apple Silicon), and Linux (x64 and ARM64).
 Windows support is under active development and is not yet as stable as Linux
 or macOS. You need:
 
@@ -92,13 +92,13 @@ With stems enabled, Apple Silicon builds require macOS 14 or newer, and Intel
 builds require macOS 13.4 or newer. Builds with
 `-DBROCKDJ_ENABLE_STEMS=OFF -DBROCKDJ_ENABLE_BEAT_THIS=OFF` can target macOS 13.0.
 
-### Windows x64
+### Windows
 
-Install MSVC 2022, Qt 6.8.x for MSVC (`win64_msvc2022_64`), CMake and Ninja.
-In a Visual Studio 2022 x64 developer shell, follow the
-[Windows build setup](building.md#windows-x64) to configure vcpkg and generate
-the icon resources before building. Add the Qt `bin` directory to `PATH` so
-the app can find the Qt DLLs.
+Follow the [Windows build setup](building.md#windows) for MSVC, Qt, vcpkg,
+and CLion. Open the developer shell and use the Qt package matching your
+target architecture.
+
+For x64:
 
 ```powershell
 cmake --preset ci-windows-x64
@@ -106,8 +106,19 @@ cmake --build --preset ci-windows-x64
 .\build-ci-windows-x64\bin\BrockDJ.exe
 ```
 
-Use `ctest --preset ci-windows-x64` to run the Windows test suite. If you prefer
-to try a CI build, see the [Windows ZIP](packaging.md#windows-zip).
+For native Windows ARM64:
+
+```powershell
+cmake --preset ci-windows-arm64
+cmake --build --preset ci-windows-arm64
+.\build-ci-windows-arm64\bin\BrockDJ.exe --version
+.\build-ci-windows-arm64\bin\BrockDJ.exe
+```
+
+The version line should end in `(ARM64)`. Run `ctest --preset ci-windows-arm64`
+or `ctest --preset ci-windows-x64` to test the matching build. To run a CI
+build, extract the matching [Windows ZIP](packaging.md#windows-zip) and open
+`BrockDJ.exe`.
 
 ### Updating
 
@@ -119,7 +130,7 @@ cmake -S . -B build
 cmake --build build
 ```
 
-On Windows, use the `ci-windows-x64` configure and build commands above after
+On Windows, use the configure and build commands for your architecture after
 updating Git and the submodules.
 
 ### Build options

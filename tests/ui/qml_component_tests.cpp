@@ -3972,7 +3972,7 @@ bool qmlMergeRuntimeTests()
                 }
                 function beatDisplayInfo() {
                     return { valid: beatGridAvailable, phraseNumber: 1,
-                             barInPhrase: 2, beatInBar: 1,
+                             barNumber: 2, barInPhrase: 2, beatInBar: 1,
                              barsToNextSegment: currentSegments.length ? 1 : -1,
                              nextSegmentLabel: currentSegments.length ? currentSegments[0].label : "" }
                 }

@@ -2,7 +2,8 @@ param(
     [Parameter(Mandatory = $true)][string]$Executable,
     [Parameter(Mandatory = $true)][string]$VcpkgBin,
     [Parameter(Mandatory = $true)][string]$QmlDir,
-    [Parameter(Mandatory = $true)][string]$Output
+    [Parameter(Mandatory = $true)][string]$Output,
+    [ValidateSet('x64', 'arm64')][string]$Architecture = 'x64'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -14,7 +15,8 @@ if (-not (Test-Path $QtBin -PathType Container)) {
     throw "Qt binary directory was not found: $QtBin"
 }
 $Output = [IO.Path]::GetFullPath($Output)
-$stage = Join-Path ([IO.Path]::GetDirectoryName($Output)) 'BrockDJ-Windows-x64'
+$stage = Join-Path ([IO.Path]::GetDirectoryName($Output)) "BrockDJ-Windows-$Architecture"
+$machine = if ($Architecture -eq 'arm64') { 'AA64' } else { '8664' }
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 
 if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
@@ -72,7 +74,7 @@ foreach ($requiredPlugin in @($sqliteSource, $offscreenSource)) {
 
 # Only SQLite is used by BrockDJ. Do not pull unrelated vendor SDKs into the
 # package; explicitly include the headless platform used by the ZIP smoke.
-& $windeployqt --release --qmldir $QmlDir --compiler-runtime --no-translations `
+& $windeployqt --release --qmldir $QmlDir --no-compiler-runtime --no-translations `
     --verbose 1 --skip-plugin-types sqldrivers --include-plugins qoffscreen $stagedExe
 if ($LASTEXITCODE -ne 0) { throw "windeployqt failed with exit code $LASTEXITCODE" }
 
@@ -90,13 +92,6 @@ foreach ($plugin in @('sqldrivers\qsqlite.dll', 'platforms\qwindows.dll', 'platf
     }
 }
 
-# CRT DLLs are deployed app-locally below; the redistributable installer is not
-# part of the application's PE runtime closure (its bootstrap can be x86).
-$runtimeInstaller = Join-Path $stage 'vc_redist.x64.exe'
-if (Test-Path $runtimeInstaller -PathType Leaf) {
-    Remove-Item -LiteralPath $runtimeInstaller -Force
-}
-
 $stageFiles = [System.Collections.Generic.Dictionary[string, string]]::new(
     [System.StringComparer]::OrdinalIgnoreCase
 )
@@ -104,9 +99,9 @@ $pending = [System.Collections.Generic.Queue[string]]::new()
 $visited = @{}
 $crtDirectories = @()
 if ($env:VCToolsRedistDir) {
-    $x64Redist = Join-Path $env:VCToolsRedistDir 'x64'
-    if (Test-Path $x64Redist -PathType Container) {
-        $crtDirectories = @(Get-ChildItem -Path $x64Redist -Directory -Filter 'Microsoft.VC*.CRT' |
+    $targetRedist = Join-Path $env:VCToolsRedistDir $Architecture
+    if (Test-Path $targetRedist -PathType Container) {
+        $crtDirectories = @(Get-ChildItem -Path $targetRedist -Directory -Filter 'Microsoft.VC*.CRT' |
             Select-Object -ExpandProperty FullName)
     }
 }
@@ -150,7 +145,6 @@ function Add-DependencyToStage([string]$Name, [string]$FromPath) {
     $requiresAppLocalRuntime = $lowerName -match '^(vcruntime|msvcp|concrt).+\.dll$'
     $sourceDirectories = @((Split-Path -Parent $Executable), $VcpkgBin, $QtBin)
     if ($requiresAppLocalRuntime) {
-        # windeployqt may ship only vc_redist.x64.exe, not app-local CRT DLLs.
         $sourceDirectories += $crtDirectories
     }
     foreach ($sourceDirectory in $sourceDirectories) {
@@ -174,6 +168,16 @@ function Add-DependencyToStage([string]$Name, [string]$FromPath) {
         return $true
     }
 
+    # These providers are loaded only for optional NVIDIA acceleration. Their
+    # NVIDIA libraries are installed separately by users who enable it.
+    $provider = Split-Path -Leaf $FromPath
+    if (($provider -eq 'onnxruntime_providers_cuda.dll' -and
+            $lowerName -in @('cublas64_13.dll', 'cublaslt64_13.dll')) -or
+        ($provider -eq 'onnxruntime_providers_tensorrt.dll' -and
+            $lowerName -in @('cublas64_13.dll', 'nvinfer_10.dll', 'nvonnxparser_10.dll', 'cudnn64_9.dll'))) {
+        return $true
+    }
+
     throw "unresolved non-system runtime dependency '$Name' required by '$FromPath'"
 }
 
@@ -186,8 +190,8 @@ while ($pending.Count -gt 0) {
 
     $headers = & dumpbin.exe /nologo /headers $Path
     if ($LASTEXITCODE -ne 0) { throw "dumpbin failed for $Path" }
-    if (-not ($headers | Select-String -Quiet '8664 machine \(x64\)')) {
-        throw "packaged PE file is not x64: $Path"
+    if (-not ($headers | Select-String -Quiet "^\s*$machine machine\b")) {
+        throw "packaged PE file is not ${Architecture}: $Path"
     }
 
     foreach ($name in (Get-Dependencies $Path)) {
@@ -205,7 +209,7 @@ if (-not (Test-Path $Output) -or (Get-Item $Output).Length -eq 0) {
 
 # Verify and launch the executable from the exact archive users will download.
 $tempRoot = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [IO.Path]::GetTempPath() }
-$verificationDir = Join-Path $tempRoot 'brockdj-windows-package-smoke'
+$verificationDir = Join-Path $tempRoot "brockdj-windows-$Architecture-package-smoke"
 if (Test-Path $verificationDir) { Remove-Item -Recurse -Force $verificationDir }
 Expand-Archive -Path $Output -DestinationPath $verificationDir
 $packagedExe = Join-Path $verificationDir 'BrockDJ.exe'
