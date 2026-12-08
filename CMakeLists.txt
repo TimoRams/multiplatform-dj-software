@@ -396,8 +396,7 @@ endif()
 
 if(MSVC AND CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "ARM64"
    AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/libs/signalsmith-dsp/perf.h")
-    # The pinned header uses a #warning directive unsupported by MSVC.
-    # Keep the compatibility edit in the build tree so clean checkouts work.
+    # Provide MSVC ARM64 intrinsics in the generated copy of the pinned header.
     set(_dsp_source "${CMAKE_CURRENT_SOURCE_DIR}/libs/signalsmith-dsp")
     set(_dsp_build "${CMAKE_CURRENT_BINARY_DIR}/signalsmith-dsp")
     file(GLOB _dsp_headers CONFIGURE_DEPENDS
@@ -408,8 +407,23 @@ if(MSVC AND CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "ARM64"
     endforeach()
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_dsp_source}/perf.h")
     file(READ "${_dsp_source}/perf.h" _dsp_perf)
-    string(REPLACE "#\tif __cplusplus >= 202302L"
-        "#\tif !defined(_MSC_VER) && __cplusplus >= 202302L" _dsp_perf "${_dsp_perf}")
+    string(REPLACE "#\tinclude <xmmintrin.h>"
+        "#\tinclude <xmmintrin.h>\n#elif defined(_MSC_VER) && defined(_M_ARM64)\n#\tinclude <intrin.h>"
+        _dsp_perf "${_dsp_perf}")
+    string(REPLACE "#elif (defined (__ARM_NEON) || defined (__ARM_NEON__))" [=[
+#elif defined(_MSC_VER) && defined(_M_ARM64)
+	class StopDenormals {
+		long long status;
+	public:
+		StopDenormals() : status(_ReadStatusReg(ARM64_FPCR)) {
+			_WriteStatusReg(ARM64_FPCR, status | 0x01000000); // Flush to Zero
+		}
+		~StopDenormals() {
+			_WriteStatusReg(ARM64_FPCR, status);
+		}
+	};
+#elif (defined (__ARM_NEON) || defined (__ARM_NEON__))]=]
+        _dsp_perf "${_dsp_perf}")
     file(CONFIGURE OUTPUT "${_dsp_build}/perf.h" CONTENT "${_dsp_perf}" @ONLY)
     add_library(signalsmith-dsp INTERFACE)
     target_include_directories(signalsmith-dsp INTERFACE "${_dsp_build}/include")
