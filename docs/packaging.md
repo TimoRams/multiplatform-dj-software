@@ -64,8 +64,11 @@ Linux caches the installed FFmpeg decoder separately for each architecture.
 Changing the pinned source or build script invalidates that cache. Windows
 caches vcpkg packages by architecture, MSVC and SDK version, and manifest.
 The workflow saves these caches and the pinned ONNX and model downloads
-before the tests. Linux and macOS also save their compiler caches after a
-successful build on `main` and print compiler cache statistics.
+before the tests. All three platforms also save their compiler caches after
+a successful build on `main` and print compiler cache statistics. This cache
+includes the compiled JUCE modules and compiler calls for JUCE's build
+helper. Each job still links its own binaries with its build flags and
+dependencies.
 
 Normal CTest runs use Qt's Offscreen platform. Linux jobs run the GPU-only
 stem-waveform test separately under Xvfb with Qt's XCB plugin and Mesa software

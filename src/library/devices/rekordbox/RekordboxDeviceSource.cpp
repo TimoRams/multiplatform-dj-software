@@ -798,6 +798,12 @@ static QStorageInfo storageForRepairPath(const QString& path)
 #endif
 }
 
+bool DeviceSource::isAudioRepairVolumeWritable(const QString& mountPath)
+{
+    const auto volume = storageForRepairPath(mountPath);
+    return volume.isReady() && !volume.isReadOnly() && QFileInfo(mountPath).isWritable();
+}
+
 ReadResult DeviceSource::restoreAudioFilename(const QString& mountPath,
                                                 const QString& deviceId,
                                                 const QString& trackId,

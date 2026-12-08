@@ -112,7 +112,13 @@ private:
         Ort::SessionOptions options;
         options.SetIntraOpNumThreads(m_threads);
         options.SetInterOpNumThreads(1);
+#if defined(__APPLE__) && defined(__x86_64__) && ORT_API_VERSION == 23
+        // The pinned Intel macOS runtime crashes during HTDemucs session
+        // initialization in CI. Use the original graph on this runtime.
+        options.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_DISABLE_ALL);
+#else
         options.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
+#endif
         options.DisableCpuMemArena();
         options.DisableMemPattern();
         // The model has very large foldable constants. Bound the optimizer's

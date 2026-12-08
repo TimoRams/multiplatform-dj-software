@@ -238,7 +238,7 @@ jobs:
           key: ${{ steps.neural-downloads.outputs.cache-primary-key }}
 
       - name: Build
-        run: cmake --build --preset ${{ matrix.preset }} --parallel 2
+        run: cmake --build --preset ${{ matrix.preset }} --parallel 3
 
       - &compiler_cache_stats
         name: Show compiler cache statistics
@@ -372,7 +372,7 @@ jobs:
       - *save_neural_downloads
 
       - name: Build
-        run: cmake --build --preset ${{ matrix.preset }} --parallel 2
+        run: cmake --build --preset ${{ matrix.preset }} --parallel 3
 
       - *compiler_cache_stats
 
@@ -431,6 +431,8 @@ jobs:
           - arch: x64
             label: x64
             runner: windows-2025
+            ccache_arch: x86_64
+            ccache_sha256: e3084bd3660319dd27d561edb95e33a926b11ca1617985ea50ed8a2ec24fe80e
             msvc_arch: x64
             qt_host: windows
             qt_arch: win64_msvc2022_64
@@ -439,6 +441,8 @@ jobs:
           - arch: arm64
             label: ARM64
             runner: windows-11-arm
+            ccache_arch: aarch64
+            ccache_sha256: e69a95ddc9772eb14dda60fd1e0cbb7b4b16f8a92f130654139f7f3edebc2b15
             msvc_arch: arm64
             msvc_toolset: '14.44'
             qt_host: windows_arm64
@@ -549,11 +553,30 @@ jobs:
 
       - *restore_neural_downloads
 
+      - name: Install native ccache
+        shell: pwsh
+        run: |
+          $archive = 'ccache-4.14.4-windows-${{ matrix.ccache_arch }}'
+          $zip = Join-Path $env:RUNNER_TEMP "$archive.zip"
+          Invoke-WebRequest "https://github.com/ccache/ccache/releases/download/v4.14.4/$archive.zip" -OutFile $zip
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne '${{ matrix.ccache_sha256 }}') {
+            throw 'ccache archive checksum mismatch'
+          }
+          Expand-Archive $zip -DestinationPath $env:RUNNER_TEMP
+          $cacheTool = Join-Path $env:RUNNER_TEMP "$archive/ccache.exe"
+          Add-Content $env:GITHUB_PATH (Split-Path -Parent $cacheTool)
+          "CCACHE_COMPILERCHECK=content" >> $env:GITHUB_ENV
+
+      - *configure_compiler_cache
+
+      - *restore_compiler_cache
+
       - name: Configure
         shell: pwsh
         run: |
           $env:VCPKG_ROOT = Join-Path $env:GITHUB_WORKSPACE 'vcpkg-pinned'
-          cmake --preset ci-windows-${{ matrix.arch }} -DBROCKDJ_REQUIRE_STEMS=ON -DBROCKDJ_REQUIRE_BEAT_THIS=ON -DBROCKDJ_REQUIRE_LINKSEG=ON
+          $ccache = (Get-Command ccache.exe).Source
+          cmake --preset ci-windows-${{ matrix.arch }} "-DCMAKE_C_COMPILER_LAUNCHER=$ccache" "-DCMAKE_CXX_COMPILER_LAUNCHER=$ccache" -DBROCKDJ_REQUIRE_STEMS=ON -DBROCKDJ_REQUIRE_BEAT_THIS=ON -DBROCKDJ_REQUIRE_LINKSEG=ON
           if ($LASTEXITCODE -ne 0) { throw "CMake configure failed with exit code $LASTEXITCODE" }
 
       - name: Save vcpkg binary cache
@@ -570,6 +593,10 @@ jobs:
         run: |
           cmake --build --preset ci-windows-${{ matrix.arch }} --parallel 2
           if ($LASTEXITCODE -ne 0) { throw "CMake build failed with exit code $LASTEXITCODE" }
+
+      - *compiler_cache_stats
+
+      - *save_compiler_cache
 
       - name: Test
         id: ctest

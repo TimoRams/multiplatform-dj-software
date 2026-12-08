@@ -74,6 +74,7 @@ public:
                                                       bool requireFile = true);
     [[nodiscard]] static QString repairAudioRelativePath(const QString& mountPath,
                                                           const QString& exportedPath);
+    [[nodiscard]] static bool isAudioRepairVolumeWritable(const QString& mountPath);
     [[nodiscard]] ReadResult restoreAudioFilename(const QString& mountPath,
                                                    const QString& deviceId,
                                                    const QString& trackId,

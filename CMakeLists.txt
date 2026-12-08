@@ -95,8 +95,6 @@ if(CCACHE_PROGRAM AND NOT MSVC)
     set(CMAKE_C_COMPILER_LAUNCHER "${CCACHE_PROGRAM}")
     set(CMAKE_CXX_COMPILER_LAUNCHER "${CCACHE_PROGRAM}")
     message(STATUS "Using ccache compiler launcher for faster rebuilds")
-elseif(CCACHE_PROGRAM AND MSVC)
-    message(STATUS "ccache found but disabled for MSVC builds")
 endif()
 
 # Qt setup

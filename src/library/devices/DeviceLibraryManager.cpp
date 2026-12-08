@@ -2656,8 +2656,8 @@ void DeviceLibraryManager::restoreAudioFilename(const QString& trackId, const QU
     }
     auto device = m_devices.find(m_selectedDeviceId);
     if (device != m_devices.end() && device->ready
-        && (device->volumeReadOnly || QStorageInfo(device->mountPath).isReadOnly()
-            || !QFileInfo(device->mountPath).isWritable())) {
+        && (device->volumeReadOnly
+            || !rekordbox::DeviceSource::isAudioRepairVolumeWritable(device->mountPath))) {
         emit audioRestoreFinished(trackId, false,
             tr("Der USB-Stick ist nur lesbar eingehängt. Am Stick kann erst wieder geschrieben werden, wenn das Betriebssystem ihn beschreibbar einhängt."));
         return;

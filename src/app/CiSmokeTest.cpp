@@ -1738,7 +1738,6 @@ bool testAnalysisSettingsAndPersistence(QString& error)
         engine::sync::SyncCoordinator sync;
         bus.prepareToPlay(512, 48000);
         DjEngine deck(devices, cache, bus.deck(0), clock, sync, 0);
-        deck.setLibraryDatabase(&database);
         deck.loadTrack(trackPath);
         const auto waitDeck = [&](auto ready) {
             QElapsedTimer timer;
@@ -1750,6 +1749,16 @@ bool testAnalysisSettingsAndPersistence(QString& error)
             }
             return ready();
         };
+        const bool unanalysedTrackLoaded = waitDeck([&] { return deck.hasTrack(); })
+            && deck.getTrackData()->getBeatGridSnapshot()->empty();
+        deck.play();
+        const bool firstGridWhilePlaying = unanalysedTrackLoaded
+            && waitDeck([&] { return !deck.getTrackData()->getBeatGridSnapshot()->empty(); })
+            && deck.isPlaying();
+        deck.pause();
+        deck.ejectTrack();
+        deck.setLibraryDatabase(&database);
+        deck.loadTrack(trackPath);
         const bool loaded = waitDeck([&] { return deck.hasTrack(); });
         deck.play();
         const bool phrasesWhilePlaying = loaded && waitDeck([&] { return !deck.currentSegments().isEmpty(); })
@@ -1790,6 +1799,7 @@ bool testAnalysisSettingsAndPersistence(QString& error)
         if (previousCacheDir.isNull()) qunsetenv("XDG_CONFIG_HOME");
         else qputenv("XDG_CONFIG_HOME", previousCacheDir);
         if (!require(defaultUpgradeWorks, "default Hybrid must replace a seeded Classic grid and rebuild its phrases")
+            || !require(firstGridWhilePlaying, "the first neural beatgrid must appear without pausing playback")
             || !require(phrasesWhilePlaying, "Hybrid phrases must appear during playback without changing the live grid")
             || !require(overrideWorks, "one-track AI override did not run and store Small independently of Settings")
             || !require(reanalysisUpdatesPlayingDeck, "stored reanalysis must replace old displayed phrases while playback continues")

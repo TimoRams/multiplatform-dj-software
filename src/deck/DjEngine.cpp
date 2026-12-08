@@ -732,8 +732,10 @@ void DjEngine::onWaveformControlTick(const ControlTickContext& context)
         if (m_analysisMailbox->takeProgress(value, active, progressGeneration)
             && progressGeneration == m_analyzer->generation())
             m_trackData->reportAnalysisProgress(value, active);
-        const bool activeTransport = isPlaying() || isScratchVisualActive();
-        if (auto completion = m_analysisMailbox->take(activeTransport ? m_analyzer->generation() : 0)) {
+        // Defer replacing a live grid, but publish the first grid during playback.
+        const bool deferGrid = isScratchVisualActive()
+            || (isPlaying() && !m_trackData->getBeatGridSnapshot()->empty());
+        if (auto completion = m_analysisMailbox->take(deferGrid ? m_analyzer->generation() : 0)) {
             const auto& result = completion->result;
             if (completion->completed && result
                 && completion->generation == m_analyzer->generation()

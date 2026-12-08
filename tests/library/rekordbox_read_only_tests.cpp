@@ -1077,12 +1077,23 @@ int main(int argc, char** argv)
 
             bool clearedDuringRefresh = false;
             bool repairSucceeded = false;
+            bool repairFinished = false;
+            QString repairError;
             const auto tracksChanged = QObject::connect(&manager, &DeviceLibraryManager::currentTracksChanged,
                 [&] { clearedDuringRefresh |= manager.currentTracks().isEmpty(); });
             QObject::connect(&manager, &DeviceLibraryManager::audioRestoreFinished,
-                [&](const QString& id, bool success, const QString&) { repairSucceeded = id == trackId && success; });
+                [&](const QString& id, bool success, const QString& error) {
+                    if (id == trackId) {
+                        repairFinished = true;
+                        repairSucceeded = success;
+                        repairError = error;
+                    }
+                });
             manager.restoreAudioFilename(trackId, {});
-            ok &= require(waitFor([&] { return repairSucceeded && !manager.busy(); })
+            const bool repairCompleted = waitFor([&] { return repairFinished && !manager.busy(); });
+            if (repairFinished && !repairSucceeded)
+                std::cerr << "USB playlist repair: " << repairError.toStdString() << '\n';
+            ok &= require(repairCompleted && repairSucceeded
                               && !clearedDuringRefresh
                               && manager.selectedViewName() == QStringLiteral("Repair crate")
                               && manager.sortField() == QStringLiteral("artist") && !manager.sortAscending()
