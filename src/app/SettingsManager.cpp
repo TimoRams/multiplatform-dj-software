@@ -120,7 +120,7 @@ SettingsManager::SettingsManager(QObject* parent)
 {
 }
 
-void SettingsManager::init()
+void SettingsManager::init(const QString& configDirectory)
 {
     juce::PropertiesFile::Options options;
     options.applicationName      = "BrockDJ";
@@ -137,6 +137,8 @@ void SettingsManager::init()
    #else
     options.folderName = "BrockDJ";
    #endif
+    if (!configDirectory.isEmpty())
+        options.folderName = QDir::toNativeSeparators(configDirectory).toStdString();
 
     appProperties.setStorageParameters(options);
 

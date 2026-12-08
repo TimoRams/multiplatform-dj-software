@@ -7,7 +7,8 @@
 #   rsvg-convert - fallback (librsvg)
 #   cairosvg     - fallback (Python: pip install cairosvg)
 #
-# For .ico (Windows):
+# For .ico on Windows: Python 3 (standard library).
+# For .ico on other platforms:
 #   convert      - ImageMagick
 #   magick       - ImageMagick v7
 #   Python PIL   - fallback (pip install Pillow)
@@ -66,7 +67,28 @@ done
 echo ""
 echo "Generating Windows .ico..."
 ICO_SIZES=("$OUT/16.png" "$OUT/32.png" "$OUT/48.png" "$OUT/64.png" "$OUT/128.png" "$OUT/256.png")
-if command -v magick &>/dev/null; then
+if [[ "$OSTYPE" == msys* || "$OSTYPE" == cygwin* ]]; then
+    python - "$OUT" <<'PYEOF'
+import struct
+import sys
+from pathlib import Path
+
+out = Path(sys.argv[1])
+sizes = (16, 32, 48, 64, 128, 256)
+images = [(size, (out / f"{size}.png").read_bytes()) for size in sizes]
+with (out / "appicon.ico").open("wb") as icon:
+    icon.write(struct.pack("<HHH", 0, 1, len(images)))
+    offset = 6 + 16 * len(images)
+    for size, png in images:
+        # A zero width or height in the directory denotes 256 pixels.
+        dimension = size % 256
+        icon.write(struct.pack("<BBBBHHII", dimension, dimension, 0, 0, 1, 32, len(png), offset))
+        offset += len(png)
+    for _, png in images:
+        icon.write(png)
+print("  -> generated/appicon.ico (PNG frames)")
+PYEOF
+elif command -v magick &>/dev/null; then
     magick "${ICO_SIZES[@]}" "$OUT/appicon.ico"
     echo "  -> generated/appicon.ico (ImageMagick v7)"
 elif command -v convert &>/dev/null; then

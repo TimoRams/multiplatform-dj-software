@@ -80,7 +80,7 @@ public:
 
     explicit SettingsManager(QObject* parent = nullptr);
 
-    void init();
+    void init(const QString& configDirectory = {});
     QString beatAnalysisEngine() const;
     void setBeatAnalysisEngine(const QString& value);
     bool beatThisAvailable() const;

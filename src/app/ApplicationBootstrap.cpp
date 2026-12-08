@@ -309,6 +309,9 @@ int runApplication(int argc, char *argv[])
                                      .filePath(QStringLiteral("data")).toLocal8Bit());
         qputenv("XDG_CACHE_HOME", QDir(isolatedPath)
                                       .filePath(QStringLiteral("cache")).toLocal8Bit());
+        // The window lifecycle tests use isolated settings and no installed model.
+        // Inference is exercised separately by the runtime and stem tests.
+        qunsetenv("BROCKDJ_STEM_MODEL");
         qputenv("QT_QPA_PLATFORM", "offscreen");
         qputenv("QT_QUICK_BACKEND", "software");
         qunsetenv("QSG_RHI_BACKEND");
@@ -435,10 +438,9 @@ int runApplication(int argc, char *argv[])
     juce::ScopedJuceInitialiser_GUI juceInit;
     logStartupStep("JUCE GUI initialised");
 
-    SettingsManager::getInstance().init();
-    logStartupStep("SettingsManager init done");
-
     auto& settingsManager = SettingsManager::getInstance();
+    settingsManager.init(startupSmokeDirectory ? startupSmokeDirectory->path() : QString());
+    logStartupStep("SettingsManager init done");
 
     AppConfig appConfig;
     appConfig.init(settingsManager.getConfigDirectoryPath());
@@ -1466,6 +1468,9 @@ int runApplication(int argc, char *argv[])
                                 return false;
                             }
 
+                            if (!QMetaObject::invokeMethod(browser, "resetColumns"))
+                                return false;
+                            QCoreApplication::processEvents();
                             const auto headers = browser->findChildren<QQuickItem*>(QStringLiteral("libraryVisibleColumnHeaders"));
                             auto* visibleHeaders = [&headers]() -> QQuickItem* {
                                 for (auto* repeater : headers) {
@@ -1488,9 +1493,11 @@ int runApplication(int argc, char *argv[])
                             sendMouse(QEvent::MouseMove, (from + to) / 2, Qt::NoButton, Qt::LeftButton);
                             sendMouse(QEvent::MouseMove, to, Qt::NoButton, Qt::LeftButton);
                             sendMouse(QEvent::MouseButtonRelease, to, Qt::LeftButton, Qt::NoButton);
+                            QCoreApplication::processEvents();
                             const auto columnOrder = browser->property("columnOrder").value<QJSValue>().toVariant().toList();
                             if (columnOrder.value(2).toString() != QStringLiteral("title")) {
-                                std::fprintf(stderr, "[startup-smoke] Library column drag did not change the order\n");
+                                qWarning() << "[startup-smoke] Library column drag did not change the order"
+                                           << from << to << columnOrder;
                                 return false;
                             }
 

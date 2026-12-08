@@ -15,7 +15,7 @@ workflow results.
 
 Each fresh-checkout build generates its required icon assets before CMake
 configuration. Linux uses `librsvg` and ImageMagick, macOS uses Homebrew
-`librsvg` and `iconutil`, and Windows provisions Inkscape and ImageMagick.
+`librsvg` and `iconutil`, and Windows uses Inkscape and Python 3.
 
 ## Final artifacts
 
@@ -50,8 +50,11 @@ alongside the same Qt version used to build the application.
 
 The six native platform jobs also download the application's HT-Demucs model
 with `scripts/ci/fetch-stem-model.sh`, checking the same pinned SHA-256 used by
-the in-app downloader. Their `stem_core` test runs real CPU inference on
-synthetic audio and checks the resulting stems, not just the fake-model tests.
+the in-app downloader. Their `stem_real_model` test runs real CPU inference
+on synthetic audio and checks the resulting stems. The separate `stem_core`
+test runs the cache, mixing and worker checks with synthetic models.
+Release CI treats a missing model as a test failure. Local builds can skip
+the real-model test when the model path is unset.
 The sanitizer job covers the stem cache, mixing and waveform tests without
 running the large real model under instrumentation.
 

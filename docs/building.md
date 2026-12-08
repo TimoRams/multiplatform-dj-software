@@ -474,15 +474,30 @@ vcpkg paths above. Enable the `ci-windows-arm64` CMake preset with that toolchai
 Select the `BrockDJ` CMake Application target and keep **Build** enabled under
 **Before launch**. The green Run button builds and starts the app.
 
-On a fresh checkout, install Inkscape and ImageMagick and generate the icon
+On a fresh checkout, install Inkscape and Python 3 and generate the icon
 resources before configuring:
 
 ```powershell
-choco install inkscape imagemagick --yes
+choco install inkscape --yes
 bash ./scripts/generate_icons.sh
 ```
 
 ## Headless validation
+
+Before pushing, run the focused checks for your platform. Use the same
+configure preset as CI so the compiler options and dependencies match.
+For example, on Windows ARM64:
+
+```powershell
+cmake --preset ci-windows-arm64
+cmake --build --preset ci-windows-arm64 --target check-preflight --parallel 2
+```
+
+In CLion, build the `check-preflight` target from a profile configured with
+`-DBUILD_TESTING=ON`. It builds and runs the startup, QML, USB and stem core
+tests without downloading the optional HT-Demucs model.
+The Windows USB symlink fixture requires Developer Mode or an account with
+permission to create symlinks.
 
 Every native binary supports two side-effect-free checks:
 

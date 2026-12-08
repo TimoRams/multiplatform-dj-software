@@ -2667,10 +2667,20 @@ bool appOverlaysRuntimeTests(const std::string& source)
         return visit(visit, stack);
     };
     const auto close = [&](const QString& key) {
-        QTest::qWait(30);
         auto* notice = card(key);
-        return notice && clickItem(window, notice->findChild<QQuickItem*>("notificationClose"),
-                                   "notification can be dismissed with its close button");
+        auto* button = notice ? notice->findChild<QQuickItem*>("notificationClose") : nullptr;
+        if (!stack || !button)
+            return false;
+        if (notice->parentItem())
+            notice->parentItem()->ensurePolished();
+        if (button->parentItem())
+            button->parentItem()->ensurePolished();
+        // Bring the button into the clipped viewport before sending the click.
+        const auto center = button->mapToItem(stack, button->boundingRect().center());
+        const auto contentY = stack->property("contentY").toReal();
+        const auto maximum = std::max<qreal>(0, stack->property("contentHeight").toReal() - stack->height());
+        stack->setProperty("contentY", std::clamp(contentY + center.y() - stack->height() / 2, qreal(0), maximum));
+        return clickItem(window, button, "notification can be dismissed with its close button");
     };
     QCoreApplication::processEvents();
     ok &= require(stack && stack->isVisible() && card("startupAudio") && card("recovery"),
@@ -5200,7 +5210,8 @@ bool mainNavigationRuntimeTests()
         host->setProperty("allInOneMode", aio);
         scale->setProperty("scale", factor);
         window->resize(size);
-        QTest::qWait(30);
+        const auto* navigation = findVisualItem(window->contentItem(), "performanceNavigation");
+        (void)QTest::qWaitFor([&] { return navigation && navigation->height() == qRound(48 * factor); });
         const int width = size.width();
         auto* autoDj = findVisualItem(window->contentItem(), "autoPlayButton");
         auto* autoDjMark = findVisualItem(window->contentItem(), "autoDjMark");

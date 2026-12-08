@@ -2211,10 +2211,11 @@ int runCiSmokeTest(int argc, char* argv[])
             return false;
         }
         if (process.exitStatus() != QProcess::NormalExit || process.exitCode() != 0) {
-            error = QStringLiteral("isolated startup smoke failed (%1):\n%2")
-                        .arg(flag,
-                             QString::fromLocal8Bit(process.readAllStandardOutput())
-                                 + QString::fromLocal8Bit(process.readAllStandardError()));
+            error = QStringLiteral("isolated startup smoke failed (%1, code %2, crashed %3):\n%4")
+                        .arg(flag).arg(process.exitCode())
+                        .arg(process.exitStatus() == QProcess::CrashExit)
+                        .arg(QString::fromLocal8Bit(process.readAllStandardOutput())
+                             + QString::fromLocal8Bit(process.readAllStandardError()));
             return false;
         }
         return true;

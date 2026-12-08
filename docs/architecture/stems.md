@@ -214,8 +214,9 @@ partial transition, stem-specific grey shading, exact restoration after 40
 rapid toggles, and unchanged texture-upload/energy-geometry counts. It requires
 a window-system RHI backend and skips offscreen/software platforms; run it with
 `QT_QPA_PLATFORM=xcb QSG_RHI_BACKEND=opengl` or `vulkan` on Linux.
-Setting `BROCKDJ_STEM_MODEL` to the verified model also runs
-the real inference check; add `BROCKDJ_STEM_TEST_GPU=1` to exercise accelerator
+Set `BROCKDJ_STEM_MODEL` to the verified model and run
+`ctest --test-dir build -R '^stem_real_model$' --output-on-failure` for the
+real inference check. Add `BROCKDJ_STEM_TEST_GPU=1` to exercise accelerator
 selection and require an explicit reason for any CPU fallback. QML runtime
 tests check the rendered progress fractions, start/stop actions, badges and
 compact button; the app smoke test checks queue deduplication, failures,

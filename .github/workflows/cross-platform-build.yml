@@ -368,15 +368,10 @@ jobs:
       - name: Install icon generation tools
         shell: pwsh
         run: |
-          choco install inkscape imagemagick --yes --no-progress
+          choco install inkscape --yes --no-progress
           if ($LASTEXITCODE -ne 0) { throw "Icon tool installation failed with exit code $LASTEXITCODE" }
           $inkscapePath = Join-Path $env:ProgramFiles 'Inkscape\bin'
           if (Test-Path $inkscapePath) { Add-Content $env:GITHUB_PATH $inkscapePath }
-          $magickDir = Get-ChildItem $env:ProgramFiles -Directory -Filter 'ImageMagick*' |
-            Select-Object -First 1
-          if ($magickDir -and (Test-Path (Join-Path $magickDir.FullName 'magick.exe'))) {
-            Add-Content $env:GITHUB_PATH $magickDir.FullName
-          }
 
       - name: Generate platform icons
         shell: pwsh

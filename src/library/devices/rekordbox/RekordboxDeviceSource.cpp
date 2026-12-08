@@ -31,6 +31,10 @@
 #include <memory>
 #include <optional>
 
+#ifdef Q_OS_MACOS
+#include <sys/mount.h>
+#endif
+
 #ifdef BROCKDJ_HAVE_SQLCIPHER
 #include <sqlite3.h>
 #ifdef BROCKDJ_SQLCIPHER_RUNTIME_LIBRARY
@@ -780,6 +784,20 @@ QString DeviceSource::repairAudioRelativePath(const QString& mountPath, const QS
     return path;
 }
 
+static QStorageInfo storageForRepairPath(const QString& path)
+{
+#ifdef Q_OS_MACOS
+    // APFS firmlinks can make a writable data path appear to be on the
+    // read-only system volume when Qt matches it against mount prefixes.
+    struct statfs volume {};
+    if (::statfs(QFile::encodeName(path).constData(), &volume) != 0)
+        return {};
+    return QStorageInfo(QFile::decodeName(volume.f_mntonname));
+#else
+    return QStorageInfo(path);
+#endif
+}
+
 ReadResult DeviceSource::restoreAudioFilename(const QString& mountPath,
                                                 const QString& deviceId,
                                                 const QString& trackId,
@@ -789,11 +807,14 @@ ReadResult DeviceSource::restoreAudioFilename(const QString& mountPath,
     const auto fail = [](const char* message) {
         return ReadResult{false, QCoreApplication::translate("UsbAudioRepair", message)};
     };
-    const QStorageInfo initialVolume(mountPath);
+    const auto initialVolume = storageForRepairPath(mountPath);
+    const auto sameVolume = [&](const QStorageInfo& volume) {
+        return volume.isReady() && volume.device() == initialVolume.device()
+            && volume.rootPath() == initialVolume.rootPath();
+    };
     const auto writable = [&] {
-        const QStorageInfo volume(mountPath);
-        return allowed() && volume.isReady() && !volume.isReadOnly()
-            && volume.device() == initialVolume.device() && volume.rootPath() == initialVolume.rootPath();
+        const auto volume = storageForRepairPath(mountPath);
+        return allowed() && sameVolume(volume) && !volume.isReadOnly();
     };
     if (initialVolume.isReadOnly())
         return fail("Das Betriebssystem hat den USB-Stick nur lesbar eingehängt. Die Reparatur braucht einen beschreibbaren Stick.");
@@ -898,7 +919,7 @@ ReadResult DeviceSource::restoreAudioFilename(const QString& mountPath,
             return fail("Der erwartete Zielpfad enthält einen ungültigen oder umgeleiteten Ordner.");
         parent = next;
     }
-    if (parent != directory || QStorageInfo(directory).rootPath() != initialVolume.rootPath())
+    if (parent != directory || !sameVolume(storageForRepairPath(directory)))
         return fail("Der erwartete Zielordner liegt außerhalb des USB-Exports.");
 
     QString stagedPath;

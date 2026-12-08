@@ -16,6 +16,7 @@
 #include <fstream>
 #include <iostream>
 #include <mutex>
+#include <string_view>
 #include <thread>
 
 #if defined(__linux__)
@@ -1248,8 +1249,15 @@ bool testRealModel()
         return createOnnxStemInference(modelPath, std::clamp<int>(static_cast<int>(std::thread::hardware_concurrency()) / 2, 1, 4), error, options);
     });
     const auto loadStart = std::chrono::steady_clock::now();
+    std::cerr << "HTDemucs: initializing the inference session\n";
     service.preload();
-    ok &= require(waitFor([&] { return service.inferenceLoaded(); }, 60.0), "real model loads");
+    if (!require(waitFor([&] { return service.inferenceLoaded(); }, 60.0), "real model loads")) {
+        std::cerr << service.lastError() << '\n';
+        service.shutdown();
+        std::filesystem::remove_all(dir);
+        return false;
+    }
+    std::cerr << "HTDemucs: processing the test track\n";
     const auto submitted = std::chrono::steady_clock::now();
     auto status = std::make_shared<StemJobStatus>();
     auto mix = std::make_shared<StemMixState>();
@@ -1550,8 +1558,18 @@ bool testLegacyCacheRequiresSeparation()
     return ok;
 }
 
-int main()
+int main(int argc, char** argv)
 {
+    if (argc == 2 && std::string_view(argv[1]) == "--real-model") {
+        const char* model = std::getenv("BROCKDJ_STEM_MODEL");
+        if (!model || !*model) {
+            std::cerr << "BROCKDJ_STEM_MODEL must point to the verified HTDemucs model\n";
+            return 77;
+        }
+        std::cerr << "Loading the HTDemucs model for inference testing\n";
+        return testRealModel() ? 0 : 1;
+    }
+
     bool ok = true;
     ok &= testChunkPlan();
     ok &= testCacheIdentity();
@@ -1581,7 +1599,6 @@ int main()
     ok &= testPreanalysisWriteFailure();
     ok &= testPreanalysisReusesLiveCache();
     ok &= testMissingModelFails();
-    ok &= testRealModel();
     if (!ok)
         return 1;
     std::cout << "stem core tests passed\n";

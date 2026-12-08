@@ -1544,6 +1544,13 @@ if(BROCKDJ_HAS_ONNXRUNTIME AND BROCKDJ_ENABLE_STEMS)
     target_compile_definitions(BrockDJ_stem_core_tests PRIVATE BROCKDJ_HAS_ONNXRUNTIME=1)
 endif()
 add_test(NAME stem_core COMMAND BrockDJ_stem_core_tests)
+if(BROCKDJ_HAS_ONNXRUNTIME AND BROCKDJ_ENABLE_STEMS)
+    add_test(NAME stem_real_model COMMAND BrockDJ_stem_core_tests --real-model)
+    set_tests_properties(stem_real_model PROPERTIES TIMEOUT 360)
+    if(NOT BROCKDJ_REQUIRE_STEMS)
+        set_tests_properties(stem_real_model PROPERTIES SKIP_RETURN_CODE 77)
+    endif()
+endif()
 
 add_executable(BrockDJ_structure_fusion_tests
     tests/analysis/structure_fusion_tests.cpp
@@ -1674,6 +1681,22 @@ endif()
 foreach(_target IN LISTS _brockdj_executable_targets)
     target_link_libraries(${_target} PRIVATE Threads::Threads)
 endforeach()
+
+set_tests_properties(qml_component rekordbox_read_only stem_core PROPERTIES LABELS preflight)
+set(_brockdj_preflight_targets
+    BrockDJ_qml_component_tests BrockDJ_rekordbox_read_only_tests BrockDJ_stem_core_tests)
+if(NOT BROCKDJ_TESTS_ONLY)
+    set_tests_properties(ci_runtime_smoke startup_close_smoke startup_early_close_smoke
+        PROPERTIES LABELS preflight)
+    list(APPEND _brockdj_preflight_targets BrockDJ)
+endif()
+add_custom_target(check-preflight
+    COMMAND "${CMAKE_COMMAND}" -E env QT_QPA_PLATFORM=offscreen
+        "${CMAKE_CTEST_COMMAND}" --output-on-failure --no-tests=error -C "$<CONFIG>" -L "^preflight$"
+    DEPENDS ${_brockdj_preflight_targets}
+    WORKING_DIRECTORY "${CMAKE_BINARY_DIR}"
+    USES_TERMINAL
+    VERBATIM)
 endif()
 
 # The application always uses worker threads, independently of whether tests
