@@ -238,7 +238,7 @@ bool desktopLibraryHeightTests(const std::string& main, const std::string& works
     const QString extraDecks = viewport("        Item {\n            id: deckMixerViewport2", "            readonly property real designWidth:", "extraDecks");
     const QString transport = viewport("        Rectangle {\n            objectName: \"aioDeckControlBar\"", "            Rectangle {\n                anchors.top:", "transport");
     const auto libraryBegin = workspace.find("        Library {\n            id: librarySection");
-    const auto libraryEnd = workspace.find("        Rectangle {\n            objectName: \"aioDeckControlBar\"", libraryBegin);
+    const auto libraryEnd = workspace.find("        Rectangle {\n            id: libraryStatus", libraryBegin);
     if (!require(!wave.isEmpty() && !decks.isEmpty() && !extraDecks.isEmpty() && !transport.isEmpty()
                      && libraryBegin != std::string::npos && libraryEnd != std::string::npos,
                  "production desktop layout containers can be isolated"))
@@ -262,6 +262,7 @@ bool desktopLibraryHeightTests(const std::string& main, const std::string& works
             property real minimumHeight: 600
             readonly property real _refHeight: 800
             property bool allInOneMode: false
+            readonly property bool libraryWorkspaceActive: false
             property bool fourDeckMode: false
             property bool libraryExpanded: false
             property bool showDeckA: true
@@ -279,6 +280,7 @@ bool desktopLibraryHeightTests(const std::string& main, const std::string& works
         )") + helpers + QString::fromStdString(main.substr(sizingBegin, sizingEnd - sizingBegin))
         + QStringLiteral(R"(
             ColumnLayout {
+                objectName: "viewportLayout"
                 anchors.fill: parent; spacing: 0
                 Item { Layout.fillWidth: true; Layout.minimumHeight: window.topBarHeight
                        Layout.preferredHeight: window.topBarHeight; Layout.maximumHeight: window.topBarHeight }
@@ -289,11 +291,13 @@ bool desktopLibraryHeightTests(const std::string& main, const std::string& works
         return false;
     }
     auto* item = qobject_cast<QQuickItem*>(host.get());
+    auto* layout = host->findChild<QQuickItem*>("viewportLayout");
     auto* waveItem = host->findChild<QQuickItem*>("wave");
     auto* deckItem = host->findChild<QQuickItem*>("decks");
     auto* extraItem = host->findChild<QQuickItem*>("extraDecks");
     auto* libraryItem = host->findChild<QQuickItem*>("library");
-    if (!require(item && waveItem && deckItem && extraItem && libraryItem,
+    auto* transportItem = host->findChild<QQuickItem*>("transport");
+    if (!require(item && layout && waveItem && deckItem && extraItem && libraryItem && transportItem,
                  "desktop layout exposes its actual viewport geometry"))
         return false;
     QQuickWindow preview;
@@ -310,7 +314,8 @@ bool desktopLibraryHeightTests(const std::string& main, const std::string& works
                 for (const int height : {600, 720, 800, 900, 1080, 1440}) {
                     preview.resize(width, height);
                     item->setSize(QSizeF(width, height));
-                    QTest::qWait(20);
+                    // This checks layout geometry, so update it without waiting for a rendered frame.
+                    layout->ensurePolished();
                     if (width == 1280 && height == 600) {
                         minimumWave = waveItem->height();
                         minimumDeck = deckItem->height();
@@ -341,18 +346,20 @@ bool desktopLibraryHeightTests(const std::string& main, const std::string& works
         }
     }
     host->setProperty("allInOneMode", true);
-    QTest::qWait(20);
+    layout->ensurePolished();
     ok &= require(!host->property("desktopLibraryLayout").toBool()
                       && host->property("performanceSizingHeight").toDouble() == item->height(),
                   "AIO performance retains the full available window height");
     host->setProperty("activeMainTab", "library");
-    QTest::qWait(20);
+    layout->ensurePolished();
     ok &= require(!waveItem->isVisible() && !deckItem->isVisible()
+                      && transportItem->isVisible()
+                      && transportItem->height() == host->property("aioDeckControlsHeight").toReal()
                       && libraryItem->height() > item->height() - host->property("topBarHeight").toDouble() - 50,
                   "the AIO library keeps its separate full-height view and compact transport");
     host->setProperty("allInOneMode", false);
     host->setProperty("showLibrary", false);
-    QTest::qWait(20);
+    layout->ensurePolished();
     ok &= require(!host->property("desktopLibraryLayout").toBool() && !libraryItem->isVisible()
                       && host->property("performanceSizingHeight").toDouble() == item->height(),
                   "hiding the desktop library returns the available height to performance");
