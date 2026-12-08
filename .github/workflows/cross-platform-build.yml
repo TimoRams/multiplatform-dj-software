@@ -49,9 +49,36 @@ jobs:
           appstreamcli validate --no-net resources/packaging/net.ramsbrock.BrockDJ.metainfo.xml
           cmake --list-presets=all
 
+  prepare-test-model:
+    name: Prepare shared stems test model
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Restore stems model cache
+        uses: actions/cache@v5
+        with:
+          path: ${{ runner.temp }}/brockdj-stems-model/htdemucs_fp16weights.onnx
+          key: stems-test-model-v1-${{ hashFiles('scripts/ci/fetch-stem-model.sh') }}
+
+      - name: Download verified stems test model
+        shell: bash
+        run: bash scripts/ci/fetch-stem-model.sh "${{ runner.temp }}/brockdj-stems-model"
+
+      - name: Share verified model with platform jobs
+        uses: actions/upload-artifact@v7
+        with:
+          name: brockdj-stems-test-model
+          path: ${{ runner.temp }}/brockdj-stems-model/htdemucs_fp16weights.onnx
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+          overwrite: true
+
   build-linux:
     name: Linux ${{ matrix.label }}
-    needs: workflow-lint
+    needs: [workflow-lint, prepare-test-model]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 150
     strategy:
@@ -74,6 +101,8 @@ jobs:
             binary_arch: 'aarch64|ARM64'
             output: BrockDJ-Linux-ARM64.AppImage
             artifact: BrockDJ-linux-arm64-AppImage
+    env:
+      CI_BUILD_DIR: ${{ matrix.build_dir }}
     steps:
       - name: Check out repository and submodules
         uses: actions/checkout@v6
@@ -116,26 +145,45 @@ jobs:
         shell: bash
         run: ./scripts/ci/install-libkeyfinder.sh /usr/local
 
+      - name: Restore compiled FFmpeg decoder
+        id: ffmpeg-cache
+        uses: actions/cache/restore@v5
+        with:
+          path: ${{ runner.temp }}/brockdj-ffmpeg-audio
+          key: ffmpeg-audio-v1-${{ matrix.runner }}-${{ hashFiles('scripts/ci/install-ffmpeg-audio.sh', 'scripts/ci/ffmpeg-source.sha256') }}
+
       - name: Build pinned M4A decoder
+        if: steps.ffmpeg-cache.outputs.cache-hit != 'true'
+        run: ./scripts/ci/install-ffmpeg-audio.sh "$RUNNER_TEMP/brockdj-ffmpeg-audio"
+
+      - name: Save compiled FFmpeg decoder
+        if: steps.ffmpeg-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: ${{ runner.temp }}/brockdj-ffmpeg-audio
+          key: ${{ steps.ffmpeg-cache.outputs.cache-primary-key }}
+
+      - name: Configure FFmpeg paths
         shell: bash
         run: |
+          set -euo pipefail
           prefix="$RUNNER_TEMP/brockdj-ffmpeg-audio"
-          ./scripts/ci/install-ffmpeg-audio.sh "$prefix"
+          (cd "$prefix/share/brockdj-ffmpeg" && sha256sum --check "$GITHUB_WORKSPACE/scripts/ci/ffmpeg-source.sha256")
           printf '%s\n' "PKG_CONFIG_PATH=$prefix/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}" \
             "BROCKDJ_FFMPEG_DISTRIBUTION_DIR=$prefix/share/brockdj-ffmpeg" >> "$GITHUB_ENV"
 
-      - name: Download verified stems test model
+      - &download_stem_model
+        name: Download shared stems test model
+        uses: actions/download-artifact@v7
+        continue-on-error: true
+        with:
+          name: brockdj-stems-test-model
+          path: ${{ runner.temp }}/brockdj-stems-model
+
+      - &validate_stem_model
+        name: Verify or fetch stems test model
         shell: bash
         run: bash scripts/ci/fetch-stem-model.sh "${{ runner.temp }}/brockdj-stems-model"
-
-      - name: Restore compiler cache
-        uses: actions/cache@v5
-        with:
-          path: ~/.cache/ccache
-          key: ccache-linux-${{ matrix.cache_arch }}-gcc-qt-${{ env.QT_VERSION }}-${{ hashFiles('CMakeLists.txt', 'src/**/CMakeLists.txt', 'CMakePresets.json', 'vcpkg.json', '.gitmodules') }}-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: |
-            ccache-linux-${{ matrix.cache_arch }}-gcc-qt-${{ env.QT_VERSION }}-${{ hashFiles('CMakeLists.txt', 'src/**/CMakeLists.txt', 'CMakePresets.json', 'vcpkg.json', '.gitmodules') }}-
-            ccache-linux-${{ matrix.cache_arch }}-gcc-qt-${{ env.QT_VERSION }}-
 
       - name: Generate platform icons
         run: ./scripts/generate_icons.sh
@@ -150,11 +198,59 @@ jobs:
           c++ --version
           if command -v qmake6 >/dev/null 2>&1; then qmake6 -query; else qmake -query; fi
 
+      - &restore_neural_downloads
+        name: Restore pinned neural downloads
+        id: neural-downloads
+        uses: actions/cache/restore@v5
+        with:
+          path: |
+            ${{ env.CI_BUILD_DIR }}/onnxruntime/*.nupkg
+            ${{ env.CI_BUILD_DIR }}/models/*/*.onnx
+          key: neural-downloads-v1-${{ env.CI_BUILD_DIR }}-${{ hashFiles('cmake/OnnxRuntime.cmake', 'cmake/BeatThis.cmake', 'cmake/LinkSeg.cmake', 'assets/models/linkseg/manifest.json') }}
+
+      - &configure_compiler_cache
+        name: Configure compiler cache
+        shell: bash
+        run: |
+          echo "CCACHE_DIR=$RUNNER_TEMP/.ccache" >> "$GITHUB_ENV"
+          echo "CCACHE_MAXSIZE=600M" >> "$GITHUB_ENV"
+
+      - &restore_compiler_cache
+        name: Restore compiler cache
+        id: compiler-cache
+        uses: actions/cache/restore@v5
+        with:
+          path: ${{ runner.temp }}/.ccache
+          key: ccache-v2-${{ env.CI_BUILD_DIR }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ccache-v2-${{ env.CI_BUILD_DIR }}-
+
       - name: Configure
         run: cmake --preset ${{ matrix.preset }} -DBROCKDJ_REQUIRE_STEMS=ON -DBROCKDJ_REQUIRE_BEAT_THIS=ON -DBROCKDJ_REQUIRE_LINKSEG=ON
 
+      - &save_neural_downloads
+        name: Save pinned neural downloads
+        if: steps.neural-downloads.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: |
+            ${{ env.CI_BUILD_DIR }}/onnxruntime/*.nupkg
+            ${{ env.CI_BUILD_DIR }}/models/*/*.onnx
+          key: ${{ steps.neural-downloads.outputs.cache-primary-key }}
+
       - name: Build
         run: cmake --build --preset ${{ matrix.preset }} --parallel 2
+
+      - &compiler_cache_stats
+        name: Show compiler cache statistics
+        run: ccache --show-stats
+
+      - &save_compiler_cache
+        name: Save compiler cache
+        if: github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v5
+        with:
+          path: ${{ runner.temp }}/.ccache
+          key: ${{ steps.compiler-cache.outputs.cache-primary-key }}
 
       - name: Test
         id: ctest
@@ -165,7 +261,7 @@ jobs:
           xvfb-run -a env QT_QPA_PLATFORM=xcb QSG_RHI_BACKEND=opengl LIBGL_ALWAYS_SOFTWARE=1 \
             ctest --preset ${{ matrix.preset }} -R '^stem_waveform_animation$' --no-tests=error
 
-      - name: Validate architecture and headless startup
+      - name: Validate executable architecture and version
         shell: bash
         run: |
           set -euo pipefail
@@ -173,8 +269,6 @@ jobs:
           file "$binary" | tee binary-type.txt
           grep -Eqi '${{ matrix.binary_arch }}' binary-type.txt
           "$binary" --version
-          QT_QPA_PLATFORM=offscreen BROCKDJ_RHI_BACKEND=auto \
-            "$binary" --ci-smoke-test
 
       - name: Build and smoke-test AppImage
         shell: bash
@@ -203,7 +297,7 @@ jobs:
 
   build-macos:
     name: macOS ${{ matrix.label }}
-    needs: workflow-lint
+    needs: [workflow-lint, prepare-test-model]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 150
     strategy:
@@ -228,6 +322,8 @@ jobs:
             package_arch: x86_64
             output: BrockDJ-macOS-Intel.zip
             artifact: BrockDJ-macos-x86_64
+    env:
+      CI_BUILD_DIR: ${{ matrix.build_dir }}
     steps:
       - name: Check out repository and submodules
         uses: actions/checkout@v6
@@ -245,18 +341,9 @@ jobs:
       - name: Install native and deployment dependencies
         run: brew install ccache dylibbundler imagemagick libkeyfinder librsvg ninja pkg-config rubberband sqlcipher taglib
 
-      - name: Download verified stems test model
-        shell: bash
-        run: bash scripts/ci/fetch-stem-model.sh "${{ runner.temp }}/brockdj-stems-model"
+      - *download_stem_model
 
-      - name: Restore compiler cache
-        uses: actions/cache@v5
-        with:
-          path: ~/Library/Caches/ccache
-          key: ccache-macos-${{ matrix.cache_arch }}-appleclang-qt-${{ env.QT_VERSION }}-${{ hashFiles('CMakeLists.txt', 'src/**/CMakeLists.txt', 'CMakePresets.json', '.gitmodules') }}-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: |
-            ccache-macos-${{ matrix.cache_arch }}-appleclang-qt-${{ env.QT_VERSION }}-${{ hashFiles('CMakeLists.txt', 'src/**/CMakeLists.txt', 'CMakePresets.json', '.gitmodules') }}-
-            ccache-macos-${{ matrix.cache_arch }}-appleclang-qt-${{ env.QT_VERSION }}-
+      - *validate_stem_model
 
       - name: Generate platform icons
         run: ./scripts/generate_icons.sh
@@ -273,11 +360,23 @@ jobs:
           echo "QT_ROOT_DIR=$QT_ROOT_DIR"
           "$QT_ROOT_DIR/bin/qmake" -query
 
+      - *restore_neural_downloads
+
+      - *configure_compiler_cache
+
+      - *restore_compiler_cache
+
       - name: Configure
         run: cmake --preset ${{ matrix.preset }} -DBROCKDJ_REQUIRE_STEMS=ON -DBROCKDJ_REQUIRE_BEAT_THIS=ON -DBROCKDJ_REQUIRE_LINKSEG=ON
 
+      - *save_neural_downloads
+
       - name: Build
         run: cmake --build --preset ${{ matrix.preset }} --parallel 2
+
+      - *compiler_cache_stats
+
+      - *save_compiler_cache
 
       - name: Test
         id: ctest
@@ -286,7 +385,7 @@ jobs:
           QT_QPA_PLATFORM: offscreen
         run: ctest --preset ${{ matrix.preset }}
 
-      - name: Validate architecture and headless startup
+      - name: Validate executable architecture and version
         shell: bash
         run: |
           set -euo pipefail
@@ -294,8 +393,6 @@ jobs:
           lipo -archs "$binary" | tee binary-arch.txt
           grep -qw "${{ matrix.binary_arch }}" binary-arch.txt
           "$binary" --version
-          QT_QPA_PLATFORM=offscreen BROCKDJ_RHI_BACKEND=auto \
-            "$binary" --ci-smoke-test
 
       - name: Deploy and smoke-test macOS package
         shell: bash
@@ -325,7 +422,7 @@ jobs:
 
   build-windows:
     name: Windows ${{ matrix.label }}
-    needs: workflow-lint
+    needs: [workflow-lint, prepare-test-model]
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -350,6 +447,7 @@ jobs:
             artifact: BrockDJ-windows-arm64
     timeout-minutes: 180
     env:
+      CI_BUILD_DIR: build-ci-windows-${{ matrix.arch }}
       VCPKG_ROOT: ${{ github.workspace }}/vcpkg-pinned
       VCPKG_BINARY_SOURCES: clear;files,${{ github.workspace }}/vcpkg-binary-cache,readwrite
     steps:
@@ -403,11 +501,20 @@ jobs:
           modules: qtshadertools
           cache: true
 
+      - name: Identify vcpkg toolchain
+        id: vcpkg-toolchain
+        shell: pwsh
+        run: |
+          $compiler = (Get-Item (Get-Command cl.exe).Source).VersionInfo.FileVersion
+          $sdk = $env:WindowsSDKVersion.TrimEnd([char]92)
+          "id=$compiler-$sdk" >> $env:GITHUB_OUTPUT
+
       - name: Restore vcpkg binary cache
-        uses: actions/cache@v5
+        id: vcpkg-cache
+        uses: actions/cache/restore@v5
         with:
           path: vcpkg-binary-cache
-          key: vcpkg-windows-${{ matrix.arch }}-${{ env.VCPKG_COMMIT }}-${{ hashFiles('vcpkg.json') }}
+          key: vcpkg-windows-${{ matrix.arch }}-${{ env.VCPKG_COMMIT }}-${{ steps.vcpkg-toolchain.outputs.id }}-${{ hashFiles('vcpkg.json') }}
           restore-keys: vcpkg-windows-${{ matrix.arch }}-${{ env.VCPKG_COMMIT }}-
 
       - name: Bootstrap pinned vcpkg
@@ -418,9 +525,9 @@ jobs:
           & $bootstrap -disableMetrics
           if ($LASTEXITCODE -ne 0) { throw "vcpkg bootstrap failed with exit code $LASTEXITCODE" }
 
-      - name: Download verified stems test model
-        shell: bash
-        run: bash scripts/ci/fetch-stem-model.sh "${{ runner.temp }}/brockdj-stems-model"
+      - *download_stem_model
+
+      - *validate_stem_model
 
       - name: Show Windows toolchain
         shell: pwsh
@@ -440,12 +547,23 @@ jobs:
           & (Join-Path $env:QT_ROOT_DIR 'bin\qmake.exe') -query
           if ($LASTEXITCODE -ne 0) { throw "qmake -query failed with exit code $LASTEXITCODE" }
 
+      - *restore_neural_downloads
+
       - name: Configure
         shell: pwsh
         run: |
           $env:VCPKG_ROOT = Join-Path $env:GITHUB_WORKSPACE 'vcpkg-pinned'
           cmake --preset ci-windows-${{ matrix.arch }} -DBROCKDJ_REQUIRE_STEMS=ON -DBROCKDJ_REQUIRE_BEAT_THIS=ON -DBROCKDJ_REQUIRE_LINKSEG=ON
           if ($LASTEXITCODE -ne 0) { throw "CMake configure failed with exit code $LASTEXITCODE" }
+
+      - name: Save vcpkg binary cache
+        if: steps.vcpkg-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: vcpkg-binary-cache
+          key: ${{ steps.vcpkg-cache.outputs.cache-primary-key }}
+
+      - *save_neural_downloads
 
       - name: Build
         shell: pwsh
@@ -463,7 +581,7 @@ jobs:
           ctest --preset ci-windows-${{ matrix.arch }}
           if ($LASTEXITCODE -ne 0) { throw "CTest failed with exit code $LASTEXITCODE" }
 
-      - name: Validate architecture and headless startup
+      - name: Validate executable architecture and version
         shell: pwsh
         run: |
           $binary = 'build-ci-windows-${{ matrix.arch }}/bin/BrockDJ.exe'
@@ -475,9 +593,6 @@ jobs:
           $env:PATH = "$env:GITHUB_WORKSPACE\build-ci-windows-${{ matrix.arch }}\vcpkg_installed\${{ matrix.arch }}-windows\bin;$env:PATH"
           & $binary --version
           if ($LASTEXITCODE -ne 0) { throw "BrockDJ --version failed with exit code $LASTEXITCODE" }
-          $env:QT_QPA_PLATFORM = 'offscreen'
-          & $binary --ci-smoke-test
-          if ($LASTEXITCODE -ne 0) { throw "BrockDJ smoke test failed with exit code $LASTEXITCODE" }
 
       - name: Deploy and smoke-test Windows package
         shell: pwsh
@@ -513,6 +628,8 @@ jobs:
     needs: workflow-lint
     runs-on: ubuntu-24.04
     timeout-minutes: 150
+    env:
+      CI_BUILD_DIR: build-ci-linux-sanitizers
     steps:
       - name: Check out repository and submodules
         uses: actions/checkout@v6
@@ -546,8 +663,16 @@ jobs:
       - name: Generate platform icons
         run: ./scripts/generate_icons.sh
 
+      - *restore_neural_downloads
+
+      - *configure_compiler_cache
+
+      - *restore_compiler_cache
+
       - name: Configure
         run: cmake --preset ci-linux-sanitizers -DBROCKDJ_REQUIRE_STEMS=ON
+
+      - *save_neural_downloads
 
       - name: Build
         run: |
@@ -568,6 +693,10 @@ jobs:
             BrockDJ_neutral_waveform_analysis_tests \
             BrockDJ_database_worker_tests \
             BrockDJ_media_io_scheduler_tests
+
+      - *compiler_cache_stats
+
+      - *save_compiler_cache
 
       - name: Test
         run: |

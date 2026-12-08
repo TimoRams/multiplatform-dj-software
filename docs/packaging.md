@@ -48,15 +48,24 @@ the pinned Microsoft ONNX Runtime package during configuration with
 Linux x86_64 jobs install Qt Shader Tools
 alongside the same Qt version used to build the application.
 
-The six native platform jobs also download the application's HT-Demucs model
-with `scripts/ci/fetch-stem-model.sh`, checking the same pinned SHA-256 used by
-the in-app downloader. Their `stem_real_model` test runs real CPU inference
+The six native platform jobs receive the application's HT-Demucs model from
+a shared workflow artifact. The preparation job caches the file across runs.
+Each platform checks its pinned SHA-256 with `scripts/ci/fetch-stem-model.sh`
+and fetches it from the original source if the artifact is unavailable.
+Their `stem_real_model` test runs real CPU inference
 on synthetic audio and checks the resulting stems. The separate `stem_core`
 test runs the cache, mixing and worker checks with synthetic models.
 Release CI treats a missing model as a test failure. Local builds can skip
 the real-model test when the model path is unset.
 The sanitizer job covers the stem cache, mixing and waveform tests without
 running the large real model under instrumentation.
+
+Linux caches the installed FFmpeg decoder separately for each architecture.
+Changing the pinned source or build script invalidates that cache. Windows
+caches vcpkg packages by architecture, MSVC and SDK version, and manifest.
+The workflow saves these caches and the pinned ONNX and model downloads
+before the tests. Linux and macOS also save their compiler caches after a
+successful build on `main` and print compiler cache statistics.
 
 Normal CTest runs use Qt's Offscreen platform. Linux jobs run the GPU-only
 stem-waveform test separately under Xvfb with Qt's XCB plugin and Mesa software
