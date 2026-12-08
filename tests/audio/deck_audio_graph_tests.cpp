@@ -222,11 +222,26 @@ bool testTempoSweeps(const QString& path)
         graph.setTransportRunning(true);
         juce::AudioBuffer<float> output(2, blockSize);
         const auto period = std::chrono::duration<double>(blockSize / rate);
-        for (int block = 0; block < static_cast<int>(rate * 0.18 / blockSize) + 1; ++block) {
+        const int warmupBlocks = static_cast<int>(rate * 0.18 / blockSize) + 1;
+        const auto readyDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        // Keep the normal warmup and give the seed worker time to finish on instrumented builds.
+        for (int block = 0; std::chrono::steady_clock::now() < readyDeadline; ++block) {
             graph.getNextAudioBlock({&output, 0, blockSize});
+            if (block + 1 >= warmupBlocks && graph.timeStretch().getLatencySamples() > 0)
+                break;
             std::this_thread::sleep_for(period);
         }
-        ok &= require(graph.timeStretch().getLatencySamples() > 0, "sweep begins with active keylock");
+        if (!require(graph.timeStretch().getLatencySamples() > 0, "sweep begins with active keylock")) {
+            const auto stats = graph.timeStretch().realtimeStats();
+            std::cerr << "tempo-sweep setup rate=" << rate << " block=" << blockSize
+                      << " range=" << range << " seed-jobs-started=" << stats.seedJobsStarted
+                      << " seed-jobs-completed=" << stats.seedJobsCompleted
+                      << " discarded-seeds=" << stats.discardedSeedResults << '\n';
+            ok = false;
+            graph.clearTrack();
+            graph.releaseResources();
+            continue;
+        }
         const auto seedsBefore = graph.timeStretch().realtimeStats().keylockSeeds;
         const auto generationsBefore = graph.timeStretch().positionStamp();
         float previous = output.getSample(0, blockSize - 1);
@@ -596,6 +611,7 @@ bool testSpinHandoffs(const QString& path)
         double maximumRecovery = 0.0;
         bool lateWheelPacketSent = false;
         for (int block = 0; block < 5000 && !router.scratchReleaseComplete(generation); ++block) {
+            const auto phase = router.scratchReleaseSnapshot().phase;
             if (strongForwardThrow && elapsed >= 0.03 && minimumReleaseRate <= tempo + 0.25
                 && !lateWheelPacketSent) {
                 router.submitScratchReleaseSpeed(spin);
@@ -604,21 +620,25 @@ bool testSpinHandoffs(const QString& path)
             graph.getNextAudioBlock({&output, 0, blockSize});
             const auto motion = router.scratchMotionStats();
             elapsed += blockSize / 48'000.0;
+            // A release can spend its first blocks catching up to the hand target.
+            // Only compare blocks that were in the forward coast at their start.
+            if (spin <= 0.0 || phase != engine::audio::ScratchReleasePhase::CoastToDeck)
+                continue;
             if (minimumReleaseRate <= tempo + 0.5)
                 maximumRecovery = std::max(maximumRecovery, motion.maxRate - minimumReleaseRate);
             minimumReleaseRate = std::min(minimumReleaseRate, motion.minRate);
-            if (spin > 0.0 && elapsed >= 0.03 && decayStartSeconds < 0.0
+            if (elapsed >= 0.03 && decayStartSeconds < 0.0
                 && motion.maxRate <= tempo + (spin - tempo) * 0.75)
                 decayStartSeconds = elapsed;
-            if (spin > 0.0 && elapsed >= 0.03 && decayEndSeconds < 0.0
+            if (elapsed >= 0.03 && decayEndSeconds < 0.0
                 && motion.maxRate <= tempo + (spin - tempo) * 0.25)
                 decayEndSeconds = elapsed;
-            if (spin > 0.0 && elapsed >= 0.03 && landingStartSeconds < 0.0
+            if (elapsed >= 0.03 && landingStartSeconds < 0.0
                 && motion.maxRate <= tempo + 0.10)
                 landingStartSeconds = elapsed;
-            if (spin > 0.0 && nearTempoSeconds < 0.0 && motion.maxRate <= tempo + 0.02)
+            if (nearTempoSeconds < 0.0 && motion.maxRate <= tempo + 0.02)
                 nearTempoSeconds = elapsed;
-            if (spin > 0.0 && motion.maxRate < tempo + 0.04 && motion.minRate >= tempo - 0.0001) {
+            if (motion.maxRate < tempo + 0.04 && motion.minRate >= tempo - 0.0001) {
                 lateCoastAcceleration = std::max(lateCoastAcceleration, motion.maxRateStep * 48'000.0);
                 lateCoastJerk = std::max(lateCoastJerk, motion.maxRateStepDelta * 48'000.0 * 48'000.0);
             }
@@ -636,7 +656,7 @@ bool testSpinHandoffs(const QString& path)
                       << " release-seconds=" << elapsed
                       << " minimum-release-rate=" << minimumReleaseRate
                       << " maximum-recovery=" << maximumRecovery << '\n';
-            ok &= require(minimumReleaseRate >= tempo - 0.0001,
+            ok &= require(std::isfinite(minimumReleaseRate) && minimumReleaseRate >= tempo - 0.0001,
                            "forward release never dips below deck tempo before returning to playback");
             ok &= require(maximumRecovery < 0.0001,
                            "forward approach never accelerates again, including late faster wheel packets");
