@@ -656,37 +656,47 @@ int main(){
             source.getNextAudioBlock({&block, start, samples});
         float previous = block.getSample(0, start + samples - 1);
         source.setPitchLockEnabled(true);
-        bool engaged = false;
         int lockedSamples = 0;
         float maximumEnableStep = 0.0f;
         int maximumStepSample = 0;
-        for (int i = 0; i < 100; ++i) {
+        int renderedSamples = 0;
+        // The worker needs wall-clock time to seed regardless of device buffer size.
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        const auto blockPeriod = std::chrono::duration<double>(samples / rate);
+        while (std::chrono::steady_clock::now() < deadline) {
             source.getNextAudioBlock({&block, start, samples});
             for (int sample = start; sample < start + samples; ++sample) {
                 const float value = block.getSample(0, sample);
                 if (std::abs(value - previous) > maximumEnableStep) {
                     maximumEnableStep = std::abs(value - previous);
-                    maximumStepSample = sample - start;
+                    maximumStepSample = renderedSamples + sample - start;
                 }
                 previous = value;
             }
-            if (maximumEnableStep >= 0.025f)
-                std::cerr << "transition backend=" << static_cast<int>(backend)
-                          << " rate=" << rate << " block=" << samples
-                          << " maximum-step=" << maximumEnableStep
-                          << " sample=" << maximumStepSample << '\n';
-            ok &= require(maximumEnableStep < 0.025f, "enabling keylock has no waveform step");
-            if (source.getLatencySamples() > 0) {
-                engaged = true;
-                lockedSamples += samples;
-                if (lockedSamples >= source.getLatencySamples() + 2 * samples)
-                    break;
-            }
-            std::this_thread::sleep_for(std::chrono::duration<double>(samples / rate));
+            renderedSamples += samples;
+            const int latency = source.getLatencySamples();
+            lockedSamples = latency > 0 ? lockedSamples + samples : 0;
+            if (lockedSamples >= latency + 2 * samples)
+                break;
+            std::this_thread::sleep_for(blockPeriod);
         }
-        if (!engaged)
-            std::cerr << "did not engage backend=" << static_cast<int>(backend)
-                      << " rate=" << rate << " block=" << samples << '\n';
+        if (maximumEnableStep >= 0.025f)
+            std::cerr << "transition backend=" << static_cast<int>(backend)
+                      << " rate=" << rate << " block=" << samples
+                      << " maximum-step=" << maximumEnableStep
+                      << " sample=" << maximumStepSample << '\n';
+        ok &= require(maximumEnableStep < 0.025f, "enabling keylock has no waveform step");
+        const int latency = source.getLatencySamples();
+        const bool engaged = latency > 0 && lockedSamples >= latency + 2 * samples;
+        if (!engaged) {
+            const auto stats = source.realtimeStats();
+            std::cerr << "incomplete keylock transition backend=" << static_cast<int>(backend)
+                      << " rate=" << rate << " block=" << samples
+                      << " locked-samples=" << lockedSamples << " latency=" << latency
+                      << " jobs-started=" << stats.seedJobsStarted
+                      << " jobs-completed=" << stats.seedJobsCompleted
+                      << " worst-seed-us=" << stats.worstKeylockSeedMicros << '\n';
+        }
         ok &= require(engaged, "both backends engage keylock at all device buffer sizes");
         for (int i = 0; i < 32; ++i)
             source.getNextAudioBlock({&block, start, samples});

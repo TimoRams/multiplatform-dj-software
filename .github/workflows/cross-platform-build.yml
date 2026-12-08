@@ -452,6 +452,10 @@ jobs:
     timeout-minutes: 180
     env:
       CI_BUILD_DIR: build-ci-windows-${{ matrix.arch }}
+      CCACHE_MAXSIZE: 600M
+      CCACHE_COMPILERCHECK: content
+      # Ninja already collects MSVC's /showIncludes output for dependency tracking.
+      CCACHE_DEPEND: 'true'
       VCPKG_ROOT: ${{ github.workspace }}/vcpkg-pinned
       VCPKG_BINARY_SOURCES: clear;files,${{ github.workspace }}/vcpkg-binary-cache,readwrite
     steps:
@@ -467,7 +471,15 @@ jobs:
           ref: ${{ env.VCPKG_COMMIT }}
           path: vcpkg-pinned
 
+      - name: Restore generated Windows icons
+        id: windows-icons
+        uses: actions/cache/restore@v5
+        with:
+          path: resources/icons/generated
+          key: windows-icons-v1-${{ hashFiles('resources/icons/appicon.svg', 'scripts/generate_icons.sh') }}
+
       - name: Install icon generation tools
+        if: steps.windows-icons.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
           choco install inkscape --yes --no-progress
@@ -476,10 +488,18 @@ jobs:
           if (Test-Path $inkscapePath) { Add-Content $env:GITHUB_PATH $inkscapePath }
 
       - name: Generate platform icons
+        if: steps.windows-icons.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
           bash ./scripts/generate_icons.sh
           if ($LASTEXITCODE -ne 0) { throw "Icon generation failed with exit code $LASTEXITCODE" }
+
+      - name: Save generated Windows icons
+        if: steps.windows-icons.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: resources/icons/generated
+          key: ${{ steps.windows-icons.outputs.cache-primary-key }}
 
       - name: Enable MSVC developer environment
         uses: ilammy/msvc-dev-cmd@v1.13.0
@@ -565,9 +585,7 @@ jobs:
           Expand-Archive $zip -DestinationPath $env:RUNNER_TEMP
           $cacheTool = Join-Path $env:RUNNER_TEMP "$archive/ccache.exe"
           Add-Content $env:GITHUB_PATH (Split-Path -Parent $cacheTool)
-          "CCACHE_COMPILERCHECK=content" >> $env:GITHUB_ENV
-
-      - *configure_compiler_cache
+          "CCACHE_DIR=$(Join-Path $env:RUNNER_TEMP '.ccache')" >> $env:GITHUB_ENV
 
       - *restore_compiler_cache
 
@@ -591,7 +609,11 @@ jobs:
       - name: Build
         shell: pwsh
         run: |
-          cmake --build --preset ci-windows-${{ matrix.arch }} --parallel 2
+          ccache --zero-stats
+          if ($LASTEXITCODE -ne 0) { throw "ccache setup failed with exit code $LASTEXITCODE" }
+          $jobs = [Math]::Min(4, [Environment]::ProcessorCount)
+          Write-Host "Building with up to $jobs parallel jobs"
+          cmake --build --preset ci-windows-${{ matrix.arch }} --parallel $jobs
           if ($LASTEXITCODE -ne 0) { throw "CMake build failed with exit code $LASTEXITCODE" }
 
       - *compiler_cache_stats
