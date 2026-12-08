@@ -58,6 +58,7 @@ public:
     // Drops the prepared track and prepares the following queue entry.
     Q_INVOKABLE void skipNext();
     Q_INVOKABLE void tick();
+    void stopAutomaticTicksForTesting() { m_timer.stop(); }
     Q_INVOKABLE bool startVisibleList(const QVariantList& rows, int selectedRow);
 
 signals:

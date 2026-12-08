@@ -35,7 +35,9 @@ int main(int argc, char* argv[])
 #endif
         }
         if (std::strcmp(argv[index], "--ci-smoke-test") == 0)
-            return runCiSmokeTest(argc, argv);
+            return runCiSmokeTest(argc, argv, true);
+        if (std::strcmp(argv[index], "--ci-runtime-smoke-test") == 0)
+            return runCiSmokeTest(argc, argv, false);
         if (std::strcmp(argv[index], "--ci-startup-smoke-test") == 0)
             return runApplication(argc, argv);
         if (std::strcmp(argv[index], "--ci-startup-early-close-test") == 0)

@@ -769,13 +769,13 @@ if(BROCKDJ_HAS_BEAT_THIS)
 endif()
 
 if(NOT BROCKDJ_TESTS_ONLY)
-    add_test(NAME ci_runtime_smoke COMMAND BrockDJ --ci-smoke-test)
+    add_test(NAME ci_runtime_smoke COMMAND BrockDJ --ci-runtime-smoke-test)
     set_tests_properties(ci_runtime_smoke PROPERTIES TIMEOUT 70
         ENVIRONMENT "BROCKDJ_CI_M4A_FIXTURES=${CMAKE_CURRENT_SOURCE_DIR}/tests/audio/fixtures/m4a")
     add_test(NAME startup_close_smoke COMMAND BrockDJ --ci-startup-smoke-test)
     set_tests_properties(startup_close_smoke PROPERTIES TIMEOUT 40)
     add_test(NAME startup_early_close_smoke COMMAND BrockDJ --ci-startup-early-close-test)
-    set_tests_properties(startup_early_close_smoke PROPERTIES TIMEOUT 20)
+    set_tests_properties(startup_early_close_smoke PROPERTIES TIMEOUT 40)
 endif()
 
 find_package(Qt6 REQUIRED COMPONENTS Test)

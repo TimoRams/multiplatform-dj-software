@@ -680,10 +680,10 @@ static bool testLocalRbDatabase()
     manager.setLocalRbKeyDirectory(keyDirectory);
     manager.setUsbLibraryAccess(false, false);
     manager.configureLocalRb(true, true, path, "Z:/Music", dir.path());
-    const auto waitFor = [](auto finished) {
+    const auto waitFor = [](auto finished, int timeoutMs = 5000) {
         QElapsedTimer timer;
         timer.start();
-        while (!finished() && timer.elapsed() < 5000) {
+        while (!finished() && timer.elapsed() < timeoutMs) {
             QCoreApplication::processEvents(QEventLoop::AllEvents, 25);
             QThread::msleep(5);
         }
@@ -906,8 +906,9 @@ static bool testLocalRbDatabase()
     ok &= require(!copyBytes.isEmpty() && replacement.open(QIODevice::WriteOnly)
         && replacement.write(copyBytes) == copyBytes.size() && replacement.commit(),
         "replace the database atomically");
-    ok &= require(waitFor([&] { return manager.trackAt(0).value("title") == "Live Refresh"; })
-        && manager.indexOfTrack(playlistTrackId) == 0,
+    // Allow the five-second polling fallback to complete a read if the native watcher misses the rename.
+    ok &= require(waitFor([&] { return manager.trackAt(0).value("title") == "Live Refresh"
+                                   && manager.indexOfTrack(playlistTrackId) == 0; }, 12000),
         "atomic replacement refreshes the selected playlist and preserves track identity");
     return ok;
 #else

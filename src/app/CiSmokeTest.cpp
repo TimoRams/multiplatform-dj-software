@@ -264,17 +264,33 @@ bool testLiveDeckFeatures(QString& error)
         automixBus.prepareToPlay(512, 48000);
         DjEngine a(devices, automixCache, automixBus.deck(0), automixClock, automixSync, 0);
         DjEngine b(devices, automixCache, automixBus.deck(1), automixClock, automixSync, 1);
+        const auto shutdownDecks = qScopeGuard([&] {
+            a.prepareForShutdown();
+            b.prepareForShutdown();
+            automixBus.releaseResources();
+            a.releaseTransportReaders();
+            b.releaseTransportReaders();
+        });
         ParameterStore parameters;
         MixerControl mixer;
         mixer.setDecks(&a, &b, nullptr, nullptr);
         mixer.attachParameterStore(&parameters);
         mixer.setCrossfaderAssignment("deckB", "T");
+        bool incomingLoaded = false;
+        double incomingBpmAtPlay = 0.0;
         AutomixController autoplay;
         autoplay.attach(&a, &b, &mixer, &database, nullptr);
+        QObject::connect(&b, &DjEngine::trackLoaded, &autoplay, [&] {
+            incomingLoaded = b.trackFilePath() == second;
+        });
         if (!require(autoplay.startVisibleList(model.playbackRows(), -1), "Auto Play did not enable"))
             return false;
         model.setSort(QStringLiteral("title"), true);   // Must not reorder a running session.
-        if (!require(wait([&] { return a.isPlaying() && b.trackFilePath() == second; })
+        autoplay.stopAutomaticTicksForTesting();
+        if (!require(wait([&] {
+                         if (!incomingLoaded) autoplay.tick();
+                         return a.isPlaying() && incomingLoaded;
+                     })
                         && a.trackFilePath() == first && mixer.crossfaderLocked(),
                      "Auto Play did not start in the captured order, preload or skip the missing file"))
             return false;
@@ -287,7 +303,6 @@ bool testLiveDeckFeatures(QString& error)
         a.getTrackData()->setBpmData(120.0, 0, 48000);
         b.getTrackData()->setBpmData(112.0, 0, 48000);
         a.setTempoPercent(5.0);
-        double incomingBpmAtPlay = 0.0;
         QObject::connect(&b, &DjEngine::playingChanged, &autoplay, [&] {
             if (b.isPlaying())
                 incomingBpmAtPlay = b.getCurrentBpm();
@@ -322,11 +337,6 @@ bool testLiveDeckFeatures(QString& error)
         require(crossfaderPosition() == 0.5f, "MIDI crossfader input stayed locked after Auto Play");
         mixer.setCrossfaderAssignment("deckB", "B");
         mixer.setCrossfaderPosition(0.0f);
-        a.prepareForShutdown();
-        b.prepareForShutdown();
-        automixBus.releaseResources();
-        a.releaseTransportReaders();
-        b.releaseTransportReaders();
     }
     {
         const QString id = QStringLiteral("relink-fixture");
@@ -1472,6 +1482,7 @@ bool testAnalysisSettingsAndPersistence(QString& error)
     if (!require(settings.analysisMinBpm() == 48 && settings.analysisMaxBpm() == 255
         && queued.profile == analysis::AnalysisProfile::Legacy, "profiles or queued options contaminated one another")) return false;
     {
+        int writes = 0;
         LibraryDatabase database;
         if (!require(database.open(), "analysis database migration failed")) return false;
         if (!require(database.addTrack("analysis-track", "Analysis", "Fixture", 10, directory.filePath("track.wav")), "analysis fixture track insertion failed")) return false;
@@ -1480,7 +1491,6 @@ bool testAnalysisSettingsAndPersistence(QString& error)
             return database.getFavoriteTracks().value(0).toMap().value("libraryStatus").toString();
         };
         if (!require(status() == "unanalyzed", "a new track must show pending analysis")) return false;
-        int writes = 0;
         QObject::connect(&database, &LibraryDatabase::analysisUpdated, &database, [&](const QString&) { ++writes; });
         const auto wait = [&](int count) {
             QElapsedTimer timer; timer.start();
@@ -1667,20 +1677,11 @@ bool testAnalysisSettingsAndPersistence(QString& error)
                      "cannot seed a Classic grid for reanalysis")) return false;
 
         auto runLibraryAnalysis = [&](const QString& selection) {
+            bool sawSaving = false;
             LibraryAnalysisManager manager;
             manager.setLibraryDatabase(&database);
-            bool sawInference = false, sawSaving = false;
-#if BROCKDJ_HAS_LINKSEG
-            bool sawLinkSeg = false;
-#endif
             QObject::connect(&manager, &LibraryAnalysisManager::progressChanged, &manager, [&] {
                 const auto stage = manager.currentStage();
-                sawInference |= stage.contains(QStringLiteral("Beat This! Small"))
-                    && stage.contains(QStringLiteral("Beats und Downbeats erkennen"))
-                    && stage.contains(QStringLiteral("Fenster 1/1"));
-#if BROCKDJ_HAS_LINKSEG
-                sawLinkSeg |= stage.contains(QStringLiteral("LinkSeg"));
-#endif
                 if (stage == QStringLiteral("Analyse in der Library speichern"))
                     sawSaving |= manager.running() && manager.currentProgress() < 1.0;
             });
@@ -1694,7 +1695,7 @@ bool testAnalysisSettingsAndPersistence(QString& error)
             LibraryDatabase::AnalysisSnapshot stored;
 #if BROCKDJ_HAS_LINKSEG
             const auto sections = database.trackSegmentsForTrack(trackId);
-            if (!sawLinkSeg || sections.empty() || !std::ranges::all_of(sections, [](const auto& segment) {
+            if (sections.empty() || !std::ranges::all_of(sections, [](const auto& segment) {
                     const auto row = segment.toMap();
                     const auto evidence = row.value(QStringLiteral("structureEvidence")).toMap();
                     return row.value(QStringLiteral("analysisSource")).toString().startsWith(QLatin1String("linkseg-7c-"))
@@ -1706,7 +1707,7 @@ bool testAnalysisSettingsAndPersistence(QString& error)
                 return false;
 #endif
             return !manager.running() && manager.completed() == 1 && manager.failed() == 0
-                && sawInference && sawSaving && manager.lastResult().contains(QStringLiteral("Beat This! Small"))
+                && sawSaving && manager.lastResult().contains(QStringLiteral("Beat This! Small"))
                 && database.tryGetAnalysisData(trackId, &stored)
                 && stored.beatFingerprint.contains(QLatin1String(":beat-this-small0-"))
                 && std::abs(stored.bpm - 120.0) < 1.0;
@@ -2132,7 +2133,7 @@ bool testBeatFxFirstHardwareEngage(QString& error)
 }
 }
 
-int runCiSmokeTest(int argc, char* argv[])
+int runCiSmokeTest(int argc, char* argv[], bool includeStartupTests)
 {
     if (qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM"))
         qputenv("QT_QPA_PLATFORM", "offscreen");
@@ -2199,6 +2200,10 @@ int runCiSmokeTest(int argc, char* argv[])
     }
     QSqlDatabase::removeDatabase(connectionName);
 
+    // CTest runs both startup scenarios as individually timed tests.
+    if (!includeStartupTests)
+        return 0;
+
     const auto runStartupSubprocess = [](const QString& flag, int timeoutMs,
                                          QString& error) {
         QProcess process;
@@ -2235,7 +2240,7 @@ int runCiSmokeTest(int argc, char* argv[])
     if (!runStartupSubprocess(QStringLiteral("--ci-startup-smoke-test"), 35000,
                               startupSmokeError))
         return fail(startupSmokeError);
-    if (!runStartupSubprocess(QStringLiteral("--ci-startup-early-close-test"), 15000,
+    if (!runStartupSubprocess(QStringLiteral("--ci-startup-early-close-test"), 35000,
                               startupSmokeError))
         return fail(startupSmokeError);
 

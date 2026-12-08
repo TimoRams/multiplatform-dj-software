@@ -2064,7 +2064,6 @@ int runApplication(int argc, char *argv[])
             qCritical() << "[startup-smoke] Startup/close path exceeded its deadline";
             app.exit(2);
         });
-        startupSmokeTimeout.start(startupEarlyCloseSmoke ? 10000 : 30000);
     }
 
     engine.load(url);
@@ -2222,13 +2221,14 @@ int runApplication(int argc, char *argv[])
             if (startupEarlyCloseSmoke) {
                 runtime.stopping = true;
                 rootWindow->setProperty("allowDirectClose", true);
-                QTimer::singleShot(0, &app, [rootWindow, &runtime, &app] {
+                QTimer::singleShot(0, &app, [rootWindow, &app] {
                     if (!rootWindow->close()) {
                         qCritical() << "[startup-smoke] Early root close was rejected";
                         app.exit(2);
                         return;
                     }
                     qInfo() << "[startup-smoke] Early root close accepted";
+                    app.exit(0);
                 });
             }
 
@@ -2258,6 +2258,8 @@ int runApplication(int argc, char *argv[])
     ApplicationLifecycle::setQmlContextProperty(
         engine, QmlContextProperty::AppExit, exitGate);
 
+    if (startupCloseSmoke)
+        startupSmokeTimeout.start(startupEarlyCloseSmoke ? 10000 : 30000);
     const int ret = app.exec();
     startupSmokeTimeout.stop();
     ApplicationLifecycle::shutdownApplication(runtime);
