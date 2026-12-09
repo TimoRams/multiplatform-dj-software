@@ -31,8 +31,40 @@ overrides are not copied to the USB automatically.
 When both USB indexes are present, BrockDJ browses playlists and tracks from
 OneLibrary first. Device Library is used when OneLibrary is missing or
 unreadable. The device status identifies the index that was opened.
-With rekordbox 7.3.0, rekordbox synchronizes the two indexes on the stick.
+With rekordbox 7.3.0, both indexes appear as a single device in the browser.
+The two formats remain on the stick and rekordbox synchronizes them.
 [AlphaTheta's rekordbox 7.3.0 USB release note](https://rekordbox.com/en/2026/12/important-notice-rekordbox-ver-7-3-0-automatically-sync-the-libraries-on-your-usb-storage-devices/)
+
+## Import from RB USB
+
+Open the stick in **Library → USB** and select **RB USB importieren**. Choose
+a destination outside the source stick. BrockDJ creates a new import folder,
+copies available audio into it and adds tracks and playlists to the local
+collection. Imported playlists appear under **RB USB**. The report lists
+skipped audio and unreadable analysis. Readable ANLZ cues, loops and beat
+positions are copied into the collection. Exported waveform images and
+phrase data remain part of the device playback workflow. Each import creates
+a separate copy.
+
+## Export a playlist directly to a player USB
+
+Select a local playlist and choose **Sync → Playlist auf RB USB exportieren**.
+Choose a writable stick without a device library. BrockDJ copies the songs and
+builds the legacy and OneLibrary indexes, beat grids, cues, loops, and waveforms.
+It reads both indexes back and checks the track paths and playlist order before
+publishing the device library. Export targets with existing device files are
+rejected. Filesystem and audio format support also depends on the player model.
+
+The direct exporter is built into BrockDJ on platforms with SQLCipher support.
+
+## Export a local playlist through RB
+
+Select a local playlist and choose **Sync → Playlist als RB XML exportieren**.
+The XML references the current audio paths and carries the playlist order,
+tempo nodes and supported cue and loop metadata. Import the XML on a machine
+with access to those paths, then run USB Export in rekordbox to generate and
+sync the native device indexes.
+[XML import documentation](https://rekordbox.com/en/support/developer/)
 
 ## Exported analysis
 
@@ -98,8 +130,8 @@ integrity-checked before replacement. SQLite never opens the USB database for
 writing and creates no database recovery sidecars on the medium.
 
 Audio, artwork, waveform payloads, unrelated analysis sections, playlists and
-other track metadata are preserved. BrockDJ does not export new libraries or
-rebuild waveform files.
+other track metadata are preserved during in-place metadata editing. Direct
+playlist export uses its own staging directory to build the device files.
 
 Hold **Eject** in the Source or USB browser until the button fills. BrockDJ waits for queued saves and
 fills the audio cache for tracks loaded from that device. A fully cached track

@@ -184,6 +184,12 @@ target_sources(${PROJECT_NAME} PRIVATE
     library/CollectionHealth.h
     library/CollectionHealth.cpp
     library/LibraryRekordboxImport.cpp
+    library/LibraryRbUsbExport.cpp
+    library/usb/RekordboxUsbWriter.cpp
+    library/usb/RekordboxUsbAnalysis.cpp
+    library/usb/RekordboxUsbModern.cpp
+    library/usb/RekordboxUsbPdb.cpp
+    library/RekordboxUsbImport.cpp
     library/RekordboxXml.h
     library/RekordboxXml.cpp
     library/PlaylistFiles.h

@@ -155,7 +155,7 @@ Rectangle {
             Controls.Label {
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
-                text: qsTr("USB library synchronization is not available. You can export a selected BrockDJ playlist as an M3U8 file. Export does not copy tracks or modify a device database.")
+                text: qsTr("Exportiere eine Playlist mit Songs für den Player oder importiere einen RB-USB-Stick in die lokale Sammlung.")
             }
             Controls.Label {
                 Layout.fillWidth: true
@@ -164,6 +164,37 @@ Rectangle {
                 text: rail.browser.workspaceCanExport
                     ? qsTr("BrockDJ Library → %1").arg(rail.browser.currentPlaylistName)
                     : qsTr("Select a playlist in Collection to export it.")
+            }
+            Button {
+                text: qsTr("Playlist auf RB USB exportieren…")
+                variant: "primary"
+                enabled: rail.browser.workspaceCanExport && rail.browser.rbUsbExporterAvailable
+                onClicked: {
+                    syncDialog.close()
+                    rail.browser.openRbUsbExport()
+                }
+            }
+            Controls.Label {
+                Layout.fillWidth: true
+                visible: !rail.browser.rbUsbExporterAvailable
+                wrapMode: Text.WordWrap
+                text: qsTr("Dieser Build enthält den direkten Player-Export noch nicht.")
+            }
+            Button {
+                text: qsTr("RB USB importieren…")
+                enabled: rail.browser.canImportRbUsb
+                onClicked: {
+                    syncDialog.close()
+                    rail.browser.openRbUsbImport()
+                }
+            }
+            Button {
+                text: qsTr("Playlist als RB XML exportieren…")
+                enabled: rail.browser.workspaceCanExport
+                onClicked: {
+                    syncDialog.close()
+                    rail.browser.openRbPlaylistExport()
+                }
             }
             Button {
                 text: qsTr("Export playlist file…")

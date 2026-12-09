@@ -1,4 +1,5 @@
 #include "library/devices/DeviceLibraryManager.h"
+#include "library/RekordboxUsbImport.h"
 #include "library/devices/rekordbox/RekordboxDeviceSource.h"
 
 #include <QCoreApplication>
@@ -74,7 +75,7 @@ bool runRekordboxModernTests()
     QDir().mkpath(mount + QStringLiteral("/PIONEER/rekordbox"));
     QDir().mkpath(mount + QStringLiteral("/Contents/音楽"));
     QDir().mkpath(mount + QStringLiteral("/PIONEER/USBANLZ/001"));
-    const QString audio = mount + QStringLiteral("/Contents/音楽/100% #?.mp3");
+    const QString audio = mount + QStringLiteral("/Contents/音楽/100% #+.mp3");
     const QString analysis = mount + QStringLiteral("/PIONEER/USBANLZ/001/ANLZ0000.DAT");
     const QString art = mount + QStringLiteral("/PIONEER/art.jpg");
     for (const auto& path : {audio, art}) {
@@ -122,7 +123,7 @@ bool runRekordboxModernTests()
         "color_id INTEGER,image_id INTEGER,djComment TEXT,bpmx100 INTEGER,length INTEGER,"
         "bitrate INTEGER,rating INTEGER,path TEXT,analysisDataFilePath TEXT);"
         "INSERT INTO content VALUES(10,'First',1,2,3,4,5,6,'Comment',12845,240123,"
-        "320,4,'/Contents/音楽/100% #?.mp3','/PIONEER/USBANLZ/001/ANLZ0000.DAT');"
+        "320,4,'/Contents/音楽/100% #+.mp3','/PIONEER/USBANLZ/001/ANLZ0000.DAT');"
         "INSERT INTO content VALUES(20,'Missing',NULL,NULL,NULL,NULL,NULL,NULL,NULL,"
         "0,0,0,0,'/Contents/missing.mp3',NULL);"
         "CREATE TABLE playlist(playlist_id INTEGER PRIMARY KEY,playlist_id_parent INTEGER,"
@@ -148,6 +149,13 @@ bool runRekordboxModernTests()
     const auto before = snapshot(mount);
     auto result = rekordbox::DeviceSource{}.readIndexReadOnly(mount, QStringLiteral("usb"));
     ok &= check(result.ok, qPrintable(result.error));
+    QTemporaryDir localDestination;
+    const auto imported = brockdj::library::stageRbUsbImport(mount, localDestination.path());
+    ok &= check(imported.error.isEmpty() && imported.library.tracks.size() == 1
+                    && imported.library.tracks.first().title == QStringLiteral("First")
+                    && imported.library.tracks.first().beats.size() == 3 && imported.skipped == 1
+                    && imported.library.playlists.size() == 2,
+                "RB USB imports modern metadata and copies available audio from an encrypted index");
     if (result.ok) {
         const auto& index = result.index;
         const auto& track = index.tracks.front();
@@ -265,6 +273,9 @@ bool runRekordboxModernTests()
     result = rekordbox::DeviceSource{}.readIndexReadOnly(mount, "usb");
     ok &= check(!result.ok && result.error.contains(QStringLiteral("recovery")),
                 "unfinished export is not silently read as a stale immutable snapshot");
+    const auto pendingImport = brockdj::library::stageRbUsbImport(mount, localDestination.path());
+    ok &= check(!pendingImport.error.isEmpty() && !pendingImport.audioDirectory,
+                "RB USB waits for a pending OneLibrary export before copying audio");
     ok &= check(pending.remove(), "remove unfinished export fixture");
     ok &= check(execute(path, "UPDATE content SET path='../outside.mp3' WHERE content_id=20;"),
                 "prepare escaping track path");
@@ -272,7 +283,7 @@ bool runRekordboxModernTests()
     ok &= check(result.ok && result.index.tracks[1].audioPath.isEmpty(),
                 "modern audio path cannot escape USB");
     ok &= check(execute(path,
-        "UPDATE content SET path='\\Contents\\音楽\\100% #?.mp3' WHERE content_id=20;"),
+        "UPDATE content SET path='\\Contents\\音楽\\100% #+.mp3' WHERE content_id=20;"),
         "prepare backslash device path");
     result = rekordbox::DeviceSource{}.readIndexReadOnly(mount, "usb");
     ok &= check(result.ok && result.index.tracks[1].audioPath == audio,

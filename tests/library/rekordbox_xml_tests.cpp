@@ -127,6 +127,27 @@ int main()
     require(readRekordboxXml(file.fileName(), fromFile, &error) && fromFile.tracks.size() == 2, "read file");
     require(!readRekordboxXml(dir.filePath("missing.xml"), fromFile, &error), "missing file");
 
+    RekordboxXmlLibrary exported;
+    exported.tracks = lib.tracks;
+    exported.playlists = {lib.playlists.first()};
+    const QString output = dir.filePath("rb-handoff.xml");
+    require(writeRekordboxXml(output, exported, &error), "write RB XML: " + error);
+    require(readRekordboxXml(output, fromFile, &error), "reopen RB XML: " + error);
+    require(fromFile.tracks.size() == 2 && fromFile.tracks[0].path == t.path
+                && fromFile.tracks[1].title == o.title && fromFile.tracks[1].path == o.path,
+            "XML export preserves Unicode and escapes titles and paths");
+    require(fromFile.tracks[0].dateAdded == t.dateAdded && fromFile.tracks[0].color == t.color
+                && fromFile.tracks[0].playCount == t.playCount,
+            "XML export retains track date, color and play count");
+    require(fromFile.playlists.size() == 1
+                && fromFile.playlists[0].children[0].trackKeys == friday.trackKeys,
+            "XML export preserves playlist ordering");
+    const auto& marks = fromFile.tracks[0].marks;
+    require(marks.size() == 3 && marks[0].color == "#28e214" && marks[1].hotCueIndex == -1
+                && marks[2].loop && near(marks[2].endSec, 4)
+                && fromFile.tracks[0].tempos.size() == 2,
+            "XML export preserves cues, loops, and tempo nodes");
+
     std::cout << "rekordbox xml tests passed\n";
     return 0;
 }

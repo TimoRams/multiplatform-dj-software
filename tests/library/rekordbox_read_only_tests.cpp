@@ -1,4 +1,5 @@
 #include "library/devices/DeviceLibraryManager.h"
+#include "library/RekordboxUsbImport.h"
 #include "library/devices/rekordbox/RekordboxDeviceSource.h"
 #include "library/devices/rekordbox/LocalRbDatabase.h"
 #include "library/devices/rekordbox/RekordboxSqlCipher.h"
@@ -20,6 +21,7 @@
 #include <algorithm>
 #include <cstring>
 #include <iostream>
+#include <optional>
 #include <string>
 
 #ifdef Q_OS_WIN
@@ -46,7 +48,7 @@ bool require(bool value, const char* message)
     return value;
 }
 
-bool createFileSymlink(const QString& targetPath, const QString& linkPath)
+std::optional<bool> createFileSymlink(const QString& targetPath, const QString& linkPath)
 {
 #ifdef Q_OS_WIN
     const std::wstring target = QDir::toNativeSeparators(targetPath).toStdWString();
@@ -54,8 +56,10 @@ bool createFileSymlink(const QString& targetPath, const QString& linkPath)
     if (::CreateSymbolicLinkW(link.c_str(), target.c_str(),
                               SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE) != 0)
         return true;
-    std::cerr << "CreateSymbolicLinkW failed with Windows error "
-              << ::GetLastError() << '\n';
+    const DWORD error = ::GetLastError();
+    if (error == ERROR_PRIVILEGE_NOT_HELD)
+        return std::nullopt;
+    std::cerr << "CreateSymbolicLinkW failed with Windows error " << error << '\n';
     return false;
 #else
     return QFile::link(targetPath, linkPath);
@@ -1213,6 +1217,24 @@ int main(int argc, char** argv)
                       && anlz.analysis.loops.at(0).positionSec == 90.0
                       && anlz.analysis.loops.at(0).loopEndSec == 94.0,
                   "loop cue");
+    QTemporaryDir importDestination;
+    const auto usbImport = brockdj::library::stageRbUsbImport(mount, importDestination.path());
+    ok &= require(usbImport.error.isEmpty() && usbImport.library.tracks.size() == 1
+                      && usbImport.skipped == 1, "RB USB copies the playable track and reports missing audio");
+    if (!usbImport.library.tracks.isEmpty()) {
+        const auto& copy = usbImport.library.tracks.first();
+        QFile audioCopy(copy.path);
+        ok &= require(audioCopy.open(QIODevice::ReadOnly) && audioCopy.readAll() == QByteArray("audio"),
+                      "RB USB import copies audio bytes into the destination");
+        ok &= require(copy.beats.size() == 4 && copy.beats[2].positionSec == 1.625
+                          && copy.marks.size() == 3, "RB USB retains exact beats, cues and loops");
+    }
+    ok &= require(usbImport.library.playlists.size() == 1
+                      && usbImport.library.playlists.first().children.size() == 1
+                      && usbImport.library.playlists.first().children.first().trackKeys
+                          == QStringList({"1001", "1002"}), "RB USB preserves source folder and playlist ordering");
+    ok &= require(!brockdj::library::stageRbUsbImport(mount, mount).error.isEmpty(),
+                  "RB USB rejects writing audio copies onto the source stick");
     const auto& phrases = anlz.analysis.phrases;
     ok &= require(phrases.size() == 2 && phrases.at(0).label == QStringLiteral("Intro 2")
                       && phrases.at(0).startBeat == 2 && phrases.at(0).endBeat == 3
@@ -1239,12 +1261,16 @@ int main(int argc, char** argv)
     const QString outsidePath = temp.path() + QStringLiteral("/outside.mp3");
     saveFile(outsidePath, QByteArray("outside"));
     const QString escapePath = mount + QStringLiteral("/Contents/Test/escape.mp3");
-    const bool escapeLinkCreated = createFileSymlink(outsidePath, escapePath);
-    ok &= require(escapeLinkCreated, "create file symlink escape fixture");
-    ok &= require(escapeLinkCreated
-                      && rekordbox::DeviceSource::resolveContainedPath(
-                             mount, QStringLiteral("Contents/Test/escape.mp3")).isEmpty(),
-                  "symlink escape rejected");
+    const auto escapeLinkCreated = createFileSymlink(outsidePath, escapePath);
+    if (escapeLinkCreated.has_value()) {
+        ok &= require(*escapeLinkCreated, "create file symlink escape fixture");
+        if (*escapeLinkCreated)
+            ok &= require(rekordbox::DeviceSource::resolveContainedPath(
+                              mount, QStringLiteral("Contents/Test/escape.mp3")).isEmpty(),
+                          "symlink escape rejected");
+    } else {
+        std::cout << "SKIP: Windows does not permit creating the symlink fixture\n";
+    }
 
     QByteArray invalidPdb = pdb;
     putLe32(invalidPdb, 4, 123);

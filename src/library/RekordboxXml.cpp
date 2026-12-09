@@ -5,9 +5,11 @@
 #include <QFile>
 #include <QHash>
 #include <QRegularExpression>
+#include <QSaveFile>
 #include <QTimeZone>
 #include <QUrl>
 #include <QXmlStreamReader>
+#include <QXmlStreamWriter>
 
 #include <algorithm>
 #include <cmath>
@@ -95,6 +97,112 @@ QString rekordboxLocationToPath(const QString& location)
 QString musicalKeyToCamelot(const QString& key)
 {
     return canonicalCamelotKey(key);
+}
+
+bool writeRekordboxXml(const QString& path, const RekordboxXmlLibrary& library, QString* error)
+{
+    const auto fail = [error](const QString& message) {
+        if (error)
+            *error = message;
+        return false;
+    };
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly))
+        return fail(file.errorString());
+
+    QXmlStreamWriter xml(&file);
+    xml.setAutoFormatting(true);
+    const auto attribute = [&xml](const char* name, const QString& value) {
+        xml.writeAttribute(QLatin1String(name), value);
+    };
+    const auto number = [&attribute](const char* name, auto value) {
+        attribute(name, QString::number(value));
+    };
+    const auto decimal = [&attribute](const char* name, double value) {
+        attribute(name, QString::number(value, 'f', 8));
+    };
+    xml.writeStartDocument();
+    xml.writeStartElement(QStringLiteral("DJ_PLAYLISTS"));
+    attribute("Version", QStringLiteral("1.0.0"));
+    xml.writeEmptyElement(QStringLiteral("PRODUCT"));
+    attribute("Name", QStringLiteral("BrockDJ"));
+    attribute("Version", QStringLiteral("1.0"));
+    attribute("Company", QStringLiteral("BrockDJ"));
+    xml.writeStartElement(QStringLiteral("COLLECTION"));
+    number("Entries", library.tracks.size());
+    for (const auto& track : library.tracks) {
+        xml.writeStartElement(QStringLiteral("TRACK"));
+        attribute("TrackID", track.key);
+        attribute("Location", QUrl::fromLocalFile(track.path).toString(QUrl::FullyEncoded));
+        attribute("Name", track.title);
+        attribute("Artist", track.artist);
+        attribute("Album", track.album);
+        attribute("Genre", track.genre);
+        attribute("Comments", track.comment);
+        attribute("Tonality", track.musicalKey);
+        if (track.color.size() == 7 && track.color.startsWith(u'#'))
+            attribute("Colour", QStringLiteral("0x") + track.color.mid(1));
+        if (track.dateAdded > 0) {
+            const auto date = QDateTime::fromSecsSinceEpoch(track.dateAdded, QTimeZone::utc()).date();
+            attribute("DateAdded", date.toString(Qt::ISODate));
+        }
+        number("Rating", std::clamp(track.rating, 0, 5) * 51);
+        number("PlayCount", track.playCount);
+        number("TotalTime", track.durationSec);
+        number("BitRate", track.bitrateKbps);
+        decimal("AverageBpm", track.bpm);
+        for (const auto& tempo : track.tempos) {
+            xml.writeEmptyElement(QStringLiteral("TEMPO"));
+            decimal("Inizio", tempo.positionSec);
+            decimal("Bpm", tempo.bpm);
+            attribute("Metro", QStringLiteral("4/4"));
+            number("Battito", tempo.beatInBar);
+        }
+        for (const auto& mark : track.marks) {
+            xml.writeEmptyElement(QStringLiteral("POSITION_MARK"));
+            attribute("Name", mark.name);
+            number("Type", mark.loop ? 4 : 0);
+            number("Num", mark.hotCueIndex);
+            decimal("Start", mark.startSec);
+            if (mark.loop)
+                decimal("End", mark.endSec);
+            bool colorOk = false;
+            const uint color = mark.color.mid(1).toUInt(&colorOk, 16);
+            if (colorOk && mark.color.size() == 7 && mark.color.startsWith(u'#')) {
+                number("Red", (color >> 16) & 255);
+                number("Green", (color >> 8) & 255);
+                number("Blue", color & 255);
+            }
+        }
+        xml.writeEndElement();
+    }
+    xml.writeEndElement();
+    const auto writeNode = [&](const auto& self, const RekordboxXmlNode& node) -> void {
+        xml.writeStartElement(QStringLiteral("NODE"));
+        attribute("Name", node.name);
+        number("Type", node.folder ? 0 : 1);
+        if (node.folder) {
+            number("Count", node.children.size());
+            for (const auto& child : node.children)
+                self(self, child);
+        } else {
+            number("KeyType", 0);
+            number("Entries", node.trackKeys.size());
+            for (const auto& key : node.trackKeys) {
+                xml.writeEmptyElement(QStringLiteral("TRACK"));
+                attribute("Key", key);
+            }
+        }
+        xml.writeEndElement();
+    };
+    xml.writeStartElement(QStringLiteral("PLAYLISTS"));
+    writeNode(writeNode, {QStringLiteral("ROOT"), true, library.playlists, {}});
+    xml.writeEndElement();
+    xml.writeEndElement();
+    xml.writeEndDocument();
+    if (xml.hasError() || !file.commit())
+        return fail(file.errorString());
+    return true;
 }
 
 QList<RekordboxBeat> expandRekordboxBeats(const QList<RekordboxXmlTempo>& tempos, double durationSec)

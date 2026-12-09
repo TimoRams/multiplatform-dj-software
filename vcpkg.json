@@ -12,6 +12,11 @@
     },
     "libkeyfinder",
     "rubberband",
+    {
+      "name": "sqlcipher",
+      "default-features": false,
+      "platform": "windows"
+    },
     "taglib"
   ]
 }

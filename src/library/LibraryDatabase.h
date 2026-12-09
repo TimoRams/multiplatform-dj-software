@@ -230,6 +230,13 @@ public:
     // "rekordbox". Result: {ok, error, tracks, added, updated, cues, loops,
     // grids, playlists, missingFiles}.
     Q_INVOKABLE bool importRekordboxXml(const QString& fileUrlOrPath);
+    Q_INVOKABLE bool importRbUsb(const QString& mountPath, const QString& destination);
+    Q_INVOKABLE QString exportRbPlaylistXml(const QString& playlistId, const QString& playlistName,
+                                            const QString& fileUrlOrPath);
+    Q_INVOKABLE bool rbUsbExportAvailable() const;
+    Q_INVOKABLE bool exportRbUsb(const QString& playlistId, const QString& playlistName,
+                                 const QString& mountPath);
+    bool rbUsbExportInProgressAt(const QString& mountPath) const;
 
     // Human-readable mirrored database status for the exit dialog.
     Q_PROPERTY(QString mirroredDatabaseStatus READ mirroredDatabaseStatus NOTIFY mirroredDatabaseStatusChanged)
@@ -292,10 +299,14 @@ private:
 
     bool beginHealthTask(const QString& task);
     void finishHealthTask(const QVariantMap& result);
-    QVariantMap applyRekordboxLibrary(const brockdj::library::RekordboxXmlLibrary& library);
+    QVariantMap applyRekordboxLibrary(const brockdj::library::RekordboxXmlLibrary& library,
+                                     const QString& folderName);
+    QString prepareRbPlaylistExport(const QString& playlistId, const QString& playlistName,
+                                     brockdj::library::RekordboxXmlLibrary& library) const;
 
     QSqlDatabase m_db;
     QString m_healthTask;
+    QString m_rbUsbExportMount;
     LibraryTableModel* m_tableModel = nullptr;
     QString m_dbPath;
     QString m_backupDbPath;

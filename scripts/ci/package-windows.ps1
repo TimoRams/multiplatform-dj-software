@@ -51,6 +51,13 @@ Copy-Item -Recurse -LiteralPath $ffmpegPort -Destination (Join-Path $ffmpegStage
 Copy-Item -LiteralPath (Join-Path $repoRoot 'vcpkg.json') -Destination $ffmpegStage
 $ffmpegLicense = Join-Path (Split-Path -Parent $VcpkgBin) 'share/ffmpeg/copyright'
 Copy-Item -LiteralPath $ffmpegLicense -Destination $ffmpegStage
+$vcpkgShare = Join-Path (Split-Path -Parent $VcpkgBin) 'share'
+foreach ($dependency in @('sqlcipher', 'openssl')) {
+    $componentLicense = Join-Path $vcpkgShare "$dependency/copyright"
+    if (Test-Path -LiteralPath $componentLicense -PathType Leaf) {
+        Copy-Item -LiteralPath $componentLicense -Destination (Join-Path $stage "$dependency-LICENSE.txt")
+    }
+}
 $ffmpegPin = Join-Path $repoRoot 'scripts/ci/ffmpeg-source.sha256'
 Copy-Item -LiteralPath $ffmpegPin -Destination $ffmpegStage
 $ffmpegHash, $ffmpegArchive = (Get-Content -LiteralPath $ffmpegPin -Raw).Trim() -split '\s+'

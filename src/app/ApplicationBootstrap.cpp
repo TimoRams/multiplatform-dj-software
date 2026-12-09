@@ -846,6 +846,8 @@ int runApplication(int argc, char *argv[])
 
             runtime.deviceLibraryManager->setEjectGuard([&runtime](const QString& sourceId, const QString& mountPath)
                 -> std::optional<QString> {
+                if (runtime.libraryDb->rbUsbExportInProgressAt(mountPath))
+                    return QStringLiteral("Der RB-USB-Export läuft noch.");
                 QString root = QDir::cleanPath(QFileInfo(mountPath).absoluteFilePath());
                 if (!root.endsWith(QLatin1Char('/')))
                     root.append(QLatin1Char('/'));

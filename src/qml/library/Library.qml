@@ -194,6 +194,42 @@ Rectangle {
             openPlaylistExport(currentPlaylistId, currentPlaylistName)
     }
 
+    function openRbPlaylistExport(playlistId = currentPlaylistId, playlistName = currentPlaylistName) {
+        if (!libraryDb || !playlistId)
+            return
+        rbPlaylistExportDialog.playlistId = playlistId
+        rbPlaylistExportDialog.playlistName = playlistName
+        rbPlaylistExportDialog.selectedFile = rbPlaylistExportDialog.currentFolder + "/"
+            + encodeURIComponent(_playlistFileBaseName(playlistName)) + ".xml"
+        rbPlaylistExportDialog.open()
+    }
+
+    readonly property bool rbUsbExporterAvailable: !!libraryDb && libraryDb.rbUsbExportAvailable()
+
+    function openRbUsbExport(playlistId = currentPlaylistId, playlistName = currentPlaylistName) {
+        if (!rbUsbExporterAvailable || !playlistId || libraryDb.healthBusy)
+            return
+        rbUsbExportDialog.playlistId = playlistId
+        rbUsbExportDialog.playlistName = playlistName
+        rbUsbExportDialog.open()
+    }
+
+    readonly property var rbUsbImportDevice: activeTab === "usb" && typeof deviceLibraryManager !== "undefined"
+        && deviceLibraryManager
+        ? workspaceUsbDevices.find(device => device.id === deviceLibraryManager.selectedDeviceId
+            && device.ready && device.readEnabled && device.libraryAvailable && !device.recoveryRequired
+            && (device.libraryType === "rekordboxLegacy" || device.libraryType === "rekordboxDeviceLibraryPlus"))
+        : null
+    readonly property bool canImportRbUsb: !!libraryDb && !libraryDb.healthBusy && !!rbUsbImportDevice
+
+    function openRbUsbImport() {
+        if (canImportRbUsb) {
+            rbUsbImportDialog.deviceId = rbUsbImportDevice.id
+            rbUsbImportDialog.mountPath = rbUsbImportDevice.mountPath
+            rbUsbImportDialog.open()
+        }
+    }
+
     function openPlaylistExport(playlistId, name) {
         exportPlaylistFileDialog.playlistId = playlistId
         exportPlaylistFileDialog.selectedFile = exportPlaylistFileDialog.currentFolder + "/"
@@ -5487,7 +5523,7 @@ Rectangle {
                             }
                             ToolTip.visible: importPlaylistHover.containsMouse
                             ToolTip.delay: 500
-                            ToolTip.text: "Playlist importieren (M3U, M3U8, PLS, XSPF) oder Rekordbox-Sammlung (XML)"
+                            ToolTip.text: qsTr("Playlist importieren (M3U, M3U8, PLS, XSPF oder RB XML)")
                         }
                     }
 
@@ -8005,6 +8041,14 @@ Rectangle {
                                         visible: libraryRoot.touchMode
                                     }
                                     Design.Button {
+                                        objectName: "rbUsbImportButton"
+                                        visible: !!libraryRoot.rbUsbImportDevice
+                                        enabled: libraryRoot.canImportRbUsb
+                                        text: qsTr("RB USB importieren")
+                                        density: "compact"
+                                        onClicked: libraryRoot.openRbUsbImport()
+                                    }
+                                    Design.Button {
                                         visible: libraryRoot.workspaceColumnTable
                                         text: qsTr("Spalten")
                                         density: "compact"
@@ -8645,9 +8689,13 @@ Rectangle {
             if (desktopToolbar.narrow && libraryRoot.workspaceColumnTable)
                 items.push({ label: qsTr("Columns…"), handler: () => libraryRoot.openColumnMenu() })
             if (libraryRoot.workspaceCanImport)
-                items.push({ label: qsTr("Import playlist or rekordbox XML…"), handler: () => libraryRoot.openWorkspaceImport() })
-            if (libraryRoot.workspaceCanExport)
+                items.push({ label: qsTr("Playlist oder RB XML importieren…"), handler: () => libraryRoot.openWorkspaceImport() })
+            if (libraryRoot.workspaceCanExport) {
+                if (libraryRoot.rbUsbExporterAvailable)
+                    items.push({ label: qsTr("Auf RB USB exportieren…"), handler: () => libraryRoot.openRbUsbExport() })
                 items.push({ label: qsTr("Export playlist…"), handler: () => libraryRoot.openWorkspacePlaylistExport() })
+                items.push({ label: qsTr("Playlist als RB XML exportieren…"), handler: () => libraryRoot.openRbPlaylistExport() })
+            }
             items.push({ label: qsTr("Row density: %1").arg(libraryRoot.workspaceViewMode === "normal"
                 ? qsTr("Comfortable") : libraryRoot.workspaceViewMode === "standard" ? qsTr("Standard") : qsTr("Compact")),
                 handler: () => libraryRoot._popupMenuAt(workspaceDensityMenu) })
@@ -9128,6 +9176,21 @@ Rectangle {
             onTriggered: libraryRoot.openPlaylistExport(playlistContextMenu.targetId, playlistContextMenu.targetName)
         }
         MenuItem {
+            text: qsTr("Auf RB USB exportieren…")
+            visible: libraryRoot.rbUsbExporterAvailable
+            height: visible ? implicitHeight : 0
+            enabled: !!libraryDb && !libraryDb.healthBusy
+            contentItem: Text { text: parent.text; color: libraryRoot.textPrimary; font.pixelSize: window.sp(11); leftPadding: 12 }
+            background: Rectangle { radius: Design.UiTheme.px(4); color: parent.highlighted ? Design.UiTheme.controlHover : "transparent" }
+            onTriggered: libraryRoot.openRbUsbExport(playlistContextMenu.targetId, playlistContextMenu.targetName)
+        }
+        MenuItem {
+            text: qsTr("Als RB XML exportieren…")
+            contentItem: Text { text: parent.text; color: libraryRoot.textPrimary; font.pixelSize: window.sp(11); leftPadding: 12 }
+            background: Rectangle { radius: Design.UiTheme.px(4); color: parent.highlighted ? Design.UiTheme.controlHover : "transparent" }
+            onTriggered: libraryRoot.openRbPlaylistExport(playlistContextMenu.targetId, playlistContextMenu.targetName)
+        }
+        MenuItem {
             text: "Hier importieren…"
             contentItem: Text { text: parent.text; color: libraryRoot.textPrimary; font.pixelSize: window.sp(11); leftPadding: 12 }
             background: Rectangle { radius: Design.UiTheme.px(4); color: parent.highlighted ? Design.UiTheme.controlHover : "transparent" }
@@ -9229,7 +9292,7 @@ Rectangle {
             }
             Label {
                 Layout.fillWidth: true
-                text: qsTr("Rekordbox sucht diese Datei auf dem USB-Stick:")
+                text: qsTr("Erwarteter Dateipfad auf dem RB-USB-Stick")
                 color: libraryRoot.textSecond
                 wrapMode: Text.WordWrap
             }
@@ -9258,7 +9321,7 @@ Rectangle {
             }
             Label {
                 Layout.fillWidth: true
-                text: qsTr("BrockDJ prüft die Audiodatei und kopiert sie an den erwarteten Pfad, damit Rekordbox sie beim nächsten Öffnen des USB-Exports findet. Die Quelldatei bleibt erhalten.")
+                text: qsTr("BrockDJ prüft die Audiodatei und kopiert sie an den erwarteten Pfad der RB-USB-Library. Die Quelldatei bleibt erhalten.")
                 color: libraryRoot.textSecond
                 wrapMode: Text.WordWrap
             }
@@ -9315,6 +9378,103 @@ Rectangle {
         }
     }
 
+    Dialog {
+        id: rbUsbExportDialog
+        property string playlistId: ""
+        property string playlistName: ""
+        property string deviceId: ""
+        readonly property var targets: libraryRoot.workspaceUsbDevices.filter(device =>
+            device.ready && !device.volumeReadOnly && !device.operationPending
+            && !device.libraryAvailable && device.libraryType === "genericUsb")
+        readonly property var target: targets.find(device => device.id === deviceId) || null
+        title: qsTr("Playlist auf RB USB exportieren")
+        modal: true
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: Math.min(460, parent.width - 24)
+        standardButtons: Dialog.Cancel
+        onOpened: deviceId = ""
+        contentItem: ColumnLayout {
+            Label {
+                Layout.fillWidth: true
+                text: rbUsbExportDialog.playlistName
+                textFormat: Text.PlainText
+                elide: Text.ElideRight
+            }
+            Label {
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                text: qsTr("Die Audiodateien und beide Player-Formate werden auf einen Stick ohne vorhandene Geräte-Library geschrieben.")
+            }
+            Design.ComboBox {
+                id: rbUsbTarget
+                Layout.fillWidth: true
+                model: rbUsbExportDialog.targets
+                textRole: "name"
+                valueRole: "id"
+                currentIndex: rbUsbExportDialog.targets.findIndex(device => device.id === rbUsbExportDialog.deviceId)
+                onActivated: rbUsbExportDialog.deviceId = currentValue
+                Accessible.name: qsTr("Ziel-Stick")
+            }
+            Label {
+                Layout.fillWidth: true
+                visible: rbUsbExportDialog.targets.length === 0
+                text: qsTr("Kein beschreibbarer USB-Stick ohne Geräte-Library gefunden.")
+                wrapMode: Text.WordWrap
+            }
+            Design.Button {
+                Layout.alignment: Qt.AlignRight
+                text: qsTr("Auf USB schreiben")
+                variant: "primary"
+                enabled: !!rbUsbExportDialog.target && !!libraryDb && !libraryDb.healthBusy
+                onClicked: {
+                    const target = rbUsbExportDialog.target
+                    if (!target)
+                        return
+                    rbUsbExportDialog.close()
+                    if (!libraryDb.exportRbUsb(rbUsbExportDialog.playlistId, rbUsbExportDialog.playlistName, target.mountPath))
+                        libraryRoot._showPlaylistFileResult(qsTr("Export fehlgeschlagen"),
+                            qsTr("Der USB-Export ist momentan nicht verfügbar."), true)
+                    else if (libraryDb.healthBusy)
+                        libraryRoot._showPlaylistFileResult(qsTr("RB-USB-Export läuft"),
+                            qsTr("BrockDJ kopiert die Songs und erstellt die Player-Datenbanken."), false)
+                }
+            }
+        }
+    }
+
+    FolderDialog {
+        id: rbUsbImportDialog
+        property string deviceId: ""
+        property string mountPath: ""
+        title: qsTr("Zielordner für lokale Kopien vom RB-USB-Stick wählen")
+        onAccepted: {
+            const source = libraryRoot.workspaceUsbDevices.find(device => device.id === deviceId
+                && device.mountPath === mountPath && device.ready && device.readEnabled
+                && device.libraryAvailable && !device.recoveryRequired)
+            if (!source || !libraryDb || !libraryDb.importRbUsb(source.mountPath, selectedFolder.toString()))
+                libraryRoot._showPlaylistFileResult(qsTr("Import fehlgeschlagen"),
+                    qsTr("RB USB ist nicht verfügbar oder eine Bibliotheksaufgabe läuft bereits."), true)
+        }
+    }
+
+    FileDialog {
+        id: rbPlaylistExportDialog
+        property string playlistId: ""
+        property string playlistName: ""
+        title: qsTr("RB-Playlist als XML exportieren")
+        fileMode: FileDialog.SaveFile
+        defaultSuffix: "xml"
+        nameFilters: [qsTr("RB XML (*.xml)")]
+        onAccepted: {
+            if (!libraryDb)
+                return
+            const error = libraryDb.exportRbPlaylistXml(playlistId, playlistName, selectedFile.toString())
+            libraryRoot._showPlaylistFileResult(error ? qsTr("Export fehlgeschlagen") : qsTr("RB-XML gespeichert"),
+                error || qsTr("Öffne die XML-Datei in RB und nutze dort den USB-Export."), !!error)
+        }
+    }
+
     FileDialog {
         id: exportPlaylistFileDialog
         property string playlistId: ""
@@ -9339,7 +9499,7 @@ Rectangle {
         property string parentId: ""
         title: "Playlist importieren"
         fileMode: FileDialog.OpenFile
-        nameFilters: ["Playlists (*.m3u *.m3u8 *.pls *.xspf)", "Rekordbox-Sammlung (*.xml)", "Alle Dateien (*)"]
+        nameFilters: ["Playlists (*.m3u *.m3u8 *.pls *.xspf)", qsTr("RB XML (*.xml)"), "Alle Dateien (*)"]
         onAccepted: {
             if (!libraryDb)
                 return
@@ -9378,9 +9538,19 @@ Rectangle {
         if (result.grids > 0)
             lines.push(result.grids + " Beatgrids übernommen (gesperrt)")
         if (result.playlists > 0)
-            lines.push(result.playlists + " Playlists/Ordner unter \u201eRekordbox\u201c")
+            lines.push(qsTr("%1 Playlists/Ordner unter „%2“").arg(result.playlists).arg(result.folderName))
         if (result.missingFiles > 0)
             lines.push(result.missingFiles + " Dateien nicht gefunden \u2013 \u201eSammlung prüfen\u201c hilft beim Wiederfinden")
+        if (result.audioDirectory)
+            lines.push(qsTr("Lokale Audiodateien: %1").arg(result.audioDirectory))
+        if (result.skipped > 0)
+            lines.push(qsTr("%1 Tracks ohne passende Audiodatei übersprungen.").arg(result.skipped))
+        if (result.withoutAnalysis > 0)
+            lines.push(qsTr("Für %1 Tracks war keine lesbare USB-Analyse verfügbar.").arg(result.withoutAnalysis))
+        if (result.indexWarning)
+            lines.push(result.indexWarning)
+        if (result.writeRestriction)
+            lines.push(result.writeRestriction)
         return lines.join("\n")
     }
 
@@ -9388,6 +9558,14 @@ Rectangle {
         target: libraryDb
         ignoreUnknownSignals: true
         function onHealthTaskFinished(task, result) {
+            if (task === "rbUsbExport") {
+                if (result.ok && deviceLibraryManager)
+                    deviceLibraryManager.rescanNow()
+                libraryRoot._showPlaylistFileResult(result.ok ? qsTr("RB USB fertig") : qsTr("Export fehlgeschlagen"),
+                    result.ok ? qsTr("%1 Songs und die Playlist wurden für beide Player-Formate exportiert.").arg(result.tracks)
+                              : result.error, !result.ok)
+                return
+            }
             if (task === "relinkTrack") {
                 if (result.ok && libraryRoot.activeTab === "playlist")
                     libraryRoot.loadPlaylistTracks()
@@ -9395,10 +9573,11 @@ Rectangle {
                     : qsTr("Verknüpfung fehlgeschlagen"), result.ok ? result.filePath : result.error, !result.ok)
                 return
             }
-            if (task !== "rekordbox")
+            if (task !== "rekordbox" && task !== "rbUsb")
                 return
             if (result.ok)
-                libraryRoot._showPlaylistFileResult("Rekordbox importiert", libraryRoot._rekordboxImportSummary(result), false)
+                libraryRoot._showPlaylistFileResult(task === "rbUsb" ? qsTr("RB USB importiert") : qsTr("RB XML importiert"),
+                    libraryRoot._rekordboxImportSummary(result), false)
             else
                 libraryRoot._showPlaylistFileResult("Import fehlgeschlagen", result.error || "", true)
         }

@@ -156,7 +156,20 @@ endif()
 # encrypted device database. Linux and macOS builds require it so device
 # identity behaves consistently on both supported desktop platforms.
 add_library(ThirdParty::SQLCipher INTERFACE IMPORTED)
-if(PkgConfig_FOUND)
+if(WIN32)
+    find_package(sqlcipher CONFIG QUIET)
+endif()
+if(TARGET sqlcipher::sqlcipher)
+    message(STATUS "Enabling RB OneLibrary support via SQLCipher")
+    target_compile_definitions(ThirdParty::SQLCipher INTERFACE BROCKDJ_HAVE_SQLCIPHER=1)
+    get_target_property(_sqlcipher_includes sqlcipher::sqlcipher INTERFACE_INCLUDE_DIRECTORIES)
+    foreach(_include IN LISTS _sqlcipher_includes)
+        if(EXISTS "${_include}/sqlcipher/sqlite3.h")
+            target_include_directories(ThirdParty::SQLCipher INTERFACE "${_include}/sqlcipher")
+        endif()
+    endforeach()
+    target_link_libraries(ThirdParty::SQLCipher INTERFACE sqlcipher::sqlcipher)
+elseif(PkgConfig_FOUND)
     pkg_check_modules(SQLCIPHER QUIET IMPORTED_TARGET sqlcipher)
     if(TARGET PkgConfig::SQLCIPHER)
         message(STATUS "Enabling read-only Rekordbox OneLibrary support via SQLCipher")
@@ -1209,6 +1222,8 @@ add_executable(BrockDJ_rekordbox_read_only_tests
     tests/library/rekordbox_preview_tests.cpp
     tests/library/rekordbox_write_tests.cpp
     tests/library/rekordbox_modern_tests.cpp
+    src/library/RekordboxUsbImport.cpp
+    src/library/RekordboxXml.cpp
     src/library/devices/DeviceLibraryManager.h
     src/library/devices/DeviceLibraryManager.cpp
     src/library/devices/rekordbox/RekordboxTypes.h

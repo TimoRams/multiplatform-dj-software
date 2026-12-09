@@ -23,6 +23,12 @@ struct RekordboxXmlMark {
     QString color;           // "#rrggbb" or empty
 };
 
+struct RekordboxBeat {
+    double positionSec = 0.0;
+    int beatInBar = 1;
+    double bpm = 0.0;
+};
+
 struct RekordboxXmlTrack {
     QString key;             // TrackID used by playlists
     QString path;            // local file path
@@ -40,6 +46,7 @@ struct RekordboxXmlTrack {
     qint64 dateAdded = 0;    // Unix seconds, 0 = unknown
     double bpm = 0.0;
     QList<RekordboxXmlTempo> tempos;
+    QList<RekordboxBeat> beats; // Explicit positions from USB analysis, when available.
     QList<RekordboxXmlMark> marks;
 };
 
@@ -57,6 +64,7 @@ struct RekordboxXmlLibrary {
 
 bool readRekordboxXml(const QString& path, RekordboxXmlLibrary& out, QString* error = nullptr);
 bool parseRekordboxXml(const QByteArray& data, RekordboxXmlLibrary& out, QString* error = nullptr);
+bool writeRekordboxXml(const QString& path, const RekordboxXmlLibrary& library, QString* error = nullptr);
 
 // "file://localhost/C:/Music/a%20b.mp3" -> "C:/Music/a b.mp3"; "/Users/x" stays.
 QString rekordboxLocationToPath(const QString& location);
@@ -65,11 +73,6 @@ QString musicalKeyToCamelot(const QString& key);
 
 // Expands tempo nodes into beat positions (seconds) with their beat numbers 1..4,
 // up to `durationSec`.
-struct RekordboxBeat {
-    double positionSec = 0.0;
-    int beatInBar = 1;
-    double bpm = 0.0;
-};
 QList<RekordboxBeat> expandRekordboxBeats(const QList<RekordboxXmlTempo>& tempos, double durationSec);
 
 } // namespace brockdj::library
