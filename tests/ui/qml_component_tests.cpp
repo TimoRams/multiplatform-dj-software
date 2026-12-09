@@ -1776,11 +1776,13 @@ bool turntableInlineRuntimeTests(const std::string& performancePads)
         QtObject {
             property bool isPlaying: false
             property bool scratchVisualActive: false
+            property bool scrubbing: false
+            property real scratchDelta: 0
             function getPlayheadPositionAtomic() { return 0 }
             function getVisualPositionQml() { return 0 }
-            function pauseForScrub(position) {}
-            function scratchBySeconds(delta) {}
-            function resumeAfterScrub() {}
+            function pauseForScrub(position) { scrubbing = true }
+            function scratchBySeconds(delta) { scratchDelta += delta }
+            function resumeAfterScrub() { scrubbing = false }
             signal playingChanged()
             signal progressChanged()
             signal tempoChanged()
@@ -1823,6 +1825,16 @@ bool turntableInlineRuntimeTests(const std::string& performancePads)
     QCoreApplication::processEvents();
     ok &= require(platter->property("motionActive").toBool(),
                   "the hosted platter starts motion from its bound deck state");
+    auto* touchDevice = QTest::createTouchDevice(QInputDevice::DeviceType::TouchScreen);
+    auto touch = QTest::touchEvent(&window, touchDevice, false);
+    touch.press(0, {105, 60}).commit();
+    touch.move(0, {60, 105}).commit();
+    ok &= require(QTest::qWaitFor([&] {
+                      return deck->property("scrubbing").toBool()
+                          && deck->property("scratchDelta").toDouble() > 0;
+                  }), "touch rotation uses the platter's vinyl scrub");
+    touch.release(0, {60, 105}).commit();
+    ok &= require(!deck->property("scrubbing").toBool(), "lifting the platter finger releases the deck");
     return ok;
 }
 
@@ -3183,8 +3195,12 @@ bool qmlMergeRuntimeTests()
     auto waveformZoom = createQmlObject(engine, QStringLiteral(R"(
         import QtQml
         QtObject {
+            property real zoom: 0.22
             property real zoomFraction: 0.5
             property string zoomLabel: "1.0x"
+            property int zoomCommits: 0
+            function previewZoom(value) { zoom = value }
+            function commitZoom() { ++zoomCommits }
             function zoomIn() { zoomFraction = 0.75; zoomLabel = "1.5x" }
             function zoomOut() { zoomFraction = 0.5; zoomLabel = "1.0x" }
         }
@@ -3225,6 +3241,12 @@ bool qmlMergeRuntimeTests()
             property bool beatgridLocked: false
             property real pixelsPerSecond: 0
             property var trackData: ({ isBpmAnalyzed: true, bpm: 128.4 })
+            property bool scratchHeld: false
+            property real scratchDelta: 0
+            function getVisualPositionQml() { return 12 }
+            function pauseForScrub(position) { scratchHeld = true }
+            function scratchBySeconds(delta) { scratchDelta += delta }
+            function resumeAfterScrub() { scratchHeld = false }
             property int ejectCalls: 0
             property int lastBeatNudge: 0
             function ejectTrack() { ++ejectCalls }
@@ -3280,6 +3302,12 @@ bool qmlMergeRuntimeTests()
             property bool beatgridLocked: false
             property real pixelsPerSecond: 0
             property var trackData: ({ isBpmAnalyzed: true, bpm: 124 })
+            property bool scratchHeld: false
+            property real scratchDelta: 0
+            function getVisualPositionQml() { return 12 }
+            function pauseForScrub(position) { scratchHeld = true }
+            function scratchBySeconds(delta) { scratchDelta += delta }
+            function resumeAfterScrub() { scratchHeld = false }
             property int ejectCalls: 0
             property int lastBeatNudge: 0
             function ejectTrack() { ++ejectCalls }
@@ -3346,6 +3374,47 @@ bool qmlMergeRuntimeTests()
     performanceItem->setSize(QSizeF(900, 600));
     performanceWindow.show();
     QCoreApplication::processEvents();
+
+    const auto touchAreas = performance->findChildren<QQuickItem*>(QStringLiteral("performanceWaveformTouch"));
+    if (!require(touchAreas.size() == 2, "each performance waveform has a touch area"))
+        return false;
+    const QPoint pointA = touchAreas[0]->mapToScene(QPointF(380, touchAreas[0]->height() / 2)).toPoint();
+    const QPoint pointB = touchAreas[1]->mapToScene(QPointF(380, touchAreas[1]->height() / 2)).toPoint();
+    const QPoint drag(30, 0);
+    auto* waveformTouchDevice = QTest::createTouchDevice(QInputDevice::DeviceType::TouchScreen);
+    auto touch = QTest::touchEvent(&performanceWindow, waveformTouchDevice, false);
+    touch.press(0, pointA).press(1, pointB).commit();
+    touch.move(0, pointA + drag).move(1, pointB - drag).commit();
+    ok &= require(QTest::qWaitFor([&] {
+                      return deckA->property("scratchHeld").toBool()
+                          && deckB->property("scratchHeld").toBool()
+                          && deckA->property("scratchDelta").toDouble() < 0
+                          && deckB->property("scratchDelta").toDouble() > 0;
+                  }), "touch drags on both waveforms scratch each deck independently");
+    touch.release(0, pointA + drag).stationary(1).commit();
+    ok &= require(!deckA->property("scratchHeld").toBool() && deckB->property("scratchHeld").toBool(),
+                  "releasing one waveform leaves the other deck held");
+    touch.release(1, pointB - drag).commit();
+
+    touch.press(0, pointA - drag).press(1, pointA + drag).commit();
+    touch.move(0, pointA - drag * 2).move(1, pointA + drag * 2).commit();
+    ok &= require(QTest::qWaitFor([&] {
+                      return std::abs(waveformZoom->property("zoom").toDouble() - 0.44) < 1e-6;
+                  }) && waveformZoom->property("zoomCommits").toInt() == 0
+                     && !deckA->property("scratchHeld").toBool(),
+                  "spreading two fingers on one waveform previews zoom without scratching");
+    touch.move(0, pointA - drag / 2).move(1, pointA + drag / 2).commit();
+    ok &= require(QTest::qWaitFor([&] {
+                      return std::abs(waveformZoom->property("zoom").toDouble() - 0.11) < 1e-6;
+                  }), "bringing the fingers together zooms out continuously");
+    touch.release(0, pointA - drag / 2).stationary(1).commit();
+    touch.move(1, pointA + drag * 3).commit();
+    QTest::qWait(30);
+    ok &= require(!deckA->property("scratchHeld").toBool(), "lifting one pinch finger does not start a scratch");
+    touch.release(1, pointA + drag * 3).commit();
+    ok &= require(waveformZoom->property("zoomCommits").toInt() == 1
+                      && !deckB->property("scratchHeld").toBool(),
+                  "finishing the pinch commits the shared zoom once");
 
     QObject* quickA = performance->findChild<QObject*>(QStringLiteral("deckQuickPanelA"));
     QObject* quickB = performance->findChild<QObject*>(QStringLiteral("deckQuickPanelB"));
@@ -6043,12 +6112,12 @@ int main(int argc, char** argv)
                       && crossfader.find("function channelGain(") != std::string::npos
                       && crossfader.find("function curveExponent(") != std::string::npos
                       && turntableIndicator.find(
-                             "root.radiusForPoint(mouse.x, mouse.y) < root.minRadiusPx")
+                             "root.radiusForPoint(point.x, point.y) < root.minRadiusPx")
                           != std::string::npos
-                      && turntableIndicator.find("root.engine.scratchBySeconds(deltaSec)")
+                      && turntableIndicator.find("grabbedDeck.scratchBySeconds(deltaSec)")
                           != std::string::npos
                       && turntableIndicator.find("preventStealing: true") != std::string::npos
-                      && turntableIndicator.find("onCanceled: {") != std::string::npos,
+                      && turntableIndicator.find("onCanceled: finishDrag()") != std::string::npos,
                   "exclusive turntable and crossfader controls are local to their owning QML hosts");
     ok &= require(workspace.find("DeckControl") != std::string::npos, "workspace uses shared deck component");
     ok &= require(workspace.find("MixerSection") == std::string::npos

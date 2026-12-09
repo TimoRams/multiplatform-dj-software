@@ -1264,11 +1264,27 @@ WaveformZoomController::WaveformZoomController(
 
 void WaveformZoomController::setZoom(double value)
 {
+    applyZoom(value, true);
+}
+
+void WaveformZoomController::previewZoom(double value)
+{
+    applyZoom(value, false);
+}
+
+void WaveformZoomController::commitZoom()
+{
+    persist();
+}
+
+void WaveformZoomController::applyZoom(double value, bool save)
+{
     const double next = validatedZoom(value);
     if (qFuzzyCompare(m_zoom, next))
         return;
     m_zoom = next;
-    persist();
+    if (save)
+        persist();
     emit zoomChanged();
 }
 

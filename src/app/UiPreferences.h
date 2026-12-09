@@ -122,6 +122,8 @@ public:
     }
 
     Q_INVOKABLE void setZoom(double value);
+    Q_INVOKABLE void previewZoom(double value);
+    Q_INVOKABLE void commitZoom();
     Q_INVOKABLE void zoomIn();
     Q_INVOKABLE void zoomOut();
     Q_INVOKABLE void reset();
@@ -130,6 +132,7 @@ signals:
     void zoomChanged();
 
 private:
+    void applyZoom(double value, bool save);
     void persist();
 
     SettingsManager* m_settings = nullptr;

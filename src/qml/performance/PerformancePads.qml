@@ -1226,6 +1226,7 @@ Item {
         onRingThicknessChanged: ringCanvas.requestPaint()
 
         MouseArea {
+            id: platterMouse
             anchors.fill: parent
             hoverEnabled: true
             acceptedButtons: Qt.LeftButton
@@ -1239,37 +1240,44 @@ Item {
                 return dx * dx + dy * dy <= r * r
             }
 
-            onPressed: (mouse) => {
-                if (!root.engine || !inPlatter(mouse)) { mouse.accepted = false; return }
+            property var grabbedDeck: null
+            property bool vinylDrag: false
 
+            function beginDrag(point) {
+                if (!root.engine || root.engine.scrubbing || root.dragActive || !inPlatter(point))
+                    return false
+
+                grabbedDeck = root.engine
+                vinylDrag = grabbedDeck.vinylJogEnabled !== false
                 root.dragActive           = true
                 root._scratchEngaged      = false
                 root._accumDragAngle      = 0.0
                 root._totalScratchedAngle = 0.0
-                root._pressPlayheadSec    = root.engine.getVisualPositionQml()
+                root._pressPlayheadSec    = grabbedDeck.getVisualPositionQml()
                 // A press right near the center has no reliable angle either; the
                 // first accepted onPositionChanged sample (outside the deadzone)
                 // will resync the reference angle without producing a spurious
                 // delta, see the "_lastAngleValid" handling below.
-                root._lastAngleValid      = root.radiusForPoint(mouse.x, mouse.y) >= root.minRadiusPx
-                root._lastCursorAngle     = root.angleForPoint(mouse.x, mouse.y)
-                if (root.engine.vinylJogEnabled !== false)
-                    root.engine.pauseForScrub(root._pressPlayheadSec)
+                root._lastAngleValid      = root.radiusForPoint(point.x, point.y) >= root.minRadiusPx
+                root._lastCursorAngle     = root.angleForPoint(point.x, point.y)
+                if (vinylDrag)
+                    grabbedDeck.pauseForScrub(root._pressPlayheadSec)
+                return true
             }
 
-            onPositionChanged: (mouse) => {
-                if (!root.dragActive || !root.engine) return
+            function moveDrag(point) {
+                if (!grabbedDeck) return
 
                 // Ignore samples too close to the platter center — atan2 there is
                 // noise-amplifying, and using it would risk injecting a spurious,
                 // wrongly-signed angle delta into the scratch velocity (most
                 // noticeable as a release "flick" in the wrong direction).
-                if (root.radiusForPoint(mouse.x, mouse.y) < root.minRadiusPx) {
+                if (root.radiusForPoint(point.x, point.y) < root.minRadiusPx) {
                     root._lastAngleValid = false
                     return
                 }
 
-                var cur = root.angleForPoint(mouse.x, mouse.y)
+                var cur = root.angleForPoint(point.x, point.y)
                 if (!root._lastAngleValid) {
                     // Re-entering the reliable radius after a center dropout:
                     // resync the reference angle instead of computing a delta
@@ -1280,6 +1288,8 @@ Item {
                 }
                 var delta = root.shortestAngleDelta(root._lastCursorAngle, cur)
                 root._lastCursorAngle = cur
+                if (delta === 0)
+                    return
 
                 if (!root._scratchEngaged) {
                     // Keep the signed travel while filtering pointer jitter.
@@ -1293,32 +1303,64 @@ Item {
 
                 root._totalScratchedAngle += delta
                 var deltaSec = delta / root.degreesPerSecond
-                if (root.engine.vinylJogEnabled !== false)
-                    root.engine.scratchBySeconds(deltaSec)
-                else if (root.engine.isPlaying)
-                    root.engine.applyJogNudge(deltaSec * 12750 / 1.8)
+                if (vinylDrag)
+                    grabbedDeck.scratchBySeconds(deltaSec)
+                else if (grabbedDeck.isPlaying)
+                    grabbedDeck.applyJogNudge(deltaSec * 12750 / 1.8)
                 else
-                    root.engine.jogFrameBySeconds(deltaSec)
+                    grabbedDeck.jogFrameBySeconds(deltaSec)
             }
 
-            onReleased: {
-                if (!root.dragActive || !root.engine) return
+            function finishDrag() {
+                if (!root.dragActive) return
                 root.dragActive = false
                 root._scratchEngaged      = false
                 root._accumDragAngle      = 0.0
                 root._totalScratchedAngle = 0.0
-                if (root.engine.vinylJogEnabled !== false)
-                    root.engine.resumeAfterScrub()
+                if (grabbedDeck && vinylDrag)
+                    grabbedDeck.resumeAfterScrub()
+                grabbedDeck = null
             }
 
-            onCanceled: {
-                root.dragActive = false
-                root._scratchEngaged      = false
-                root._accumDragAngle      = 0.0
-                root._totalScratchedAngle = 0.0
-                if (root.engine && root.engine.vinylJogEnabled !== false)
-                    root.engine.resumeAfterScrub()
+            onPressed: mouse => { mouse.accepted = beginDrag(mouse) }
+            onPositionChanged: mouse => { if (pressed) moveDrag(mouse) }
+            onReleased: finishDrag()
+            onCanceled: finishDrag()
+            Component.onDestruction: finishDrag()
+        }
+
+        MultiPointTouchArea {
+            anchors.fill: platterMouse
+            mouseEnabled: false
+            enabled: !!root.engine && !platterMouse.pressed
+            property int fingerId: -1
+
+            function finishTouch() {
+                if (fingerId === -1)
+                    return
+                fingerId = -1
+                platterMouse.finishDrag()
             }
+
+            onPressed: points => {
+                if (fingerId === -1 && platterMouse.beginDrag(points[0]))
+                    fingerId = points[0].pointId
+            }
+            onUpdated: points => {
+                for (const point of points) {
+                    if (point.pointId === fingerId)
+                        platterMouse.moveDrag(point)
+                }
+            }
+            onReleased: points => {
+                for (const point of points) {
+                    if (point.pointId === fingerId)
+                        finishTouch()
+                }
+            }
+            onCanceled: finishTouch()
+            onVisibleChanged: if (!visible) finishTouch()
+            onEnabledChanged: if (!enabled) finishTouch()
         }
 
         // Share Qt Quick's VSync animation clock with both waveform views. The

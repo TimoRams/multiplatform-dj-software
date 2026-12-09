@@ -10,6 +10,7 @@ Item {
     property string deckName: "A"
     property color backgroundColor: UiTheme.bgDisplay
     property real waveformZoom: 0.22
+    readonly property var zoomController: typeof waveformZoomController !== "undefined" ? waveformZoomController : null
     property bool dropHovered: false
     property bool beatgridEditMode: false
     property bool showBeatgridEditor: true
@@ -443,17 +444,99 @@ Item {
             }
         }
 
+        MultiPointTouchArea {
+            id: waveformTouch
+            objectName: "performanceWaveformTouch"
+            anchors.fill: scrubArea
+            // GestureEvent.grab() also grabs the mouse for the window. Keep
+            // the default per-touch ownership so the other deck can scratch.
+            mouseEnabled: false
+            enabled: !!root.engine && root.engine.hasTrack && !root.beatgridEditMode && !scrubArea.pressed
+
+            readonly property var deck: root.engine
+            property var scratchDeck: null
+            property int fingerId: -1
+            property real lastX: 0
+            property bool pinching: false
+            property real pinchStartDistance: 0
+            property real pinchStartZoom: 0
+
+            function finishScratch() {
+                if (scratchDeck) {
+                    scratchDeck.resumeAfterScrub()
+                    scratchDeck = null
+                }
+                fingerId = -1
+            }
+
+            function resetGesture() {
+                finishScratch()
+                if (pinching && root.zoomController)
+                    root.zoomController.commitZoom()
+                pinching = false
+                pinchStartDistance = 0
+            }
+
+            onTouchUpdated: points => {
+                if (points.length === 0) {
+                    resetGesture()
+                } else if (points.length >= 2) {
+                    finishScratch()
+                    pinching = true
+                    if (points.length !== 2 || !root.zoomController) {
+                        pinchStartDistance = 0
+                        return
+                    }
+                    const distance = Math.hypot(points[0].x - points[1].x, points[0].y - points[1].y)
+                    if (pinchStartDistance === 0) {
+                        if (distance < 1)
+                            return
+                        pinchStartDistance = distance
+                        pinchStartZoom = root.zoomController.zoom
+                    } else {
+                        root.zoomController.previewZoom(pinchStartZoom * distance / pinchStartDistance)
+                    }
+                } else if (!pinching) {
+                    const finger = points[0]
+                    if (fingerId !== finger.pointId) {
+                        finishScratch()
+                        fingerId = finger.pointId
+                        lastX = finger.x
+                        return
+                    }
+                    const delta = finger.x - lastX
+                    if (!scratchDeck) {
+                        // Leave a stationary first finger free to start a pinch.
+                        if (deck.scrubbing || Math.abs(delta) < Application.styleHints.startDragDistance)
+                            return
+                        scratchDeck = deck
+                        scratchDeck.pauseForScrub(scratchDeck.getVisualPositionQml())
+                    }
+                    lastX = finger.x
+                    if (Math.abs(delta) >= 0.01)
+                        scratchDeck.scratchBySeconds(waveItem.screenDeltaToSeconds(-delta))
+                } else {
+                    pinchStartDistance = 0
+                }
+            }
+            onCanceled: resetGesture()
+            onVisibleChanged: if (!visible) resetGesture()
+            onEnabledChanged: if (!enabled) resetGesture()
+            onDeckChanged: resetGesture()
+            Component.onDestruction: resetGesture()
+        }
+
         WheelHandler {
             acceptedModifiers: Qt.ControlModifier
             onWheel: (event) => {
-                if (!waveformZoomController) {
+                if (!root.zoomController) {
                     event.accepted = false
                     return
                 }
                 if (event.angleDelta.y > 0)
-                    waveformZoomController.zoomIn()
+                    root.zoomController.zoomIn()
                 else if (event.angleDelta.y < 0)
-                    waveformZoomController.zoomOut()
+                    root.zoomController.zoomOut()
                 event.accepted = true
             }
         }
