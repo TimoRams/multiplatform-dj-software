@@ -18,6 +18,7 @@ Rectangle {
     readonly property color deckAccent: UiTheme.deckColor(deckLetter)
     readonly property var autoPlayController: typeof automix !== "undefined" ? automix : null
     property real waveformZoom: 0.22
+    readonly property var zoomController: typeof waveformZoomController !== "undefined" ? waveformZoomController : null
     signal performanceRequested()
     signal settingsRequested()
     signal autoPlayRequested()
@@ -25,6 +26,8 @@ Rectangle {
     signal expandRequested()
     signal sourceRequested()
     readonly property bool hasTrack: !!deck && deck.hasTrack
+    readonly property string trackPath: hasTrack ? deck.trackFilePath : ""
+    onTrackPathChanged: markersDialog.close()
     readonly property var secondDeck: typeof deckB !== "undefined" ? deckB : null
     readonly property real playheadPosition: settingsManager ? settingsManager.waveformPlayheadPosition : 0.5
     readonly property bool waveformMotionActive: deckVisible && !!deck
@@ -198,6 +201,26 @@ Rectangle {
                     emphasized: header.expanded
                     onClicked: header.expandRequested()
                 }
+            }
+            IconButton {
+                objectName: "libraryWaveformZoomOut"
+                visible: header.deckVisible && !!header.zoomController
+                glyph: "minus"
+                variant: "outline"
+                Accessible.name: qsTr("Wellenform verkleinern")
+                Controls.ToolTip.visible: hovered
+                Controls.ToolTip.text: Accessible.name
+                onClicked: header.zoomController.zoomOut()
+            }
+            IconButton {
+                objectName: "libraryWaveformZoomIn"
+                visible: header.deckVisible && !!header.zoomController
+                glyph: "plus"
+                variant: "outline"
+                Accessible.name: qsTr("Wellenform vergrößern")
+                Controls.ToolTip.visible: hovered
+                Controls.ToolTip.text: Accessible.name
+                onClicked: header.zoomController.zoomIn()
             }
             PrepButton {
                 visible: header.expanded && !header.sourceOpen
@@ -513,14 +536,14 @@ Rectangle {
                     WheelHandler {
                         acceptedModifiers: Qt.ControlModifier
                         onWheel: event => {
-                            if (typeof waveformZoomController === "undefined" || !waveformZoomController) {
+                            if (!header.zoomController) {
                                 event.accepted = false
                                 return
                             }
                             if (event.angleDelta.y > 0)
-                                waveformZoomController.zoomIn()
+                                header.zoomController.zoomIn()
                             else if (event.angleDelta.y < 0)
-                                waveformZoomController.zoomOut()
+                                header.zoomController.zoomOut()
                             event.accepted = event.angleDelta.y !== 0
                         }
                     }
@@ -729,6 +752,11 @@ Rectangle {
                     }
                     Item { Layout.fillWidth: true }
                     PrepButton {
+                        text: qsTr("Cues & Loops")
+                        enabled: header.hasTrack
+                        onClicked: markersDialog.open()
+                    }
+                    PrepButton {
                         text: qsTr("Quantize")
                         checkable: true
                         enabled: header.hasTrack
@@ -839,12 +867,31 @@ Rectangle {
                     Layout.fillWidth: true
                     Layout.row: header.dual ? (header.primary ? 3 : 5) : 6
                     visible: header.preparationPage === 1
-                    columns: width >= 650 ? 8 : 4
+                    columns: width >= 750 ? 9 : 5
                     columnSpacing: 3
                     rowSpacing: 3
 
-                    ToolButton { text: qsTr("−4 Beats"); enabled: header.gridReady; onClicked: header.deck.beatJump(-4) }
-                    ToolButton { text: qsTr("+4 Beats"); enabled: header.gridReady; onClicked: header.deck.beatJump(4) }
+                    ToolButton {
+                        text: qsTr("−%1 Beats").arg(header.hasTrack ? header.deck.beatJumpBeats : 4)
+                        enabled: header.gridReady
+                        onClicked: header.deck.beatJump(-header.deck.beatJumpBeats)
+                    }
+                    ComboBox {
+                        id: jumpSize
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        density: "compact"
+                        model: [0.5, 1, 2, 4, 8, 16, 32, 64]
+                        currentIndex: model.indexOf(header.hasTrack ? header.deck.beatJumpBeats : 4)
+                        enabled: header.gridReady
+                        Accessible.name: qsTr("Beat-Jump-Länge in Beats")
+                        onActivated: index => header.deck.setBeatJumpBeats(model[index])
+                    }
+                    ToolButton {
+                        text: qsTr("+%1 Beats").arg(header.hasTrack ? header.deck.beatJumpBeats : 4)
+                        enabled: header.gridReady
+                        onClicked: header.deck.beatJump(header.deck.beatJumpBeats)
+                    }
                     ToolButton { text: qsTr("Loop In"); enabled: header.hasTrack; onClicked: header.deck.setLoopIn() }
                     ToolButton { text: qsTr("Loop Out"); enabled: header.hasTrack && header.deck.loopInSet; onClicked: header.deck.setLoopOut() }
                     ToolButton { text: qsTr("4-Beat-Loop"); enabled: header.gridReady; onClicked: header.deck.toggleLoop4Beats() }
@@ -977,6 +1024,11 @@ Rectangle {
                                     Controls.MenuItem { text: qsTr("Loop & Jump"); onTriggered: header.preparationPage = 1 }
                                     Controls.MenuItem { text: qsTr("Beatgrid"); onTriggered: header.preparationPage = 2 }
                                     Controls.MenuItem {
+                                        text: qsTr("Cues & Loops")
+                                        enabled: header.hasTrack
+                                        onTriggered: markersDialog.open()
+                                    }
+                                    Controls.MenuItem {
                                         text: qsTr("Tempo and channel level…")
                                         enabled: header.hasTrack
                                         onTriggered: deckAdjustments.open()
@@ -1036,6 +1088,111 @@ Rectangle {
                 enabled: typeof mixerControl !== "undefined" && !!mixerControl && !!header.deck
                 value: header.deck ? header.deck.volume : 0
                 onMoved: if (enabled) mixerControl.setChannelFader(header.deckLetter, value)
+            }
+        }
+    }
+
+    Controls.Dialog {
+        id: markersDialog
+        objectName: "libraryMarkersDialog"
+        parent: Controls.Overlay.overlay
+        anchors.centerIn: parent
+        width: Math.min(540, header.width - 24)
+        height: Math.min(500, parent ? parent.height - 24 : 500)
+        modal: true
+        title: qsTr("Cues & Loops")
+        standardButtons: Controls.Dialog.Close
+
+        contentItem: Controls.ScrollView {
+            contentWidth: availableWidth
+            clip: true
+
+            ColumnLayout {
+                width: markersDialog.availableWidth - UiTheme.space5
+                spacing: UiTheme.space4
+
+                RowLayout {
+                    Controls.Label {
+                        Layout.fillWidth: true
+                        text: qsTr("Memory Cues")
+                        font.bold: true
+                    }
+                    PrepButton {
+                        text: qsTr("Position speichern")
+                        enabled: header.hasTrack && header.deck.memoryCues.length < 32
+                        onClicked: header.deck.storeMemoryCue(qsTr("Memory Cue"))
+                    }
+                }
+                Controls.Label {
+                    visible: header.hasTrack && header.deck.memoryCues.length === 0
+                    text: qsTr("Keine Memory Cues vorhanden.")
+                }
+                Repeater {
+                    model: markersDialog.visible && header.hasTrack ? header.deck.memoryCues : []
+                    RowLayout {
+                        required property var modelData
+                        required property int index
+                        Layout.fillWidth: true
+
+                        PrepButton {
+                            text: header.browser.formatPreviewTime(modelData.positionSec)
+                            Accessible.name: qsTr("Zu Memory Cue bei %1 springen").arg(text)
+                            onClicked: header.deck.recallMemoryCue(index)
+                        }
+                        TextInputField {
+                            id: memoryCueName
+                            Layout.fillWidth: true
+                            text: modelData.label || ""
+                            maximumLength: 128
+                            Accessible.name: qsTr("Name des Memory Cues")
+                            onAccepted: header.deck.renameMemoryCue(index, text)
+                        }
+                        PrepButton {
+                            text: qsTr("Speichern")
+                            enabled: memoryCueName.text !== (modelData.label || "")
+                            onClicked: header.deck.renameMemoryCue(index, memoryCueName.text)
+                        }
+                        PrepButton {
+                            text: qsTr("Löschen")
+                            onClicked: header.deck.deleteMemoryCue(index)
+                        }
+                    }
+                }
+
+                Controls.Label {
+                    text: qsTr("Gespeicherte Loops")
+                    font.bold: true
+                    topPadding: UiTheme.space4
+                }
+                Controls.Label {
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                    text: qsTr("Speichere einen laufenden Loop über ein freies Hot-Cue-Pad. Aktiviere Auto-Loop, damit er beim Abspielen automatisch startet.")
+                }
+                Repeater {
+                    model: markersDialog.visible && header.hasTrack ? header.deck.savedLoops : []
+                    RowLayout {
+                        required property var modelData
+                        required property int index
+                        Layout.fillWidth: true
+                        visible: modelData.set
+
+                        PrepButton {
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            text: qsTr("%1 · %2").arg("ABCDEFGH".charAt(index))
+                                .arg(modelData.label || header.browser.formatPreviewTime(modelData.inSec))
+                            Accessible.name: qsTr("Loop %1 anspringen").arg(text)
+                            onClicked: header.deck.triggerSavedLoop(index)
+                        }
+                        Controls.CheckBox {
+                            text: qsTr("Auto-Loop")
+                            Accessible.name: qsTr("Auto-Loop für Pad %1").arg("ABCDEFGH".charAt(index))
+                            checked: modelData.armed === true
+                            onClicked: header.deck.setSavedLoopArmed(index, checked)
+                        }
+                    }
+                }
             }
         }
     }

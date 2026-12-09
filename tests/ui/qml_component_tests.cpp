@@ -1849,6 +1849,104 @@ QQuickItem* findVisualItem(QQuickItem* parent, const QString& name)
     return nullptr;
 }
 
+bool aioLargeLibraryRowLayoutTests(const std::string& library)
+{
+    const auto details = library.find("        Item {\n            objectName: \"libraryLargeTrackDetails\"");
+    const auto detailsEnd = library.find("\n        Rectangle {\n            anchors.bottom:", details);
+    const auto actions = library.find("            Row {\n                id: trTrailingActions");
+    const auto actionsEnd = library.find("            } // trContent", actions);
+    if (!require(details != std::string::npos && detailsEnd != std::string::npos
+                     && actions != std::string::npos && actionsEnd != std::string::npos,
+                 "large library row and trailing control layouts exist"))
+        return false;
+
+    QQmlEngine engine;
+    auto host = createQmlObject(engine, QStringLiteral(R"(
+        import QtQuick
+        import QtQuick.Layouts
+        import QtQuick.Controls.Basic
+        import DJSoftware as Design
+        Item {
+            id: tr
+            width: 720; height: 80
+            property real viewWidth: width
+            property bool touchMode: true
+            property bool largeTouchRow: true
+            property real swipeX: 0
+            property string rowFilePath: "track.mp3"
+            property string rowTrackId: "local:1"
+            property string rowSourceTab: "library"
+            property string rowArtworkUrl: ""
+            property string rowCoverUrl: ""
+            property string rowTitle: "A long track title that stays in the details column"
+            property string rowArtist: "Artist"
+            property string rowAlbum: "Album"
+            property string rowUsbPathRecovery: ""
+            property string rowKey: "8A"
+            property bool rowIsAnalyzed: true
+            property bool rowIsHistory: false
+            property int rowPlayedAt: 0
+            property int rowTrackPlayCount: 0
+            property int rowRating: 0
+            property int keyMatch: 2
+            property real rowBpm: 124.5
+            property real rowDurationSec: 382
+            property color artBgColor: "black"
+            QtObject { id: window; function sp(size) { return size } }
+            QtObject {
+                id: libraryRoot
+                property string trackViewMode: "normal"
+                property bool workspaceColumnTable: false
+                property bool widePreview: true
+                property color textPrimary: "white"
+                property color textSecond: "silver"
+                property color textMeta: "silver"
+                property color textDim: "gray"
+                property color accentBlueLt: "blue"
+                function keyMatchColor(key) { return "white" }
+            }
+            component StemCacheBadge: Item { property string filePath }
+            component TrackPreviewCell: Item {
+                objectName: "preview"
+                property string trackPath
+                property string trackId
+                property real duration
+                property bool analyzed
+                property bool largeTouchPreview
+            }
+    )") + QString::fromStdString(componentSection(library, "UsbRecoveryLabel"))
+        + QString::fromStdString(library.substr(details, detailsEnd - details))
+        + QString::fromStdString(library.substr(actions, actionsEnd - actions))
+        + QStringLiteral("}"), "large AIO row renders with production geometry");
+    auto* row = qobject_cast<QQuickItem*>(host.get());
+    if (!row)
+        return false;
+    auto* metadata = findVisualItem(row, "libraryLargeTrackDetails");
+    auto* trailing = findVisualItem(row, "libraryTrackTrailingActions");
+    auto* preview = findVisualItem(row, "preview");
+    if (!require(metadata && trailing && preview, "large AIO row exposes its details, waveform and actions"))
+        return false;
+
+    bool ok = true;
+    for (const int width : {360, 480, 720, 1160}) {
+        row->setWidth(width);
+        QCoreApplication::processEvents();
+        ok &= require(metadata->width() >= 220 && metadata->width() <= trailing->x()
+                          && trailing->x() + trailing->width() <= width
+                          && preview->isVisible() == (width >= 440),
+                      "large views reserve a waveform column when the track pane has room");
+    }
+    const auto detailsWidth = metadata->width();
+    row->setProperty("swipeX", 24);
+    ok &= require(!trailing->isVisible() && metadata->width() == detailsWidth,
+                  "revealing swipe actions keeps track metadata in place");
+    row->setProperty("swipeX", 0);
+    row->setProperty("rowSourceTab", "usb");
+    ok &= require(trailing->isVisible() && trailing->width() == preview->width(),
+                  "USB retains the waveform and reclaims the queue button space");
+    return ok;
+}
+
 bool trackAnalysisStatusUiTests(const std::string& library)
 {
     const auto begin = library.find("            Rectangle {\n                id: analysisStatus");
@@ -5948,6 +6046,7 @@ int main(int argc, char** argv)
     ok &= libraryActionTests(library);
     ok &= stemPreanalysisUiTests(library);
     ok &= trackAnalysisStatusUiTests(library);
+    ok &= aioLargeLibraryRowLayoutTests(library);
     ok &= libraryControllerPaneTests(library);
     ok &= librarySwipeTests(library);
     ok &= require(library.find("hasLocalSwipeActions: rowSourceTab !== \"usb\"") != std::string::npos

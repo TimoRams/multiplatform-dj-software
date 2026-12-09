@@ -324,6 +324,7 @@ public:
     Q_INVOKABLE void storeMemoryCue(const QString& label = {});
     Q_INVOKABLE void renameMemoryCue(int index, const QString& label);
     Q_INVOKABLE void deleteMemoryCue(int index);
+    Q_INVOKABLE void recallMemoryCue(int index);
     Q_INVOKABLE void jumpMemoryCue(int direction);
     Q_INVOKABLE void setSavedLoopArmed(int index, bool armed);
     Q_INVOKABLE void triggerSavedLoop(int index);

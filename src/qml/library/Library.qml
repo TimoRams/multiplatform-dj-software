@@ -2920,6 +2920,7 @@ Rectangle {
         required property string trackId
         required property real duration
         required property bool analyzed
+        property bool largeTouchPreview: false
         readonly property var player: typeof libraryPreview !== "undefined" ? libraryPreview : null
         readonly property var cueDb: typeof libraryDb !== "undefined" && !libraryRoot.isExternalTrack(trackId)
             ? libraryDb : null
@@ -2943,6 +2944,9 @@ Rectangle {
         }
         property real token: 0
         color: Design.UiTheme.panelInset
+        radius: largeTouchPreview ? Design.UiTheme.radiusSmall : 0
+        border.width: largeTouchPreview ? 1 : 0
+        border.color: playing ? Design.UiTheme.focus : Design.UiTheme.borderSubtle
         clip: true
 
         function endPreview() {
@@ -2970,7 +2974,7 @@ Rectangle {
         Image {
             id: previewImage
             anchors.fill: parent
-            anchors.margins: 2
+            anchors.margins: previewCell.largeTouchPreview ? 5 : 2
             asynchronous: true
             cache: false
             sourceSize.width: 384
@@ -3009,7 +3013,8 @@ Rectangle {
             x: previewImage.x + Math.min(previewImage.width - width,
                 previewImage.width * (previewCell.playing ? previewCell.player.progress : 0))
             width: 1
-            height: parent.height
+            y: previewImage.y
+            height: previewImage.height
             color: Design.UiTheme.playhead
         }
 
@@ -3017,7 +3022,7 @@ Rectangle {
             anchors.fill: parent
             enabled: !!previewCell.player && !!previewCell.trackPath
             cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-            preventStealing: true
+            preventStealing: !previewCell.largeTouchPreview
             Accessible.name: qsTr("An dieser Position vorhören")
             onPressed: mouse => {
                 const position = (mouse.x - previewImage.x) / Math.max(1, previewImage.width)
@@ -3958,6 +3963,7 @@ Rectangle {
         }
 
         readonly property bool touchMode: !libraryRoot.workspaceMode && window.allInOneMode
+        readonly property bool largeTouchRow: touchMode && libraryRoot.trackViewMode === "normal"
         readonly property bool swipeOpen: swipeRestX !== 0
         readonly property int keyMatch: libraryRoot.keyMatchLevel(tr.rowKey)
         readonly property bool previewActive: typeof libraryPreview !== "undefined" && libraryPreview
@@ -4319,8 +4325,11 @@ Rectangle {
 
         // ── Normal layout ─────────────────────────────────────────────────────
         Item {
+            objectName: "libraryLargeTrackDetails"
             visible: libraryRoot.trackViewMode === "normal"
             anchors.fill: parent
+            anchors.rightMargin: trTrailingActions.width > 0
+                ? trTrailingActions.width + trTrailingActions.anchors.rightMargin : 0
 
             // Cover art
             Rectangle {
@@ -4396,7 +4405,7 @@ Rectangle {
                     text: (tr.rowArtist || "—")
                           + (tr.rowAlbum ? "  ·  " + tr.rowAlbum : "")
                     color: libraryRoot.textSecond
-                    font.pixelSize: window.sp(11)
+                    font.pixelSize: window.sp(tr.largeTouchRow ? 12 : 11)
                     elide: Text.ElideRight
                 }
                 Row {
@@ -4405,13 +4414,13 @@ Rectangle {
                     Text {
                         text: tr.rowBpm > 0 ? tr.rowBpm.toFixed(1) + " BPM" : "— BPM"
                         color: tr.rowBpm > 0 ? libraryRoot.textPrimary : libraryRoot.textDim
-                        font.pixelSize: window.sp(9); font.family: Design.UiTheme.numericFontFamily
+                        font.pixelSize: window.sp(10); font.family: Design.UiTheme.numericFontFamily
                     }
                     Text {
                         text: tr.rowKey || "—"
                         color: libraryRoot.keyMatchColor(tr.rowKey)
                         font.bold: tr.keyMatch === 2
-                        font.pixelSize: window.sp(9); font.family: Design.UiTheme.numericFontFamily
+                        font.pixelSize: window.sp(10); font.family: Design.UiTheme.numericFontFamily
                     }
                 }
             }
@@ -4420,6 +4429,7 @@ Rectangle {
             Column {
                 id: trTouchMeta
                 visible: tr.touchMode
+                width: Design.UiTheme.px(48)
                 anchors.right: parent.right; anchors.rightMargin: 10
                 anchors.verticalCenter: parent.verticalCenter
                 spacing: 4
@@ -4430,7 +4440,7 @@ Rectangle {
                           ? (Math.floor(tr.rowDurationSec / 60) + ":" + ("0" + (tr.rowDurationSec % 60)).slice(-2))
                           : "—"
                     color: tr.rowDurationSec > 0 ? libraryRoot.textMeta : libraryRoot.textDim
-                    font.pixelSize: window.sp(10); font.family: Design.UiTheme.numericFontFamily
+                    font.pixelSize: window.sp(12); font.family: Design.UiTheme.numericFontFamily
                 }
             }
 
@@ -4714,30 +4724,49 @@ Rectangle {
         }
 
             Row {
+                id: trTrailingActions
+                objectName: "libraryTrackTrailingActions"
+                readonly property bool showPreview: !!tr.rowFilePath && !libraryRoot.workspaceColumnTable
+                    && tr.viewWidth >= (tr.largeTouchRow ? 440 : 520)
+                readonly property bool showQueue: !!tr.rowFilePath && !!tr.rowTrackId
+                    && tr.rowSourceTab !== "usb" && tr.viewWidth >= (tr.largeTouchRow ? 320 : 520)
+                readonly property real previewWidth: tr.largeTouchRow
+                    ? Math.max(100, Math.min(196, Math.round(tr.viewWidth * 0.19)))
+                    : libraryRoot.widePreview ? 116 : 68
+                readonly property real queueWidth: tr.largeTouchRow ? Design.UiTheme.touchTarget : 28
+                width: (showPreview ? previewWidth : 0) + (showQueue ? queueWidth : 0)
+                    + (showPreview && showQueue ? spacing : 0)
                 anchors.right: parent.right
+                anchors.rightMargin: tr.largeTouchRow && width > 0 ? 10 : 0
                 anchors.verticalCenter: parent.verticalCenter
-                spacing: 3
+                spacing: tr.largeTouchRow ? 8 : 3
                 z: 4
-                visible: !!tr.rowFilePath && tr.swipeX === 0 && tr.viewWidth >= 520
+                visible: width > 0 && tr.swipeX === 0
 
                 TrackPreviewCell {
-                    visible: !libraryRoot.workspaceColumnTable
-                    width: libraryRoot.widePreview ? 116 : 68
-                    height: Math.min(libraryRoot.widePreview ? 34 : 24, tr.height - 4)
+                    visible: trTrailingActions.showPreview
+                    width: trTrailingActions.previewWidth
+                    height: Math.min(tr.largeTouchRow ? trTrailingActions.queueWidth
+                                      : libraryRoot.widePreview ? 34 : 24, tr.height - 4)
+                    anchors.verticalCenter: parent.verticalCenter
+                    largeTouchPreview: tr.largeTouchRow
                     trackPath: tr.rowFilePath
                     trackId: tr.rowTrackId
                     duration: tr.rowDurationSec
                     analyzed: tr.rowIsAnalyzed
                 }
 
-                Button {
-                    visible: tr.rowSourceTab !== "usb" && !!tr.rowTrackId
-                    width: 28
-                    height: Math.min(24, tr.height)
-                    text: "+"
-                    Accessible.name: "Add to play queue"
+                Design.IconButton {
+                    visible: trTrailingActions.showQueue
+                    width: trTrailingActions.queueWidth
+                    height: Math.min(tr.largeTouchRow ? width : 24, tr.height - 4)
+                    anchors.verticalCenter: parent.verticalCenter
+                    density: tr.largeTouchRow ? "standard" : "compact"
+                    glyph: "plus"
+                    variant: "outline"
+                    Accessible.name: qsTr("Zur Warteschlange hinzufügen")
                     ToolTip.visible: hovered
-                    ToolTip.text: "Add to play queue"
+                    ToolTip.text: Accessible.name
                     onClicked: {
                         if (libraryDb)
                             libraryDb.enqueueTrack(tr.rowTrackId)

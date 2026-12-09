@@ -1783,6 +1783,13 @@ void DjEngine::deleteMemoryCue(int index)
     if (index < 0 || index >= m_memoryCues.size()) return;
     m_memoryCues.removeAt(index); savePerformanceExtras(); emit memoryCuesChanged();
 }
+void DjEngine::recallMemoryCue(int index)
+{
+    if (!m_hasTrack || m_usbCacheInterrupted || index < 0 || index >= m_memoryCues.size())
+        return;
+    performCueJump(m_memoryCues[index].toMap().value("positionSec").toDouble());
+}
+
 void DjEngine::jumpMemoryCue(int direction)
 {
     if (m_memoryCues.isEmpty() || direction == 0) return;
@@ -1790,7 +1797,10 @@ void DjEngine::jumpMemoryCue(int direction)
     for (int i = direction > 0 ? 0 : m_memoryCues.size() - 1;
          i >= 0 && i < m_memoryCues.size(); i += direction > 0 ? 1 : -1) {
         const double target = m_memoryCues[i].toMap().value("positionSec").toDouble();
-        if ((direction > 0 && target > pos + 0.05) || (direction < 0 && target < pos - 0.05)) { performCueJump(target); break; }
+        if ((direction > 0 && target > pos + 0.05) || (direction < 0 && target < pos - 0.05)) {
+            recallMemoryCue(i);
+            break;
+        }
     }
 }
 void DjEngine::setSavedLoopArmed(int index, bool armed)
