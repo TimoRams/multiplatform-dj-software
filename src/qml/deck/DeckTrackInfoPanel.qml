@@ -118,12 +118,14 @@ Item {
     }
 
     function refreshBeatmatch() {
-        if (!visible || !hasTrack || !engine.isPlaying
-                || !beatmatchPeer || !beatmatchPeer.hasTrack || !beatmatchPeer.isPlaying) {
+        const deck = engine
+        const peer = beatmatchPeer
+        if (!visible || !deck || !deck.hasTrack || !deck.isPlaying
+                || !peer || !peer.hasTrack || !peer.isPlaying) {
             beatmatchError = NaN
             return
         }
-        var delta = engine.visualBeatPhase() - beatmatchPeer.visualBeatPhase()
+        const delta = deck.visualBeatPhase() - peer.visualBeatPhase()
         beatmatchError = delta > 0.5 ? delta - 1 : (delta < -0.5 ? delta + 1 : delta)
     }
 

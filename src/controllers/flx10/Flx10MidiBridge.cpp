@@ -2295,7 +2295,6 @@ void MidiControllerManager::endBeatJumpGraceSearch(std::size_t deckIndex)
 
 void MidiControllerManager::cancelBeatJumpSearch()
 {
-    qDebug().nospace() << "[BEATJUMP] cancelBeatJumpSearch called (deviceListChanged/housekeeping)";
     m_deckABeatJumpGraceTimer.stop();
     m_deckBBeatJumpGraceTimer.stop();
     if (m_deckA)

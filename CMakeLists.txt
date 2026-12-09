@@ -444,7 +444,15 @@ add_library(ThirdParty::SignalsmithLinear ALIAS signalsmith-linear)
 add_library(ThirdParty::SignalsmithDSP ALIAS signalsmith-dsp)
 add_library(ThirdParty::SignalsmithStretch ALIAS signalsmith-stretch)
 
-add_subdirectory(libs/JUCE)
+block(SCOPE_FOR VARIABLES)
+    # JUCE builds its host-side juceaide tool in the Custom configuration.
+    # Keep that fallback local to JUCE so it does not affect app dependencies.
+    if(NOT DEFINED CMAKE_MAP_IMPORTED_CONFIG_RELWITHDEBINFO)
+        set(CMAKE_MAP_IMPORTED_CONFIG_RELWITHDEBINFO "RelWithDebInfo;Release;")
+    endif()
+    string(APPEND CMAKE_MAP_IMPORTED_CONFIG_RELWITHDEBINFO ";Custom")
+    add_subdirectory(libs/JUCE)
+endblock()
 
 # Native AAC and Apple Lossless decoding for the shared JUCE format registry.
 # macOS already supplies both codecs through JUCE's Core Audio reader.

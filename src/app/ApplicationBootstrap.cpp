@@ -121,12 +121,6 @@ TimeStretchBackend timeStretchBackendForSetting(const QString& backend)
 QtMessageHandler g_previousMessageHandler = nullptr;
 const QString kBreezeDialOverrideWarning = QStringLiteral("Member fillColor of the object BreezeDial overrides a member of the base object");
 
-void setEnvDefault(const char* name, const char* value)
-{
-    if (qEnvironmentVariableIsEmpty(name))
-        qputenv(name, value);
-}
-
 bool renderDiagnosticsEnabled()
 {
     const auto value = qEnvironmentVariable("BROCKDJ_RENDER_DIAGNOSTICS")
@@ -195,8 +189,6 @@ void configureQtRuntimeDefaults()
 {
     // Cross-platform UI: never inherit the host OS Quick Controls theme (e.g. KDE Breeze).
     qputenv("QT_QUICK_CONTROLS_STYLE", "Basic");
-    setEnvDefault("QT_SCALE_FACTOR_ROUNDING_POLICY", "RoundPreferFloor");
-
     if (qEnvironmentVariableIsEmpty("QT_LOGGING_RULES")) {
         qputenv("QT_LOGGING_RULES", renderDiagnosticsEnabled()
                 ? "qt.scenegraph.general=true;qt.rhi.general=true"
@@ -352,11 +344,12 @@ int runApplication(int argc, char *argv[])
     // Qt unless an explicit BrockDJ or Qt backend override is present.
     configureLinuxVulkanBackend(useVulkan, requestedVkIcd);
 #endif
-    QGuiApplication::setHighDpiScaleFactorRoundingPolicy(Qt::HighDpiScaleFactorRoundingPolicy::RoundPreferFloor);
-
     // Must run before QGuiApplication; pairs with QT_QUICK_CONTROLS_STYLE above.
     QQuickStyle::setStyle(QStringLiteral("Basic"));
 
+    // Qt 6.8 applies its environment override during construction and emits a warning.
+    // Set the application default through the API before that point.
+    QGuiApplication::setHighDpiScaleFactorRoundingPolicy(Qt::HighDpiScaleFactorRoundingPolicy::RoundPreferFloor);
     QGuiApplication app(argc, argv);
     const bool renderDiagnostics = renderDiagnosticsEnabled();
     if (renderDiagnostics) {

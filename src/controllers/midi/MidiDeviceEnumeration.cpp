@@ -627,8 +627,6 @@ void MidiControllerManager::openMidiInputByIdentifier(const juce::String& identi
             m_midiInputs.push_back(std::move(input));
         }
 
-        if (m_midiInputs.empty())
-            qWarning() << "[MIDI] All MIDI Inputs selected, but no JUCE inputs could be opened";
         return;
     }
 
