@@ -107,6 +107,7 @@ public:
     Q_INVOKABLE int getSelectedMidiInputIndex() const;
     Q_INVOKABLE int getSelectedMidiOutputIndex() const;
     Q_INVOKABLE int getSelectedMidiDeviceIndex() const;
+    [[nodiscard]] bool hasActiveMidiInput() const;
 
     Q_INVOKABLE QString getMappingsDirectoryPath() const;
     Q_INVOKABLE QStringList getAvailableMappingFiles();
@@ -408,7 +409,6 @@ private:
     bool isPseudoAlsaOutputIdentifier(const juce::String& identifier) const;
     void startAlsaInputMonitor(const juce::String& pseudoIdentifier);
     void stopAlsaInputMonitor();
-    bool hasActiveMidiInput() const;
     void processDecodedMidiEvent(int msgId, float value, bool isNoteOff,
                                  double eventTimestampSeconds = 0.0);
     void enqueueRawMidiEvent(int msgId, float rawEncodedValue, bool noteOff,

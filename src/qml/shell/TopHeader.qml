@@ -925,8 +925,12 @@ Rectangle {
 
                 Dial {
                     id: masterVolDial
+                    objectName: "masterVolumeDial"
+                    readonly property var store: typeof parameterStore !== "undefined" ? parameterStore : null
+                    readonly property real defaultLevel: 0.8
                     width: root.dialSz; height: root.dialSz
-                    from: 0.0; to: 1.0; value: 0.8
+                    from: 0.0; to: 1.0
+                    value: store ? store.getParameter("master_level") : defaultLevel
                     anchors.verticalCenter: parent.verticalCenter
 
                     background: Rectangle {
@@ -988,12 +992,25 @@ Rectangle {
                         }
                     }
 
-                    onValueChanged: if (deckA) deckA.setMasterVolume(value)
+                    function applyLevel() {
+                        if (store)
+                            store.setParameter("master_level", value)
+                        else if (deckA)
+                            deckA.setMasterVolume(value)
+                    }
+
+                    onMoved: applyLevel()
+                    Connections {
+                        target: masterVolDial.store
+                        function onParameterChanged(id, value) {
+                            if (id === "master_level")
+                                masterVolDial.value = value
+                        }
+                    }
                     TapHandler {
                         onDoubleTapped: {
-                            masterVolDial.enabled = false
-                            masterVolDial.value   = 0.8
-                            masterVolDial.enabled = true
+                            masterVolDial.value = masterVolDial.defaultLevel
+                            masterVolDial.applyLevel()
                         }
                     }
                 }

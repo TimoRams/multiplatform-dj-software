@@ -125,12 +125,15 @@ int main(int argc, char** argv)
                       && bootstrapSource.indexOf(QStringLiteral("attachSettingsManager(&settingsManager)"))
                           < bootstrapSource.indexOf(QStringLiteral("new MidiControllerManager"))
                       && bootstrapSource.contains(QStringLiteral("attachParameterStore(runtime.parameterStore.get())"))
-                      && mixerSource.contains(QStringLiteral("settings->getCrossfaderPosition()"))
+                      && mixerSource.contains(QStringLiteral("syncCrossfaderState(m_cfPos,"))
+                      && bootstrapSource.contains(QStringLiteral("if (midi->hasActiveMidiInput())\n"
+                                                                 "                    runtime.mixerControl->restoreControllerCrossfaderPosition();"))
+                      && mixerSource.contains(QStringLiteral("m_settings->getCrossfaderPosition()"))
                       && mixerSource.contains(QStringLiteral("m_settings->setCrossfaderPosition(m_cfPos)"))
                       && mixerSource.contains(QStringLiteral("m_settings->setCrossfaderCurveMode(m_cfCurveMode)"))
                       && mixerSource.contains(QStringLiteral("m_settings->setCrossfaderAssignD(m_assignD)"))
                       && lifecycleSource.contains(QStringLiteral("runtime.mixerControl->persistCrossfaderSettings()")),
-                  "crossfader restore precedes MIDI startup and persistence is owned by C++, including exit");
+                  "crossfader routing restores before MIDI startup and position restores only for an active MIDI input");
     ok &= require(mixerSource.contains(QStringLiteral("suffix == QLatin1String(\"crossfader_assign_a\")"))
                       && mixerSource.contains(QStringLiteral("suffix == QLatin1String(\"crossfader_assign_thru\")"))
                       && mixerSource.contains(QStringLiteral("suffix == QLatin1String(\"crossfader_assign_b\")"))

@@ -18,16 +18,23 @@ int main()
     bool ok = true;
     ParameterStore store;
 
-    ok &= require(store.getParameter(QStringLiteral("deckA_vol")) == 1.0f
-                  && store.getParameter(QStringLiteral("deckB_vol")) == 1.0f,
-                  "channel faders default to unity before passive hardware moves");
-    ok &= require(store.getParameter(QStringLiteral("deckA_eqHigh")) == 0.5f
-                  && store.getParameter(QStringLiteral("deckB_eqLow")) == 0.5f,
-                  "bipolar mixer controls default to their normalized centre");
-    ok &= require(store.getParameter(QStringLiteral("master_level")) == 1.0f
+    for (const auto& deck : {QStringLiteral("deckA"), QStringLiteral("deckB"),
+                             QStringLiteral("deckC"), QStringLiteral("deckD")}) {
+        ok &= require(store.getParameter(deck + QStringLiteral("_vol")) == 1.0f,
+                      "channel faders default to unity before passive hardware moves");
+        for (const auto& suffix : {QStringLiteral("_gain"), QStringLiteral("_eqHigh"),
+                                   QStringLiteral("_eqMid"), QStringLiteral("_eqLow"),
+                                   QStringLiteral("_filter")}) {
+            ok &= require(store.getParameter(deck + suffix) == 0.5f,
+                          "gain, EQ and filter start at their normalized centre");
+        }
+    }
+    ok &= require(store.getParameter(QStringLiteral("crossfader")) == 0.5f,
+                  "crossfader starts centered");
+    ok &= require(store.getParameter(QStringLiteral("master_level")) == 0.8f
                   && store.getParameter(QStringLiteral("headphone_mix")) == 0.5f
                   && store.getParameter(QStringLiteral("headphone_level")) == 0.5f,
-                  "monitoring controls start at master max, cue mix centre and headphone unity");
+                  "monitoring controls start at master 80%, cue mix centre and headphone unity");
 
     int changes = 0;
     QString changedId;

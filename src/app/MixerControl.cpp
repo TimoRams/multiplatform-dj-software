@@ -93,11 +93,17 @@ void MixerControl::attachSettingsManager(SettingsManager* settings)
     };
     connect(settings, &SettingsManager::crossfaderEffectChanged, this, applyEffect);
     applyEffect();
-    syncCrossfaderState(settings->getCrossfaderPosition(),
+    syncCrossfaderState(m_cfPos,
                         settings->getCrossfaderAssignA(), settings->getCrossfaderAssignB(),
                         settings->getCrossfaderAssignC(), settings->getCrossfaderAssignD(),
                         settings->getCrossfaderSharpness(), settings->getCrossfaderCurveMode());
     m_settingsSaveTimer.stop();
+}
+
+void MixerControl::restoreControllerCrossfaderPosition()
+{
+    if (m_settings)
+        setCrossfaderPosition(m_settings->getCrossfaderPosition());
 }
 
 QVariantMap MixerControl::crossfaderState() const
@@ -147,6 +153,7 @@ void MixerControl::attachParameterStore(ParameterStore* store)
         return;
     m_parameterStore = store;
     store->setParameter(QStringLiteral("crossfader"), (m_cfPos + 1.0f) * 0.5f);
+    onParameterChanged(QStringLiteral("master_level"), store->getParameter(QStringLiteral("master_level")));
     connect(store, &ParameterStore::parameterChanged,
             this, &MixerControl::onParameterChanged);
 }

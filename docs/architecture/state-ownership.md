@@ -26,8 +26,9 @@ A snapshot or atomic used only for thread transfer is not a second product owner
 `DjEngine`, `MixerControl`, MIDI, HID, and QML publish commands and display snapshots. They
 do not own DSP state or create alternate audio paths.
 
-`MixerControl` restores crossfader position, curve/sharpness and all four
-assignments from `SettingsManager` before MIDI input or QML controls start.
+`MixerControl` starts with a centered crossfader and restores its curve, sharpness
+and all four assignments from `SettingsManager`. Startup restores the last
+position when a MIDI input opens successfully.
 Hardware and UI commands share this path; the development panel only mirrors
 its notified state. Settings writes are coalesced to at most one batch per
 250 ms, with a final flush during exit, independently of whether the panel is

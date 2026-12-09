@@ -28,6 +28,7 @@ public:
     explicit MixerControl(QObject* parent = nullptr);
 
     void attachSettingsManager(SettingsManager* settings);
+    void restoreControllerCrossfaderPosition();
     void persistCrossfaderSettings();
     QVariantMap crossfaderState() const;
     bool crossfaderLocked() const noexcept { return m_crossfaderLocked; }
