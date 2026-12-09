@@ -6272,10 +6272,15 @@ int main(int argc, char** argv)
     ok &= require(topHeader.find("objectName: \"quickPerformance\"") != std::string::npos
                   && topHeader.find("objectName: \"quickLibrary\"") != std::string::npos
                   && topHeader.find("objectName: \"quickSettings\"") != std::string::npos
-                  && topHeader.find("objectName: \"quickMode\"") != std::string::npos
                   && topHeader.find("objectName: \"quickFullscreen\"") != std::string::npos
-                  && occurrences(topHeader, "root.Window.window.closeTopBarPullDown()") >= 6,
+                  && occurrences(topHeader, "root.Window.window.closeTopBarPullDown()") >= 5,
                   "quick-access navigation and fullscreen actions close the tray");
+    ok &= require(main.find("property bool allInOneMode: true") != std::string::npos
+                  && main.find("b(\"allInOneMode\"") == std::string::npos
+                  && main.find("s(\"allInOneMode\"") == std::string::npos
+                  && topHeader.find("objectName: \"headerViewModeToggle\"") != std::string::npos
+                  && topHeader.find("objectName: \"quickMode\"") == std::string::npos,
+                  "AIO is the session default and Desktop is available from View");
     ok &= require(flx10Mapping.find("paramId=\"deckA_slip_reverse\" status=\"0x90\" control=\"0x15\"")
                       != std::string::npos
                   && flx10Mapping.find("paramId=\"library_view_toggle\" status=\"0x96\" control=\"0x7A\"")

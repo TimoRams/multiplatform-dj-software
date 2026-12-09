@@ -41,15 +41,15 @@ ApplicationWindow {
     property bool showWaveforms: true
     property bool showDeckA: true
     property bool showDeckB: true
-    property bool showMixer: true
-    property bool showFxBar: true
+    property bool showMixer: false
+    property bool showFxBar: false
     property bool showLibrary: true
     property bool showCrossfader: true
     // Desktop-only bridge while we develop the standalone/AIO surface.
     property bool showDevelopmentControls: false
     property bool showAioDeckControls: true
     property bool fourDeckMode: false
-    property bool allInOneMode: false
+    property bool allInOneMode: true
     property string activeMainTab: "performance"
     property string workspaceMode: "performance"
     property bool workspaceChoicePending: false
@@ -163,6 +163,8 @@ ApplicationWindow {
     }
 
     function setAllInOneMode(enabled) {
+        if (enabled === allInOneMode)
+            return
         if (enabled) {
             window._desktopShowMixer = window.showMixer
             window._desktopShowFxBar = window.showFxBar
@@ -222,7 +224,6 @@ ApplicationWindow {
         if (typeof settingsManager === "undefined" || !settingsManager)
             return
         var s = function(key, val) { settingsManager.setUiState(key, val ? "1" : "0") }
-        s("allInOneMode", window.allInOneMode)
         s("fourDeckMode", window.fourDeckMode)
         s("showWaveforms", window.showWaveforms)
         s("showDeckA", window.showDeckA)
@@ -250,13 +251,8 @@ ApplicationWindow {
         window.showDevelopmentControls = b("showDevelopmentControls", false)
         window.showAioDeckControls = b("showAioDeckControls", true)
         window.fourDeckMode   = b("fourDeckMode", false)
-        window.showMixer      = b("showMixer", true)
-        window.showFxBar      = b("showFxBar", true)
-
-        if (b("allInOneMode", false)) {
-            // Stashes the desktop mixer/FX prefs set above, then enters AIO.
-            window.setAllInOneMode(true)
-        }
+        window._desktopShowMixer = b("showMixer", true)
+        window._desktopShowFxBar = b("showFxBar", true)
         var tab = settingsManager.getUiState("activeMainTab", "performance")
         if (tab === "library" || tab === "settings" || tab === "source" || tab === "performance" || tab === "sampler" || tab === "fx")
             window.activeMainTab = tab === "settings" && !window.allInOneMode ? "performance" : tab

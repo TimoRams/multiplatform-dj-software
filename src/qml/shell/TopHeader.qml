@@ -553,6 +553,17 @@ Rectangle {
                 font.weight: Font.DemiBold
             }
 
+            Button {
+                objectName: "headerViewModeToggle"
+                width: viewMenuPopup.availableWidth
+                density: "compact"
+                variant: "ghost"
+                text: root.Window.window && root.Window.window.allInOneMode
+                      ? qsTr("Switch to Desktop") : qsTr("Switch to AIO")
+                enabled: !!root.Window.window && typeof root.Window.window.setAllInOneMode === "function"
+                onClicked: root.Window.window.setAllInOneMode(!root.Window.window.allInOneMode)
+            }
+
             Repeater {
                 model: root.viewToggleDefinitions.slice(0, 2)
                 delegate: ViewToggleCard {}
@@ -1503,16 +1514,6 @@ Rectangle {
                     onClicked: {
                         antiClipBlock.on = !antiClipBlock.on
                         if (deckA) deckA.setAntiClip(antiClipBlock.on)
-                    }
-                }
-
-                TrayButton {
-                    objectName: "quickMode"
-                    text: root.Window.window && root.Window.window.allInOneMode ? qsTr("AIO mode") : qsTr("Desktop mode")
-                    Accessible.description: qsTr("Switch between All-in-One and desktop")
-                    onClicked: if (root.Window.window) {
-                        root.Window.window.setAllInOneMode(!root.Window.window.allInOneMode)
-                        root.Window.window.closeTopBarPullDown()
                     }
                 }
 
