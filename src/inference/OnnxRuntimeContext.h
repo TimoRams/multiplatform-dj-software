@@ -1,5 +1,7 @@
 #pragma once
 
+#include "inference/BackgroundPriority.h"
+
 #include <onnxruntime_cxx_api.h>
 
 #include <chrono>
@@ -7,8 +9,47 @@
 #include <cstdlib>
 #include <mutex>
 #include <stdexcept>
+#include <cstdio>
+#include <new>
+#include <system_error>
+#include <thread>
 
 namespace brockdj::inference {
+
+inline OrtCustomThreadHandle createLowPriorityThread(void*, OrtThreadWorkerFn fn, void* param)
+{
+    try {
+        auto* thread = new std::thread([fn, param] {
+            lowerCurrentThreadPriority();
+            fn(param);
+        });
+        return reinterpret_cast<OrtCustomThreadHandle>(thread);
+    } catch (const std::bad_alloc&) {
+        std::fputs("[inference] Cannot allocate an inference thread\n", stderr);
+    } catch (const std::system_error& error) {
+        std::fprintf(stderr, "[inference] Cannot start an inference thread: %s\n", error.what());
+    }
+    return nullptr;
+}
+
+inline void joinLowPriorityThread(OrtCustomThreadHandle handle)
+{
+    auto* thread = reinterpret_cast<std::thread*>(const_cast<OrtCustomHandleType*>(handle));
+    if (thread->joinable())
+        thread->join();
+    delete thread;
+}
+
+inline void configureAnalysisThreads(Ort::SessionOptions& options)
+{
+    // Only one model runs at a time. Leave the other cores to audio, the UI and decoding.
+    const int threads = std::thread::hardware_concurrency() >= 6 ? 2 : 1;
+    options.SetIntraOpNumThreads(threads);
+    options.SetInterOpNumThreads(1);
+    options.AddConfigEntry("session.intra_op.allow_spinning", "0");
+    options.SetCustomCreateThreadFn(createLowPriorityThread);
+    options.SetCustomJoinThreadFn(joinLowPriorityThread);
+}
 
 inline Ort::Env& environment()
 {

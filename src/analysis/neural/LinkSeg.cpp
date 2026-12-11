@@ -88,12 +88,10 @@ Ort::Session& session()
             if (labels[c].toString().compare(QLatin1String(classNames[c]), Qt::CaseInsensitive) != 0)
                 throw std::runtime_error("Unexpected LinkSeg class order");
         Ort::SessionOptions options;
-        options.SetIntraOpNumThreads(1);
-        options.SetInterOpNumThreads(1);
+        brockdj::inference::configureAnalysisThreads(options);
         // Pairwise tensors are quadratic. Release their storage between jobs.
         options.DisableCpuMemArena();
         options.DisableMemPattern();
-        options.AddConfigEntry("session.intra_op.allow_spinning", "0");
         Ort::Session loaded(brockdj::inference::environment(), bytes.constData(), bytes.size(), options);
         if (loaded.GetInputCount() != 1 || loaded.GetOutputCount() != 3)
             throw std::runtime_error("Unexpected LinkSeg model interface");

@@ -13,67 +13,14 @@
 #include <cstdio>
 #include <cstdlib>
 #include <mutex>
-#include <new>
 #include <stdexcept>
-#include <system_error>
-#include <thread>
 #include <unordered_map>
-
-#if defined(__linux__)
-#include <sys/resource.h>
-#include <sys/syscall.h>
-#include <unistd.h>
-#elif defined(_WIN32)
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#elif defined(__APPLE__)
-#include <pthread.h>
-#include <pthread/qos.h>
-#endif
 #endif
 
 namespace brockdj::stems {
 
 #if BROCKDJ_HAS_ONNXRUNTIME
 namespace {
-
-// Lower background priority to reduce contention with the audio callback and UI.
-void lowerCurrentThreadPriority() noexcept
-{
-#if defined(__linux__)
-    (void) setpriority(PRIO_PROCESS, static_cast<id_t>(syscall(SYS_gettid)), 10);
-#elif defined(_WIN32)
-    (void) SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
-#elif defined(__APPLE__)
-    (void) pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0);
-#endif
-}
-
-OrtCustomThreadHandle createLowPriorityThread(void*, OrtThreadWorkerFn fn, void* param)
-{
-    try {
-        auto* thread = new std::thread([fn, param] {
-            lowerCurrentThreadPriority();
-            fn(param);
-        });
-        return reinterpret_cast<OrtCustomThreadHandle>(thread);
-    } catch (const std::bad_alloc&) {
-        std::fputs("[stems] Cannot allocate an inference thread\n", stderr);
-    } catch (const std::system_error& error) {
-        std::fprintf(stderr, "[stems] Cannot start an inference thread: %s\n", error.what());
-    }
-    return nullptr;
-}
-
-void joinLowPriorityThread(OrtCustomThreadHandle handle)
-{
-    auto* thread = reinterpret_cast<std::thread*>(const_cast<OrtCustomHandleType*>(handle));
-    if (thread->joinable())
-        thread->join();
-    delete thread;
-}
 
 class OnnxStemInference final : public StemInference
 {
@@ -129,8 +76,8 @@ private:
         options.AddConfigEntry("optimization.disable_specified_optimizers", "ConstantFolding");
 #endif
         options.AddConfigEntry("session.intra_op.allow_spinning", "0");
-        options.SetCustomCreateThreadFn(createLowPriorityThread);
-        options.SetCustomJoinThreadFn(joinLowPriorityThread);
+        options.SetCustomCreateThreadFn(brockdj::inference::createLowPriorityThread);
+        options.SetCustomJoinThreadFn(brockdj::inference::joinLowPriorityThread);
         return options;
     }
 
@@ -375,7 +322,7 @@ static std::unique_ptr<StemInference> createInference(std::vector<std::string> m
 {
 #if BROCKDJ_HAS_ONNXRUNTIME
     try {
-        lowerCurrentThreadPriority();
+        brockdj::inference::lowerCurrentThreadPriority();
         return std::make_unique<OnnxStemInference>(std::move(modelPaths), std::max(1, threads), options);
     } catch (const std::exception& exception) {
         error = exception.what();

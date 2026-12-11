@@ -15,8 +15,10 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstring>
 #include <mutex>
 #include <numbers>
+#include <span>
 #include <stdexcept>
 
 namespace analysis::beat_this {
@@ -38,13 +40,11 @@ double hz(double melValue)
     return melValue < 15.0 ? melValue / 0.015 : 1000.0 * std::exp((melValue - 15.0) * (std::log(6.4) / 27.0));
 }
 
-struct Frontend {
-    juce::dsp::FFT fft {10};
+struct MelKernels {
     std::array<float, fftSize> hann {};
     std::array<std::vector<std::pair<int, float>>, melBands> filters;
-    MonoPcm22050 pcmReader;
 
-    Frontend()
+    MelKernels()
     {
         for (int i = 0; i < fftSize; ++i)
             hann[i] = static_cast<float>((0.5 - 0.5 * std::cos(2.0 * std::numbers::pi * i / fftSize))
@@ -62,24 +62,31 @@ struct Frontend {
         }
     }
 
-    std::vector<float> features(juce::AudioFormatReader& reader, int first, int count,
-                                const std::function<bool()>& cooperate = {})
+};
+
+struct Frontend {
+    juce::dsp::FFT fft {10};
+    MonoPcm22050 pcmReader;
+
+    void features(juce::AudioFormatReader& reader, int first, int count, std::span<float> result,
+                  const std::function<bool()>& cooperate = {})
     {
+        if (count == 0)
+            return;
+        static const MelKernels kernels;
         const qint64 begin = qint64(first) * hop - fftSize / 2;
         const int samples = (count - 1) * hop + fftSize;
         const auto pcm = pcmReader.read(reader, begin, samples, MonoPcm22050::Padding::Reflect, cooperate);
-        std::vector<float> result(static_cast<std::size_t>(count) * melBands);
         std::array<float, fftSize * 2> data {};
         for (int frame = 0; frame < count; ++frame) {
-            for (int i = 0; i < fftSize; ++i) data[i] = pcm[frame * hop + i] * hann[i];
+            for (int i = 0; i < fftSize; ++i) data[i] = pcm[frame * hop + i] * kernels.hann[i];
             fft.performFrequencyOnlyForwardTransform(data.data(), true);
             for (int band = 0; band < melBands; ++band) {
                 float value = 0;
-                for (const auto& [bin, weight] : filters[band]) value += weight * data[bin];
+                for (const auto& [bin, weight] : kernels.filters[band]) value += weight * data[bin];
                 result[frame * melBands + band] = std::log1p(1000.f * value);
             }
         }
-        return result;
     }
 };
 
@@ -111,9 +118,7 @@ struct Session {
         file.close();
 
         Ort::SessionOptions options;
-        options.SetIntraOpNumThreads(1);
-        options.SetInterOpNumThreads(1);
-        options.AddConfigEntry("session.intra_op.allow_spinning", "0");
+        brockdj::inference::configureAnalysisThreads(options);
 #if defined(_WIN32)
         const auto nativePath = modelFile.toStdWString();
 #else
@@ -233,7 +238,11 @@ Peaks decode(const Prediction& prediction)
 
 std::vector<float> extractFeatures(juce::AudioFormatReader& reader, int firstFrame, int count)
 {
-    return Frontend{}.features(reader, firstFrame, count);
+    if (count <= 0)
+        return {};
+    std::vector<float> result(static_cast<std::size_t>(count) * melBands);
+    Frontend{}.features(reader, firstFrame, count, result);
+    return result;
 }
 
 Prediction analyze(juce::AudioFormatReader& reader, BeatEngine engine,
@@ -258,8 +267,9 @@ Prediction analyze(juce::AudioFormatReader& reader, BeatEngine engine,
         static std::array<Session, 2> sessions;
         auto& session = sessions[engine == BeatEngine::Full ? 1 : 0];
         const auto path = modelPath(engine);
-        std::vector<float> input;
-        input.reserve(windowFrames * melBands);
+        std::vector<float> input(windowFrames * melBands);
+        int previousStart = 0;
+        int previousEnd = 0;
         int published = 0;
         for (const auto chunk : chunks) {
             if (!cooperate()) throw std::runtime_error("cancelled");
@@ -267,13 +277,25 @@ Prediction analyze(juce::AudioFormatReader& reader, BeatEngine engine,
                 if (status) status(stage, result.windows + 1, static_cast<int>(chunks.size()));
             };
             update(WindowStage::Features);
-            input.assign(chunk.frames * melBands, 0.0f);
             const int first = std::max(0, chunk.start);
             const int last = std::min(total, chunk.start + chunk.frames);
             const auto frontendStart = std::chrono::steady_clock::now();
-            const auto melFrames = frontend.features(reader, first, last - first, cooperate);
+            const auto inputSize = static_cast<std::size_t>(chunk.frames) * melBands;
+            const auto offset = static_cast<std::size_t>(first - chunk.start) * melBands;
+            const int sharedFrames = std::max(0, std::min(last, previousEnd) - first);
+            const auto sharedSize = static_cast<std::size_t>(sharedFrames) * melBands;
+            // Move the previous window's overlap before clearing this window's padding.
+            if (sharedFrames > 0)
+                std::memmove(input.data() + offset, input.data() + (first - previousStart) * melBands,
+                             sharedSize * sizeof(float));
+            const auto featureSize = static_cast<std::size_t>(last - first) * melBands;
+            std::fill_n(input.begin(), offset, 0.0f);
+            std::fill(input.begin() + offset + featureSize, input.begin() + inputSize, 0.0f);
+            frontend.features(reader, first + sharedFrames, last - first - sharedFrames,
+                              std::span(input).subspan(offset + sharedSize, featureSize - sharedSize), cooperate);
+            previousStart = chunk.start;
+            previousEnd = last;
             result.frontendSeconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - frontendStart).count();
-            std::copy(melFrames.begin(), melFrames.end(), input.begin() + (first - chunk.start) * melBands);
             if (!cooperate()) throw std::runtime_error("cancelled");
             {
                 update(WindowStage::Waiting);
@@ -284,7 +306,7 @@ Prediction analyze(juce::AudioFormatReader& reader, BeatEngine engine,
                 session.load(path, engine == BeatEngine::Full);
                 const std::array<int64_t, 3> shape {1, chunk.frames, melBands};
                 const auto memory = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
-                auto tensor = Ort::Value::CreateTensor<float>(memory, input.data(), input.size(), shape.data(), shape.size());
+                auto tensor = Ort::Value::CreateTensor<float>(memory, input.data(), inputSize, shape.data(), shape.size());
                 const char* in[] {session.input.c_str()};
                 const char* out[] {session.output[0].c_str(), session.output[1].c_str()};
                 Ort::RunOptions runOptions;

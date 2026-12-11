@@ -1,6 +1,7 @@
 #include "audio/formats/AudioFormats.h"
 #include "stems/StemSeparationService.h"
 
+#include "inference/BackgroundPriority.h"
 #include "stems/StemChunkPlan.h"
 #include "stems/Utf8Path.h"
 
@@ -319,6 +320,7 @@ void StemSeparationService::cacheLoop()
 
 void StemSeparationService::workerLoop()
 {
+    brockdj::inference::lowerCurrentThreadPriority();
     for (;;) {
         std::shared_ptr<Job> job;
         bool preload = false;

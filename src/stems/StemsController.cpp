@@ -195,8 +195,12 @@ void StemsController::createService()
             return brockdj::stems::createOnnxStemInference(modelPath, inferenceThreads(), error, options);
         });
     refreshCacheSize();
+    // Load the model on the first stem request on Windows ARM to avoid
+    // competing with audio-device setup and the first QML frame.
+#if !defined(Q_OS_WIN) || !defined(Q_PROCESSOR_ARM_64)
     if (m_modelInstalled && (!m_settings || m_settings->stemsEnabled()))
         m_service->preload();
+#endif
 }
 
 QVariantList StemsController::models() const
