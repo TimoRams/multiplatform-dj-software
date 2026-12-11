@@ -316,6 +316,36 @@ QString LibraryDatabase::prepareRbPlaylistExport(const QString& playlistId, cons
     const auto rows = getPlaylistTracks(playlistId);
     if (rows.isEmpty())
         return QStringLiteral("Wähle eine lokale Playlist mit mindestens einem Track.");
+    return prepareRbExport(rows, playlistName, library);
+}
+
+QString LibraryDatabase::prepareRbTrackExport(const QString& trackId, RekordboxXmlLibrary& library) const
+{
+    QSqlQuery query(m_db);
+    query.prepare(
+        "SELECT t.id, t.title, t.artist, t.duration_sec, t.bpm, t.key,"
+        "       t.bitrate_kbps, t.is_analyzed, COALESCE(l.file_path,''),"
+        "       COALESCE(t.genre,''), COALESCE(t.album,''), COALESCE(t.comment,''),"
+        "       COALESCE(t.rating,0), COALESCE(t.energy,0), COALESCE(t.color,''),"
+        "       COALESCE(t.notes,''), COALESCE(t.play_count,0),"
+        "       COALESCE(t.last_played,0), COALESCE(t.date_added,0), '' AS library_status"
+        " FROM Tracks t LEFT JOIN Locations l ON t.id = l.track_id"
+        " WHERE t.id = :id ORDER BY l.file_path");
+    query.bindValue(QStringLiteral(":id"), trackId);
+    if (!query.exec())
+        return query.lastError().text();
+
+    QVariantList rows;
+    while (query.next())
+        rows.append(buildTrackMap(query));
+    if (rows.isEmpty())
+        return QStringLiteral("Der Titel ist nicht mehr in der lokalen Sammlung.");
+    return prepareRbExport(rows, rows.first().toMap().value(QStringLiteral("title")).toString(), library);
+}
+
+QString LibraryDatabase::prepareRbExport(const QVariantList& rows, const QString& playlistName,
+                                          RekordboxXmlLibrary& library) const
+{
     RekordboxXmlNode playlist;
     playlist.name = playlistName.isEmpty() ? QStringLiteral("BrockDJ") : playlistName;
     QHash<QString, QString> audioByTrack;

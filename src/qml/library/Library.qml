@@ -210,7 +210,20 @@ Rectangle {
         if (!rbUsbExporterAvailable || !playlistId || libraryDb.healthBusy)
             return
         rbUsbExportDialog.playlistId = playlistId
-        rbUsbExportDialog.playlistName = playlistName
+        rbUsbExportDialog.trackId = ""
+        rbUsbExportDialog.selectionName = playlistName
+        rbUsbExportDialog.open()
+    }
+
+    readonly property bool canExportContextTrack: rbUsbExporterAvailable && !!ctxTrackId
+        && !!ctxFilePath && !isExternalTrack(ctxTrackId)
+
+    function openRbUsbTrackExport() {
+        if (!canExportContextTrack || libraryDb.healthBusy)
+            return
+        rbUsbExportDialog.playlistId = ""
+        rbUsbExportDialog.trackId = ctxTrackId
+        rbUsbExportDialog.selectionName = ctxTitle
         rbUsbExportDialog.open()
     }
 
@@ -8661,6 +8674,7 @@ Rectangle {
             delegate: Design.MenuEntry {
                 required property var modelData
                 text: modelData.label
+                enabled: modelData.enabled !== false
                 glyph: modelData.glyph || ""
                 destructive: modelData.destructive === true
                 shortcutLabel: modelData.shortcutLabel || ""
@@ -8756,6 +8770,9 @@ Rectangle {
                 items.push({ label: qsTr("Audiodatei neu verknüpfen…"), handler: () => relinkContextTrack.triggered() })
             }
             items.push({ label: qsTr("Zu Playlist hinzufügen…"), handler: () => libraryRoot._popupMenuAt(workspacePlaylistActions) })
+            if (libraryRoot.canExportContextTrack)
+                items.push({ label: singleTrackUsbExport.text, enabled: singleTrackUsbExport.enabled,
+                    handler: () => libraryRoot.openRbUsbTrackExport() })
             if (libraryRoot.activeTab === "playlist" && libraryRoot.currentPlaylistId)
                 items.push({ label: qsTr("Aus Playlist entfernen"), handler: () => removeContextFromPlaylist.triggered() })
             items.push({ label: ctxFavoriteItem.text, handler: () => ctxFavoriteItem.triggered() })
@@ -8796,6 +8813,13 @@ Rectangle {
         readonly property bool externalTrack: libraryRoot.isExternalTrack(libraryRoot.ctxTrackId)
         background: Design.PopupFrame { implicitWidth: 260; color: Design.UiTheme.popupSurface; border.color: Design.UiTheme.borderStrong; border.width: 1 }
 
+        MenuItem {
+            id: singleTrackUsbExport
+            text: qsTr("Track auf RB USB exportieren…")
+            visible: libraryRoot.canExportContextTrack
+            enabled: visible && !libraryDb.healthBusy
+            onTriggered: libraryRoot.openRbUsbTrackExport()
+        }
         MenuItem {
             text: "Load to selected sampler slot"
             enabled: typeof sampler !== "undefined" && !!sampler
@@ -9381,13 +9405,14 @@ Rectangle {
     Dialog {
         id: rbUsbExportDialog
         property string playlistId: ""
-        property string playlistName: ""
+        property string trackId: ""
+        property string selectionName: ""
         property string deviceId: ""
         readonly property var targets: libraryRoot.workspaceUsbDevices.filter(device =>
             device.ready && !device.volumeReadOnly && !device.operationPending
             && !device.libraryAvailable && device.libraryType === "genericUsb")
         readonly property var target: targets.find(device => device.id === deviceId) || null
-        title: qsTr("Playlist auf RB USB exportieren")
+        title: trackId ? qsTr("Track auf RB USB exportieren") : qsTr("Playlist auf RB USB exportieren")
         modal: true
         parent: Overlay.overlay
         anchors.centerIn: parent
@@ -9397,7 +9422,7 @@ Rectangle {
         contentItem: ColumnLayout {
             Label {
                 Layout.fillWidth: true
-                text: rbUsbExportDialog.playlistName
+                text: rbUsbExportDialog.selectionName
                 textFormat: Text.PlainText
                 elide: Text.ElideRight
             }
@@ -9432,7 +9457,10 @@ Rectangle {
                     if (!target)
                         return
                     rbUsbExportDialog.close()
-                    if (!libraryDb.exportRbUsb(rbUsbExportDialog.playlistId, rbUsbExportDialog.playlistName, target.mountPath))
+                    const started = rbUsbExportDialog.trackId
+                        ? libraryDb.exportRbUsbTrack(rbUsbExportDialog.trackId, target.mountPath)
+                        : libraryDb.exportRbUsb(rbUsbExportDialog.playlistId, rbUsbExportDialog.selectionName, target.mountPath)
+                    if (!started)
                         libraryRoot._showPlaylistFileResult(qsTr("Export fehlgeschlagen"),
                             qsTr("Der USB-Export ist momentan nicht verfügbar."), true)
                     else if (libraryDb.healthBusy)
@@ -9562,7 +9590,9 @@ Rectangle {
                 if (result.ok && deviceLibraryManager)
                     deviceLibraryManager.rescanNow()
                 libraryRoot._showPlaylistFileResult(result.ok ? qsTr("RB USB fertig") : qsTr("Export fehlgeschlagen"),
-                    result.ok ? qsTr("%1 Songs und die Playlist wurden für beide Player-Formate exportiert.").arg(result.tracks)
+                    result.ok ? (result.tracks === 1
+                        ? qsTr("Ein Song und eine Playlist wurden für beide Player-Formate exportiert.")
+                        : qsTr("%1 Songs und die Playlist wurden für beide Player-Formate exportiert.").arg(result.tracks))
                               : result.error, !result.ok)
                 return
             }

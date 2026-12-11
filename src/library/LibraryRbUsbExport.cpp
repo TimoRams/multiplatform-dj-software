@@ -123,10 +123,23 @@ bool LibraryDatabase::rbUsbExportInProgressAt(const QString& mountPath) const
 bool LibraryDatabase::exportRbUsb(const QString& playlistId, const QString& playlistName,
                                   const QString& mountPath)
 {
+    return exportRbUsbSelection(playlistId, playlistName, {}, mountPath);
+}
+
+bool LibraryDatabase::exportRbUsbTrack(const QString& trackId, const QString& mountPath)
+{
+    return !trackId.isEmpty() && exportRbUsbSelection({}, {}, trackId, mountPath);
+}
+
+bool LibraryDatabase::exportRbUsbSelection(const QString& playlistId, const QString& playlistName,
+                                            const QString& trackId, const QString& mountPath)
+{
     if (mountPath.isEmpty() || !rbUsbExportAvailable() || !beginHealthTask(QStringLiteral("rbUsbExport")))
         return false;
     brockdj::library::RekordboxXmlLibrary library;
-    if (const auto error = prepareRbPlaylistExport(playlistId, playlistName, library); !error.isEmpty()) {
+    const auto error = trackId.isEmpty() ? prepareRbPlaylistExport(playlistId, playlistName, library)
+                                         : prepareRbTrackExport(trackId, library);
+    if (!error.isEmpty()) {
         finishHealthTask(exportFailure(error));
         return true;
     }

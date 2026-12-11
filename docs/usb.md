@@ -49,8 +49,12 @@ a separate copy.
 ## Export a playlist directly to a player USB
 
 Select a local playlist and choose **Sync → Playlist auf RB USB exportieren**.
+For a single track, right-click it in the local library and choose **Track auf
+RB USB exportieren**. BrockDJ creates a playlist containing that track on the stick.
 Choose a writable stick without a device library. BrockDJ copies the songs and
 builds the legacy and OneLibrary indexes, beat grids, cues, loops, and waveforms.
+Audio lives under `Contents/BrockDJ/`. Both indexes and the analysis sidecars
+reference the same paths relative to the stick.
 It reads both indexes back and checks the track paths and playlist order before
 publishing the device library. Export targets with existing device files are
 rejected. Filesystem and audio format support also depends on the player model.

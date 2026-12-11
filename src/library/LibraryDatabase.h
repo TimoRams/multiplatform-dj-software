@@ -236,6 +236,7 @@ public:
     Q_INVOKABLE bool rbUsbExportAvailable() const;
     Q_INVOKABLE bool exportRbUsb(const QString& playlistId, const QString& playlistName,
                                  const QString& mountPath);
+    Q_INVOKABLE bool exportRbUsbTrack(const QString& trackId, const QString& mountPath);
     bool rbUsbExportInProgressAt(const QString& mountPath) const;
 
     // Human-readable mirrored database status for the exit dialog.
@@ -303,6 +304,11 @@ private:
                                      const QString& folderName);
     QString prepareRbPlaylistExport(const QString& playlistId, const QString& playlistName,
                                      brockdj::library::RekordboxXmlLibrary& library) const;
+    QString prepareRbTrackExport(const QString& trackId, brockdj::library::RekordboxXmlLibrary& library) const;
+    QString prepareRbExport(const QVariantList& rows, const QString& playlistName,
+                            brockdj::library::RekordboxXmlLibrary& library) const;
+    bool exportRbUsbSelection(const QString& playlistId, const QString& playlistName,
+                              const QString& trackId, const QString& mountPath);
 
     QSqlDatabase m_db;
     QString m_healthTask;
