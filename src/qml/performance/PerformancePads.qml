@@ -24,7 +24,8 @@ Item {
     readonly property int keyShiftTab: 8
     readonly property var tabs: hotCueOnly ? ["HOT CUE"] : ["HOT CUE", "PAD FX", "BEATJUMP", "SAMPLER", "BEAT LOOP", "SLIP LOOP", "STEMS", "GATE CUE", "KEY SHIFT"]
     readonly property real tabBarHeight: 28
-    readonly property real padsContentHeight: Math.max(0, root.height - tabBarHeight - 9 - (root.activeTab === 6 && root.stemsSelectionPending ? 18 : 0))
+    readonly property real padsContentHeight: Math.max(0, root.height - tabBarHeight - 9
+        - (stemsNotice.visible ? stemsNotice.Layout.preferredHeight : 0))
     readonly property var beatJumpPads: [-16, -8, -4, -2, 2, 4, 8, 16]
     // CDJ-3000 BEAT LOOP / SLIP LOOP lengths in beats (mirrors the C++ router).
     readonly property var beatLoopPads: [0.25, 0.5, 1, 2, 4, 8, 16, 32]
@@ -76,6 +77,15 @@ Item {
         ? root.engine.stemGains : [1, 1, 1, 1]
     readonly property int stemsState: root.engine && root.engine.stemsState !== undefined ? root.engine.stemsState : 0
     readonly property var stemsController: typeof stems !== "undefined" ? stems : null
+    readonly property bool stemsWithoutCache: {
+        if (typeof settingsManager === "undefined" || !settingsManager || settingsManager.stemsEnabled !== false
+                || !root.engine || !root.engine.hasTrack || !stemsController || !stemsController.supported
+                || root.stemsState === 3)
+            return false
+        stemsController.cacheRevision
+        return !root.engine.trackFilePath || !stemsController.hasCachedStems(root.engine.trackFilePath)
+    }
+    readonly property string stemsWithoutCacheNotice: qsTr("Live-Stems aus · keine vorbereiteten Stems")
     readonly property bool stemsPlayheadReady: root.engine && root.engine.stemsPlayheadReady !== undefined
         && root.engine.stemsPlayheadReady
     readonly property string stemsError: root.engine && root.engine.stemsError !== undefined
@@ -499,6 +509,7 @@ Item {
             root.engine.beginSlipLoop(root.slipLoopPads[index])
         }
         else if (root.activeTab === 6) {
+            if (root.stemsWithoutCache) return
             if (index < 4) root.engine.toggleStemMute(index)
             else root.engine.toggleStemEffect(index - 4)
         }
@@ -717,15 +728,18 @@ Item {
         }
 
         Text {
+            id: stemsNotice
             objectName: "stemsWaitingNotice"
-            visible: root.activeTab === 6 && root.stemsSelectionPending
+            visible: root.activeTab === 6 && (root.stemsSelectionPending || root.stemsWithoutCache)
             Layout.fillWidth: true
-            Layout.preferredHeight: 18
+            Layout.preferredHeight: root.stemsWithoutCache ? 24 : 18
             Layout.leftMargin: 6
-            text: qsTr("Waiting for stems · output reduced")
-            color: UiTheme.warning
+            text: root.stemsWithoutCache ? root.stemsWithoutCacheNotice : qsTr("Waiting for stems · output reduced")
+            color: root.stemsWithoutCache ? UiTheme.textSecondary : UiTheme.warning
             font.family: UiTheme.uiFontFamily
             font.pixelSize: 10
+            wrapMode: Text.Wrap
+            maximumLineCount: root.stemsWithoutCache ? 2 : 1
             elide: Text.ElideRight
             verticalAlignment: Text.AlignVCenter
         }
@@ -766,6 +780,7 @@ Item {
                         readonly property bool isBeatLoopTab: root.activeTab === 4
                         readonly property bool isSlipLoopTab: root.activeTab === 5
                         readonly property bool isStemsTab:    root.activeTab === 6
+                        readonly property bool stemUnavailable: isStemsTab && root.stemsWithoutCache
                         readonly property int stemIndex:      index % 4
                         readonly property bool isCuePlaybackTab: isHotCueTab
                         readonly property var sample: root.sampleEntries[index] || ({})
@@ -804,11 +819,12 @@ Item {
                             || isBeatLoopTab || isSlipLoopTab || isStemsTab || (isSamplerTab && !!sample.loaded)
 
                         ToolTip.visible: isStemsTab && padMouse.containsMouse
-                        ToolTip.text: stemPending
+                        ToolTip.text: stemUnavailable ? root.stemsWithoutCacheNotice : stemPending
                             ? qsTr("Output is reduced here. The selected stem mix fades in when this section is ready.")
                             : isStemsTab ? root.stemDescriptions[index] : ""
 
                         radius: UiTheme.compactRadius
+                        opacity: stemUnavailable ? 0.62 : 1
                         color: UiTheme.padBackground(stemPending ? UiTheme.warning : padAccent,
                                                      populated, stemPending || padActive, padMouse.containsMouse)
                         border.width: 1
@@ -909,8 +925,8 @@ Item {
                             id: padMouse
                             anchors.fill: parent
                             hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
+                            cursorShape: padRect.stemUnavailable ? Qt.ArrowCursor : Qt.PointingHandCursor
+                            acceptedButtons: padRect.stemUnavailable ? Qt.NoButton : Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
 
                             onPressed: (mouse) => {
                                 if (mouse.button === Qt.LeftButton)
@@ -951,6 +967,7 @@ Item {
 
                         TapHandler {
                             id: padTouch
+                            enabled: !padRect.stemUnavailable
                             acceptedDevices: PointerDevice.TouchScreen | PointerDevice.Stylus
                             gesturePolicy: TapHandler.WithinBounds
                             onPressedChanged: {
@@ -995,7 +1012,7 @@ Item {
         z: 2
         color: UiTheme.panelInset
         border.color: UiTheme.borderSubtle
-        visible: root.activeTab === 6
+        visible: root.activeTab === 6 && !root.stemsWithoutCache
             && (!root.stemsController || !root.stemsController.available
                 || !root.engine || !root.engine.hasTrack || root.stemsState === 4)
 

@@ -302,6 +302,8 @@ void StemSeparationService::cacheLoop()
         try {
             if (validRequest(job->request) && loadFromCache(*job))
                 publishCachedJob(*job);
+            else if (!job->request.allowInference)
+                failJob(*job, "No usable cached stems. Preanalyse the track in the library.");
         } catch (const std::bad_alloc&) {
             failJob(*job, "Not enough memory to load cached stems");
         } catch (const std::length_error&) {

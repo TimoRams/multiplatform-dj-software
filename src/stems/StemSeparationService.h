@@ -22,6 +22,7 @@ struct StemTrackRequest {
     std::uint64_t trackId = 0;   // AudioCacheHandle::id() of the deck's track
     double sampleRate = 0.0;
     std::int64_t lengthSamples = 0;
+    bool allowInference = true;
 };
 
 // One inference worker separates tracks for all decks with one

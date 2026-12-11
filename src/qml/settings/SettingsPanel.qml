@@ -2740,7 +2740,7 @@ Item {
                                 Layout.fillWidth: true
                                 spacing: 12
                                 visible: stemsSection.ctl && stemsSection.ctl.supported
-                                ClockLabel { text: "Separate stems automatically when a track is loaded" }
+                                ClockLabel { text: qsTr("Live stem analysis (when loading or using stem controls)") }
                                 ClockSwitch {
                                     objectName: "stemsAutoSwitch"
                                     enabled: !!stemsSection.ctl && stemsSection.ctl.modelInstalled

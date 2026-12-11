@@ -57,7 +57,17 @@ void DjEngine::attachStemsController(StemsController* controller)
     connect(controller, &StemsController::modelChanged, this, requestAutomatically);
     m_stemsSettingsConnection = connect(&SettingsManager::getInstance(),
                                         &SettingsManager::stemsEnabledChanged,
-                                        this, requestAutomatically);
+                                        this, [this, requestAutomatically] {
+        if (m_stemStatus) {
+            const auto state = m_stemStatus->state.load();
+            if (state == StemJobState::Queued || state == StemJobState::Separating) {
+                const auto handle = m_stemHandle;
+                cancelStems();
+                m_stemHandle = handle;
+            }
+        }
+        requestAutomatically();
+    });
     requestAutomatically();
 }
 
@@ -221,7 +231,8 @@ bool DjEngine::separateStems()
         setStemsError(tr("The stem model is changing."));
         return false;
     }
-    if (!m_stemsController->modelInstalled()) {
+    const bool liveAnalysis = SettingsManager::getInstance().stemsEnabled();
+    if (liveAnalysis && !m_stemsController->modelInstalled()) {
         setStemsError(tr("Download the stem model before using stems."));
         return false;
     }
@@ -235,6 +246,10 @@ bool DjEngine::separateStems()
         if (state == StemJobState::Queued || state == StemJobState::Separating || state == StemJobState::Ready)
             return true;
     }
+    if (!liveAnalysis && !m_stemsController->hasCachedStems(m_trackFilePath)) {
+        setStemsError(tr("Live stem analysis is off. Preanalyse this track in the library."));
+        return false;
+    }
     setStemsError({});
     m_stemStatus = std::make_shared<StemJobStatus>();
     m_stemStatus->playheadSample.store(
@@ -242,7 +257,7 @@ bool DjEngine::separateStems()
     m_stemStatus->playing.store(isPlaying());
     service->submit(m_deckIndex,
                     { m_trackFilePath.toStdString(), m_stemHandle.id(), m_stemHandle.sampleRate(),
-                      m_stemHandle.lengthInSamples() },
+                      m_stemHandle.lengthInSamples(), liveAnalysis },
                     m_stemStatus, m_audioPipeline->stemMixState());
     pollStems();
     return true;

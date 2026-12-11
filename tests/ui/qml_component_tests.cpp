@@ -2271,6 +2271,7 @@ bool performancePadsThemeRuntimeTests()
             property int cueStores: 0
             property int fxReleases: 0
             property int stemsState: 0
+            property string trackFilePath: "prepared-test.wav"
             property real stemsProgress: 0
             property bool stemsPlayheadReady: false
             property string stemsError: ""
@@ -2382,12 +2383,19 @@ bool performancePadsThemeRuntimeTests()
             property real downloadProgress: 0
             property string error: ""
             property int downloads: 0
+            property int cacheRevision: 0
+            function hasCachedStems(path) { return path === "prepared-test.wav" && cacheRevision > 0 }
             function downloadModel() { ++downloads; downloading = true }
             function cancelDownload() { downloading = false }
         }
     )"), "performance pad stems controller instantiates");
     if (!stemController)
         return false;
+    auto stemSettings = createQmlObject(engine, QStringLiteral(
+        "import QtQml; QtObject { property bool stemsEnabled: true }"), "stem settings fixture instantiates");
+    if (!stemSettings)
+        return false;
+    engine.rootContext()->setContextProperty(QStringLiteral("settingsManager"), stemSettings.get());
     engine.rootContext()->setContextProperty(QStringLiteral("midiManager"), router.get());
     engine.rootContext()->setContextProperty(QStringLiteral("stems"), stemController.get());
     QQmlComponent component(&engine, QUrl::fromLocalFile(QString::fromUtf8(BROCKDJ_SOURCE_DIR)
@@ -2514,6 +2522,19 @@ bool performancePadsThemeRuntimeTests()
                   "the download button starts the model download");
     stemController->setProperty("downloading", false);
     stemController->setProperty("modelInstalled", true);
+    auto* stemPad = findVisualItem(item, QStringLiteral("performancePad0"));
+    auto* stemNotice = findVisualItem(item, QStringLiteral("stemsWaitingNotice"));
+    stemSettings->setProperty("stemsEnabled", false);
+    QCoreApplication::processEvents();
+    ok &= require(stemPad && stemPad->opacity() < 1 && stemNotice && stemNotice->isVisible()
+                      && !stemOverlay->isVisible()
+                      && stemNotice->property("text").toString().contains(QStringLiteral("keine vorbereiteten Stems")),
+                  "uncached stems are dimmed and explain why live analysis is unavailable");
+    stemController->setProperty("cacheRevision", 1);
+    QCoreApplication::processEvents();
+    ok &= require(stemPad && stemPad->opacity() == 1 && !stemNotice->isVisible(),
+                  "preanalysis restores the stem controls while live analysis stays off");
+    stemSettings->setProperty("stemsEnabled", true);
     deck->setProperty("stemsState", 2);
     deck->setProperty("stemsProgress", 0.25);
     QCoreApplication::processEvents();

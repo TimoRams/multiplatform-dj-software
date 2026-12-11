@@ -623,7 +623,7 @@ bool testServiceSeparatesAndCaches(double rate, float tolerance, double playhead
     const int callsBefore = fx.shared->calls;
     auto status2 = std::make_shared<StemJobStatus>();
     auto mix2 = std::make_shared<StemMixState>();
-    fx.service->submit(1, { utf8Path(file), 43, rate, length }, status2, mix2);
+    fx.service->submit(1, { utf8Path(file), 43, rate, length, false }, status2, mix2);
     ok &= require(waitFor([&] { return status2->state.load() == StemJobState::Ready; }), "cached track is ready");
     ok &= require(status2->fromCache.load() && fx.shared->calls == callsBefore, "cache hit skips inference");
     auto cached = mix2->current();
@@ -634,6 +634,13 @@ bool testServiceSeparatesAndCaches(double rate, float tolerance, double playhead
         ok &= require(data && cached->envelopeComplete() && envelopeMatchesFakeModel(*cached)
                           && cached->rawEnvelope() == data->rawEnvelope(),
                       "a cache hit publishes the saved envelope together with ready audio");
+    const auto uncached = writeWav(fx.dir, "uncached.wav", rate, 1000);
+    auto offlineStatus = std::make_shared<StemJobStatus>();
+    auto offlineMix = std::make_shared<StemMixState>();
+    fx.service->submit(2, {utf8Path(uncached), 44, rate, 1000, false}, offlineStatus, offlineMix);
+    ok &= require(waitFor([&] { return offlineStatus->state.load() == StemJobState::Failed; })
+                      && fx.shared->calls == callsBefore && !offlineMix->current(),
+                  "a cache-only request never starts inference on a cache miss");
     return ok;
 }
 
