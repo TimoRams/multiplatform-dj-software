@@ -687,7 +687,7 @@ Rectangle {
     readonly property color bgSidebar:   workspaceMode ? Design.UiTheme.surfaceInset : Design.UiTheme.navigationSurface
     readonly property color bgSidebarHv: Design.UiTheme.controlHover
     readonly property color bgToolbar:   Design.UiTheme.surface
-    readonly property color bgHeader:    workspaceMode ? Design.UiTheme.surface : Design.UiTheme.navigationSurface
+    readonly property color bgHeader:    workspaceMode ? Design.UiTheme.surfaceInset : Design.UiTheme.navigationSurface
     readonly property color bgRowEven:   Design.UiTheme.displayBackground
     readonly property color bgRowOdd:    workspaceMode ? Design.UiTheme.surfaceInset : Design.UiTheme.displayBackground
     readonly property color bgRowHover:  Design.UiTheme.surfaceRaised
@@ -712,10 +712,10 @@ Rectangle {
     readonly property color textMeta:    Design.UiTheme.textLabel
     readonly property color textNav:     Design.UiTheme.textSecondary
 
-    readonly property int rowH:       workspaceMode ? (widePreview ? 42
-        : workspaceViewMode === "standard" ? 30 : 24) : 34
-    readonly property int hdrH:       workspaceMode ? 28 : 34
-    readonly property int toolbarH:   workspaceMode ? 40 : touchMode ? 56 : 48
+    readonly property int rowH:       workspaceMode ? (widePreview ? 44
+        : workspaceViewMode === "standard" ? 34 : 28) : 34
+    readonly property int hdrH:       workspaceMode ? 30 : 34
+    readonly property int toolbarH:   workspaceMode ? Design.UiTheme.toolbarContentHeight : touchMode ? 56 : 48
     readonly property int sidebarW:   touchMode ? 0 : workspaceMode ? Math.min(workspaceTreeWidth, workspaceTreeLimit) : 216
     property string viewMode: "compact"
     property string workspaceViewMode: "compact"
@@ -3147,7 +3147,8 @@ Rectangle {
                         width: libraryRoot.columnWidth(modelData)
                         height: columnStrip.height
                         color: columnHeader.dropColumn === modelData || headerMouse.containsMouse
-                            ? libraryRoot.bgRowHover : libraryRoot.bgHeader
+                            ? Design.UiTheme.controlHover : cell.sorted
+                            ? Design.UiTheme.controlSelected : libraryRoot.bgHeader
 
                         Loader {
                             anchors.centerIn: parent
@@ -3162,15 +3163,27 @@ Rectangle {
                             visible: cell.modelData !== "artwork"
                             anchors.fill: parent
                             anchors.leftMargin: 6
-                            anchors.rightMargin: 8
+                            anchors.rightMargin: cell.sorted ? Design.UiTheme.space7 : 8
                             horizontalAlignment: libraryRoot.numericColumn(cell.modelData) ? Text.AlignRight : Text.AlignLeft
                             verticalAlignment: Text.AlignVCenter
                             text: libraryRoot.columnSpecs[cell.modelData].label
-                                + (cell.sorted ? (columnHeader.ascending ? " ▲" : " ▼") : "")
-                            font.pixelSize: 11
+                            font.family: Design.UiTheme.uiFontFamily
+                            font.pixelSize: Design.UiTheme.fontMetadata
                             font.weight: Font.DemiBold
-                            color: cell.sorted ? libraryRoot.accentBlue : libraryRoot.textSecond
+                            color: cell.sorted ? Design.UiTheme.textPrimary : libraryRoot.textSecond
                             elide: Text.ElideRight
+                        }
+
+                        Design.UiIcon {
+                            visible: cell.sorted
+                            anchors.right: parent.right
+                            anchors.rightMargin: Design.UiTheme.space3
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: Design.UiTheme.iconSmall
+                            height: width
+                            kind: "chevronDown"
+                            rotation: columnHeader.ascending ? 180 : 0
+                            ink: Design.UiTheme.productAccent
                         }
 
                         MouseArea {
@@ -5067,40 +5080,26 @@ Rectangle {
     }
 
     // ── Inline component: sort pill button (normal view sort bar) ────────────
-    component SortPill: Rectangle {
+    component SortPill: Design.Button {
         id: pill
         required property string label
         required property bool   isActive
         required property bool   ascending
         signal tapped()
 
-        height: libraryRoot.touchMode ? 36 : 26; radius: 0
-        width: Math.max(libraryRoot.touchMode ? 56 : 0,
-                        pillLabel.implicitWidth + (isActive ? pillArrow.implicitWidth + 28 : 20))
-        color: isActive ? libraryRoot.bgRowActive : "transparent"
-        border.color: "transparent"; border.width: 0
-        Behavior on color        { ColorAnimation { duration: 110 } }
-        Behavior on border.color { ColorAnimation { duration: 110 } }
-        Behavior on width        { NumberAnimation { duration: 120; easing.type: Easing.OutQuad } }
+        density: "compact"
+        variant: "ghost"
+        emphasized: isActive
+        showActiveMarker: true
+        accentColor: Design.UiTheme.productAccent
+        touchTarget: false
+        height: libraryRoot.touchMode ? 36 : implicitHeight
+        labelSize: 11
+        text: label + (isActive ? (ascending ? " ↑" : " ↓") : "")
+        Accessible.name: isActive ? (ascending ? qsTr("%1, aufsteigend").arg(label)
+                                              : qsTr("%1, absteigend").arg(label)) : label
+        onClicked: tapped()
 
-        Row {
-            anchors.centerIn: parent; spacing: 4
-            Text {
-                id: pillLabel
-                text: pill.label
-                color: pill.isActive ? libraryRoot.textPrimary : libraryRoot.textSecond
-                font.pixelSize: window.sp(11)
-                anchors.verticalCenter: parent.verticalCenter
-            }
-            Text {
-                id: pillArrow
-                visible: pill.isActive
-                text: pill.ascending ? "▲" : "▼"
-                color: libraryRoot.accentBlueLt; font.pixelSize: window.sp(8)
-                anchors.verticalCenter: parent.verticalCenter
-            }
-        }
-        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: pill.tapped() }
     }
 
     function saveWorkspacePanelSetting(key, value) {
@@ -6232,7 +6231,8 @@ Rectangle {
                         Layout.preferredWidth: libraryRoot.touchMode ? 186 : 164
                         Layout.preferredHeight: libraryRoot.touchMode ? 40 : 32
                         Layout.alignment: Qt.AlignVCenter
-                        radius: 0; clip: true
+                        radius: libraryRoot.workspaceMode ? Design.UiTheme.controlRadius : 0
+                        clip: true
                         color: analyzeHover.containsMouse ? Design.UiTheme.panelRaised : Design.UiTheme.panelInset
                         border.color: libraryAnalyzer && libraryAnalyzer.running
                                       ? libraryRoot.accentBlue : libraryRoot.borderSub
@@ -8497,7 +8497,7 @@ Rectangle {
             Layout.preferredWidth: Math.min(libraryRoot.workspaceInspectorWidth, libraryRoot.workspaceInspectorLimit)
             Layout.minimumWidth: Layout.preferredWidth
             Layout.maximumWidth: Layout.preferredWidth
-            color: libraryRoot.bgSidebar
+            color: Design.UiTheme.inspectorSurface
             border.color: libraryRoot.borderMain
             readonly property var track: libraryRoot.workspaceTrack
             readonly property string trackPath: track.filePath || ""
@@ -8554,12 +8554,23 @@ Rectangle {
                     width: detailsScroll.availableWidth
                     spacing: 10
 
-                    Text {
+                    RowLayout {
                         Layout.fillWidth: true
-                        text: qsTr("Track-Details")
-                        color: libraryRoot.textSecond
-                        font.pixelSize: 11
-                        font.weight: Font.DemiBold
+                        spacing: Design.UiTheme.space3
+                        Design.UiIcon {
+                            kind: "disc"
+                            ink: Design.UiTheme.productAccent
+                            Layout.preferredWidth: Design.UiTheme.iconSmall
+                            Layout.preferredHeight: Design.UiTheme.iconSmall
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            text: qsTr("Track-Details")
+                            color: libraryRoot.textPrimary
+                            font.family: Design.UiTheme.uiFontFamily
+                            font.pixelSize: Design.UiTheme.fontBody
+                            font.weight: Font.DemiBold
+                        }
                     }
 
                     RowLayout {
@@ -8570,16 +8581,15 @@ Rectangle {
                             Layout.preferredHeight: 52
                             visible: workspaceInspector.hasSelection
                             radius: Design.UiTheme.radiusSmall
-                            color: Design.UiTheme.surfaceInset
+                            color: Design.UiTheme.inspectorInset
                             border.color: libraryRoot.borderSub
                             clip: true
 
-                            Text {
+                            Design.UiIcon {
                                 anchors.centerIn: parent
                                 visible: detailCover.status !== Image.Ready
-                                text: "♪"
-                                color: libraryRoot.textDim
-                                font.pixelSize: 20
+                                kind: "album"
+                                ink: libraryRoot.textDim
                             }
                             Image {
                                 id: detailCover
@@ -8640,6 +8650,7 @@ Rectangle {
                             Layout.minimumWidth: 0
                             text: qsTr("Laden")
                             labelSize: 11
+                            variant: "primary"
                             enabled: !!workspaceInspector.trackPath || libraryRoot.isExternalTrack(workspaceInspector.trackId)
                             onClicked: libraryRoot.loadWorkspaceTrack(workspaceInspector.trackPath, workspaceInspector.trackId)
                         }
@@ -8656,7 +8667,7 @@ Rectangle {
                         Layout.fillWidth: true
                         Layout.preferredHeight: 1
                         visible: workspaceInspector.hasSelection
-                        color: libraryRoot.borderSub
+                        color: Design.UiTheme.borderSubtle
                     }
                     Repeater {
                         model: [

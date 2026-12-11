@@ -26,7 +26,7 @@ ColumnLayout {
         }
     }
 
-    Dialog {
+    UiDialog {
         id: routeDialog
         objectName: "libraryRouteDialog"
         property bool dual: false
@@ -35,13 +35,22 @@ ColumnLayout {
         parent: Overlay.overlay
         anchors.centerIn: parent
         standardButtons: Dialog.Ok | Dialog.Cancel
-        width: Math.min(460, root.width - 32)
-        contentItem: Label {
-            width: 420
-            wrapMode: Text.WordWrap
-            text: routeDialog.dual
-                ? qsTr("Dual Deck uses the performance mixer, including channel faders, crossfader and headphone assignments. Other routed decks may become audible. Playback positions are unchanged.")
-                : qsTr("Single Deck sends only Deck A to the preparation output. Other decks continue silently and visible-list Auto Play is disabled.")
+        width: Math.min(UiTheme.px(460), root.width - 2 * UiTheme.space6)
+        contentHeight: routeExplanation.implicitHeight
+        implicitHeight: contentHeight + topPadding + bottomPadding
+            + implicitHeaderHeight + implicitFooterHeight + 2 * spacing
+        contentItem: Item {
+            Text {
+                id: routeExplanation
+                width: routeDialog.width - routeDialog.leftPadding - routeDialog.rightPadding
+                color: UiTheme.textSecondary
+                font.family: UiTheme.uiFontFamily
+                font.pixelSize: UiTheme.fontBody
+                wrapMode: Text.WordWrap
+                text: routeDialog.dual
+                    ? qsTr("Dual Deck uses the performance mixer, including channel faders, crossfader and headphone assignments. Other routed decks may become audible. Playback positions are unchanged.")
+                    : qsTr("Single Deck sends only Deck A to the preparation output. Other decks continue silently and visible-list Auto Play is disabled.")
+            }
         }
         onAccepted: {
             root.appWindow.libraryDualDeck = dual

@@ -1626,6 +1626,20 @@ int runApplication(int argc, char *argv[])
                                 std::fprintf(stderr, "[startup-smoke] Dual waveforms are not mirrored or pads did not update\n");
                                 return false;
                             }
+                            const auto* gridTabB = item(second, "libraryDualPreparationTab2");
+                            const auto* cuesTabB = item(second, "libraryDualPreparationTab0");
+                            if (!gridTabB || !cuesTabB || !gridTabB->isVisible() || !cuesTabB->isVisible())
+                                return false;
+                            const auto deckAPage = libraryHeader->property("preparationPage");
+                            tap(gridTabB);
+                            if (second->property("preparationPage").toInt() != 2
+                                || libraryHeader->property("preparationPage") != deckAPage) {
+                                qWarning() << "[startup-smoke] Dual Deck editor tabs must switch only their own deck";
+                                return false;
+                            }
+                            tap(cuesTabB);
+                            if (second->property("preparationPage").toInt() != 0)
+                                return false;
                             for (const auto& size : {QSize(1920, 1080), QSize(1280, 720), QSize(1440, 900),
                                                      QSize(2560, 1440), QSize(2560, 1080)}) {
                                 window->resize(size);
