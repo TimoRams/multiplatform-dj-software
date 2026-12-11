@@ -97,7 +97,7 @@ ApplicationWindow {
     property bool topBarPullDragging: false
     Behavior on topBarPullProgress {
         enabled: !window.topBarPullDragging
-        NumberAnimation { duration: 170; easing.type: Easing.OutCubic }
+        NumberAnimation { duration: 210; easing.type: Easing.OutCubic }
     }
     property bool _desktopShowMixer: true
     property bool _desktopShowFxBar: true

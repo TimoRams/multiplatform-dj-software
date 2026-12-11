@@ -14,6 +14,11 @@ Rectangle {
     // Height is fully controlled by parent layout — no implicitHeight here.
     // The first row remains fixed while the pull-down quick-access tray opens.
     readonly property int collapsedHeight: UiTheme.toolbarHeight
+    readonly property real pullProgress: root.Window.window ? root.Window.window.topBarPullProgress : 0
+    readonly property int quickColumns: width / UiTheme.scale < 500 ? 3 : width / UiTheme.scale < 720 ? 4 : 6
+    readonly property int quickRows: Math.ceil(11 / quickColumns)
+    readonly property int quickTrayHeight: UiTheme.toolbarPullExtra
+        + Math.max(0, quickRows - 2) * (UiTheme.touchTarget + UiTheme.space4)
 
     readonly property bool compactBar: width / UiTheme.scale < UiTheme.desktopCompactWidth
     readonly property bool denseNavigation: width / UiTheme.scale < 1500
@@ -712,41 +717,6 @@ Rectangle {
         }
 
         HeaderButton {
-            id: autoDjButton
-            objectName: "autoPlayButton"
-            visible: !!root.autoPlayController
-            Layout.preferredWidth: UiTheme.px(48)
-            leftPadding: 6; rightPadding: 6
-            text: qsTr("Auto DJ")
-            Accessible.name: text
-            checked: !!root.autoPlayController && root.autoPlayController.enabled
-            contentItem: Item {
-                UiIcon {
-                    objectName: "autoDjMark"
-                    anchors.centerIn: parent
-                    width: UiTheme.px(31)
-                    height: width
-                    kind: "autoDj"
-                    ink: autoDjButton.checked ? UiTheme.productAccent : autoDjButton.labelColor
-                    Text {
-                        anchors.centerIn: parent
-                        text: "A DJ"
-                        color: parent.ink
-                        font.family: UiTheme.uiFontFamily
-                        font.pixelSize: UiTheme.px(8)
-                        font.bold: true
-                    }
-                }
-            }
-            ToolTip.visible: hovered && !!root.autoPlayController
-            ToolTip.text: root.autoPlayController
-                ? text + " — " + root.autoPlayController.statusText
-                    + (checked ? "\n" + qsTr("Crossfader locked") : "")
-                : ""
-            onClicked: root.autoPlayRequested()
-        }
-
-        HeaderButton {
             objectName: "samplerNavigation"
             Layout.preferredWidth: UiTheme.px(root.denseNavigation ? 64 : 88)
             Layout.fillHeight: true
@@ -800,16 +770,6 @@ Rectangle {
                     }
                 }
             }
-        }
-
-        HeaderButton {
-            objectName: "libraryWorkspaceNavigation"
-            visible: root.Window.window && typeof root.Window.window.selectWorkspace === "function"
-            text: root.denseNavigation ? qsTr("Prepare") : qsTr("Library Workspace")
-            ToolTip.visible: hovered
-            ToolTip.text: qsTr("Open the Library Workspace")
-            labelSize: 11
-            onClicked: root.Window.window.selectWorkspace("library")
         }
 
         HeaderButton {
@@ -1363,25 +1323,27 @@ Rectangle {
         objectName: "headerQuickAccessTray"
         anchors.left: parent.left
         anchors.right: parent.right
-        // The tray overlays the workspace as it moves out from under the header.
-        y: root.collapsedHeight - height
-           + height * (root.Window.window ? root.Window.window.topBarPullProgress : 0.0)
-        height: UiTheme.toolbarPullExtra
-        color: UiTheme.surface
+        y: root.collapsedHeight
+        height: root.quickTrayHeight * root.pullProgress
+        color: UiTheme.navigationSurface
         border.color: UiTheme.borderSubtle
         border.width: UiTheme.dividerWidth
         onVisibleChanged: if (!visible) viewMenuPopup.close()
-        opacity: Math.min(1.0, (root.Window.window ? root.Window.window.topBarPullProgress : 0.0) * 3.0)
-        visible: opacity > 0.01
+        visible: height > 0
         z: 5
         clip: true
 
+        MouseArea {
+            anchors.fill: parent
+            acceptedButtons: Qt.AllButtons
+            onWheel: wheel => wheel.accepted = true
+        }
+
         ColumnLayout {
+            enabled: root.pullProgress > 0.98
             anchors.horizontalCenter: parent.horizontalCenter
-            anchors.top: parent.top
-            anchors.bottom: parent.bottom
-            anchors.topMargin: UiTheme.space4
-            anchors.bottomMargin: UiTheme.space6
+            y: quickAccessTray.height - root.quickTrayHeight + UiTheme.space4
+            height: root.quickTrayHeight - UiTheme.space4 - UiTheme.space6
             width: Math.min(parent.width - UiTheme.space6 * 2, UiTheme.px(880))
             spacing: UiTheme.space2
 
@@ -1395,7 +1357,7 @@ Rectangle {
             GridLayout {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                columns: 5
+                columns: root.quickColumns
                 rowSpacing: UiTheme.space4
                 columnSpacing: UiTheme.space4
 
@@ -1535,6 +1497,58 @@ Rectangle {
                 }
 
                 TrayButton {
+                    id: autoDjButton
+                    objectName: "autoPlayButton"
+                    visible: !!root.autoPlayController
+                    text: qsTr("Auto DJ")
+                    Accessible.name: text
+                    checked: !!root.autoPlayController && root.autoPlayController.enabled
+                    contentItem: Item {
+                        implicitWidth: autoDjContent.implicitWidth
+                        implicitHeight: autoDjContent.implicitHeight
+                        Row {
+                            id: autoDjContent
+                            anchors.centerIn: parent
+                            spacing: UiTheme.space2
+                            UiIcon {
+                                objectName: "autoDjMark"
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: UiTheme.iconSmall
+                                height: width
+                                kind: "autoDj"
+                                ink: autoDjButton.checked ? UiTheme.productAccent : autoDjButton.labelColor
+                            }
+                            Text {
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: autoDjButton.text
+                                color: autoDjButton.labelColor
+                                font.family: UiTheme.uiFontFamily
+                                font.pixelSize: autoDjButton.sp(autoDjButton.labelSize)
+                            }
+                        }
+                    }
+                    ToolTip.visible: hovered && !!root.autoPlayController
+                    ToolTip.text: root.autoPlayController
+                        ? text + " — " + root.autoPlayController.statusText
+                            + (checked ? "\n" + qsTr("Crossfader locked") : "")
+                        : ""
+                    onClicked: {
+                        root.Window.window.closeTopBarPullDown()
+                        root.autoPlayRequested()
+                    }
+                }
+
+                TrayButton {
+                    objectName: "libraryWorkspaceNavigation"
+                    visible: root.Window.window && typeof root.Window.window.selectWorkspace === "function"
+                    text: qsTr("Prepare")
+                    onClicked: {
+                        root.Window.window.selectWorkspace("library")
+                        root.Window.window.closeTopBarPullDown()
+                    }
+                }
+
+                TrayButton {
                     objectName: "quickLibrary"
                     text: qsTr("Library")
                     onClicked: if (root.Window.window) {
@@ -1624,20 +1638,38 @@ Rectangle {
         property real restingY: 38
         property color idleColor: UiTheme.textMuted
         property color activeColor: UiTheme.textPrimary
+        readonly property real progress: controller ? controller.topBarPullProgress : 0
+        readonly property real bend: 4 * (1 - 2 * progress)
+        readonly property real armLength: gripMouse.pressed || gripMouse.containsMouse ? 22 : 19
+        readonly property real armAngle: Math.atan2(bend, armLength) * 180 / Math.PI
         anchors.horizontalCenter: parent.horizontalCenter
-        y: restingY + travel * (controller ? controller.topBarPullProgress : 0)
+        y: restingY + travel * progress
         width: 120
         height: 24
         z: 30
 
-        Rectangle {
-            anchors.centerIn: parent
-            width: gripMouse.pressed || gripMouse.containsMouse ? 54 : 42
-            height: 4
-            radius: height / 2
-            color: gripMouse.pressed || gripMouse.containsMouse ? grip.activeColor : grip.idleColor
-            Behavior on width { NumberAnimation { duration: 120 } }
-            Behavior on color { ColorAnimation { duration: 120 } }
+        activeFocusOnTab: true
+        Accessible.role: Accessible.Button
+        Accessible.name: progress >= 0.5 ? qsTr("Schnellzugriff schließen") : qsTr("Schnellzugriff öffnen")
+        Accessible.onPressAction: if (controller) controller.toggleTopBarPullDown()
+        Keys.onSpacePressed: if (controller) controller.toggleTopBarPullDown()
+        Keys.onReturnPressed: if (controller) controller.toggleTopBarPullDown()
+
+        Repeater {
+            model: 2
+            Rectangle {
+                required property int index
+                width: Math.hypot(grip.armLength, grip.bend) + 1
+                height: 2.5
+                radius: height / 2
+                x: grip.width / 2 - (index === 0 ? width : 0)
+                y: (grip.height - height + grip.bend) / 2
+                transformOrigin: index === 0 ? Item.Right : Item.Left
+                rotation: index === 0 ? grip.armAngle : -grip.armAngle
+                color: gripMouse.pressed || gripMouse.containsMouse || grip.activeFocus
+                    ? grip.activeColor : grip.idleColor
+                Behavior on color { ColorAnimation { duration: 120 } }
+            }
         }
 
         MouseArea {
@@ -1693,7 +1725,7 @@ Rectangle {
     PullDownHandle {
         id: pullHandle
         controller: root.Window.window
-        travel: UiTheme.toolbarPullExtra
+        travel: root.quickTrayHeight
         restingY: root.collapsedHeight - height / 2
         idleColor: UiTheme.textDim
         activeColor: UiTheme.textPrimary

@@ -1146,15 +1146,19 @@ bool pullDownHandleTests(const std::string& header)
     QCoreApplication::processEvents();
     auto* grip = host->findChild<QQuickItem*>(QStringLiteral("handle"));
     if (!require(grip != nullptr, "handle is available")) return false;
+    bool ok = require(grip->property("bend").toDouble() > 0, "closed handle points down");
     QTest::mousePress(&window, Qt::LeftButton, Qt::NoModifier, {200, 50});
+    QTest::mouseMove(&window, {200, 122}, 20);
+    ok &= require(std::abs(grip->property("bend").toDouble()) < 0.1, "half-open handle is a straight line");
     QTest::mouseMove(&window, {200, 100}, 20);
     QTest::mouseMove(&window, {200, 150}, 20);
     QCoreApplication::processEvents();
-    bool ok = require(std::abs(host->property("progress").toDouble() - 100.0 / 144.0) < 0.02
+    ok &= require(std::abs(host->property("progress").toDouble() - 100.0 / 144.0) < 0.02
                       && grip->y() > 130, "drag follows the finger using fixed coordinates while the handle moves");
     QTest::mouseRelease(&window, Qt::LeftButton, Qt::NoModifier, {200, 150});
     ok &= require(host->property("progress").toDouble() == 1
-                      && !host->property("dragging").toBool(), "downward drag settles open");
+                      && !host->property("dragging").toBool() && grip->property("bend").toDouble() < 0,
+                  "downward drag settles open with the handle pointing up");
     QTest::mousePress(&window, Qt::LeftButton, Qt::NoModifier, {200, 194});
     QTest::mouseMove(&window, {200, 94}, 20);
     QTest::mouseRelease(&window, Qt::LeftButton, Qt::NoModifier, {200, 94});
@@ -5475,17 +5479,30 @@ bool mainNavigationRuntimeTests()
         const int width = size.width();
         auto* autoDj = findVisualItem(window->contentItem(), "autoPlayButton");
         auto* autoDjMark = findVisualItem(window->contentItem(), "autoDjMark");
+        auto* prepare = findVisualItem(window->contentItem(), "libraryWorkspaceNavigation");
+        ok &= require(autoDj && !autoDj->isVisible() && prepare && !prepare->isVisible(),
+                      "Auto DJ and Prepare only appear in quick access");
+        host->setProperty("topBarPullProgress", 1.0);
+        QCoreApplication::processEvents();
         const auto autoDjBounds = autoDj ? autoDj->mapRectToScene(autoDj->boundingRect()) : QRectF{};
         ok &= require(autoDj && autoDj->isVisible() && autoDjMark && autoDjMark->isVisible()
+                          && prepare && prepare->isVisible()
                           && autoDjMark->property("kind").toString() == "autoDj"
                           && autoDjBounds.left() >= 0 && autoDjBounds.right() <= width,
-                      "the circular Auto DJ mark fits inside the top bar at each UI scale");
+                      "Auto DJ and Prepare fit in the opened tray at each UI scale");
         if (autoDj && aio && width == 1280 && factor == 1.0 && size.height() == 720) {
             QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, autoDjBounds.center().toPoint());
             ok &= require(automix->property("enabled").toBool() && autoDj->property("checked").toBool(),
                           "the Auto DJ mark forwards clicks and reflects the enabled state");
             automix->setProperty("enabled", false);
+            host->setProperty("topBarPullProgress", 1.0);
+            QCoreApplication::processEvents();
+            ok &= clickItem(*window, prepare, "Prepare opens from quick access");
+            ok &= require(host->property("activeMainTab") == "library"
+                              && host->property("topBarPullProgress").toDouble() == 0,
+                          "Prepare opens the workspace and closes quick access");
         }
+        host->setProperty("topBarPullProgress", 0.0);
         auto* source = findVisualItem(window->contentItem(), "sourceSelectorButton");
         const auto sourceBounds = source ? source->mapRectToScene(source->boundingRect()) : QRectF{};
         ok &= require(source && source->isVisible() && sourceBounds.topLeft() == QPointF(0, 0)
