@@ -4566,7 +4566,9 @@ Rectangle {
             Drag.active:           false
             Drag.dragType:         Drag.Automatic
             Drag.supportedActions: Qt.CopyAction | (tr.isPlaylistTrack ? Qt.MoveAction : Qt.IgnoredAction)
-            Drag.keys: tr.isPlaylistTrack ? ["playlist-track-reorder", "text/uri-list"] : ["text/uri-list"]
+            Drag.keys: tr.isPlaylistTrack
+                ? ["playlist-track-reorder", "text/uri-list", "application/x-brockdj-track-id"]
+                : ["text/uri-list", "application/x-brockdj-track-id"]
             Drag.hotSpot.x: tr.width / 2
             Drag.hotSpot.y: tr.height / 2
             Drag.mimeData: {
@@ -4577,6 +4579,7 @@ Rectangle {
                     "text/plain": tr.rowFilePath
                 }
                 if (tr.isPlaylistTrack) {
+                    data["playlist-track-reorder"] = "1"
                     data["playlist-track-id"] = tr.rowTrackId
                     data["playlist-id"] = tr.playlistId
                     data["playlist-track-index"] = String(tr.rowIndex)
@@ -4592,11 +4595,11 @@ Rectangle {
             enabled: tr.isPlaylistTrack && !tr.touchMode
             property int dropPosition: 0
 
-            onEntered: {
+            onEntered: (drag) => {
                 if (tr.isPlaylistTrack) {
                     var dragIndex = parseInt(drag.getDataAsString("playlist-track-index") || "-1")
                     if (dragIndex >= 0 && dragIndex !== tr.rowIndex)
-                        trDropArea.dropPosition = mouse.y < height / 2 ? 0 : 1
+                        trDropArea.dropPosition = drag.y < height / 2 ? 0 : 1
                 }
             }
 
@@ -4606,7 +4609,8 @@ Rectangle {
                     var dragTrackId = drop.getDataAsString("playlist-track-id")
                     var playlistId = tr.playlistId
 
-                    if (dragIndex >= 0 && dragIndex !== tr.rowIndex && dragTrackId && playlistId) {
+                    if (dragIndex >= 0 && dragIndex !== tr.rowIndex && dragTrackId && playlistId
+                            && dragTrackId !== tr.rowTrackId && drop.getDataAsString("playlist-id") === playlistId) {
                         var newPosition = trDropArea.dropPosition === 0 ? tr.rowIndex : tr.rowIndex + 1
                         libraryDb.setPlaylistTrackPosition(playlistId, dragTrackId, newPosition)
                         libraryRoot.loadPlaylistTracks()
@@ -4640,7 +4644,7 @@ Rectangle {
             ToolTip.delay: tr.rowUsbPathRecovery.length > 0 ? 350 : 0
             ToolTip.text: tr.rowLoadIssue || tr.rowUsbPathRecovery
             hoverEnabled: !tr.touchMode
-            preventStealing: tr.swipeLocked
+            preventStealing: tr.swipeLocked || playlistDragArmed
             acceptedButtons: Qt.LeftButton | Qt.RightButton
             cursorShape: tr.touchMode
                          ? (tr.swipeActive ? Qt.ClosedHandCursor : Qt.OpenHandCursor)
@@ -4648,8 +4652,10 @@ Rectangle {
             property real pressX: 0
             property real pressY: 0
             property bool rightDragging: false
+            property bool playlistDragArmed: false
 
             onPressed: (mouse) => {
+                playlistDragArmed = false
                 if (libraryRoot.openSwipeRowIndex !== tr.rowIndex)
                     libraryRoot.closeAllSwipes()
                 if (tr.swipeOpen && !tr.touchMode)
@@ -4688,6 +4694,11 @@ Rectangle {
                     trDragPayload.dragging = false
                 }
             }
+            onPressAndHold: (mouse) => {
+                if (tr.touchMode && mouse.button === Qt.LeftButton && tr.rowTrackId
+                        && !libraryRoot.isExternalTrack(tr.rowTrackId) && !tr.swipeActive && !tr.scrollLocked)
+                    playlistDragArmed = true
+            }
             onPositionChanged: (mouse) => {
                 if (!pressed) return
                 var point = mapToItem(tr, mouse.x, mouse.y)
@@ -4696,7 +4707,8 @@ Rectangle {
                 var moved = Math.abs(dx) + Math.abs(dy) >= 8
 
                 // AIO: horizontal swipe reveals deck/misc actions; yield to vertical scroll.
-                if (tr.touchMode && (pressedButtons & Qt.LeftButton) && !trDragPayload.dragging) {
+                const swipeInput = tr.touchMode && (pressedButtons & Qt.LeftButton) && !playlistDragArmed
+                if (swipeInput && !trDragPayload.dragging) {
                     if (tr.updateSwipe(dx, dy)) {
                         libraryRoot.openSwipeRowIndex = tr.rowIndex
                         mouse.accepted = true
@@ -4704,13 +4716,14 @@ Rectangle {
                     return
                 }
 
-                if (!tr.touchMode && !trDragPayload.dragging && moved && !tr.swipeActive) {
+                if (!swipeInput && !trDragPayload.dragging && moved && !tr.swipeActive) {
                     trDragPayload.dragging = true
-                    trDragPayload.Drag.active = true
                     if (mouse.buttons & Qt.RightButton) rightDragging = true
+                    trDragPayload.Drag.active = true
                 }
             }
             onReleased: (mouse) => {
+                playlistDragArmed = false
                 if (tr.swipeActive) {
                     const quickDeck = tr.settleSwipe()
                     tr.swipeGestureDone = true
@@ -4739,6 +4752,7 @@ Rectangle {
                 rightDragging = false
             }
             onCanceled: {
+                playlistDragArmed = false
                 tr.closeSwipe()
                 trDragPayload.Drag.active = false
                 trDragPayload.dragging = false
@@ -5724,8 +5738,17 @@ Rectangle {
 
                             DropArea {
                                 id: plDropArea
+                                objectName: "playlistTrackDropTarget"
                                 anchors.fill: parent
-                                keys: ["playlist-reorder"]
+                                keys: ["playlist-reorder", "application/x-brockdj-track-id"]
+
+                                function trackToAdd(event) {
+                                    if (event.formats.indexOf("application/x-brockdj-track-id") === -1)
+                                        return ""
+                                    const trackId = event.getDataAsString("application/x-brockdj-track-id")
+                                    return libraryRoot.isExternalTrack(trackId)
+                                        || event.getDataAsString("playlist-id") === modelData.id ? "" : trackId
+                                }
 
                                 function zoneFor(dy) {
                                     return dy < height * 0.3 ? "before"
@@ -5734,10 +5757,18 @@ Rectangle {
                                 }
 
                                 onEntered: (drag) => {
+                                    if (drag.formats.indexOf("application/x-brockdj-track-id") !== -1) {
+                                        drag.accepted = !!libraryDb && !!trackToAdd(drag)
+                                        if (drag.accepted)
+                                            plRow.dropZone = "into"
+                                        return
+                                    }
                                     if (!drag.source || drag.source.dragPlaylistId === modelData.id) return
                                     plRow.dropZone = zoneFor(drag.y)
                                 }
                                 onPositionChanged: (drag) => {
+                                    if (drag.formats.indexOf("application/x-brockdj-track-id") !== -1)
+                                        return
                                     if (!drag.source || drag.source.dragPlaylistId === modelData.id) return
                                     plRow.dropZone = zoneFor(drag.y)
                                 }
@@ -5748,6 +5779,14 @@ Rectangle {
                                     var targetId  = modelData.id
                                     var tParentId = modelData.parentId || ""
                                     plRow.dropZone = ""
+                                    if (drop.formats.indexOf("application/x-brockdj-track-id") !== -1) {
+                                        const trackId = trackToAdd(drop)
+                                        if (trackId && libraryDb) {
+                                            drop.accept(Qt.CopyAction)
+                                            Qt.callLater(() => libraryDb && libraryDb.addTrackToPlaylist(targetId, trackId))
+                                        }
+                                        return
+                                    }
                                     if (!drop.source || !libraryDb) return
                                     var dragId = drop.source.dragPlaylistId
                                     if (!dragId || dragId === targetId) return

@@ -4,7 +4,10 @@
 #include <QMouseEvent>
 #include <QColor>
 #include <QDateTime>
+#include <QDragEnterEvent>
+#include <QDropEvent>
 #include <QLocale>
+#include <QMimeData>
 #include <QQmlComponent>
 #include <QQmlContext>
 #include <QQmlEngine>
@@ -1847,6 +1850,68 @@ QQuickItem* findVisualItem(QQuickItem* parent, const QString& name)
             return match;
     }
     return nullptr;
+}
+
+bool playlistTrackDropTests(const std::string& library)
+{
+    const auto start = library.find("                            DropArea {\n                                id: plDropArea");
+    const auto end = library.find("\n                        }\n                    }", start);
+    if (!require(start != std::string::npos && end != std::string::npos, "playlist drop target exists"))
+        return false;
+
+    QQmlEngine engine;
+    auto host = createQmlObject(engine, QStringLiteral(R"(
+        import QtQuick
+        Item {
+            id: plRow
+            width: 200; height: 40
+            property string dropZone: ""
+            property string addedTrack: ""
+            property var modelData: ({id: "target", parentId: ""})
+            QtObject {
+                id: libraryRoot
+                function isExternalTrack(id) { return id.startsWith("rekordbox:") }
+            }
+            QtObject {
+                id: libraryDb
+                function addTrackToPlaylist(playlist, track) { plRow.addedTrack = playlist + "/" + track }
+            }
+    )") + QString::fromStdString(library.substr(start, end - start)) + QStringLiteral("}"),
+        "playlist drop target instantiates");
+    if (!host)
+        return false;
+
+    QQuickWindow window;
+    window.resize(200, 80);
+    auto* row = qobject_cast<QQuickItem*>(host.get());
+    row->setParentItem(window.contentItem());
+    window.show();
+    QCoreApplication::processEvents();
+
+    const auto drag = [&](const QByteArray& track, const QByteArray& playlist) {
+        QMimeData mime;
+        mime.setData("application/x-brockdj-track-id", track);
+        if (!playlist.isEmpty())
+            mime.setData("playlist-id", playlist);
+        const auto actions = Qt::CopyAction | Qt::MoveAction;
+        QDragEnterEvent enter({80, 20}, actions, &mime, Qt::LeftButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(&window, &enter);
+        if (!enter.isAccepted())
+            return Qt::IgnoreAction;
+        QDropEvent drop({80, 20}, actions, &mime, Qt::LeftButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(&window, &drop);
+        QCoreApplication::processEvents();
+        return drop.isAccepted() ? drop.dropAction() : Qt::IgnoreAction;
+    };
+
+    bool ok = require(drag("local-track", "source") == Qt::CopyAction
+                      && host->property("addedTrack").toString() == QStringLiteral("target/local-track"),
+                      "dropping a local track copies it to the target playlist");
+    ok &= require(drag("same-playlist-track", "target") == Qt::IgnoreAction,
+                  "dropping on the source playlist leaves membership unchanged");
+    ok &= require(drag("rekordbox:external-track", {}) == Qt::IgnoreAction,
+                  "a device-only track is not added as a local playlist entry");
+    return ok;
 }
 
 bool aioLargeLibraryRowLayoutTests(const std::string& library)
@@ -6046,6 +6111,7 @@ int main(int argc, char** argv)
     ok &= libraryActionTests(library);
     ok &= stemPreanalysisUiTests(library);
     ok &= trackAnalysisStatusUiTests(library);
+    ok &= playlistTrackDropTests(library);
     ok &= aioLargeLibraryRowLayoutTests(library);
     ok &= libraryControllerPaneTests(library);
     ok &= librarySwipeTests(library);
