@@ -13,6 +13,10 @@
 #if !defined(BROCKDJ_FLX10_HAS_HID)
 #error macOS HID must be available without libusb
 #endif
+#elif defined(Q_OS_WIN) && defined(Q_PROCESSOR_ARM_64)
+#if !defined(BROCKDJ_FLX10_HAS_WIN_HID) || !defined(BROCKDJ_FLX10_HAS_HID)
+#error Windows ARM64 HID must be available without libusb
+#endif
 #elif defined(Q_OS_LINUX) && !defined(BROCKDJ_HAS_LIBUSB)
 #if defined(BROCKDJ_FLX10_HAS_HID)
 #error Linux HID must not be enabled without libusb
@@ -229,6 +233,11 @@ void nativeHidReportLayout()
         assert(report->bytes[1] == char(0x27));
         assert(!nativeScreenReport(QByteArray(1, '\0') + packet));
         assert(!nativeScreenReport(packet.first(kHidPacketSize - 1)));
+        const auto windowsReport = windowsScreenReport(packet);
+        assert(windowsReport && windowsReport->front() == '\0');
+        assert(QByteArrayView(windowsReport->data() + 1, kHidPacketSize) == QByteArrayView(packet));
+        assert(!windowsScreenReport(QByteArray(1, '\0') + packet));
+        assert(!windowsScreenReport(packet.first(kHidPacketSize - 1)));
     }
 #if defined(Q_OS_MACOS)
     Flx10MacHidTransport transport;

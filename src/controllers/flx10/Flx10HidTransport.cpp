@@ -6,9 +6,15 @@
 #elif defined(Q_OS_MACOS)
 #include "Flx10MacHidTransport.h"
 #include <IOKit/IOReturn.h>
+#elif defined(BROCKDJ_FLX10_HAS_WIN_HID)
+#include "Flx10WindowsHidTransport.h"
+#include <windows.h>
 #endif
 
 #include <QDebug>
+#if defined(BROCKDJ_FLX10_HAS_WIN_HID)
+#include <QOperatingSystemVersion>
+#endif
 #include <QThread>
 #include <QStringList>
 
@@ -25,6 +31,8 @@ bool transferTimedOut(int result)
 {
 #if defined(Q_OS_MACOS)
     return result == kIOReturnTimeout;
+#elif defined(BROCKDJ_FLX10_HAS_WIN_HID)
+    return result == WAIT_TIMEOUT;
 #else
     return result == LIBUSB_ERROR_TIMEOUT;
 #endif
@@ -35,6 +43,9 @@ bool transientTransfer(int result, int transferred, qsizetype expected)
 #if defined(Q_OS_MACOS)
     return result == kIOReturnTimeout || result == kIOReturnBusy
         || result == kIOReturnUnderrun || result == kIOReturnOverrun
+        || (result == 0 && transferred != expected);
+#elif defined(BROCKDJ_FLX10_HAS_WIN_HID)
+    return result == WAIT_TIMEOUT || result == ERROR_BUSY || result == ERROR_RETRY
         || (result == 0 && transferred != expected);
 #else
     return result == LIBUSB_ERROR_TIMEOUT || result == LIBUSB_ERROR_INTERRUPTED
@@ -49,6 +60,8 @@ QString DDJFLX10Controller::deviceSignature()
 {
 #if defined(Q_OS_MACOS)
     return Flx10MacHidTransport::deviceSignature();
+#elif defined(BROCKDJ_FLX10_HAS_WIN_HID)
+    return Flx10WindowsHidTransport::deviceSignature();
 #elif defined(BROCKDJ_HAS_LIBUSB) && defined(Q_OS_LINUX)
     libusb_context* context = nullptr;
     if (libusb_init(&context) != 0) return {};
@@ -125,6 +138,24 @@ bool DDJFLX10Controller::initialiseUsb()
     // Setting the already active configuration resets endpoints and can
     // disrupt the kernel MIDI interface used to activate the displays.
     libusb_set_auto_detach_kernel_driver(m_handle, 1);
+    return true;
+#elif defined(BROCKDJ_FLX10_HAS_WIN_HID)
+    m_nativeHid = std::make_unique<Flx10WindowsHidTransport>();
+    QString error;
+    if (!m_nativeHid->open(error, m_connectionFailure)) {
+        m_nativeHid.reset();
+        setStatus(error);
+        return false;
+    }
+    if (!m_windowsDisplayOnly && !Flx10WindowsHidTransport::hasAudioOutput()) {
+        m_nativeHid.reset();
+        m_connectionFailure = flx10::ConnectionFailure::Incompatible;
+        if (QOperatingSystemVersion::current() >= QOperatingSystemVersion::Windows11)
+            setStatus(tr("DDJ-FLX10: Windows reports no FLX10 audio output. Enable No Audio Driver Bypass to use the jog displays."));
+        else
+            setStatus(tr("DDJ-FLX10: Windows reports no FLX10 audio output. Check the controller audio driver."));
+        return false;
+    }
     return true;
 #elif defined(Q_OS_MACOS)
     m_nativeHid = std::make_unique<Flx10MacHidTransport>();
@@ -208,7 +239,7 @@ bool DDJFLX10Controller::claimScreenInterface()
     if (!found)
         qWarning() << "[DDJ-FLX10] no HID OUT endpoint found";
     return found;
-#elif defined(Q_OS_MACOS)
+#elif defined(Q_OS_MACOS) || defined(BROCKDJ_FLX10_HAS_WIN_HID)
     // initialiseUsb has already validated and opened only HID interface 5.
     return m_nativeHid != nullptr;
 #else
@@ -219,7 +250,7 @@ bool DDJFLX10Controller::writePacket(const QByteArray& packetBytes, const QByteA
                                       std::uint64_t loadEpoch)
 {
 #if defined(BROCKDJ_FLX10_HAS_HID)
-#if defined(Q_OS_MACOS)
+#if defined(Q_OS_MACOS) || defined(BROCKDJ_FLX10_HAS_WIN_HID)
     if (!m_nativeHid || packetBytes.size() != kHidPacketSize)
         return false;
 #else
@@ -436,7 +467,7 @@ void DDJFLX10Controller::hidWriterLoop()
         int transferred = 0;
         for (int attempt = 0; attempt <= kHidTransientRetries; ++attempt) {
             transferred = 0;
-#if defined(Q_OS_MACOS)
+#if defined(Q_OS_MACOS) || defined(BROCKDJ_FLX10_HAS_WIN_HID)
             result = m_nativeHid->write(packetBytes, transferred);
 #else
             result = libusb_interrupt_transfer(
@@ -580,6 +611,9 @@ void DDJFLX10Controller::reportHidWriteFailure()
     setStatus(QStringLiteral("DDJ-FLX10: macOS HID output stopped (0x%1, %2 bytes). Reconnect, close other DJ apps and Refresh; verify the vendor driver is active. Driver-hidden HID or firmware requiring additional activation is unsupported. Audio/MIDI were not detached.")
                   .arg(static_cast<quint32>(result), 8, 16, QLatin1Char('0'))
                   .arg(transferred));
+#elif defined(BROCKDJ_FLX10_HAS_WIN_HID)
+    setStatus(tr("DDJ-FLX10: Windows HID display transfer failed (%1, %2 bytes). Reconnect the controller or use Retry.")
+                  .arg(result).arg(transferred));
 #else
     setStatus(QStringLiteral("DDJ-FLX10: display transfer failed (%1, %2 bytes). Reconnect the controller or use Refresh.")
                   .arg(QString::fromLatin1(libusb_error_name(result)))

@@ -30,6 +30,7 @@ class SettingsManager : public QObject
     Q_PROPERTY(int audioSampleRate READ getAudioSampleRate WRITE setAudioSampleRate NOTIFY audioSettingsChanged)
     Q_PROPERTY(int audioBufferSize READ getAudioBufferSize WRITE setAudioBufferSize NOTIFY audioSettingsChanged)
     Q_PROPERTY(bool flx10ControllerSupportEnabled READ flx10ControllerSupportEnabled WRITE setFlx10ControllerSupportEnabled NOTIFY controllerSettingsChanged)
+    Q_PROPERTY(bool flx10DisplayOnly READ flx10DisplayOnly WRITE setFlx10DisplayOnly NOTIFY controllerSettingsChanged)
     Q_PROPERTY(int flx10HostUsbPort READ flx10HostUsbPort WRITE setFlx10HostUsbPort NOTIFY controllerSettingsChanged)
     Q_PROPERTY(bool loadLock READ loadLock WRITE setLoadLock NOTIFY liveSettingsChanged)
     Q_PROPERTY(QString recordingDirectory READ recordingDirectory WRITE setRecordingDirectory NOTIFY liveSettingsChanged)
@@ -174,6 +175,8 @@ public:
     void setAudioBufferSize(int bufferSize);
 
     bool flx10ControllerSupportEnabled() const;
+    bool flx10DisplayOnly() const;
+    void setFlx10DisplayOnly(bool enabled);
     void setFlx10ControllerSupportEnabled(bool enabled);
     // USB port of the DDJ-FLX10 this computer uses: 0 unknown, 1 A, 2 B.
     int flx10HostUsbPort() const;

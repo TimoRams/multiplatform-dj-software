@@ -7,6 +7,9 @@
 #if defined(Q_OS_MACOS)
 #include "Flx10MacHidTransport.h"
 #include <juce_audio_devices/juce_audio_devices.h>
+#elif defined(BROCKDJ_FLX10_HAS_WIN_HID)
+#include "Flx10WindowsHidTransport.h"
+#include "controllers/midi/MidiControllerManager.h"
 #endif
 
 #include <QCoreApplication>
@@ -77,6 +80,8 @@ bool DDJFLX10Controller::start(bool quiet)
 #if defined(BROCKDJ_FLX10_HAS_HID)
 #if defined(Q_OS_MACOS)
     if (!quiet) setStatus(QStringLiteral("DDJ-FLX10: starting shared macOS HID display"));
+#elif defined(BROCKDJ_FLX10_HAS_WIN_HID)
+    if (!quiet) setStatus(tr("DDJ-FLX10: starting Windows HID display"));
 #else
     if (!quiet) setStatus(QStringLiteral("DDJ-FLX10: starting Linux HID activation"));
 #endif
@@ -92,11 +97,15 @@ bool DDJFLX10Controller::start(bool quiet)
 #if defined(Q_OS_LINUX)
     if (!sequencerMidiReady)
         m_midiPort = findMidiPort();
-#elif defined(Q_OS_MACOS)
+#elif defined(Q_OS_MACOS) || defined(BROCKDJ_FLX10_HAS_WIN_HID)
     if (!sequencerMidiReady) {
         m_connectionFailure = flx10::ConnectionFailure::Ambiguous;
         stop(false);
+#if defined(Q_OS_MACOS)
         setStatus(QStringLiteral("DDJ-FLX10: CoreMIDI session output unavailable or ambiguous. Connect one FLX10, enable its vendor driver, close other DJ apps and Refresh; audio/MIDI have not been detached."));
+#else
+        setStatus(tr("DDJ-FLX10: MIDI session output unavailable or ambiguous. Connect one FLX10, close other DJ apps and retry."));
+#endif
         return false;
     }
 #endif
@@ -107,11 +116,11 @@ bool DDJFLX10Controller::start(bool quiet)
         qWarning() << "[DDJ-FLX10] MIDI port not found; SysEx gate skipped";
 
     if (!claimScreenInterface()) {
-#if defined(Q_OS_MACOS)
+#if defined(Q_OS_MACOS) || defined(BROCKDJ_FLX10_HAS_WIN_HID)
         const QString error = m_status;
 #endif
         stop(false);
-#if defined(Q_OS_MACOS)
+#if defined(Q_OS_MACOS) || defined(BROCKDJ_FLX10_HAS_WIN_HID)
         setStatus(error);
 #else
         setStatus(QStringLiteral("DDJ-FLX10: could not claim HID interface 5 (run with udev permission or root)"));
@@ -280,14 +289,14 @@ void DDJFLX10Controller::stop(bool announceDisabled)
     }
 
     m_outEndpoint = 0;
-#elif defined(Q_OS_MACOS)
+#elif defined(Q_OS_MACOS) || defined(BROCKDJ_FLX10_HAS_WIN_HID)
     m_nativeHid.reset();
 #endif
 
     m_midiPort.clear();
 #if defined(Q_OS_LINUX)
     m_sequencerMidiOut.reset();
-#elif defined(Q_OS_MACOS)
+#elif defined(Q_OS_MACOS) || defined(BROCKDJ_FLX10_HAS_WIN_HID)
     m_nativeMidiOut.reset();
 #endif
 
@@ -985,8 +994,12 @@ bool DDJFLX10Controller::openSessionMidiPort()
         qWarning() << "[DDJ-FLX10] ALSA sequencer SysEx candidate failed:"
                    << candidate << errorMessage;
     }
-#elif defined(Q_OS_MACOS)
+#elif defined(Q_OS_MACOS) || defined(BROCKDJ_FLX10_HAS_WIN_HID)
     m_nativeMidiOut.reset();
+#if defined(BROCKDJ_FLX10_HAS_WIN_HID)
+    if (m_midiManager && m_midiManager->hasFlx10SessionMidiOutput())
+        return true;
+#endif
     std::vector<juce::MidiDeviceInfo> candidates;
     for (const auto& device : juce::MidiOutput::getAvailableDevices()) {
         const QString name = QString::fromStdString(device.name.toStdString());
@@ -1020,10 +1033,14 @@ bool DDJFLX10Controller::sendMidiHex(const QString& hex) const
             qWarning() << "[DDJ-FLX10] ALSA sequencer MIDI send failed:" << errorMessage;
         return ok;
     }
-#elif defined(Q_OS_MACOS)
+#elif defined(Q_OS_MACOS) || defined(BROCKDJ_FLX10_HAS_WIN_HID)
+    const QByteArray bytes = bytesFromHexString(hex);
+#if defined(BROCKDJ_FLX10_HAS_WIN_HID)
+    if (!m_nativeMidiOut && m_midiManager)
+        return m_midiManager->sendFlx10SessionMidi(bytes);
+#endif
     if (!m_nativeMidiOut)
         return false;
-    const QByteArray bytes = bytesFromHexString(hex);
     m_nativeMidiOut->sendMessageNow(juce::MidiMessage(bytes.constData(),
                                                     static_cast<int>(bytes.size())));
     return true;
@@ -1145,6 +1162,9 @@ void DDJFLX10Controller::sendStateTick()
         m_displayReady = true;
 #if defined(Q_OS_MACOS)
         setStatus(QStringLiteral("DDJ-FLX10: shared macOS HID output active (screen rendering not verified)"));
+#elif defined(BROCKDJ_FLX10_HAS_WIN_HID)
+        setStatus(m_windowsDisplayOnly ? tr("DDJ-FLX10: Windows HID display active in display-only mode.")
+                                      : tr("DDJ-FLX10: Windows HID display active."));
 #else
         setStatus(QStringLiteral("DDJ-FLX10: HID display active"));
 #endif

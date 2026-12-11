@@ -593,6 +593,20 @@ bool MidiControllerManager::sendMidiShort(int statusNo, int controlNo, int value
     return success;
 }
 
+bool MidiControllerManager::hasFlx10SessionMidiOutput() const
+{
+    const auto key = flx10::matchKey(m_selectedMidiOutputName);
+    return m_midiOutput && flx10::looksLikeControllerName(m_selectedMidiOutputName)
+        && !key.contains(QStringLiteral("midi2")) && !key.contains(QStringLiteral("port2"));
+}
+
+bool MidiControllerManager::sendFlx10SessionMidi(const QByteArray& bytes)
+{
+    return hasFlx10SessionMidiOutput() && !bytes.isEmpty()
+        && sendMidiMessageWithDebug(juce::MidiMessage(bytes.constData(), static_cast<int>(bytes.size())),
+                                    QStringLiteral("flx10-display"));
+}
+
 bool MidiControllerManager::sendMidiMessageWithDebug(const juce::MidiMessage& message, const QString& messageType)
 {
     const bool outputOpen =

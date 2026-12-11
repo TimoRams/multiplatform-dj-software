@@ -679,6 +679,8 @@ if(APPLE)
     target_link_libraries(${PROJECT_NAME} PRIVATE "${BROCKDJ_DISK_ARBITRATION}" "${BROCKDJ_CORE_FOUNDATION}")
 elseif(WIN32)
     target_link_libraries(${PROJECT_NAME} PRIVATE Setupapi Cfgmgr32)
+    target_sources(${PROJECT_NAME} PRIVATE src/controllers/flx10/Flx10WindowsHidTransport.cpp)
+    target_link_libraries(${PROJECT_NAME} PRIVATE hid winmm)
 endif()
 
 if(UNIX AND NOT APPLE)

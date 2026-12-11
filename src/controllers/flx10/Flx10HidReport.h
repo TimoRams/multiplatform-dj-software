@@ -2,6 +2,7 @@
 
 #include <QByteArrayView>
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <optional>
@@ -83,6 +84,16 @@ inline std::optional<NativeScreenReport> nativeScreenReport(QByteArrayView packe
         return std::nullopt;
     // Unlike Linux hidraw, IOHID takes ID separately and needs no zero prefix.
     return NativeScreenReport {0, packet};
+}
+
+inline std::optional<std::array<char, 129>> windowsScreenReport(QByteArrayView packet)
+{
+    if (packet.size() != 128)
+        return std::nullopt;
+    // Windows HIDClass expects report ID zero before an unnumbered payload.
+    std::array<char, 129> report{};
+    std::copy(packet.cbegin(), packet.cend(), report.begin() + 1);
+    return report;
 }
 
 } // namespace flx10_protocol

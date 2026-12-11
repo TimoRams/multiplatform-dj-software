@@ -777,9 +777,12 @@ int runApplication(int argc, char *argv[])
                                  &SettingsManager::controllerSettingsChanged,
                                  runtime.controllerManager.get(),
                                  [&settingsManager, controller = runtime.controllerManager.get()] {
+                                     controller->setFlx10DisplayOnly(settingsManager.flx10DisplayOnly());
                                      controller->setFlx10Enabled(
                                          settingsManager.flx10ControllerSupportEnabled());
                                  });
+                runtime.controllerManager->setFlx10DisplayOnly(
+                    settingsManager.flx10DisplayOnly() || startupFlx10Smoke);
                 runtime.controllerManager->setFlx10Enabled(
                     settingsManager.flx10ControllerSupportEnabled() || startupFlx10Smoke);
                 QObject::connect(&settingsManager,

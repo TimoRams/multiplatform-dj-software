@@ -37,6 +37,7 @@
 #endif
 
 class Flx10MacHidTransport;
+class Flx10WindowsHidTransport;
 class MidiControllerManager;
 namespace juce { class MidiOutput; }
 
@@ -55,6 +56,7 @@ public:
     void prepareForShutdown() noexcept;
     void setDecks(DjEngine* deckA, DjEngine* deckB, DjEngine* deckC, DjEngine* deckD);
     void setMidiManager(MidiControllerManager* midi);
+    void setWindowsDisplayOnly(bool enabled) { m_windowsDisplayOnly = enabled; }
     [[nodiscard]] QVariantMap jogDiagnostics(int deck) const;
     bool replayJogReports(int deck, const QString& hex);
     bool setJogCueTest(int deck, int flags, int state, int code, const QVariantMap& options = {});
@@ -253,7 +255,11 @@ private:
 #elif defined(Q_OS_MACOS)
     std::unique_ptr<juce::MidiOutput> m_nativeMidiOut;
     std::unique_ptr<Flx10MacHidTransport> m_nativeHid;
+#elif defined(BROCKDJ_FLX10_HAS_WIN_HID)
+    std::unique_ptr<juce::MidiOutput> m_nativeMidiOut;
+    std::unique_ptr<Flx10WindowsHidTransport> m_nativeHid;
 #endif
+    bool m_windowsDisplayOnly = false;
     ControlClock::Registration m_clockRegistration;
     QTimer m_uploadTimer;
     QTimer m_keepAliveTimer;

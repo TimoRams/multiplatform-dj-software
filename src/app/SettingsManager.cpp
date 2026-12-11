@@ -804,6 +804,19 @@ void SettingsManager::setFlx10ControllerSupportEnabled(bool enabled)
     emit controllerSettingsChanged();
 }
 
+bool SettingsManager::flx10DisplayOnly() const
+{
+    return readBoolSetting(*this, "Controllers/DDJFLX10/DisplayOnly", false);
+}
+
+void SettingsManager::setFlx10DisplayOnly(bool enabled)
+{
+    if (flx10DisplayOnly() == enabled)
+        return;
+    writeSetting(*this, "Controllers/DDJFLX10/DisplayOnly", enabled);
+    emit controllerSettingsChanged();
+}
+
 int SettingsManager::flx10HostUsbPort() const
 {
     return std::clamp(readIntSetting(*this, "Controllers/DDJFLX10/HostUsbPort", 0), 0, 2);

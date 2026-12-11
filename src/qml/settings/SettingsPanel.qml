@@ -1455,6 +1455,26 @@ Item {
                                 onClicked: controllerManager.refreshFlx10()
                             }
 
+                            CheckBox {
+                                id: flx10DisplayOnlyCheckBox
+                                objectName: "flx10DisplayOnlyCheckBox"
+                                visible: !!controllerManager && controllerManager.flx10DisplayOnlyAvailable === true
+                                enabled: flx10SupportCheckBox.checked
+                                text: qsTr("No Audio Driver Bypass (nur Jog-Displays)")
+                                checked: !!settingsManager && settingsManager.flx10DisplayOnly === true
+                                onToggled: if (settingsManager) settingsManager.flx10DisplayOnly = checked
+                            }
+
+                            Text {
+                                visible: flx10DisplayOnlyCheckBox.visible
+                                Layout.fillWidth: true
+                                text: qsTr("Dieser Modus ersetzt keinen Audiotreiber. Ohne Audiotreiber gibt der DDJ-FLX10 keinen Ton aus. Wähle in BrockDJ einen anderen Audioausgang.")
+                                color: flx10DisplayOnlyCheckBox.checked ? UiTheme.warning : UiTheme.textLabel
+                                font.family: UiTheme.uiFontFamily
+                                font.pixelSize: 11
+                                wrapMode: Text.WordWrap
+                            }
+
                             RowLayout {
                                 spacing: 8
 

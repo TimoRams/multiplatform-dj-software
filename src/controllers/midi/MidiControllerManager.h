@@ -89,6 +89,8 @@ class MidiControllerManager : public QObject, public juce::MidiInputCallback
     Q_OBJECT
 
 public:
+    bool hasFlx10SessionMidiOutput() const;
+    bool sendFlx10SessionMidi(const QByteArray& bytes);
     void connectSampler(SamplerController* sampler);
     enum class HardwareAccess { Enabled, Disabled };
     MidiControllerManager(ParameterStore* store, ControlClock& controlClock,

@@ -3,6 +3,7 @@
 #include <QDebug>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QOperatingSystemVersion>
 #include <QSaveFile>
 
 bool ControllerIntegrationManager::exportFlx10JogSnapshot(int deck, const QUrl& file,
@@ -81,6 +82,26 @@ void ControllerIntegrationManager::setFlx10Enabled(bool enabled)
     }
 
     emit flx10StatusChanged();
+}
+
+bool ControllerIntegrationManager::flx10DisplayOnlyAvailable() const
+{
+#if defined(BROCKDJ_FLX10_HAS_WIN_HID)
+    return QOperatingSystemVersion::current() >= QOperatingSystemVersion::Windows11;
+#else
+    return false;
+#endif
+}
+
+void ControllerIntegrationManager::setFlx10DisplayOnly(bool enabled)
+{
+    enabled = enabled && flx10DisplayOnlyAvailable();
+    if (m_flx10DisplayOnly == enabled || m_shuttingDown)
+        return;
+    m_flx10DisplayOnly = enabled;
+    m_flx10.setWindowsDisplayOnly(enabled);
+    if (m_flx10Enabled)
+        refreshFlx10();
 }
 
 QString ControllerIntegrationManager::flx10ConnectionState() const
