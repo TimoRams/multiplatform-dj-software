@@ -200,7 +200,10 @@ bool testLiveDeckFeatures(QString& error)
     bus.prepareToPlay(512, 48000);
     bool ok = true;
     const auto require = [&](bool condition, const char* message) {
-        if (!condition) { error = QString::fromLatin1(message); ok = false; }
+        if (!condition && ok) {
+            error = QString::fromLatin1(message);
+            ok = false;
+        }
         return condition;
     };
     require(!database.lastManualBackupTime().isValid(),
@@ -719,13 +722,9 @@ bool testLiveDeckFeatures(QString& error)
             require(stemController.modelInstalled() && deck.stemsState() == 0,
                     "loaded deck separated despite auto stems being disabled");
             if (stemController.supported()) {
-                settings.setStemsEnabled(true);
-                require(deck.stemsState() != 0,
-                        "enabling auto stems did not queue the already loaded track");
-                require(progressProbe->property("stemsState").toInt() == deck.stemsState()
-                            && progressProbe->property("stemsProgress").toDouble() == deck.stemsProgress(),
-                        "QML did not receive the live deck stem state");
-                settings.setStemsEnabled(false);
+                require(!deck.separateStems() && deck.stemsState() == 0
+                            && !deck.stemsError().isEmpty(),
+                        "live stems disabled must reject an uncached deck request");
             }
 
             midi.connectDecks(&deck, nullptr, nullptr, nullptr);
@@ -847,54 +846,65 @@ bool testLiveDeckFeatures(QString& error)
             midi.stepPerformanceKeyShiftPage("deckA", 1);
             require(midi.flx10PadOverview(1)[1].text == "+4",
                     "native pad overview follows key-shift paging");
-            for (const auto& [note, expected] : std::array<std::pair<int, QVariantList>, 3> {{
-                     {0x0d, {1.0, 1.0, 1.0, 0.0}},
-                     {0x0e, {0.0, 1.0, 1.0, 1.0}},
-                     {0x0f, {1.0, 0.0, 0.0, 1.0}}}}) {
-                const QVariantList unity {1.0, 1.0, 1.0, 1.0};
-                sendMidi(juce::MidiMessage::noteOn(1, note, static_cast<juce::uint8>(127)));
-                sendMidi(juce::MidiMessage::noteOn(1, note, static_cast<juce::uint8>(127)));
-                sendMidi(juce::MidiMessage::noteOff(1, note));
-                require(deck.stemGains() == (stemController.supported() ? expected : unity),
-                        "ACTIVE PART press must map to the correct stem group");
-                sendMidi(juce::MidiMessage::noteOn(1, note, static_cast<juce::uint8>(127)));
-                sendMidi(juce::MidiMessage::noteOff(1, note));
-                require(deck.stemGains() == unity, "ACTIVE PART can restore the group");
-            }
-            midi.selectPerformancePadMode("deckA", static_cast<int>(MidiPadMode::Stems));
-            for (const int note : {0x00, 0x10, 0x20, 0x30, 0x70, 0x78}) {
-                deck.resetStemGains();
-                sendMidi(juce::MidiMessage::noteOn(8, note, static_cast<juce::uint8>(127)));
-                sendMidi(juce::MidiMessage::noteOff(8, note));
-                require(midi.deckAPadMode() == static_cast<int>(MidiPadMode::Stems),
-                        "physical pad bank replaced the selected stems mode");
-                if (stemController.supported())
-                    require(deck.stemGains().first().toDouble() == 0.0,
-                            "physical pad did not mute the expected stem");
-                deck.resetStemGains();
-                for (int effect = 0; effect < 4; ++effect) {
-                    sendMidi(juce::MidiMessage::noteOn(8, note + 4 + effect, static_cast<juce::uint8>(127)));
-                    sendMidi(juce::MidiMessage::noteOff(8, note + 4 + effect));
-                    require(deck.stemEffects()[effect].toBool() == stemController.supported(),
-                            "physical lower-row pad did not select its assigned stem FX");
-                    const QVariantList expectedGains = !stemController.supported()
-                        ? QVariantList({1.0, 1.0, 1.0, 1.0})
-                        : effect == 0 ? QVariantList({0.0, 1.0, 1.0, 1.0})
-                        : effect == 3 ? QVariantList({1.0, 1.0, 1.0, 0.0})
-                                      : QVariantList({1.0, 0.0, 0.0, 0.0});
-                    require(deck.stemGains() == expectedGains,
-                            "physical stem FX pad did not mute the matching upper pads");
-                    sendMidi(juce::MidiMessage::noteOn(8, note + 4 + effect, static_cast<juce::uint8>(127)));
-                    sendMidi(juce::MidiMessage::noteOff(8, note + 4 + effect));
-                    require(!deck.stemEffects()[effect].toBool(), "second stem FX press did not restore dry playback");
+            const auto checkStemPads = [&](bool stemsAvailable) {
+                for (const auto& [note, expected] : std::array<std::pair<int, QVariantList>, 3> {{
+                         {0x0d, {1.0, 1.0, 1.0, 0.0}},
+                         {0x0e, {0.0, 1.0, 1.0, 1.0}},
+                         {0x0f, {1.0, 0.0, 0.0, 1.0}}}}) {
+                    const QVariantList unity {1.0, 1.0, 1.0, 1.0};
+                    sendMidi(juce::MidiMessage::noteOn(1, note, static_cast<juce::uint8>(127)));
+                    sendMidi(juce::MidiMessage::noteOn(1, note, static_cast<juce::uint8>(127)));
+                    sendMidi(juce::MidiMessage::noteOff(1, note));
+                    require(deck.stemGains() == (stemsAvailable ? expected : unity),
+                            "ACTIVE PART press must map to the correct stem group");
+                    sendMidi(juce::MidiMessage::noteOn(1, note, static_cast<juce::uint8>(127)));
+                    sendMidi(juce::MidiMessage::noteOff(1, note));
+                    require(deck.stemGains() == unity, "ACTIVE PART can restore the group");
                 }
-            }
+                midi.selectPerformancePadMode("deckA", static_cast<int>(MidiPadMode::Stems));
+                for (const int note : {0x00, 0x10, 0x20, 0x30, 0x70, 0x78}) {
+                    deck.resetStemGains();
+                    sendMidi(juce::MidiMessage::noteOn(8, note, static_cast<juce::uint8>(127)));
+                    sendMidi(juce::MidiMessage::noteOff(8, note));
+                    require(midi.deckAPadMode() == static_cast<int>(MidiPadMode::Stems),
+                            "physical pad bank replaced the selected stems mode");
+                    require(deck.stemGains().first().toDouble() == (stemsAvailable ? 0.0 : 1.0),
+                            "physical stem pad did not respect cache availability");
+                    deck.resetStemGains();
+                    for (int effect = 0; effect < 4; ++effect) {
+                        sendMidi(juce::MidiMessage::noteOn(8, note + 4 + effect, static_cast<juce::uint8>(127)));
+                        sendMidi(juce::MidiMessage::noteOff(8, note + 4 + effect));
+                        require(deck.stemEffects()[effect].toBool() == stemsAvailable,
+                                "physical lower-row pad did not select its assigned stem FX");
+                        const QVariantList expectedGains = !stemsAvailable
+                            ? QVariantList({1.0, 1.0, 1.0, 1.0})
+                            : effect == 0 ? QVariantList({0.0, 1.0, 1.0, 1.0})
+                            : effect == 3 ? QVariantList({1.0, 1.0, 1.0, 0.0})
+                                          : QVariantList({1.0, 0.0, 0.0, 0.0});
+                        require(deck.stemGains() == expectedGains,
+                                "physical stem FX pad did not mute the matching upper pads");
+                        sendMidi(juce::MidiMessage::noteOn(8, note + 4 + effect, static_cast<juce::uint8>(127)));
+                        sendMidi(juce::MidiMessage::noteOff(8, note + 4 + effect));
+                        require(!deck.stemEffects()[effect].toBool(), "second stem FX press did not restore dry playback");
+                    }
+                }
+            };
+            checkStemPads(false);
+            // The input checks above run in cache-only mode. Exercise model
+            // loading separately so a completed failure cannot alter pad state.
             if (stemController.supported()) {
+                settings.setStemsEnabled(true);
+                require(deck.stemsState() != 0,
+                        "enabling auto stems did not queue the already loaded track");
+                require(progressProbe->property("stemsState").toInt() == deck.stemsState()
+                            && progressProbe->property("stemsProgress").toDouble() == deck.stemsProgress(),
+                        "QML did not receive the live deck stem state");
                 require(wait([&] {
                     clock.advanceForTesting(0.02);
                     return deck.stemsState() == static_cast<int>(brockdj::stems::StemJobState::Failed);
                 }) && !deck.stemsError().isEmpty(),
-                        "invalid model failure was not reported on the deck");
+                        "invalid model failure was not reported while live stems were enabled");
+                settings.setStemsEnabled(false);
             } else {
                 require(!deck.stemsError().isEmpty(),
                         "physical stems pad did not report that stems are unsupported");
@@ -977,6 +987,18 @@ bool testLiveDeckFeatures(QString& error)
                             && stemController.preanalysisFailed() == 0
                             && stemController.preanalysisProgress() == 1.0,
                         "cached preanalysis did not skip the invalid inference model");
+                // Run the same MIDI mappings with prepared stems. Cache-only
+                // mode must allow these pads without starting the invalid model.
+                deck.attachStemsController(&stemController);
+                require(deck.separateStems() && wait([&] {
+                    clock.advanceForTesting(0.02);
+                    return deck.stemsState() == static_cast<int>(brockdj::stems::StemJobState::Ready);
+                }), "the deck did not load prepared stems with live analysis disabled");
+                checkStemPads(true);
+                deck.resetStemGains();
+                midi.selectPerformancePadMode("deckA", static_cast<int>(MidiPadMode::HotCue));
+                deck.attachStemsController(nullptr);
+
                 const auto cachePath = QString::fromStdString(brockdj::stems::pathToUtf8(
                     cacheFixture.cacheFileFor(stemSource.toStdString())));
                 QFile cachedFile(cachePath);
