@@ -3,6 +3,7 @@
 #include "waveform/render/WaveformTileRasterizer.h"
 
 #include <QCoreApplication>
+#include <QDir>
 
 #include <chrono>
 #include <condition_variable>
@@ -73,14 +74,31 @@ int main(int argc, char** argv)
 
     const auto threeBand = waveform_visual::map(
         WaveformRenderStyle::ThreeBand, {0.80f, 0.35f, 0.03f, 0.70f});
-    ok &= require(threeBand.componentCount == 3
-                      && threeBand.components[0].opacity == 0.03f
-                      && threeBand.components[1].opacity == 0.35f
-                      && threeBand.components[2].opacity == 0.80f,
-                  "three-band mode must preserve each absolute band energy");
-    ok &= require(threeBand.components[0].end <= threeBand.components[1].begin
-                      && threeBand.components[1].end <= threeBand.components[2].begin,
-                  "three-band components must occupy distinct visual lanes");
+    std::array<double, 3> radii{};
+    std::size_t layer = 0;
+    waveform_visual::drawLayers(threeBand, 35, 65, 50, 50, false, false, 1.0f,
+        [&](const auto&, double top, double bottom) {
+            ok &= require(std::abs((top + bottom) * 0.5 - 50.0) < 1e-6,
+                          "every measured band shares the centerline");
+            radii[layer++] = (bottom - top) / 2.0;
+        });
+    ok &= require(layer == 3 && std::abs(radii[0] - 40) < 1e-4
+                      && std::abs(radii[1] - 17.5) < 1e-4
+                      && std::abs(radii[2] - 1.5) < 1e-4,
+                  "Three-Band radii use absolute energy and a shared scale");
+    ok &= require(bassRgb.componentCount == 1 && bassRgb.components[0].opacity < 0.83f,
+                  "RGB has one translucent peak body without a separate center stripe");
+    const auto warmMix = waveform_visual::map(
+        WaveformRenderStyle::Rgb, {0.72f, 0.26f, 0.09f, 0.50f});
+    const auto& warmBody = warmMix.components[0].color;
+    ok &= require(warmBody[0] > warmBody[1] && warmBody[1] > warmBody[2]
+                      && warmBody[0] - warmBody[2] > 110,
+                  "mixed warm RGB remains clearly saturated");
+    int silenceLayers = 0;
+    waveform_visual::drawLayers(waveform_visual::map(WaveformRenderStyle::ThreeBand, {}),
+        35, 65, 50, 50, false, false, 1.0f,
+        [&](const auto&, double, double) { ++silenceLayers; });
+    ok &= require(silenceLayers == 0, "absent bands do not draw");
 
     WaveformLineStore store;
     constexpr std::uint32_t lineCount = WaveformLineStore::kChunkSize;
@@ -165,6 +183,26 @@ int main(int argc, char** argv)
     ok &= require(rgbTile && eqTile
                       && imageSignature(rgbTile->image) != imageSignature(eqTile->image),
                   "EQ Color must use a distinct frequency interpretation");
+    if (rgbTile) {
+        const int x = rgbTile->image.width() / 2;
+        const int y = rgbTile->image.height() / 2;
+        ok &= require(rgbTile->image.pixel(x, y - 10) == rgbTile->image.pixel(x, y),
+                      "the RGB interior stays uniform between the center and peak edge");
+        const auto center = rgbTile->image.pixel(rgbTile->image.width() / 2, rgbTile->image.height() / 2);
+        const auto mapped = waveform_visual::map(WaveformRenderStyle::Rgb,
+            {225.0f / 255.0f, 80.0f / 255.0f, 18.0f / 255.0f, 190.0f / 255.0f});
+        std::array<float, 3> expected{16.0f, 17.0f, 20.0f};
+        for (std::uint8_t index = 0; index < mapped.componentCount; ++index) {
+            const auto& ink = mapped.components[index];
+            for (std::size_t channel = 0; channel < expected.size(); ++channel)
+                expected[channel] = std::lerp(expected[channel], static_cast<float>(ink.color[channel]), ink.opacity);
+        }
+        ok &= require(qAlpha(center) == 255, "translucent layers leave replacement tiles opaque");
+        ok &= require(std::abs(qRed(center) - expected[0]) <= 2.0f
+                          && std::abs(qGreen(center) - expected[1]) <= 2.0f
+                          && std::abs(qBlue(center) - expected[2]) <= 2.0f,
+                      "the RGB body uses premultiplied source-over");
+    }
     ok &= require(rasterizer.find(rgbKey) == rgbTile,
                   "switching back must reuse the already rendered RGB tile");
 
@@ -229,6 +267,20 @@ int main(int argc, char** argv)
                   "EQ Color overview must use its style-specific render key");
     ok &= require(rasterizer.findOverview(rgbOverview) == rgbOverviewImage,
                   "switching back must reuse the rendered RGB overview");
+
+    if (const auto directory = qEnvironmentVariable("BROCKDJ_WAVEFORM_CAPTURE"); !directory.isEmpty()) {
+        QDir().mkpath(directory);
+        const auto save = [&](const auto& rendered, const QString& name) {
+            return rendered && rendered->image.save(QDir(directory).filePath(name + QStringLiteral(".png")));
+        };
+        ok &= require(save(rgbTile, QStringLiteral("tile-rgb"))
+                          && save(eqTile, QStringLiteral("tile-eq"))
+                          && save(threeTile, QStringLiteral("tile-three-band"))
+                          && save(rgbOverviewImage, QStringLiteral("overview-rgb"))
+                          && save(eqOverviewImage, QStringLiteral("overview-eq"))
+                          && save(threeOverviewImage, QStringLiteral("overview-three-band")),
+                      "waveform comparison captures must save");
+    }
 
     const auto stats = rasterizer.stats();
     std::cout << "waveform style benchmark: tile-rgb=" << rgbTileUsec

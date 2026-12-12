@@ -47,33 +47,32 @@ public:
         if (size)
             *size = image.size();
         QPainter painter(&image);
+        painter.setRenderHint(QPainter::Antialiasing);
 
         const auto count = info.overview.size();
         for (int x = 0; x < width; ++x) {
             const auto first = x * count / width;
             const auto end = std::max(first + 1, (x + 1) * count / width);
             float peak = 0.0f;
-            float rms = 0.0f;
-            float weight = 0.0f;
-            waveform_visual::BandEnergy bands;
-            for (auto index = first; index < end; ++index) {
-                const auto& frame = info.overview[index];
-                const float frameWeight = std::max(0.001f, frame.rms);
+            waveform_visual::BandPower power;
+            for (auto i = first; i < end; ++i) {
+                const auto& frame = info.overview[i];
                 peak = std::max(peak, frame.peak);
-                rms += frame.rms;
-                weight += frameWeight;
-                bands.bass += frame.bass * frameWeight;
-                bands.mid += frame.mid * frameWeight;
-                bands.treble += frame.treble * frameWeight;
+                power.add({frame.bass, frame.mid, frame.treble, frame.rms});
             }
-            if (peak <= 0.001f)
-                continue;
-            const float energy = waveform_visual::foldedEnergy(rms / static_cast<float>(end - first), peak);
-            const auto color = waveform_visual::color({
-                bands.bass / weight, bands.mid / weight, bands.treble / weight, energy});
-            const int amplitude = std::max(1, qRound(waveform_visual::logarithmicAmplitude(energy) * (height - 2)));
-            painter.setPen(QColor(color[0], color[1], color[2]));
-            painter.drawLine(x, height - 1 - amplitude, x, height - 1);
+            const auto bands = power.amplitudes();
+            const auto visual = waveform_visual::map(waveform_visual::WaveformRenderStyle::Rgb, bands);
+            const double scale = height - 2;
+            const double bottom = height - 1;
+            const double top = bottom - peak * scale;
+            waveform_visual::drawLayers(visual, top, bottom, bottom, scale, true, true, 1.0f,
+                [&](const auto& layer, double begin, double endY) {
+                    if (endY <= begin)
+                        return;
+                    QColor color(layer.color[0], layer.color[1], layer.color[2]);
+                    color.setAlphaF(layer.opacity);
+                    painter.fillRect(QRectF(x, begin, 1, endY - begin), color);
+                });
         }
         return image;
     }

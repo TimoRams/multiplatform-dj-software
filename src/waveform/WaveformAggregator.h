@@ -9,6 +9,8 @@
 
 namespace waveform {
 
+enum class ColumnPurpose { Controller, Desktop };
+
 class WaveformLodPyramid final
 {
 public:
@@ -60,7 +62,8 @@ public:
     [[nodiscard]] static Sample sample(
         const WaveformLineStoreSnapshot& snapshot,
         std::uint8_t levelIndex,
-        std::uint32_t lodSampleIndex) noexcept;
+        std::uint32_t lodSampleIndex,
+        ColumnPurpose purpose = ColumnPurpose::Controller) noexcept;
 
     [[nodiscard]] static std::uint64_t sourceRevision(
         const WaveformLineStoreSnapshot& snapshot,
@@ -124,6 +127,7 @@ struct WaveformColumn final {
 //
 // Column consumers leave dynamic LOD selection to the aggregator.
 [[nodiscard]] WaveformColumn aggregateWaveformColumn(
-    const WaveformLineStoreSnapshot& snapshot, SourceLineRange range) noexcept;
+    const WaveformLineStoreSnapshot& snapshot, SourceLineRange range,
+    ColumnPurpose purpose = ColumnPurpose::Controller) noexcept;
 
 } // namespace waveform

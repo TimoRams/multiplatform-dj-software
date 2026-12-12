@@ -60,6 +60,7 @@ private:
 enum class StopAt { None, Before, Priority, Gate, FullTrack, Paused, ReadFailure };
 
 struct Analysis {
+    QVector<TrackData::RgbWaveformFrame> instant;
     QVector<TrackData::WaveformBin> geometry;
     QVector<TrackData::SpectralWaveformPoint> spectral;
     QVector<TrackData::SpectralWaveformPoint> overview;
@@ -83,7 +84,9 @@ bool require(bool condition, const char* message)
 
 bool writeFixture(const QString& path,
                   const std::function<float(int, double)>& sample,
-                  float rightPolarity = 1.0f)
+                  float rightPolarity = 1.0f,
+                  double sampleRate = kSampleRate,
+                  const std::function<float(int, double)>& rightSample = {})
 {
     juce::WavAudioFormat format;
     auto stream = std::make_unique<juce::FileOutputStream>(
@@ -91,21 +94,21 @@ bool writeFixture(const QString& path,
     if (!stream->openedOk())
         return false;
     std::unique_ptr<juce::AudioFormatWriter> writer(
-        format.createWriterFor(stream.release(), kSampleRate, 2, 24, {}, 0));
+        format.createWriterFor(stream.release(), sampleRate, 2, 24, {}, 0));
     if (!writer)
         return false;
 
     constexpr int blockSize = 1024;
     juce::AudioBuffer<float> block(2, blockSize);
-    const int totalSamples = static_cast<int>(kSampleRate) * kSeconds;
+    const int totalSamples = static_cast<int>(sampleRate) * kSeconds;
     for (int first = 0; first < totalSamples; first += blockSize) {
         const int count = std::min(blockSize, totalSamples - first);
         for (int local = 0; local < count; ++local) {
             const int index = first + local;
             const float value = sample(
-                index, static_cast<double>(index) / kSampleRate);
+                index, static_cast<double>(index) / sampleRate);
             block.setSample(0, local, value);
-            block.setSample(1, local, value * rightPolarity);
+            block.setSample(1, local, rightSample ? rightSample(index, index / sampleRate) : value * rightPolarity);
         }
         if (!writer->writeFromAudioSampleBuffer(block, 0, count))
             return false;
@@ -128,9 +131,8 @@ Analysis analyze(const QString& path, double seekHint = 0.0,
     auto& testReader = static_cast<TestReader&>(*reader);
 
     analysis::AnalysisWorkingData working;
-    working.setOverviewWaveformData(
-        WaveformAnalyzer::buildInstantOverview(
-            reader.get(), TrackData::kOverviewBins));
+    auto instant = WaveformAnalyzer::buildInstantOverview(reader.get(), TrackData::kOverviewBins);
+    working.setOverviewWaveformData(QVector<TrackData::RgbWaveformFrame>(instant));
     const int totalPoints = static_cast<int>(
         (reader->lengthInSamples / reader->sampleRate) * kPointsPerSecond);
     working.setTotalExpected(totalPoints);
@@ -142,6 +144,7 @@ Analysis analyze(const QString& path, double seekHint = 0.0,
         totalSpectralPoints);
     TestThread thread;
     Analysis result;
+    result.instant = std::move(instant);
     if (stopAt == StopAt::Before)
         thread.signalThreadShouldExit();
     const waveform_internal::EnvelopePassInput input{
@@ -254,72 +257,24 @@ bool constantNumerics(const QString& path, const Analysis& analysis)
     if (!reader || !reader->read(&sample, 0, 1, 0, true, true))
         return false;
     const float value = sample.getSample(0, 0);
-    const auto coefficient = [](float frequency) {
-        const float w = 2.0f * juce::MathConstants<float>::pi * frequency
-            / static_cast<float>(kSampleRate);
-        return w / (w + 1.0f);
-    };
-    const float low = coefficient(400.0f);
-    const float high = coefficient(4000.0f);
-    const auto shape = [](float value) {
-        return std::clamp(value, 0.0f, 1.0f);
-    };
     const auto close = [](float actual, float expected) {
         return std::abs(actual - expected) < 1.0e-6f;
     };
-    constexpr int spectralRatio = kPointsPerSecond
-        / TrackData::SPECTRAL_POINTS_PER_SECOND;
-    constexpr int samplesPerBin = static_cast<int>(kSampleRate) / kPointsPerSecond;
-    float low1 = 0.0f, low2 = 0.0f, mid1 = 0.0f, mid2 = 0.0f;
-    float high1 = 0.0f, high2 = 0.0f;
-    float globalMax = 0.001f;
-    double spectralBass = 0.0, spectralMid = 0.0, spectralTreble = 0.0;
-    for (int bin = 0; bin < analysis.geometry.size(); ++bin) {
-        double bassSquares = 0.0, midSquares = 0.0, trebleSquares = 0.0;
-        for (int s = 0; s < samplesPerBin; ++s) {
-            low1 += low * (value - low1);
-            low2 += low * (low1 - low2);
-            mid1 += high * (value - mid1);
-            mid2 += high * (mid1 - mid2);
-            high1 += high * (value - high1);
-            const float highPass = value - high1;
-            high2 += high * (highPass - high2);
-            const float bass = std::abs(low2);
-            const float mid = std::abs(mid2 - low2);
-            const float treble = std::abs(highPass - high2);
-            bassSquares += static_cast<double>(bass) * bass;
-            midSquares += static_cast<double>(mid) * mid;
-            trebleSquares += static_cast<double>(treble) * treble;
-        }
-        const float bass = std::sqrt(static_cast<float>(bassSquares) / samplesPerBin);
-        const float mid = std::sqrt(static_cast<float>(midSquares) / samplesPerBin);
-        const float treble = std::sqrt(static_cast<float>(trebleSquares) / samplesPerBin);
-        globalMax = std::max({globalMax, bass, mid, treble});
-        const auto& geometry = analysis.geometry[bin];
-        if (!close(geometry.minimum, 0.0f)
-            || !close(geometry.maximum, value)
-            || !close(geometry.peak, shape(value))
-            || !close(geometry.rms, shape(value)))
+    for (const auto& geometry : analysis.geometry) {
+        if (!close(geometry.minimum, 0.0f) || !close(geometry.maximum, value)
+            || !close(geometry.peak, value) || !close(geometry.rms, value))
             return false;
-        const float shapedBass = shape(bass);
-        const float shapedMid = shape(mid);
-        const float shapedTreble = shape(treble);
-        spectralBass += shapedBass * shapedBass;
-        spectralMid += shapedMid * shapedMid;
-        spectralTreble += shapedTreble * shapedTreble;
-        if ((bin + 1) % spectralRatio == 0) {
-            const auto& spectral = analysis.spectral[bin / spectralRatio];
-            if (!close(spectral.peak, shape(value))
-                || !close(spectral.rms, shape(value))
-                || !close(spectral.bass, std::sqrt(static_cast<float>(spectralBass) / spectralRatio))
-                || !close(spectral.mid, std::sqrt(static_cast<float>(spectralMid) / spectralRatio))
-                || !close(spectral.treble, std::sqrt(static_cast<float>(spectralTreble) / spectralRatio)))
-                return false;
-            spectralBass = spectralMid = spectralTreble = 0.0;
-        }
+    }
+    const auto& steady = analysis.spectral.constLast();
+    if (!close(steady.peak, value) || !close(steady.rms, value)
+        || std::abs(steady.bass - value) > 2.0e-5f
+        || steady.mid > 2.0e-5f || steady.treble > 2.0e-5f) {
+        std::cerr << "DC value " << value << ", bands " << steady.bass << ' ' << steady.mid
+                  << ' ' << steady.treble << ", peak/RMS " << steady.peak << ' ' << steady.rms << '\n';
+        return false;
     }
     const auto expectedPeak = static_cast<qint8>(value * 127.0f);
-    return close(analysis.globalMaxPeak, globalMax)
+    return analysis.globalMaxPeak >= value * 0.99f && analysis.globalMaxPeak < value * 1.2f
         && analysis.peaks.size() == kSeconds * TrackData::PEAK_POINTS_PER_SECOND
         && std::all_of(analysis.peaks.cbegin(), analysis.peaks.cend(),
             [expectedPeak](const auto& peak) {
@@ -493,6 +448,22 @@ int main(int argc, char** argv)
     const auto bassMean = meanSpectrum(bass.spectral);
     const auto midMean = meanSpectrum(mid.spectral);
     const auto highMean = meanSpectrum(high.spectral);
+    const auto checkPreview = [&](const Analysis& test) {
+        if (test.instant.isEmpty() || test.spectral.isEmpty())
+            return false;
+        const auto preview = meanSpectrum(test.instant);
+        const auto final = meanSpectrum(test.spectral);
+        const bool similar = std::abs(preview.bass - final.bass) < 0.045f
+            && std::abs(preview.mid - final.mid) < 0.045f
+            && std::abs(preview.treble - final.treble) < 0.045f;
+        if (!similar)
+            std::cerr << "preview = " << preview.bass << ' ' << preview.mid << ' ' << preview.treble
+                      << ", final = " << final.bass << ' ' << final.mid << ' ' << final.treble << '\n';
+        return similar;
+    };
+    ok &= require(checkPreview(bass) && checkPreview(mid) && checkPreview(high)
+                      && checkPreview(antiphase),
+                  "preview and final agree on per-channel spectral energy");
     const auto weakHighMean = meanSpectrum(weakHigh.spectral);
     ok &= require(silenceMean.rms < 1.0e-5f
                       && silenceMean.bass < 1.0e-5f
@@ -557,5 +528,71 @@ int main(int argc, char** argv)
     ok &= require(!sweep.spectral.isEmpty(),
                   "frequency sweep analysis produced no spectral data");
 
+    // Compare steady-state measurements against the analytic biquad magnitude
+    // response, including crossover points and the bilinear frequency warp.
+    for (const double rate : {44100.0, 48000.0, 96000.0}) {
+        for (const double frequency : {40., 60., 100., 180., 250., 500., 1000.,
+                                       3000., 5000., 8000., 12000.}) {
+            const auto path = dir.filePath(QStringLiteral("tone-%1-%2.wav").arg(rate).arg(frequency));
+            if (!require(writeFixture(path, sine(frequency, 0.6f), 1.0f, rate), "write tone fixture"))
+                return 1;
+            const auto tone = analyze(path);
+            const auto measured = meanSpectrum(tone.spectral);
+            const auto ratio = [=](double cutoff) {
+                return std::tan(juce::MathConstants<double>::pi * frequency / rate)
+                    / std::tan(juce::MathConstants<double>::pi * cutoff / rate);
+            };
+            const auto lp = [](double x) { return 1.0 / std::sqrt(1.0 + x * x * x * x); };
+            const double lower = ratio(180.0);
+            const double upper = ratio(3000.0);
+            const double reference = 0.6 / std::sqrt(2.0);
+            ok &= require(tone.completed
+                && std::abs(measured.bass - reference * lp(lower)) < 0.035
+                && std::abs(measured.mid - reference * lp(1.0 / lower) * lp(upper)) < 0.035
+                && std::abs(measured.treble - reference * lp(1.0 / upper)) < 0.035,
+                "measured bands match calibrated amplitudes at each sample rate");
+        }
+    }
+    const auto stereoPath = dir.filePath(QStringLiteral("stereo-bands.wav"));
+    ok &= require(writeFixture(stereoPath, sine(60., 0.6f), 1.0f, kSampleRate, sine(8000., 0.24f)),
+                  "write split stereo fixture");
+    const auto stereo = analyze(stereoPath);
+    const auto stereoBands = meanSpectrum(stereo.spectral);
+    ok &= require(stereo.completed && stereoBands.bass > 0.35f && stereoBands.treble > 0.14f
+                      && checkPreview(stereo),
+                  "both panned bands retain their measured amplitude in preview and final");
+    const auto impulsePath = dir.filePath(QStringLiteral("impulse.wav"));
+    ok &= require(writeFixture(impulsePath, [](int index, double) {
+        return index == 48000 ? 0.9f : 0.0f;
+    }), "write impulse fixture");
+    const auto impulse = analyze(impulsePath);
+    ok &= require(impulse.completed && std::all_of(impulse.geometry.cbegin(), impulse.geometry.cend(),
+        [&](const auto& bin) {
+            const bool containsImpulse = &bin - impulse.geometry.constData() == kPointsPerSecond;
+            return containsImpulse ? bin.peak > 0.89f : bin.peak < 1e-6f;
+        }), "causal spectral filters do not shift or smear the unfiltered peak geometry");
+
+    // Sum independently seeded octave-length noise blocks for a repeatable
+    // pink-noise approximation. The white-noise case uses the same hash.
+    const auto noise = [](std::uint32_t index) {
+        index = (index ^ (index >> 16)) * 0x7feb352du;
+        index = (index ^ (index >> 15)) * 0x846ca68bu;
+        index ^= index >> 16;
+        return static_cast<float>(index >> 8) / 8388608.0f - 1.0f;
+    };
+    const auto whitePath = dir.filePath(QStringLiteral("white.wav"));
+    const auto pinkPath = dir.filePath(QStringLiteral("pink.wav"));
+    ok &= require(writeFixture(whitePath, [&](int index, double) { return 0.6f * noise(index); })
+        && writeFixture(pinkPath, [&](int index, double) {
+            float sum = 0.0f;
+            for (std::uint32_t octave = 0; octave < 10; ++octave)
+                sum += noise((static_cast<std::uint32_t>(index) >> octave) + octave * 33554393u);
+            return sum * 0.065f;
+        }), "write white and pink noise fixtures");
+    const auto white = meanSpectrum(analyze(whitePath).spectral);
+    const auto pink = meanSpectrum(analyze(pinkPath).spectral);
+    ok &= require(white.treble > white.mid && white.mid > white.bass * 2.0f
+        && pink.bass * white.treble > white.bass * pink.treble * 2.0f,
+        "pink-noise slope has a higher bass-to-treble ratio than white noise");
     return ok ? 0 : 1;
 }

@@ -6,6 +6,8 @@
 #include "waveform/WaveformVisualStyle.h"
 
 #include <QElapsedTimer>
+#include <QPainter>
+#include <QPainterPath>
 
 #include <algorithm>
 #include <array>
@@ -126,8 +128,7 @@ void writeAntialiasedVerticalStroke(QImage& image,
                                     int red,
                                     int green,
                                     int blue,
-                                    int maximumAlpha,
-                                    bool blendOver = false)
+                                    int maximumAlpha)
 {
     const int height = image.height();
     if (physicalX < 0 || physicalX >= image.width() || height <= 0)
@@ -139,16 +140,20 @@ void writeAntialiasedVerticalStroke(QImage& image,
     const int first = std::clamp(static_cast<int>(std::floor(top)), 0, height - 1);
     const int last = std::clamp(static_cast<int>(std::ceil(bottom)) - 1,
                                 first, height - 1);
+    const auto fullInk = qPremultiply(qRgba(red, green, blue, maximumAlpha));
+    const auto stride = image.bytesPerLine() / static_cast<qsizetype>(sizeof(QRgb));
+    // Detach once per layer. QImage::scanLine() on each covered pixel pays
+    // the mutable-image check repeatedly, especially across a tall RMS core.
+    auto* target = reinterpret_cast<QRgb*>(image.scanLine(first)) + physicalX;
     for (int physicalY = first; physicalY <= last; ++physicalY) {
-        const float coverage = waveform_visual::verticalPixelCoverage(
-            top, bottom, physicalY);
-        const int alpha = std::clamp(static_cast<int>(std::lround(
-            static_cast<double>(maximumAlpha) * coverage)), 0, 255);
+        const bool edge = physicalY == first || physicalY == last;
+        const int alpha = edge ? static_cast<int>(std::lround(maximumAlpha
+            * waveform_visual::verticalPixelCoverage(top, bottom, physicalY))) : maximumAlpha;
         if (alpha == 0)
             continue;
-        auto& pixel = reinterpret_cast<QRgb*>(image.scanLine(physicalY))[physicalX];
-        const auto ink = qPremultiply(qRgba(red, green, blue, alpha));
-        if (blendOver && alpha < 255) {
+        auto& pixel = target[(physicalY - first) * stride];
+        const auto ink = alpha == maximumAlpha ? fullInk : qPremultiply(qRgba(red, green, blue, alpha));
+        if (alpha < 255) {
             const auto behind = [alpha](int channel) {
                 return (channel * (255 - alpha) + 127) / 255;
             };
@@ -164,26 +169,15 @@ void writeAntialiasedVerticalStroke(QImage& image,
 
 void writeVisualStroke(QImage& image, int physicalX, double top, double bottom,
                        const waveform_visual::WaveformVisual& visual,
-                       float opacityScale = 1.0f)
+                       double baseline, double scale, bool overview,
+                       float audibleGain = 1.0f, float opacityScale = 1.0f)
 {
-    const auto write = [&](const waveform_visual::Rgb8& color,
-                           float opacity, double begin, double end) {
-        if (opacity <= 0.0f || end <= begin)
-            return;
-        const double componentTop = top + (bottom - top) * begin;
-        const double componentBottom = top + (bottom - top) * end;
-        writeAntialiasedVerticalStroke(
-            image, physicalX, componentTop, componentBottom,
-            color[0], color[1], color[2],
-            std::clamp(static_cast<int>(std::lround(
-                std::clamp(opacity * opacityScale, 0.0f, 1.0f) * 255.0f)),
-            0, 255));
-    };
-    write(visual.geometryColor, visual.geometryOpacity, 0.0, 1.0);
-    for (std::uint8_t index = 0; index < visual.componentCount; ++index) {
-        const auto& component = visual.components[index];
-        write(component.color, component.opacity, component.begin, component.end);
-    }
+    waveform_visual::drawLayers(visual, top, bottom, baseline, scale, overview,
+        false, audibleGain, [&](const auto& layer, double begin, double end) {
+            writeAntialiasedVerticalStroke(image, physicalX, begin, end,
+                layer.color[0], layer.color[1], layer.color[2],
+                static_cast<int>(std::lround(layer.opacity * opacityScale * 255.0f)));
+        });
 }
 
 void writeEnvelopeContour(QImage& image, int x, double top, double bottom,
@@ -192,7 +186,7 @@ void writeEnvelopeContour(QImage& image, int x, double top, double bottom,
 {
     const auto write = [&](double begin, double end) {
         writeAntialiasedVerticalStroke(image, x, begin, end,
-                                       color[0], color[1], color[2], alpha, true);
+                                       color[0], color[1], color[2], alpha);
     };
     if (bottom - top <= upperWidth + lowerWidth) {
         write(top, bottom);
@@ -604,6 +598,8 @@ WaveformTileRasterizer::rasterizeOverview(const OverviewRenderRequest& request)
     if (sourceBegin >= sourceEnd || totalLineCount == 0)
         return result;
 
+    const auto style = waveform_visual::normalizeStyle(request.key.renderStyle);
+    const bool rgb = style == waveform_visual::WaveformRenderStyle::Rgb;
     for (int x = 0; x < width; ++x) {
         const long double sourceRange = static_cast<long double>(
             sourceEnd - sourceBegin);
@@ -622,43 +618,27 @@ WaveformTileRasterizer::rasterizeOverview(const OverviewRenderRequest& request)
                 lineEnd * static_cast<long double>(request.samples->size())
                 / static_cast<long double>(totalLineCount)))));
         float peak = 0.0f;
-        float rmsSum = 0.0f;
-        float bass = 0.0f;
-        float mid = 0.0f;
-        float treble = 0.0f;
-        float colorWeight = 0.0f;
-        for (auto index = begin;
-             index < std::min(end, request.samples->size()); ++index) {
+        waveform_visual::BandPower power;
+        for (auto index = begin; index < end; ++index) {
             const auto& sample = (*request.samples)[index];
-            peak = std::max(peak, sample.rms);
-            rmsSum += sample.rms;
-            const float weight = std::max(0.01f, sample.rms);
-            bass += sample.bass * weight;
-            mid += sample.mid * weight;
-            treble += sample.treble * weight;
-            colorWeight += weight;
+            peak = std::max({peak, sample.peak, sample.rms});
+            power.add({sample.bass, sample.mid, sample.treble, sample.rms});
         }
-        if (colorWeight <= 0.0f)
+        const auto bands = power.amplitudes();
+        const float energy = waveform_visual::foldedEnergy(bands.rms, peak);
+        if (energy <= 0.0f)
             continue;
-        const float mean = rmsSum / static_cast<float>(std::max<std::size_t>(1, end - begin));
-        const float energy = waveform_visual::foldedEnergy(mean, peak);
-        if (energy <= 0.001f)
-            continue;
-        const float inverseWeight = 1.0f / colorWeight;
-        const auto visual = waveform_visual::map(
-            waveform_visual::normalizeStyle(request.key.renderStyle),
-            {bass * inverseWeight, mid * inverseWeight,
-             treble * inverseWeight, energy});
-        const double amplitude = waveform_visual::logarithmicAmplitude(energy);
+        const auto visual = waveform_visual::map(style, bands);
+        const double amplitude = rgb ? peak : waveform_visual::logarithmicAmplitude(energy);
         double top = centre - amplitude * halfHeight;
         double bottom = centre + amplitude * halfHeight;
-        if (bottom - top < 1.0) {
+        if (!rgb && bottom - top < 1.0) {
             const double middle = (top + bottom) * 0.5;
             top = middle - 0.5;
             bottom = middle + 0.5;
         }
         writeVisualStroke(result->image, x, top, bottom, visual,
-                          155.0f / 248.0f);
+                          centre, halfHeight, true);
     }
     return result;
 }
@@ -736,11 +716,12 @@ WaveformTileRasterizer::rasterize(const RenderTileRequest& request)
 
     result->image = QImage(imageWidth, imageHeight,
                            QImage::Format_ARGB32_Premultiplied);
-    // A complete detail tile is an opaque replacement for the coarse overview.
+    // Normal detail tiles replace the coarse overview with an opaque base.
+    // The stem shader instead requests a transparent source and adds its own base.
     // Every physical column carries a source aggregate, so fractional GPU
     // translation interpolates adjacent audio columns instead of moving a
     // synthetic one-pixel picket-fence mask through the display grid.
-    result->image.fill(static_cast<QRgb>(request.key.backgroundRgba));
+    result->image.fill(qPremultiply(static_cast<QRgb>(request.key.backgroundRgba)));
 
     const auto verticalLayout = verticalMarkerLayout(
         static_cast<float>(request.logicalHeight));
@@ -757,13 +738,21 @@ WaveformTileRasterizer::rasterize(const RenderTileRequest& request)
     const bool interpolateEnvelope = request.physicalPixelsPerLine > 1.0;
     const bool useEnvelopeCurve = request.physicalPixelsPerLine >= kEnvelopeCurveMinPhysicalScale;
     const auto renderStyle = waveform_visual::normalizeStyle(request.key.renderStyle);
+    const bool rgb = renderStyle == waveform_visual::WaveformRenderStyle::Rgb;
     const double contourZoom = std::clamp((request.physicalPixelsPerLine - 2.0) / 6.0, 0.0, 1.0);
     const double contourMix = contourZoom * contourZoom * (3.0 - 2.0 * contourZoom);
-    const float fillOpacity = static_cast<float>(std::lerp(1.0, 0.18, contourMix));
-    const auto contourAlpha = static_cast<int>(std::lround(230.0 * contourMix));
+    const float fillOpacity = rgb ? 1.0f : static_cast<float>(std::lerp(1.0, 0.52, contourMix));
+    const auto contourAlpha = renderStyle == waveform_visual::WaveformRenderStyle::EqColor
+        ? static_cast<int>(std::lround(42.0 + 116.0 * contourMix)) : 0;
     const double contourWidth = 1.5 * request.devicePixelRatio;
-    const double slopeScale = contourAlpha > 0
+    const double slopeScale = contourAlpha > 0 && contourMix > 0.0
         ? halfHeight / (32767.0 * request.physicalPixelsPerLine) : 0.0;
+
+    const bool drawSignal = rgb && request.detailPeaks && !request.detailPeaks->isEmpty();
+    QPainterPath signalPath;
+    QPainterPath mutedPath;
+    int previousSignalColumn = -2;
+    int previousMutedColumn = -2;
 
     for (int physicalX = -kRenderTileFilterGutterPhysicalPixels;
          physicalX < coreWidth + kRenderTileFilterGutterPhysicalPixels;
@@ -840,7 +829,8 @@ WaveformTileRasterizer::rasterize(const RenderTileRequest& request)
             const auto begin = std::min(static_cast<std::uint32_t>(sourceBeginExact), lastLine);
             const auto end = std::clamp(static_cast<std::uint32_t>(std::ceil(sourceEndExact)),
                                         begin + 1, snapshot.totalLineCount);
-            const auto column = waveform::aggregateWaveformColumn(snapshot, {begin, end});
+            const auto column = waveform::aggregateWaveformColumn(
+                snapshot, {begin, end}, waveform::ColumnPurpose::Desktop);
             if (coreColumn && !column.complete)
                 allSourcePresent = false;
             if (!column.hasData)
@@ -854,7 +844,7 @@ WaveformTileRasterizer::rasterize(const RenderTileRequest& request)
             - (envelope.maximum / 32767.0) * halfHeight;
         double bottom = centerY
             - (envelope.minimum / 32767.0) * halfHeight;
-        if ((envelope.minimum != 0.0 || envelope.maximum != 0.0) && bottom - top < 1.0) {
+        if (!rgb && (envelope.minimum != 0.0 || envelope.maximum != 0.0) && bottom - top < 1.0) {
             const double middle = (top + bottom) * 0.5;
             top = middle - 0.5;
             bottom = middle + 0.5;
@@ -862,7 +852,8 @@ WaveformTileRasterizer::rasterize(const RenderTileRequest& request)
 
         const auto visual = waveform_visual::map(renderStyle, envelope.energy);
         const auto writeEnvelope = [&](double y0, double y1, float amplitudeRatio) {
-            writeVisualStroke(result->image, imageX, y0, y1, visual, fillOpacity);
+            writeVisualStroke(result->image, imageX, y0, y1, visual, centerY,
+                              halfHeight, false, amplitudeRatio, fillOpacity);
             if (contourAlpha > 0) {
                 // A steeper edge needs more vertical coverage to stay connected.
                 writeEnvelopeContour(result->image, imageX, y0, y1,
@@ -883,18 +874,49 @@ WaveformTileRasterizer::rasterize(const RenderTileRequest& request)
                     energy, request.stems->gains);
             }
         }
-        if (audible < 0.995f) {
-            // Muted stems: the full mix shape stays as a grey ghost and only
-            // the audible share of the amplitude keeps its colour.
+        if (drawSignal) {
+            const auto& peaks = *request.detailPeaks;
+            const double resolution = static_cast<double>(peaks.size()) / snapshot.totalLineCount;
+            const auto sampleAt = [&](double columnBoundary) {
+                const double position = std::clamp(columnBoundary * resolution - 0.5,
+                                                   0.0, peaks.size() - 1.0);
+                const auto left = static_cast<qsizetype>(position);
+                const auto right = std::min(left + 1, peaks.size() - 1);
+                const auto midpoint = [](const TrackData::PeakFrame& peak) {
+                    return (static_cast<double>(peak.minSample) + peak.maxSample) / (2.0 * 127.0);
+                };
+                return std::lerp(midpoint(peaks[left]), midpoint(peaks[right]), position - left);
+            };
+            const double startAmplitude = sampleAt(sourceBeginExact);
+            const double endAmplitude = sampleAt(sourceEndExact);
+            const auto extend = [&](QPainterPath& path, int& previousColumn, float gain) {
+                const QPointF start(imageX, centerY - startAmplitude * halfHeight * gain);
+                const QPointF end(imageX + 1.0, centerY - endAmplitude * halfHeight * gain);
+                if (previousColumn + 1 != imageX)
+                    path.moveTo(start);
+                path.lineTo(end);
+                previousColumn = imageX;
+            };
+            if (audible < 1.0f)
+                extend(mutedPath, previousMutedColumn, 1.0f);
+            if (audible > 0.0f)
+                extend(signalPath, previousSignalColumn, audible);
+            if (coreColumn)
+                ++result->renderedColumns;
+            continue;
+        }
+        if (audible < 1.0f) {
+            // Match the animated stem overlay's continuous fade near unity.
+            const float ghost = kMutedStemAlpha * std::clamp((1.0f - audible) * 8.0f, 0.0f, 1.0f);
             writeAntialiasedVerticalStroke(
                 result->image, imageX, top, bottom, kMutedStemGrey[0],
                 kMutedStemGrey[1], kMutedStemGrey[2],
-                static_cast<int>(std::lround(kMutedStemAlpha * fillOpacity)));
-            if (contourAlpha > 0) {
+                static_cast<int>(std::lround(ghost * fillOpacity)));
+            if (!rgb && contourMix > 0) {
                 writeEnvelopeContour(result->image, imageX, top, bottom,
                     contourWidth + upperSlope, contourWidth + lowerSlope,
                     {kMutedStemGrey[0], kMutedStemGrey[1], kMutedStemGrey[2]},
-                    static_cast<int>(std::lround(kMutedStemAlpha * contourMix)));
+                    static_cast<int>(std::lround(ghost * contourMix)));
             }
             const double audibleTop = centerY - (centerY - top) * audible;
             const double audibleBottom = centerY + (bottom - centerY) * audible;
@@ -905,6 +927,18 @@ WaveformTileRasterizer::rasterize(const RenderTileRequest& request)
         }
         if (coreColumn)
             ++result->renderedColumns;
+    }
+    if (!signalPath.isEmpty() || !mutedPath.isEmpty()) {
+        QPainter painter(&result->image);
+        painter.setRenderHint(QPainter::Antialiasing);
+        // Tiles are already at physical resolution. Stroke the entire trace
+        // once to keep its weight constant, with joined corners through the gutters.
+        painter.setPen(QPen(QColor(111, 121, 138, 105), 1.0,
+                            Qt::SolidLine, Qt::FlatCap, Qt::RoundJoin));
+        painter.drawPath(mutedPath);
+        painter.setPen(QPen(QColor(170, 214, 240, 235), 1.0,
+                            Qt::SolidLine, Qt::FlatCap, Qt::RoundJoin));
+        painter.drawPath(signalPath);
     }
     result->hasCompleteSourceData = allSourcePresent && result->hasAnySourceData;
     return result;

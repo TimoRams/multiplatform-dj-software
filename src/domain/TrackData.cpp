@@ -1,4 +1,5 @@
 #include "TrackData.h"
+#include "waveform/WaveformVisualStyle.h"
 #include "domain/BeatGridTiming.h"
 #include "analysis/AnalysisTypes.h"
 #include "waveform/WaveformLineBuilder.h"
@@ -243,7 +244,7 @@ bool TrackData::installPreparedWaveformLinesLocked(
 QVector<TrackData::RgbWaveformFrame> TrackData::downsampleOverview(
     const QVector<RgbWaveformFrame>& src, int maxBins)
 {
-    if (src.isEmpty())
+    if (src.isEmpty() || maxBins <= 0)
         return {};
     const int total = src.size();
     const int factor = std::max(1, (total + maxBins - 1) / maxBins);
@@ -251,18 +252,18 @@ QVector<TrackData::RgbWaveformFrame> TrackData::downsampleOverview(
     out.reserve((total + factor - 1) / factor);
     for (int i = 0; i < total; i += factor) {
         const int end = std::min(i + factor, total);
-        float peak = 0.0f, rms = 0.0f, bass = 0.0f, mid = 0.0f, treble = 0.0f;
+        RgbWaveformFrame bin;
+        waveform_visual::BandPower power;
         for (int j = i; j < end; ++j) {
             const auto& f = src[j];
-            peak = std::max(peak, f.peak);
-            rms = std::max(rms, f.rms);
-            bass = std::max(bass, f.bass);
-            mid = std::max(mid, f.mid);
-            treble = std::max(treble, f.treble);
+            bin.peak = std::max(bin.peak, f.peak);
+            power.add({f.bass, f.mid, f.treble, f.rms});
         }
-        RgbWaveformFrame bin;
-        bin.peak = peak; bin.rms = rms; bin.bass = bass;
-        bin.mid = mid; bin.treble = treble;
+        const auto bands = power.amplitudes();
+        bin.rms = bands.rms;
+        bin.bass = bands.bass;
+        bin.mid = bands.mid;
+        bin.treble = bands.treble;
         out.push_back(bin);
     }
     return out;

@@ -6,6 +6,7 @@
 #include "waveform/WaveformVisualStyle.h"
 
 #include <QPainter>
+#include <QQuickWindow>
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -25,42 +26,32 @@ QColor visualColor(const waveform_visual::Rgb8& color, float opacity = 1.0f)
 // scrolling tiles and their fallback overview texture.
 void paintVisualColumn(QPainter* painter, int x, double top, double bottom,
                        const waveform_visual::WaveformVisual& visual,
-                       float opacityScale = 1.0f)
+                       double baseline, double scale, bool rectified,
+                       float audibleGain, float opacityScale)
 {
-    const auto draw = [&](const waveform_visual::Rgb8& color, float opacity,
-                          float begin, float end) {
-        if (opacity <= 0.0f || end <= begin)
-            return;
-        const double y = top + (bottom - top) * begin;
-        const double h = (bottom - top) * (end - begin);
-        painter->fillRect(QRectF(x, y, 1.0, std::max(1.0, h)),
-                          visualColor(color, opacity * opacityScale));
-    };
-    draw(visual.geometryColor, visual.geometryOpacity, 0.0f, 1.0f);
-    for (std::uint8_t index = 0; index < visual.componentCount; ++index) {
-        const auto& component = visual.components[index];
-        draw(component.color, component.opacity, component.begin, component.end);
-    }
+    waveform_visual::drawLayers(visual, top, bottom, baseline, scale, true,
+        rectified, audibleGain, [&](const auto& layer, double begin, double end) {
+            if (end > begin)
+                painter->fillRect(QRectF(x, begin, 1.0, end - begin),
+                                  visualColor(layer.color, layer.opacity * opacityScale));
+        });
+}
+
+// A peak describes the loudest instant inside an overview column. The
+// one-sided overview shows sustained energy so repeated transients do not
+// fill entire sections to the same height.
+float overviewAmplitude(bool rectified, bool rgb, float peak,
+                        float rms, float foldedEnergy) noexcept
+{
+    if (!rgb)
+        return waveform_visual::logarithmicAmplitude(foldedEnergy);
+    // A small measured peak contribution preserves isolated attacks, while
+    // RMS still determines how full sustained sections appear.
+    return rectified ? std::sqrt(std::lerp(rms * rms, peak * peak, 0.12f)) : peak;
 }
 
 const QColor kMutedStemGrey(92, 95, 104, 150);
 
-struct OverviewBin {
-    float rms    = 0.0f;   // max rms in bin (peak energy)
-    float rmsSum = 0.0f;   // sum for mean — used for transient detection
-    float bass   = 0.0f;
-    float mid    = 0.0f;
-    float treble = 0.0f;
-    int   count  = 0;      // number of source frames in this bin
-};
-
-struct RenderCol {
-    QColor color;
-    float bodyH = 0.0f;
-    float tipH  = 0.0f;   // edge highlight height
-    float coreH = 0.0f;   // bright center detail, matching the scrolling waveform
-    float energy = 0.0f;
-};
 
 } // namespace
 
@@ -257,20 +248,23 @@ void OverviewWaveformItem::paintColumn(QPainter* painter, int x, float baseline,
                                        const waveform_visual::WaveformVisual& visual,
                                        float opacityScale) const
 {
-    if (audibleRatio >= 1.0f) {
-        paintVisualColumn(painter, x, baseline - barH, baseline, visual, opacityScale);
-        return;
+    const float maxHeight = m_rectified ? std::max(1.0, height() - 2.0) : height() * 0.5;
+    const auto bottom = [&](float radius) { return m_rectified ? baseline : baseline + radius; };
+    const bool rgb = waveform_visual::normalizeStyle(m_renderStyle) == waveform_visual::WaveformRenderStyle::Rgb;
+    if (audibleRatio < 1.0f) {
+        QColor ghost = kMutedStemGrey;
+        ghost.setAlphaF(ghost.alphaF() * std::clamp((1.0f - audibleRatio) * 8.0f, 0.0f, 1.0f));
+        painter->fillRect(QRectF(x, baseline - barH, 1.0, bottom(barH) - baseline + barH), ghost);
+        if (rgb) {
+            barH *= audibleRatio;
+        } else {
+            const float fullAmplitude = waveform_visual::logarithmicAmplitude(energy);
+            const float audibleAmplitude = waveform_visual::logarithmicAmplitude(energy * audibleRatio);
+            barH = fullAmplitude > 0.0f ? barH * audibleAmplitude / fullAmplitude : 0.0f;
+        }
     }
-    // Muted stems leave a grey ghost of the full mix; the coloured bar shows
-    // only what is still audible, on the same logarithmic height scale.
-    QColor ghost = kMutedStemGrey;
-    ghost.setAlphaF(ghost.alphaF() * std::clamp((1.0f - audibleRatio) * 8.0f, 0.0f, 1.0f));
-    painter->fillRect(QRectF(x, baseline - barH, 1.0, barH), ghost);
-    const float fullAmplitude = waveform_visual::logarithmicAmplitude(energy);
-    const float audibleAmplitude = waveform_visual::logarithmicAmplitude(energy * audibleRatio);
-    const float audibleH = fullAmplitude > 0.0f ? barH * audibleAmplitude / fullAmplitude : 0.0f;
-    if (audibleH >= 0.5f)
-        paintVisualColumn(painter, x, baseline - audibleH, baseline, visual, opacityScale);
+    paintVisualColumn(painter, x, baseline - barH, bottom(barH), visual,
+                      baseline, maxHeight, m_rectified, audibleRatio, opacityScale);
 }
 
 void OverviewWaveformItem::onHotCuesChanged()
@@ -281,56 +275,54 @@ void OverviewWaveformItem::onHotCuesChanged()
 
 void OverviewWaveformItem::paintCompactOverview(QPainter* painter,
                                            const QVector<TrackData::RgbWaveformFrame>& frames,
-                                           int drawWidth, int w, int h)
+                                           int frameCount, int drawWidth, int w, int h)
 {
-    const float baseline = static_cast<float>(h - 1);
-    const float maxBarH  = static_cast<float>(h - 2);
-
-    // One flat rectangle per column: min/max-derived height, one colour read
-    // straight off this bucket's dominant frame. No glow, no highlight, no
-    // second pass — those were what made this strip look shaded/gradiented.
-    painter->setRenderHint(QPainter::Antialiasing, false);
+    const float baseline = m_rectified ? h - 1.0f : h * 0.5f;
+    const float maxBarH = m_rectified ? std::max(1, h - 2) : h * 0.5f;
+    painter->setRenderHint(QPainter::Antialiasing, true);
     painter->setPen(Qt::NoPen);
 
+    const auto style = waveform_visual::normalizeStyle(m_renderStyle);
+    const bool rgb = style == waveform_visual::WaveformRenderStyle::Rgb;
+    frameCount = std::min(frameCount, static_cast<int>(frames.size()));
+    if (frameCount <= 0 || drawWidth <= 0)
+        return;
+
+    const double framesPerPixel = static_cast<double>(frameCount) / drawWidth;
     for (int x = 0; x < drawWidth; ++x) {
-        const int i0 = static_cast<int>((static_cast<int64_t>(x) * frames.size()) / std::max(1, drawWidth));
-        int i1 = static_cast<int>((static_cast<int64_t>(x + 1) * frames.size()) / std::max(1, drawWidth));
-        i1 = std::max(i0 + 1, std::min(i1, static_cast<int>(frames.size())));
+        float peak = 0.0f;
+        waveform_visual::BandPower power;
+        const auto add = [&](int index, double weight) {
+            const auto& frame = frames[index];
+            power.add({frame.bass, frame.mid, frame.treble, frame.rms}, weight);
+        };
 
-        // Height uses the bucket's general loudness (mean+peak), not just its
-        // loudest instant — a single transient (hi-hat, click) shouldn't yank
-        // one column to a wildly different height than its neighbours.
-        // Colour is an rms-weighted mean across the whole bucket rather than
-        // whichever single frame happened to be loudest: picking one "winner"
-        // frame's colour made the strip jump between unrelated hues from
-        // column to column at busy/transient-heavy moments. A weighted mean
-        // gives every column one stable, smoothly-varying colour instead.
-        float peakRms = 0.0f;
-        float rmsSum = 0.0f;
-        float weightedBass = 0.0f;
-        float weightedMid = 0.0f, weightedTreble = 0.0f, colorWeight = 0.0f;
-        for (int i = i0; i < i1; ++i) {
-            const auto& f = frames[i];
-            peakRms = std::max(peakRms, f.rms);
-            rmsSum += f.rms;
-            const float weight = std::max(0.01f, f.rms);
-            weightedBass += f.bass * weight;
-            weightedMid += f.mid * weight;
-            weightedTreble += f.treble * weight;
-            colorWeight += weight;
+        if (m_rectified && rgb && framesPerPixel < 1.0) {
+            // Centre each analysis sample in its interval. Linear sampling
+            // avoids repeating identical columns on wide overview strips.
+            const double position = std::clamp((x + 0.5) * framesPerPixel - 0.5,
+                                               0.0, frameCount - 1.0);
+            const int left = static_cast<int>(position);
+            const int right = std::min(left + 1, frameCount - 1);
+            const float fraction = static_cast<float>(position - left);
+            add(left, 1.0f - fraction);
+            add(right, fraction);
+            peak = std::lerp(frames[left].peak, frames[right].peak, fraction);
+        } else {
+            const double first = x * framesPerPixel;
+            const double last = (x + 1) * framesPerPixel;
+            for (int index = static_cast<int>(first); index < frameCount && index < last; ++index) {
+                const double overlap = std::min(last, index + 1.0) - std::max(first, static_cast<double>(index));
+                add(index, overlap);
+                peak = std::max(peak, frames[index].peak);
+            }
         }
-        if (peakRms <= 0.001f)
+        const auto bands = power.amplitudes();
+        const float energy = waveform_visual::foldedEnergy(bands.rms, peak);
+        if (energy <= 0.0f)
             continue;
-
-        const float meanRms = rmsSum / static_cast<float>(std::max(1, i1 - i0));
-        const float energy = waveform_visual::foldedEnergy(meanRms, peakRms);
-        const float barH = std::clamp(
-            waveform_visual::logarithmicAmplitude(energy), 0.018f, 1.0f) * maxBarH;
-        const float invWeight = 1.0f / std::max(0.01f, colorWeight);
-        const auto visual = waveform_visual::map(
-            waveform_visual::normalizeStyle(m_renderStyle),
-            {weightedBass * invWeight, weightedMid * invWeight,
-             weightedTreble * invWeight, energy});
+        const float barH = overviewAmplitude(m_rectified, rgb, peak, bands.rms, energy) * maxBarH;
+        const auto visual = waveform_visual::map(style, bands);
         paintColumn(painter, x, baseline, barH, energy,
                     drawWidth == w ? stemAudibleRatio(x, w) : 1.0f, visual, 0.95f);
     }
@@ -360,43 +352,33 @@ void OverviewWaveformItem::paintCompactOverviewLines(QPainter* painter,
         return local < chunk->lines->size() ? &(*chunk->lines)[local] : nullptr;
     };
 
+    const auto style = waveform_visual::normalizeStyle(m_renderStyle);
+    const bool rgb = style == waveform_visual::WaveformRenderStyle::Rgb;
     const float maxBarH = static_cast<float>(h - 2);
     for (int x = 0; x < w; ++x) {
         const auto begin = static_cast<std::uint32_t>((static_cast<std::uint64_t>(x) * snapshot.totalLineCount) / w);
         const auto end = std::max(begin + 1u, static_cast<std::uint32_t>(
             (static_cast<std::uint64_t>(x + 1) * snapshot.totalLineCount) / w));
         float peakAmplitude = 0.0f;
-        float amplitudeSum = 0.0f;
-        std::uint64_t rms = 0, bass = 0, mid = 0, treble = 0, weight = 0;
-        int sampleCount = 0;
+        waveform_visual::BandPower power;
+        constexpr float scale = 1.0f / 255.0f;
         for (auto index = begin; index < std::min(end, snapshot.totalLineCount); ++index) {
             const auto* line = lineAt(index);
-            if (!line) continue;
-            const auto magnitude = static_cast<std::uint32_t>(std::max(
-                std::abs(static_cast<int>(line->minimum)), std::abs(static_cast<int>(line->maximum))));
-            const float amplitude = magnitude / 32767.0f;
-            peakAmplitude = std::max(peakAmplitude, amplitude);
-            amplitudeSum += amplitude;
-            ++sampleCount;
-            const auto lineWeight = std::max(1u, magnitude);
-            rms += line->rms * lineWeight;
-            bass += line->bass * lineWeight;
-            mid += line->mid * lineWeight;
-            treble += line->treble * lineWeight;
-            weight += lineWeight;
+            if (!line || !(line->flags & waveform_line_flags::kAvailable))
+                continue;
+            const auto magnitude = std::max(-static_cast<int>(line->minimum),
+                                            static_cast<int>(line->maximum));
+            peakAmplitude = std::max(peakAmplitude, magnitude / 32767.0f);
+            power.add({line->bass * scale, line->mid * scale,
+                       line->treble * scale, line->rms * scale});
         }
-        if (weight == 0) continue;
-        const float meanAmplitude = amplitudeSum / static_cast<float>(std::max(1, sampleCount));
-        const float energy = waveform_visual::foldedEnergy(
-            meanAmplitude, peakAmplitude);
-        m_overviewHeights[x] = waveform_visual::logarithmicAmplitude(energy) * maxBarH;
+        if (power.count == 0.0)
+            continue;
+        const auto bands = power.amplitudes();
+        const float energy = waveform_visual::foldedEnergy(bands.rms, peakAmplitude);
+        m_overviewHeights[x] = overviewAmplitude(true, rgb, peakAmplitude, bands.rms, energy) * maxBarH;
         m_overviewEnergies[x] = energy;
-        const auto visual = waveform_visual::map(
-            waveform_visual::normalizeStyle(m_renderStyle), {
-                static_cast<float>(bass / weight) / 255.0f,
-                static_cast<float>(mid / weight) / 255.0f,
-                static_cast<float>(treble / weight) / 255.0f,
-                static_cast<float>(rms / weight) / 255.0f});
+        const auto visual = waveform_visual::map(style, bands);
         m_overviewVisuals[x] = visual;
     }
 
@@ -410,11 +392,11 @@ void OverviewWaveformItem::paintCompactOverviewLines(QPainter* painter,
 void OverviewWaveformItem::paintPreparedOverviewLines(QPainter* painter, int w, int h)
 {
     const float baseline = static_cast<float>(h - 1);
-    painter->setRenderHint(QPainter::Antialiasing, false);
+    painter->setRenderHint(QPainter::Antialiasing, true);
     painter->setBrush(Qt::NoBrush);
     for (int x = 0; x < w; ++x) {
         const float barH = m_overviewHeights[x];
-        if (barH <= 0.5f) continue;
+        if (barH <= 0.0f) continue;
         paintColumn(painter, x, baseline, barH, m_overviewEnergies[x],
                     stemAudibleRatio(x, w), m_overviewVisuals[x], 0.92f);
     }
@@ -425,8 +407,21 @@ void OverviewWaveformItem::paint(QPainter* painter)
     const int w = std::max(1, static_cast<int>(width()));
     const int h = std::max(1, static_cast<int>(height()));
 
+    const qreal dpr = window() ? window()->effectiveDevicePixelRatio() : 1.0;
+    const QSize physicalSize(static_cast<int>(std::ceil(w * dpr)), static_cast<int>(std::ceil(h * dpr)));
+    const auto cacheMatches = [&] {
+        return m_frameCache.size() == physicalSize && m_frameCache.devicePixelRatio() == dpr;
+    };
+    const auto clearCache = [&] {
+        if (!cacheMatches()) {
+            m_frameCache = QImage(physicalSize, QImage::Format_ARGB32_Premultiplied);
+            m_frameCache.setDevicePixelRatio(dpr);
+        }
+        m_frameCache.fill(Qt::transparent);
+    };
+
     if (!m_engine || !m_engine->hasTrack() || !m_engine->getTrackData()) {
-        if (!m_frameCache.isNull() && m_frameCache.size() == QSize(w, h))
+        if (cacheMatches())
             painter->drawImage(0, 0, m_frameCache);
         return;
     }
@@ -440,21 +435,9 @@ void OverviewWaveformItem::paint(QPainter* painter)
     // analysis is running.  Switching to a sparse line-store snapshot halfway
     // through analysis used to make the overview jump into a flat block.
     //
-    // The rectified (single-sided "skyline") path below used to be gated by
-    // h <= 56, on the assumption that deck overview strips are always that
-    // short. DeckTrackInfoPanel.qml actually sizes them to 60 * scale, and
-    // scale reaches 1.0 on any panel wider than 720px — so on ordinary
-    // window sizes this strip silently fell through to the tall, multi-pass
-    // glow/core/tip-highlight renderer further down, which is exactly the
-    // soft gradient/fade look at the peaks that shouldn't be there. Every
-    // rectified overview now uses this same flat, line-based path
-    // regardless of height; only the (currently unused) non-rectified,
-    // mirrored overview still falls through to the renderer below.
     if (m_rectified && !hasOverview
         && lineSnapshot && lineSnapshot->totalLineCount > 0) {
-        if (m_frameCache.size() != QSize(w, h))
-            m_frameCache = QImage(w, h, QImage::Format_ARGB32_Premultiplied);
-        m_frameCache.fill(Qt::transparent);
+        clearCache();
         QPainter cachePainter(&m_frameCache);
         paintCompactOverviewLines(&cachePainter, *lineSnapshot, w, h);
         cachePainter.end();
@@ -471,7 +454,7 @@ void OverviewWaveformItem::paint(QPainter* painter)
     const QVector<TrackData::RgbWaveformFrame>& frames = hasOverview
         ? *overviewSnapshot : progressiveOvr;
     if (frames.isEmpty()) {
-        if (!m_frameCache.isNull() && m_frameCache.size() == QSize(w, h))
+        if (cacheMatches())
             painter->drawImage(0, 0, m_frameCache);
         paintCueMarkers(painter, w, h);
         return;
@@ -487,213 +470,14 @@ void OverviewWaveformItem::paint(QPainter* painter)
                              / std::max(1, td->getTotalExpected())),
             0, TrackData::kProgressiveBins);
 
-    // Deck overview: compact rectified path — fast, stable, no multi-pass glow.
-    if (m_rectified) {
-        const int drawWidth = hasOverview
-            ? w
-            : std::clamp(
-                static_cast<int>(std::llround(
-                    (static_cast<double>(analyzedFrames) / static_cast<double>(totalExpected))
-                    * static_cast<double>(w))),
-                0, w);
-
-        if (m_frameCache.size() != QSize(w, h))
-            m_frameCache = QImage(w, h, QImage::Format_ARGB32_Premultiplied);
-        m_frameCache.fill(Qt::transparent);
-
-        QPainter cachePainter(&m_frameCache);
-        paintCompactOverview(&cachePainter, frames, std::max(1, drawWidth), w, h);
-        cachePainter.end();
-        painter->drawImage(0, 0, m_frameCache);
-        paintCueMarkers(painter, w, h);
-        return;
-    }
-
-    painter->fillRect(boundingRect(), Qt::transparent);
-    const float baseline = m_rectified ? static_cast<float>(h - 1) : static_cast<float>(h) * 0.5f;
-    const float maxBarH = m_rectified ? static_cast<float>(h - 1) : static_cast<float>(h) * 0.5f;
-
-    painter->setRenderHint(QPainter::Antialiasing, false);
-    painter->setRenderHint(QPainter::TextAntialiasing, true);
-    painter->setPen(Qt::NoPen);
-
-    const int drawWidth = std::clamp(
-        static_cast<int>(std::llround((static_cast<double>(analyzedFrames) / static_cast<double>(totalExpected)) * static_cast<double>(w))),
-        0,
-        w);
-
-    std::vector<OverviewBin> bins(static_cast<size_t>(drawWidth));
-
-    for (int x = 0; x < drawWidth; ++x) {
-        const int i0 = static_cast<int>((static_cast<int64_t>(x) * analyzedFrames) / std::max(1, drawWidth));
-        int i1 = static_cast<int>((static_cast<int64_t>(x + 1) * analyzedFrames) / std::max(1, drawWidth));
-        i1 = std::max(i0 + 1, std::min(i1, analyzedFrames));
-
-        OverviewBin bin;
-
-        for (int i = i0; i < i1; ++i) {
-            const auto& f = frames[i];
-            bin.rms    = std::max(bin.rms,    f.rms);
-            bin.rmsSum += f.rms;
-            ++bin.count;
-            bin.bass = std::max(bin.bass, f.bass);
-            bin.mid    = std::max(bin.mid,    f.mid);
-            bin.treble = std::max(bin.treble, f.treble);
-        }
-
-        bins[static_cast<size_t>(x)] = bin;
-    }
-
-
-    // ── Height computation: log1p compression + transient emphasis ──────────────
-    // log1p(rms × k) / log1p(k) expands the lower dynamic range so breakdowns and
-    // builds show as shorter-but-visible bars rather than a flat near-zero baseline.
-    // Transient bins (peak >> mean) receive a small extra boost so kicks / snares
-    // remain readable as slightly taller bars against their section background.
-    std::vector<float> rawH(static_cast<size_t>(drawWidth));
-    for (int x = 0; x < drawWidth; ++x) {
-        const auto& b = bins[static_cast<size_t>(x)];
-        if (b.rms <= 0.001f) { rawH[static_cast<size_t>(x)] = 0.0f; continue; }
-        const float logH    = std::log1p(b.rms * 9.0f) / std::log1p(9.0f);
-        const float rmsMean = b.count > 0 ? b.rmsSum / static_cast<float>(b.count) : b.rms;
-        const float tBoost  = std::clamp((b.rms - rmsMean) / (rmsMean + 0.02f), 0.0f, 0.25f);
-        rawH[static_cast<size_t>(x)] = std::clamp(logH + tBoost * 0.08f, 0.0f, 1.0f);
-    }
-
-    // ── Gaussian-approximate temporal smoothing ──────────────────────────────────
-    // Two passes of a symmetric 3-tap kernel [0.25, 0.50, 0.25] → σ ≈ √2 pixels.
-    // Removes per-bin noise so drops, builds, and breakdowns read as smooth regions.
-    // Peak preservation: restore 82% of the pre-smooth height so transients remain
-    // slightly taller than their smoothed neighbors.
-    std::vector<float> smoothH = rawH;
-    for (int pass = 0; pass < 2; ++pass) {
-        std::vector<float> tmp = smoothH;
-        for (int x = 1; x < drawWidth - 1; ++x) {
-            tmp[static_cast<size_t>(x)] =
-                smoothH[static_cast<size_t>(x - 1)] * 0.25f +
-                smoothH[static_cast<size_t>(x)]     * 0.50f +
-                smoothH[static_cast<size_t>(x + 1)] * 0.25f;
-        }
-        smoothH = std::move(tmp);
-    }
-    for (int x = 0; x < drawWidth; ++x) {
-        smoothH[static_cast<size_t>(x)] = std::max(
-            smoothH[static_cast<size_t>(x)],
-            rawH[static_cast<size_t>(x)] * 0.82f);
-    }
-
-    const auto style = waveform_visual::normalizeStyle(m_renderStyle);
-    if (style == waveform_visual::WaveformRenderStyle::ThreeBand) {
-        for (int x = 0; x < drawWidth; ++x) {
-            const auto& bin = bins[static_cast<size_t>(x)];
-            if (bin.rms <= 0.0001f)
-                continue;
-            const float bodyH = smoothH[static_cast<size_t>(x)] * maxBarH;
-            const auto visual = waveform_visual::map(style,
-                {bin.bass, bin.mid, bin.treble, bin.rms});
-            // The same high/mid/bass lanes as scrolling tiles.  Geometry still
-            // spans the full waveform body; only the independently meaningful
-            // band components are partitioned inside that silhouette.
-            paintVisualColumn(painter, x, baseline - bodyH,
-                              baseline + bodyH, visual, 0.95f);
-        }
-    } else {
-    // ── Render column computation ────────────────────────────────────────────────
-    std::vector<RenderCol> cols(static_cast<size_t>(drawWidth));
-    for (int x = 0; x < drawWidth; ++x) {
-        const auto& bin = bins[static_cast<size_t>(x)];
-        if (bin.rms <= 0.0001f) continue;
-        const float rms   = std::clamp(bin.rms, 0.0f, 1.0f);
-        const float bodyH = smoothH[static_cast<size_t>(x)] * maxBarH;
-        const auto visual = waveform_visual::map(style,
-            {bin.bass, bin.mid, bin.treble, rms});
-        cols[static_cast<size_t>(x)] = {
-            visualColor(visual.components[0].color),
-            bodyH,
-            bodyH * 0.18f,
-            std::max(0.8f, bodyH * 0.22f),
-            rms
-        };
-    }
-
-    // ── Overview rendering: 3 passes ─────────────────────────────────────────────
-    if (m_rectified) {
-        const QColor rail(255, 255, 255, 24);
-        painter->setBrush(rail);
-        painter->drawRect(QRectF(0.0, baseline - 1.0, drawWidth, 1.0));
-    }
-
-    // Pass 1: Soft dynamic glow. Louder regions get more bloom so the overview
-    // reads like a transparent energy map instead of a flat bar graph.
-    for (int x = 0; x < drawWidth; ++x) {
-        const auto& col = cols[static_cast<size_t>(x)];
-        if (col.bodyH <= 0.0f) continue;
-        const auto& c = col.color;
-        const int alpha = std::clamp(static_cast<int>(18 + col.energy * 34.0f), 18, 52);
-        painter->setBrush(QColor(c.red(), c.green(), c.blue(), alpha));
-        const double glowH = static_cast<double>(col.bodyH) * (1.20 + col.energy * 0.18);
-        if (m_rectified) {
-            painter->drawRect(QRectF(x - 1.0, baseline - glowH, 3.0, glowH + 1.0));
-            if (col.bodyH > maxBarH * 0.34f)
-                painter->drawRect(QRectF(x - 2.0, baseline - glowH * 0.82, 5.0, glowH * 0.82 + 1.0));
-        } else {
-            painter->drawRect(QRectF(x - 0.5, baseline - glowH, 2.0, 2.0 * glowH + 1.0));
-        }
-    }
-
-    // Pass 2: Main body. Rectified overview is intentionally translucent so
-    // overlays and dense sections keep depth instead of becoming solid blocks.
-    for (int x = 0; x < drawWidth; ++x) {
-        const auto& col = cols[static_cast<size_t>(x)];
-        if (col.bodyH <= 0.0f) continue;
-        const auto& c = col.color;
-        const int alpha = m_rectified
-            ? std::clamp(static_cast<int>(145 + col.energy * 80.0f), 145, 225)
-            : 235;
-        painter->setBrush(QColor(c.red(), c.green(), c.blue(), alpha));
-        if (m_rectified) {
-            painter->drawRect(QRectF(x, baseline - col.bodyH, 1.0, col.bodyH + 1.0));
-        } else {
-            painter->drawRect(QRectF(x, baseline - col.bodyH, 1.0, 2.0 * col.bodyH + 1.0));
-        }
-    }
-
-    // Pass 3: Inner energy detail.
-    for (int x = 0; x < drawWidth; ++x) {
-        const auto& col = cols[static_cast<size_t>(x)];
-        if (col.bodyH <= 1.0f) continue;
-        const auto& c = col.color;
-        const int cr = c.red()   + (255 - c.red())   * 52 / 100;
-        const int cg = c.green() + (255 - c.green()) * 52 / 100;
-        const int cb = c.blue()  + (255 - c.blue())  * 52 / 100;
-        painter->setBrush(QColor(cr, cg, cb, m_rectified ? 180 : 245));
-        if (m_rectified) {
-            const double y = baseline - std::max(1.0f, col.bodyH * 0.70f);
-            painter->drawRect(QRectF(x, y, 1.0, std::min<double>(col.coreH, baseline - y + 1.0)));
-        } else {
-            painter->drawRect(QRectF(x, baseline - col.coreH * 0.5f, 1.0, col.coreH));
-        }
-    }
-
-    // Pass 4: Edge highlight — energy peaks glow at the waveform silhouette.
-    for (int x = 0; x < drawWidth; ++x) {
-        const auto& col = cols[static_cast<size_t>(x)];
-        if (col.tipH <= 0.5f) continue;
-        const auto& c = col.color;
-        const int tr = c.red()   + (255 - c.red())   * 65 / 100;
-        const int tg = c.green() + (255 - c.green()) * 65 / 100;
-        const int tb = c.blue()  + (255 - c.blue())  * 65 / 100;
-        painter->setBrush(QColor(tr, tg, tb, m_rectified ? 205 : 255));
-        if (m_rectified) {
-            painter->drawRect(QRectF(x, baseline - col.bodyH, 1.0, std::max(0.7f, col.tipH * 0.72f)));
-        } else {
-            // Bright tip at both the top and bottom edges of the symmetric bar.
-            painter->drawRect(QRectF(x, baseline - col.bodyH, 1.0, col.tipH + 0.5));
-            painter->drawRect(QRectF(x, baseline + col.bodyH - col.tipH, 1.0, col.tipH + 0.5));
-        }
-    }
-
-    }
+    const int drawWidth = hasOverview ? w : std::clamp(
+        static_cast<int>(std::llround(static_cast<double>(analyzedFrames)
+                                     / totalExpected * w)), 0, w);
+    clearCache();
+    QPainter cachePainter(&m_frameCache);
+    paintCompactOverview(&cachePainter, frames, analyzedFrames, drawWidth, w, h);
+    cachePainter.end();
+    painter->drawImage(0, 0, m_frameCache);
 
     paintCueMarkers(painter, w, h);
 }

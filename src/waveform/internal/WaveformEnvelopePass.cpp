@@ -9,19 +9,6 @@
 #include <thread>
 #include <vector>
 
-struct FiltState {
-    std::vector<float> low1, low2;
-    std::vector<float> mid1, mid2;
-    std::vector<float> high1, high2;
-
-    void reset(int numCh, double) {
-        const size_t n = static_cast<size_t>(numCh);
-        low1.assign(n, 0.0f); low2.assign(n, 0.0f);
-        mid1.assign(n, 0.0f); mid2.assign(n, 0.0f);
-        high1.assign(n, 0.0f); high2.assign(n, 0.0f);
-    }
-};
-
 namespace {
 
 // Raw (un-normalized) band envelope state at the end of one waveform bin.
@@ -38,26 +25,56 @@ struct RawBin {
 // Peak mipmap entry: signed min/max of the mono downmix over a sub-bin.
 struct RawPeak { float minRaw = 0.0f; float maxRaw = 0.0f; };
 
-// Fixed filter coefficients for the 4-band bank described below. They depend
-// only on the sample rate; the priority prologue and sequential pass each keep
-// their own FiltState.
-struct BandCoefficients {
-    float low = 0.0f;
-    float high = 0.0f;
+// Two-pole Butterworth sections at 180 Hz and 3 kHz. The mid band
+// cascades the low high-pass and upper low-pass; the high band uses the
+// upper high-pass directly. These are measurements, not a resynthesis bank.
+struct Biquad {
+    float b0, b1, b2, a1, a2;
 
-    static BandCoefficients forSampleRate(double sampleRate)
+    static Biquad butterworth(double sampleRate, double cutoff, bool highPass)
     {
-        const float sr = static_cast<float>(sampleRate);
-        // 1-pole LP coefficient: a = 2*pi*fc / (2*pi*fc + sr).
-        const auto lpCoef1 = [sr](float fc) {
-            const float w = 2.0f * juce::MathConstants<float>::pi * fc / sr;
-            return w / (w + 1.0f);
-        };
-        BandCoefficients c;
-        c.low = lpCoef1(400.0f);
-        c.high = lpCoef1(4000.0f);
-        return c;
+        const double omega = 2.0 * juce::MathConstants<double>::pi
+            * std::min(cutoff / sampleRate, 0.45);
+        const double cosine = std::cos(omega);
+        const double inverse = 1.0 / (1.0 + std::sin(omega) / std::sqrt(2.0));
+        const auto edge = static_cast<float>(
+            (1.0 + (highPass ? cosine : -cosine)) * 0.5 * inverse);
+        return {edge, (highPass ? -2.0f : 2.0f) * edge, edge,
+                static_cast<float>(-2.0 * cosine * inverse),
+                static_cast<float>(2.0 * inverse - 1.0)};
     }
+
+    struct Delay {
+        float first = 0.0f;
+        float second = 0.0f;
+    };
+
+    float process(float input, Delay& delay) const noexcept
+    {
+        const float output = b0 * input + delay.first;
+        delay.first = b1 * input - a1 * output + delay.second;
+        delay.second = b2 * input - a2 * output;
+        return output;
+    }
+};
+
+struct BandCoefficients {
+    Biquad bass, midHighPass, midLowPass, treble;
+
+    static BandCoefficients forSampleRate(double rate)
+    {
+        return {Biquad::butterworth(rate, 180.0, false),
+                Biquad::butterworth(rate, 180.0, true),
+                Biquad::butterworth(rate, 3000.0, false),
+                Biquad::butterworth(rate, 3000.0, true)};
+    }
+};
+
+struct FiltState {
+    struct Channel {
+        Biquad::Delay bass, midHighPass, midLowPass, treble;
+    };
+    std::array<Channel, 8> channels{};
 };
 
 // Sequential block window over a decoder.
@@ -72,11 +89,12 @@ class DecodeWindow final
 public:
     static constexpr int kCapacitySamples = 1 << 16;
 
-    DecodeWindow(juce::AudioFormatReader& reader, juce::int64 totalSamples)
+    DecodeWindow(juce::AudioFormatReader& reader, juce::int64 totalSamples,
+                 int capacity = kCapacitySamples)
         : m_reader(reader)
         , m_totalSamples(totalSamples)
         , m_buffer(std::max(1, static_cast<int>(reader.numChannels)),
-                   kCapacitySamples)
+                   capacity)
     {
     }
 
@@ -84,11 +102,11 @@ public:
     // window, or -1 when the range cannot be served.
     int acquire(juce::int64 start, int length)
     {
-        if (start < 0 || length <= 0 || length > kCapacitySamples)
+        if (start < 0 || length <= 0 || length > m_buffer.getNumSamples())
             return -1;
         if (start < m_start || start + length > m_start + m_length) {
             const int toRead = static_cast<int>(std::min<juce::int64>(
-                kCapacitySamples,
+                m_buffer.getNumSamples(),
                 std::max<juce::int64>(length, m_totalSamples - start)));
             // Both channels are decoded on purpose: the per-channel maximum
             // taken below is only meaningful when the channels differ. Reading
@@ -125,7 +143,8 @@ bool processBin(const BandCoefficients& c,
                 int numSamples,
                 RawBin& out,
                 RawPeak* peaks,
-                int peakRatio)
+                int peakRatio,
+                int warmupSamples = 0)
 {
     const int offset = window.acquire(binStart, numSamples);
     if (offset < 0)
@@ -162,20 +181,18 @@ bool processBin(const BandCoefficients& c,
                 signedPeak = in;
             overall = std::max(overall, std::abs(in));
 
-            filt.low1[ci] += c.low * (in - filt.low1[ci]);
-            filt.low2[ci] += c.low * (filt.low1[ci] - filt.low2[ci]);
-            filt.mid1[ci] += c.high * (in - filt.mid1[ci]);
-            filt.mid2[ci] += c.high * (filt.mid1[ci] - filt.mid2[ci]);
-            filt.high1[ci] += c.high * (in - filt.high1[ci]);
-            const float highPass1 = in - filt.high1[ci];
-            filt.high2[ci] += c.high * (highPass1 - filt.high2[ci]);
-            const float highPass2 = highPass1 - filt.high2[ci];
-            bestBass = std::max(bestBass, std::abs(filt.low2[ci]));
-            bestMid = std::max(
-                bestMid, std::abs(filt.mid2[ci] - filt.low2[ci]));
-            bestTreble = std::max(bestTreble, std::abs(highPass2));
+            auto& channel = filt.channels[ci];
+            const float low = c.bass.process(in, channel.bass);
+            const float aboveBass = c.midHighPass.process(in, channel.midHighPass);
+            const float mid = c.midLowPass.process(aboveBass, channel.midLowPass);
+            const float high = c.treble.process(in, channel.treble);
+            bestBass = std::max(bestBass, std::abs(low));
+            bestMid = std::max(bestMid, std::abs(mid));
+            bestTreble = std::max(bestTreble, std::abs(high));
         }
 
+        if (s < warmupSamples)
+            continue;
         const float mono = signedPeak;
         if (!sampleSeen) {
             minimum = maximum = mono;
@@ -204,7 +221,7 @@ bool processBin(const BandCoefficients& c,
 
     }
 
-    const float inverseCount = 1.0f / static_cast<float>(std::max(1, numSamples));
+    const float inverseCount = 1.0f / static_cast<float>(std::max(1, numSamples - warmupSamples));
     out.minimum = minimum;
     out.maximum = maximum;
     out.peak = std::max(-minimum, maximum);
@@ -217,24 +234,11 @@ bool processBin(const BandCoefficients& c,
 
 } // namespace
 
-// Linkwitz-Riley 4th-order crossover (LR4, -24 dB/oct).
-// Uses juce::dsp::LinkwitzRileyFilter with the two-output processSample()
-// overload that returns phase-aligned LP and HP in one call.
-//
-// Phase-compensated 3-band architecture (perfect reconstruction):
-//   xoverLow  (150 Hz):   mono → rawLow + midHigh
-//   xoverHigh (2500 Hz):  midHigh → mid + high
-//   allpassComp (2500 Hz): rawLow → low  (phase-aligned with mid/high)
-//
-// Without the allpass on the LOW band, bass transients arrive earlier
-// than the mid/high components of the same drum hit, causing temporal
-// smearing in the visual display.
-
 QVector<TrackData::RgbWaveformFrame> waveform_internal::buildInstantOverview(
     juce::AudioFormatReader* reader, int maxBins)
 {
     QVector<TrackData::RgbWaveformFrame> out;
-    if (!reader || reader->lengthInSamples <= 0 || maxBins <= 0)
+    if (!reader || reader->lengthInSamples <= 0 || !(reader->sampleRate > 0.0) || maxBins <= 0)
         return out;
 
     const juce::int64 totalSamples = reader->lengthInSamples;
@@ -242,64 +246,35 @@ QVector<TrackData::RgbWaveformFrame> waveform_internal::buildInstantOverview(
     maxBins = std::clamp(maxBins, 64, TrackData::kProgressiveBins);
     out.resize(maxBins);
 
-    // Keep this preview strictly O(maxBins) in decoder operations. The old
-    // stride loop performed roughly 128 separate reads for every overview bin
-    // (about 65k seeks for a 512-bin long track), despite being intended as the
-    // cheap post-load preview. One short, centred window per bin is enough
-    // until the progressive/full analysis replaces it.
-    constexpr int kSamplesPerBin = 128;
-    juce::AudioBuffer<float> buf(numCh, kSamplesPerBin);
-
+    // One bounded decoder window per bin. Warm up on preceding PCM and
+    // measure only inside the represented interval. Stereo is never summed.
+    const juce::ScopedNoDenormals noDenormals;
+    const auto coefficients = BandCoefficients::forSampleRate(reader->sampleRate);
+    const int warmup = std::max(1, static_cast<int>(reader->sampleRate * 0.007));
+    const int measurement = std::max(1, static_cast<int>(reader->sampleRate * 0.006));
+    const bool contiguous = totalSamples >= maxBins && totalSamples <= juce::int64(measurement) * maxBins;
+    DecodeWindow window(*reader, totalSamples,
+                        contiguous ? DecodeWindow::kCapacitySamples : warmup + measurement);
+    FiltState state;
     for (int bin = 0; bin < maxBins; ++bin) {
-        const juce::int64 binStart = (static_cast<juce::int64>(bin) * totalSamples) / maxBins;
-        const juce::int64 binEnd   = (static_cast<juce::int64>(bin + 1) * totalSamples) / maxBins;
-        const juce::int64 span     = std::max<juce::int64>(1, binEnd - binStart);
-        float peak = 0.0f;
-        float rmsAcc = 0.0f;
-        float lowAcc = 0.0f;
-        float highAcc = 0.0f;
-        int sampleCount = 0;
-        float prevMono = 0.0f;
-
-        const int toRead = static_cast<int>(
-            std::min<juce::int64>(span, kSamplesPerBin));
-        const juce::int64 readPosition = binStart
-            + std::max<juce::int64>(0, (span - toRead) / 2);
-        buf.clear();
-        reader->read(&buf, 0, toRead, readPosition, true, true);
-
-        for (int i = 0; i < toRead; ++i) {
-            float mono = 0.0f;
-            for (int ch = 0; ch < numCh; ++ch)
-                mono += buf.getSample(ch, i);
-            mono /= static_cast<float>(numCh);
-
-            const float absS = std::abs(mono);
-            peak = std::max(peak, absS);
-            rmsAcc += absS * absS;
-            lowAcc += absS;
-            highAcc += std::abs(mono - prevMono);
-            prevMono = mono;
-            ++sampleCount;
-        }
-
-        if (sampleCount <= 0)
+        const auto begin = bin * totalSamples / maxBins;
+        const auto end = (bin + 1) * totalSamples / maxBins;
+        const auto length = static_cast<int>(std::min<juce::int64>(
+            measurement, std::max<juce::int64>(1, end - begin)));
+        const auto first = begin + std::max<juce::int64>(0, (end - begin - length) / 2);
+        const auto prefix = contiguous ? 0 : static_cast<int>(std::min<juce::int64>(first, warmup));
+        if (!contiguous)
+            state = {};
+        RawBin raw;
+        if (!processBin(coefficients, state, window, numCh, first - prefix,
+                        length + prefix, raw, nullptr, 0, prefix))
             continue;
-
-        const float rms = std::sqrt(rmsAcc / static_cast<float>(sampleCount));
-        const float bass = std::clamp(
-            lowAcc / static_cast<float>(sampleCount), 0.0f, 1.0f);
-        const float treble = std::clamp(
-            highAcc / static_cast<float>(sampleCount), 0.0f, 1.0f);
-        const float mid = std::clamp(rms - 0.5f * bass - 0.25f * treble,
-                                     0.0f, 1.0f);
-
         auto& frame = out[bin];
-        frame.peak = peak;
-        frame.rms = rms;
-        frame.bass = bass;
-        frame.mid = mid;
-        frame.treble = treble;
+        frame.peak = std::clamp(raw.peak, 0.0f, 1.0f);
+        frame.rms = std::clamp(raw.rms, 0.0f, 1.0f);
+        frame.bass = std::clamp(raw.bass, 0.0f, 1.0f);
+        frame.mid = std::clamp(raw.mid, 0.0f, 1.0f);
+        frame.treble = std::clamp(raw.treble, 0.0f, 1.0f);
     }
 
     return out;
@@ -337,31 +312,7 @@ bool runEnvelopePass(const EnvelopePassInput& input)
     m_trackData->reportAnalysisProgress(0.02, true);
 
     // -------------------------------------------------------------------------
-    // DSP-Kette: Parallel 4-Band Filterbank (overlapping)
-    //
-    //  Band 1 — LOW  (Dark Blue):  LP @ 110 Hz, 6 dB/oct (1st order)
-    //     Sub-bass + Kick fundamental. Single 1-pole LP.
-    //
-    //  Band 2 — LOWMID (Gold):  BP 150–160 Hz, 12+6 dB/oct
-    //     Bass body / warmth. HP @ 150 Hz (2nd order) + LP @ 160 Hz (1st order).
-    //     Very narrow — captures the "weight" between kick and mids.
-    //
-    //  Band 3 — MID (Orange):  BP 180–800 Hz, 12+6 dB/oct
-    //     Snare body, vocals, melodic content.
-    //     HP @ 180 Hz (2nd order) + LP @ 800 Hz (1st order).
-    //
-    //  Band 4 — HIGH (White):  BP @ 2750 Hz (Q=2) + HP @ 19000 Hz
-    //     Two parallel sub-paths added together — snare smack + extreme HiHat.
-    //     The frequency gap (800–2750 Hz and 3500–19000 Hz) intentionally
-    //     suppresses noise and vocal sibilance for a clean, sparse display.
-    //
-    //  All paths are PARALLEL (input → each filter independently), NOT serial.
-    //  "Color bleeding" comes from the intentional overlap of the flat slopes.
-    //
-    //  Envelope: instant attack (0 ms), exponential release per band.
-    //  Display amplitudes remain linear and use the audio's full-scale reference.
-    // -------------------------------------------------------------------------
-
+    const juce::ScopedNoDenormals noDenormals;
     const int numCh = static_cast<int>(reader.numChannels);
     const BandCoefficients coefficients =
         BandCoefficients::forSampleRate(sampleRate);
@@ -511,7 +462,7 @@ bool runEnvelopePass(const EnvelopePassInput& input)
         const int begin = chunkIndex * kChunk;
         const int end = std::min(numPoints, begin + kChunk);
         FiltState filter;
-        filter.reset(numCh, sampleRate);
+
         RawBin raw;
         for (int bin = std::max(0, begin - warmupBins);
              bin < begin && !threadShouldExit(); ++bin) {
@@ -595,9 +546,10 @@ bool runEnvelopePass(const EnvelopePassInput& input)
     // Start from zero and carry filter state across every chunk. The prologue
     // above has its own warm-up/state and does not seed this full-track pass.
     // Chunk publication stays aligned with the immutable store.
+    m_trackData->initializeWaveformOverview(totalSpectralBins);
     try {
         FiltState filter;
-        filter.reset(numCh, sampleRate);
+
         DecodeWindow window(reader, totalSamples);
         RawBin raw;
         std::array<RawPeak, 8> peaks{};

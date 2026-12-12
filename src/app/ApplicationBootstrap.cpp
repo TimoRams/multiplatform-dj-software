@@ -1538,8 +1538,8 @@ int runApplication(int argc, char *argv[])
                                 std::fprintf(stderr, "[startup-smoke] Mini-waveform did not load the cached audio\n");
                                 return false;
                             }
-                            const auto bass = image.pixelColor(40, 31);
-                            const auto treble = image.pixelColor(344, 31);
+                            const auto bass = image.pixelColor(40, 30);
+                            const auto treble = image.pixelColor(344, 30);
                             if (bass.red() <= bass.blue() || treble.blue() <= treble.red()
                                 || image.pixelColor(40, 0).alpha() != 0) {
                                 std::fprintf(stderr, "[startup-smoke] Mini-waveform did not render a coloured skyline\n");

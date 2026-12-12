@@ -19,7 +19,8 @@ int main()
     // Overview aggregation reads the exact same immutable chunk as scrolling.
     const auto chunk = store.snapshot()->chunkAt(0);
     const auto& line = (*chunk->lines)[10];
-    const auto sharedColor = waveform_visual::color({0.9f, 0.0f, 0.0f, 0.75f});
+    const auto sharedColor = waveform_visual::map(
+        waveform_visual::WaveformRenderStyle::Rgb, {0.9f, 0.0f, 0.0f, 0.75f}).geometryColor;
     if (sharedColor[0] <= sharedColor[1] || sharedColor[0] <= sharedColor[2]) {
         std::cerr << "FAIL: shared visual style lost low-frequency colour identity\n";
         return 1;

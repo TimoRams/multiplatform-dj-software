@@ -1611,6 +1611,10 @@ QSGNode* ScrollingWaveformItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNod
         const auto overviewSnapshot = trackData->getOverviewRgbSnapshot();
         const auto renderStyle = waveform_visual::normalizeStyle(
             m_renderStyle.load(std::memory_order_acquire));
+        const auto detailPeaks = renderStyle == waveform_visual::WaveformRenderStyle::Rgb
+                && rasterScale >= 1.0 && trackData
+            ? trackData->getPeakMipSnapshot() : nullptr;
+
         constexpr std::uint32_t fallbackWidth = 2048;
         // The whole-track fallback only ever carries fallbackWidth aggregated
         // samples. At normal deck zoom levels stretching it across the full
@@ -1652,7 +1656,7 @@ QSGNode* ScrollingWaveformItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNod
                         overviewSnapshot->size()));
                     for (const auto& frame : *overviewSnapshot) {
                         samples->push_back(
-                            {frame.rms, frame.bass, frame.mid, frame.treble});
+                            {frame.rms, frame.bass, frame.mid, frame.treble, frame.peak});
                     }
                     scene->fallbackSource = overviewSnapshot;
                     scene->fallbackSamples = std::move(samples);
@@ -1749,11 +1753,17 @@ QSGNode* ScrollingWaveformItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNod
                 }
                 const int imageHeight = std::max(
                     1, static_cast<int>(std::ceil(bounds.height() * dpr)));
-                const auto key = waveform_render::WaveformTileRasterizer::makeKey(
+                auto key = waveform_render::WaveformTileRasterizer::makeKey(
                     *snapshot, tileIndex, tileSpan, rasterScale,
                     imageHeight, dpr, selectedLodLevel,
                     acceleratedStems ? 0u : static_cast<std::uint32_t>(m_backgroundColor.rgba()),
                     renderStyle, stemRevision);
+                if (detailPeaks && !detailPeaks->isEmpty()) {
+                    // Invalidate the coarse tile as soon as the immutable
+                    // high-resolution peaks are published.
+                    key.sourceRevision ^= static_cast<std::uint64_t>(
+                        reinterpret_cast<std::uintptr_t>(detailPeaks.get()));
+                }
                 const auto requiredViewKey = waveform_render::viewKeyFor(key);
                 if (!scene->viewKey || *scene->viewKey != requiredViewKey) {
                     m_tileRasterizer->cancelPendingTiles();
@@ -1790,7 +1800,8 @@ QSGNode* ScrollingWaveformItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNod
                         bounds.height(),
                         dpr,
                         prepared.priority.rank,
-                        rasterStems
+                        rasterStems,
+                        detailPeaks
                     });
                 }
             }
@@ -2035,7 +2046,7 @@ QSGNode* ScrollingWaveformItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNod
                     : verticalLayout.regularTickLength;
                 const QColor color = isDownbeat
                     ? QColor(242, 62, 72, 245)
-                    : QColor(235, 240, 245, 175);
+                    : QColor(235, 240, 245, 132);
                 const float markerWidth = isDownbeat ? 4.0f : 3.0f;
                 auto& markers = isDownbeat ? downbeats : regularBeats;
                 const double linePosition = beat.positionSec * snapshot->linesPerSecond;

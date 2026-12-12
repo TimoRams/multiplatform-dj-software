@@ -6,11 +6,47 @@
 #include <cmath>
 
 namespace waveform {
+namespace {
+struct ColumnEnergy {
+    explicit ColumnEnergy(ColumnPurpose purpose) : desktop(purpose == ColumnPurpose::Desktop) {}
+
+    void add(const WaveformLine& line)
+    {
+        const auto magnitude = std::max(-static_cast<int>(line.minimum), static_cast<int>(line.maximum));
+        const auto samples = desktop ? 1 : std::max(1, magnitude);
+        const auto fold = [this, samples](std::uint64_t amplitude) {
+            return amplitude * (desktop ? amplitude : 1) * samples;
+        };
+        rms += fold(line.rms);
+        bass += fold(line.bass);
+        mid += fold(line.mid);
+        treble += fold(line.treble);
+        weight += samples;
+    }
+
+    template<typename Line>
+    void publish(Line& line) const
+    {
+        const auto finish = [this](std::uint64_t sum) {
+            return static_cast<std::uint8_t>(desktop
+                ? std::lround(std::sqrt(static_cast<double>(sum) / weight)) : sum / weight);
+        };
+        line.rms = finish(rms);
+        line.bass = finish(bass);
+        line.mid = finish(mid);
+        line.treble = finish(treble);
+    }
+
+    bool desktop;
+    std::uint64_t rms = 0, bass = 0, mid = 0, treble = 0, weight = 0;
+};
+} // namespace
+
 
 WaveformLodPyramid::Sample WaveformLodPyramid::sample(
     const WaveformLineStoreSnapshot& snapshot,
     std::uint8_t levelIndex,
-    std::uint32_t lodSampleIndex) noexcept
+    std::uint32_t lodSampleIndex, ColumnPurpose purpose) noexcept
 {
     Sample result;
     if (!snapshot.chunks || snapshot.chunkSize == 0
@@ -27,11 +63,7 @@ WaveformLodPyramid::Sample WaveformLodPyramid::sample(
     const auto end = std::min(snapshot.totalLineCount, begin + stride);
 
     result.complete = true;
-    std::uint64_t rms = 0;
-    std::uint64_t bass = 0;
-    std::uint64_t mid = 0;
-    std::uint64_t treble = 0;
-    std::uint64_t weight = 0;
+    ColumnEnergy energy(purpose);
     std::uint8_t flags = 0xff;
     // Keep each immutable chunk alive across the fold, avoiding a shared_ptr
     // refcount pair for every source line. Resolve again only at boundaries.
@@ -67,22 +99,11 @@ WaveformLodPyramid::Sample WaveformLodPyramid::sample(
             result.line.minimum = std::min(result.line.minimum, line.minimum);
             result.line.maximum = std::max(result.line.maximum, line.maximum);
         }
-        const auto magnitude = static_cast<std::uint32_t>(std::max(
-            std::abs(static_cast<int>(line.minimum)),
-            std::abs(static_cast<int>(line.maximum))));
-        const auto lineWeight = std::max(1u, magnitude);
-        rms += static_cast<std::uint64_t>(line.rms) * lineWeight;
-        bass += static_cast<std::uint64_t>(line.bass) * lineWeight;
-        mid += static_cast<std::uint64_t>(line.mid) * lineWeight;
-        treble += static_cast<std::uint64_t>(line.treble) * lineWeight;
-        weight += lineWeight;
+        energy.add(line);
         flags &= line.flags;
     }
-    if (weight > 0) {
-        result.line.rms = static_cast<std::uint8_t>(rms / weight);
-        result.line.bass = static_cast<std::uint8_t>(bass / weight);
-        result.line.mid = static_cast<std::uint8_t>(mid / weight);
-        result.line.treble = static_cast<std::uint8_t>(treble / weight);
+    if (energy.weight > 0) {
+        energy.publish(result.line);
         result.line.flags = flags;
     }
     return result;
@@ -153,7 +174,7 @@ SourceLineRange sourceLineRangeForColumn(
 }
 
 WaveformColumn aggregateWaveformColumn(
-    const WaveformLineStoreSnapshot& snapshot, SourceLineRange range) noexcept
+    const WaveformLineStoreSnapshot& snapshot, SourceLineRange range, ColumnPurpose purpose) noexcept
 {
     WaveformColumn column;
     if (!range.valid() || snapshot.totalLineCount == 0 || !snapshot.chunks)
@@ -176,16 +197,12 @@ WaveformColumn aggregateWaveformColumn(
     const auto lodBegin = begin / stride;
     const auto lodEnd = (end + stride - 1u) / stride;
 
-    std::uint64_t rms = 0;
-    std::uint64_t bass = 0;
-    std::uint64_t mid = 0;
-    std::uint64_t treble = 0;
-    std::uint64_t weight = 0;
+    ColumnEnergy energy(purpose);
     bool complete = true;
 
     for (auto lodIndex = lodBegin; lodIndex < lodEnd; ++lodIndex) {
         const auto sample = WaveformLodPyramid::sample(
-            snapshot, lodLevel, lodIndex);
+            snapshot, lodLevel, lodIndex, purpose);
         complete = complete && sample.complete;
         if (!sample.hasData)
             continue;
@@ -198,30 +215,23 @@ WaveformColumn aggregateWaveformColumn(
             column.minimum = std::min(column.minimum, line.minimum);
             column.maximum = std::max(column.maximum, line.maximum);
         }
-        const auto magnitude = static_cast<std::uint32_t>(std::max(
-            std::abs(static_cast<int>(line.minimum)),
-            std::abs(static_cast<int>(line.maximum))));
-        const auto lineWeight = std::max(1u, magnitude);
-        rms += static_cast<std::uint64_t>(line.rms) * lineWeight;
-        bass += static_cast<std::uint64_t>(line.bass) * lineWeight;
-        mid += static_cast<std::uint64_t>(line.mid) * lineWeight;
-        treble += static_cast<std::uint64_t>(line.treble) * lineWeight;
-        weight += lineWeight;
+        energy.add(line);
     }
 
-    if (!column.hasData || weight == 0) {
+    if (!column.hasData || energy.weight == 0) {
         column.hasData = false;
         column.complete = false;
         return column;
     }
-    column.rms = static_cast<std::uint8_t>(rms / weight);
-    column.bass = static_cast<std::uint8_t>(bass / weight);
-    column.mid = static_cast<std::uint8_t>(mid / weight);
-    column.treble = static_cast<std::uint8_t>(treble / weight);
+    energy.publish(column);
+    column.complete = complete;
+    if (energy.desktop)
+        return column;
+
     // The controller protocol still consumes packed RGB.  Keep its compatible
     // default interpretation here, but desktop tiles deliberately use the
     // neutral fields above through waveform_visual::map().
-    const auto color = waveform_visual::color({
+    const auto color = waveform_visual::controllerColor({
         static_cast<float>(column.bass) / 255.0f,
         static_cast<float>(column.mid) / 255.0f,
         static_cast<float>(column.treble) / 255.0f,
@@ -229,7 +239,6 @@ WaveformColumn aggregateWaveformColumn(
     column.red = color[0];
     column.green = color[1];
     column.blue = color[2];
-    column.complete = complete;
     return column;
 }
 

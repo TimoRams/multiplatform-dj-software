@@ -3308,9 +3308,6 @@ bool qmlMergeRuntimeTests()
         + QStringLiteral("/src/qml/");
     qmlRegisterType(QUrl::fromLocalFile(qmlDirectory + QStringLiteral("library/UsbDeviceAction.qml")),
                     "DJSoftware", 1, 0, "UsbDeviceAction");
-    qmlRegisterType<ScrollingWaveformItemStub>("DJSoftware", 1, 0,
-                                               "ScrollingWaveformItem");
-    qmlRegisterType<ScrollingWaveformItemStub>("DJSoftware", 1, 0, "OverviewWaveformItem");
     qmlRegisterType(QUrl::fromLocalFile(qmlDirectory + QStringLiteral("components/Knob.qml")),
                     "DJSoftware", 1, 0, "Knob");
     qmlRegisterType(QUrl::fromLocalFile(qmlDirectory
@@ -6049,6 +6046,9 @@ int main(int argc, char** argv)
         qmlRegisterType(QUrl::fromLocalFile(path), "DJSoftware", 1, 0, name);
     }
     bool ok = sliderCleanupTests();
+    qmlRegisterType<ScrollingWaveformItemStub>("DJSoftware", 1, 0,
+                                               "ScrollingWaveformItem");
+    qmlRegisterType<ScrollingWaveformItemStub>("DJSoftware", 1, 0, "OverviewWaveformItem");
     ok &= designSystemRuntimeTests();
     ok &= componentGalleryRuntimeTest();
     ok &= flx10BeatFxDiagnosticsRuntimeTest();

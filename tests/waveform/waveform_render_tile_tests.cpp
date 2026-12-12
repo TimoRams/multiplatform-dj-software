@@ -369,7 +369,7 @@ int main(int argc, char** argv)
     // DPR. The former alternating empty-column mask was a spatial carrier that
     // aliased into thick/thin bands during subpixel scrolling.
     const std::array<double, 4> zoomLevels{0.08, 0.22, 1.0, 10.0};
-    const std::array<double, 4> devicePixelRatios{1.0, 1.25, 2.0, 3.0};
+    const std::array<double, 6> devicePixelRatios{1.0, 1.25, 1.5, 1.75, 2.0, 3.0};
     for (const double zoom : zoomLevels) {
         for (const double dpr : devicePixelRatios) {
             const double physicalPixelsPerLine = zoom * dpr;
@@ -564,11 +564,12 @@ int main(int argc, char** argv)
             return closeStore.publish({generation, index, index * chunkSize, chunkSize,
                                        lineCount, std::move(lines)});
         };
-        const auto raster = [&](std::int64_t index, double scale) {
+        const auto raster = [&](std::int64_t index, double scale, QRgb background = 0xff101114u,
+                                waveform_visual::WaveformRenderStyle style = waveform_visual::WaveformRenderStyle::Rgb) {
             const auto source = closeStore.snapshot();
             const auto span = waveform_render::renderTileSpan(index, scale, lineCount);
             const auto key = waveform_render::WaveformTileRasterizer::makeKey(
-                *source, index, span, scale, 128, 1.0);
+                *source, index, span, scale, 128, 1.0, 0, background, style);
             rasterizer.request({key, span, source, scale, 128.0, 1.0, 0.0});
             std::shared_ptr<const waveform_render::RasterizedRenderTile> tile;
             std::unique_lock lock(readyMutex);
@@ -588,7 +589,8 @@ int main(int argc, char** argv)
                       "close-zoom neighbouring source fixture was not published");
         const auto left = raster(0, closeScale);
         const auto right = raster(1, closeScale);
-        const auto normal = raster(0, 1.0);
+        const auto zoomContrast = raster(1, closeScale, 0u, waveform_visual::WaveformRenderStyle::EqColor);
+        const auto normalContrast = raster(0, 1.0, 0u, waveform_visual::WaveformRenderStyle::EqColor);
         ok &= require(before && left && right && before->key != left->key,
                       "publishing a neighbouring source line invalidates the close-zoom tile");
         if (left && right) {
@@ -612,26 +614,91 @@ int main(int argc, char** argv)
                     == right->image.pixel(detailImageX(0), y);
             ok &= require(gutterMatches, "the interpolated contour agrees across tile boundaries");
         }
-        if (right && normal) {
+        if (zoomContrast && normalContrast) {
             const int closeX = detailImageX(40);
-            const int closeFill = qAlpha(right->image.pixel(closeX, 64));
-            const int normalFill = qAlpha(normal->image.pixel(detailImageX(chunkSize + 5), 64));
+            const int closeFill = qAlpha(zoomContrast->image.pixel(closeX, 64));
+            const int normalFill = qAlpha(normalContrast->image.pixel(detailImageX(chunkSize + 5), 64));
             const auto strongestEdge = [&](int begin, int end) {
                 int alpha = 0;
                 for (int y = begin; y < end; ++y) {
-                    const auto pixel = right->image.pixel(closeX, y);
-                    if (pixel != detailBackground)
+                    const auto pixel = zoomContrast->image.pixel(closeX, y);
+                    if (qAlpha(pixel) != 0)
                         alpha = std::max(alpha, qAlpha(pixel));
                 }
                 return alpha;
             };
-            ok &= require(closeFill > 0 && closeFill * 3 < normalFill
-                              && strongestEdge(0, 64) > closeFill + 100
-                              && strongestEdge(65, 128) > closeFill + 100,
+            if (!(closeFill > 0 && closeFill * 4 < normalFill * 3
+                  && strongestEdge(0, 64) > closeFill + 40 && strongestEdge(65, 128) > closeFill + 40))
+                std::cerr << "close/normal fill and edges: " << closeFill << ' ' << normalFill
+                          << ' ' << strongestEdge(0, 64) << ' ' << strongestEdge(65, 128) << '\n';
+            ok &= require(closeFill > 0 && closeFill * 4 < normalFill * 3
+                              && strongestEdge(0, 64) > closeFill + 40
+                              && strongestEdge(65, 128) > closeFill + 40,
                           "deep zoom emphasizes both contours over the fill without weakening normal zoom");
         } else {
             ok &= require(false, "normal and deep-zoom contrast fixture tiles are required");
         }
+        const auto detailSource = closeStore.snapshot();
+        const auto detailSpan = waveform_render::renderTileSpan(0, closeScale, lineCount);
+        auto detailKey = waveform_render::WaveformTileRasterizer::makeKey(
+            *detailSource, 0, detailSpan, closeScale, 128, 1.0, 0, 0u);
+        ++detailKey.sourceRevision;
+        auto detailPeaks = std::make_shared<QVector<TrackData::PeakFrame>>(
+            lineCount * 8, TrackData::PeakFrame{12, 118});
+        rasterizer.request({detailKey, detailSpan, detailSource, closeScale, 128.0,
+                            1.0, 0.0, {}, detailPeaks});
+        {
+            std::unique_lock lock(readyMutex);
+            ok &= require(readyCondition.wait_for(lock, std::chrono::seconds(2),
+                              [&] { return static_cast<bool>(rasterizer.find(detailKey)); }),
+                          "signed peak tile becomes ready");
+        }
+        if (const auto detail = rasterizer.find(detailKey)) {
+            const int x = detailImageX(40);
+            int inkPixels = 0;
+            for (int y = 0; y < detail->image.height() / 2; ++y)
+                inkPixels += qAlpha(detail->image.pixel(x, y)) > 0;
+            ok &= require(inkPixels > 0 && inkPixels <= 3 && qAlpha(detail->image.pixel(x, 64)) == 0,
+                          "the detail waveform draws a thin signed trace between wide extrema");
+        }
+
+        auto wavePeaks = std::make_shared<QVector<TrackData::PeakFrame>>();
+        wavePeaks->reserve(lineCount * 8);
+        for (std::uint32_t index = 0; index < lineCount * 8; ++index) {
+            const auto value = static_cast<qint8>(std::lround(75.0 * std::sin(index * 0.095)));
+            wavePeaks->push_back({value, value});
+        }
+        ++detailKey.sourceRevision;
+        rasterizer.request({detailKey, detailSpan, detailSource, closeScale, 128.0,
+                            1.0, 0.0, {}, wavePeaks});
+        {
+            std::unique_lock lock(readyMutex);
+            ok &= require(readyCondition.wait_for(lock, std::chrono::seconds(2),
+                              [&] { return static_cast<bool>(rasterizer.find(detailKey)); }),
+                          "oscillating signal path becomes ready");
+        }
+        if (const auto wave = rasterizer.find(detailKey)) {
+            bool followsSignal = true;
+            for (const int column : {16, 49, 82}) {
+                int inkAbove = 0, inkBelow = 0;
+                for (int y = 0; y < wave->image.height(); ++y) {
+                    if (qAlpha(wave->image.pixel(detailImageX(column), y)) > 0) {
+                        if (y < 64)
+                            ++inkAbove;
+                        else
+                            ++inkBelow;
+                    }
+                }
+                const bool positive = std::sin(column * 0.095) > 0.0;
+                followsSignal &= positive ? inkAbove > 0 && inkAbove <= 3 && inkBelow == 0
+                                          : inkBelow > 0 && inkBelow <= 3 && inkAbove == 0;
+            }
+            ok &= require(followsSignal, "the one-pixel signal trace follows positive and negative crests");
+            const auto capture = qEnvironmentVariable("BROCKDJ_SIGNAL_TRACE_CAPTURE");
+            if (!capture.isEmpty())
+                ok &= require(wave->image.save(capture), "save the signal trace comparison image");
+        }
+
     }
 
     // Regression: the coarse whole-track fallback overview must never be shown

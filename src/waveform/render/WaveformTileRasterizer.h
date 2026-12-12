@@ -1,5 +1,6 @@
 #pragma once
 
+#include "domain/TrackData.h"
 #include "WaveformRenderMath.h"
 #include "waveform/WaveformVisualStyle.h"
 #include "stems/StemWaveformOverlay.h"
@@ -103,6 +104,7 @@ struct RenderTileRequest final {
     double priority = 0.0;
     // Must match key.stemRevision; null draws the plain mix.
     std::shared_ptr<const brockdj::stems::StemWaveformOverlay> stems;
+    std::shared_ptr<const QVector<TrackData::PeakFrame>> detailPeaks;
 };
 
 struct OverviewSample final {
@@ -110,6 +112,7 @@ struct OverviewSample final {
     float bass = 0.0f;
     float mid = 0.0f;
     float treble = 0.0f;
+    float peak = 0.0f;
 };
 
 struct OverviewRenderKey final {

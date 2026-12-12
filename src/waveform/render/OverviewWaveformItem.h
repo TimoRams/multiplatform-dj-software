@@ -67,7 +67,7 @@ private slots:
 private:
     void paintCompactOverview(QPainter* painter,
                               const QVector<TrackData::RgbWaveformFrame>& frames,
-                              int drawWidth, int w, int h);
+                              int frameCount, int drawWidth, int w, int h);
     void paintCueMarkers(QPainter* painter, int w, int h) const;
     void paintCompactOverviewLines(QPainter* painter,
                                    const WaveformLineStoreSnapshot& snapshot,

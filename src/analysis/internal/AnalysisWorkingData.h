@@ -1,5 +1,6 @@
 #pragma once
 
+#include "waveform/WaveformVisualStyle.h"
 #include "analysis/AnalysisTypes.h"
 #include "analysis/AnalysisStatus.h"
 
@@ -165,6 +166,7 @@ public:
     {
         m_overviewSourceBins = std::max(0, totalSpectralBins);
         m_overviewData.fill({}, TrackData::kOverviewBins);
+        m_overviewPower.assign(TrackData::kOverviewBins, {});
     }
     void writeWaveformOverviewRange(
         int firstSpectralBin,
@@ -188,10 +190,13 @@ public:
                  ++target) {
                 auto& out = m_overviewData[target];
                 out.peak = std::max(out.peak, in.peak);
-                out.rms = std::max(out.rms, in.rms);
-                out.bass = std::max(out.bass, in.bass);
-                out.mid = std::max(out.mid, in.mid);
-                out.treble = std::max(out.treble, in.treble);
+                auto& power = m_overviewPower[static_cast<std::size_t>(target)];
+                power.add({in.bass, in.mid, in.treble, in.rms});
+                const auto bands = power.amplitudes();
+                out.rms = bands.rms;
+                out.bass = bands.bass;
+                out.mid = bands.mid;
+                out.treble = bands.treble;
             }
         }
     }
@@ -302,6 +307,7 @@ private:
     QVector<TrackData::SpectralWaveformPoint> m_spectralData;
     QVector<TrackData::SpectralWaveformPoint> m_overviewData;
     int m_overviewSourceBins = 0;
+    std::vector<waveform_visual::BandPower> m_overviewPower;
     QVector<TrackData::PeakFrame> m_peakMip;
     std::vector<std::shared_ptr<std::vector<WaveformLine>>>
         m_preparedLineChunks;

@@ -28,8 +28,8 @@ inline constexpr std::uint32_t kCurrentAnalysisVersion = 3;
 
 struct AnalysisSectionVersions final {
     std::uint32_t geometry = 2;
-    std::uint32_t spectralWaveform = 2;
-    std::uint32_t overview = 2;
+    std::uint32_t spectralWaveform = 3;
+    std::uint32_t overview = 3;
     std::uint32_t beatGrid = 3;
     std::uint32_t key = 1;
     std::uint32_t phrase = 7;

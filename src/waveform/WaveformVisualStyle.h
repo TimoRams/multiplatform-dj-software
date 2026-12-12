@@ -22,7 +22,7 @@ inline constexpr WaveformRenderStyle kDefaultRenderStyle
 // Bump this when the visual interpretation for an existing style changes.
 // The style value is deliberately part of the revision, so a cached RGB tile
 // can coexist with its 3-band counterpart and is reused on a switch back.
-inline constexpr std::uint32_t kStyleAlgorithmRevision = 2;
+inline constexpr std::uint32_t kStyleAlgorithmRevision = 6;
 
 [[nodiscard]] constexpr WaveformRenderStyle normalizeStyle(int value) noexcept
 {
@@ -50,27 +50,48 @@ struct BandEnergy final {
     float rms = 0.0f;
 };
 
+// Accumulate energy in power units across a time interval. No additional
+// weighting by the mix peak, which would count kick attacks twice.
+struct BandPower final {
+    double bass = 0.0, mid = 0.0, treble = 0.0, rms = 0.0;
+    double count = 0.0;
+
+    void add(BandEnergy value, double weight = 1.0) noexcept
+    {
+        bass += value.bass * value.bass * weight;
+        mid += value.mid * value.mid * weight;
+        treble += value.treble * value.treble * weight;
+        rms += value.rms * value.rms * weight;
+        count += weight;
+    }
+
+    [[nodiscard]] BandEnergy amplitudes() const noexcept
+    {
+        if (count <= 0.0)
+            return {};
+        const auto finish = [this](double power) { return static_cast<float>(std::sqrt(power / count)); };
+        return {finish(bass), finish(mid), finish(treble), finish(rms)};
+    }
+};
+
 using Rgb8 = std::array<std::uint8_t, 3>;
 
-// A component occupies a fixed range of the waveform silhouette.  This makes
-// ThreeBand a real three-component representation, instead of a recoloured
-// RGB stroke.  The opacity comes directly from the shared-scale band energy;
-// it is never independently normalised per frequency band.
+// A layer has an amplitude measured against the same full-scale reference
+// as the peak envelope. A negative amplitude selects the unmodified peaks.
 struct VisualComponent final {
     Rgb8 color{};
-    float begin = 0.0f;
-    float end = 1.0f;
+    float amplitude = -1.0f;
     float opacity = 0.0f;
 };
 
 struct WaveformVisual final {
     Rgb8 geometryColor{};
-    float geometryOpacity = 0.0f;
     std::array<VisualComponent, 3> components{};
     std::uint8_t componentCount = 0;
 };
 
-inline Rgb8 color(const BandEnergy& energy) noexcept
+// Stable packed color for the controller protocol. Desktop styles use a separate palette.
+inline Rgb8 controllerColor(const BandEnergy& energy) noexcept
 {
     const float wBass = std::pow(std::clamp(energy.bass, 0.0f, 1.0f), 2.5f);
     const float wMid = std::pow(std::clamp(energy.mid, 0.0f, 1.0f), 2.2f);
@@ -93,6 +114,19 @@ inline Rgb8 color(const BandEnergy& energy) noexcept
     };
 }
 
+// Interpolate adjacent hue anchors along the spectral axis. Non-adjacent
+// bass and treble add a cool highlight instead of averaging to grey/brown.
+inline Rgb8 mix(Rgb8 a, Rgb8 b, float amount) noexcept
+{
+    for (std::size_t channel = 0; channel < a.size(); ++channel) {
+        const float low = a[channel];
+        const float high = b[channel];
+        a[channel] = static_cast<std::uint8_t>(
+            std::sqrt(std::lerp(low * low, high * high, amount)) + 0.5f);
+    }
+    return a;
+}
+
 [[nodiscard]] inline WaveformVisual map(
     WaveformRenderStyle style, const BandEnergy& energy) noexcept
 {
@@ -100,60 +134,52 @@ inline Rgb8 color(const BandEnergy& energy) noexcept
     const float mid = std::clamp(energy.mid, 0.0f, 1.0f);
     const float treble = std::clamp(energy.treble, 0.0f, 1.0f);
     const float rms = std::clamp(energy.rms, 0.0f, 1.0f);
-
-    if (style == WaveformRenderStyle::Rgb) {
-        WaveformVisual visual;
-        visual.geometryColor = color({bass, mid, treble, rms});
-        visual.geometryOpacity = 0.0f;
-        visual.components[0] = {visual.geometryColor, 0.0f, 1.0f,
-                                248.0f / 255.0f};
-        visual.componentCount = 1;
-        return visual;
-    }
-
-    if (style == WaveformRenderStyle::EqColor) {
-        // A DJ-EQ-like categorical presentation.  It deliberately sharpens
-        // the *relative* contribution of the shared-scale measurements, but
-        // never boosts an individual band against its track-level scale.
-        const float wBass = std::pow(bass, 1.35f);
-        const float wMid = std::pow(mid, 1.25f);
-        const float wTreble = std::pow(treble, 1.15f);
-        const float sum = wBass + wMid + wTreble;
-        WaveformVisual visual;
-        if (sum <= 1.0e-7f) {
-            visual.geometryColor = {150, 170, 190};
-        } else {
-            const float brightness = 0.56f + 0.44f
-                * std::pow(rms, 0.35f);
-            const auto component = [wBass, wMid, wTreble, sum, brightness](
-                float low, float middle, float high) {
-                return static_cast<std::uint8_t>(std::lround(std::clamp(
-                    ((wBass * low + wMid * middle + wTreble * high) / sum)
-                        * brightness, 0.0f, 255.0f)));
-            };
-            // Low is warm red, the mid band intentionally leans yellow-green,
-            // and high stays distinctly cool blue.
-            visual.geometryColor = {component(255.0f, 210.0f, 55.0f),
-                                    component(54.0f, 238.0f, 125.0f),
-                                    component(32.0f, 62.0f, 255.0f)};
-        }
-        visual.components[0] = {visual.geometryColor, 0.0f, 1.0f,
-                                248.0f / 255.0f};
-        visual.componentCount = 1;
-        return visual;
-    }
-
-    // The quiet neutral silhouette carries the min/max geometry.  Each band
-    // then occupies its own stable vertical lane: high, mid, bass.  A quiet
-    // high-frequency contribution remains quiet/transparent rather than being
-    // stretched to a saturated blue lane.
     WaveformVisual visual;
-    visual.geometryColor = {132, 142, 154};
-    visual.geometryOpacity = 0.16f + 0.24f * rms;
-    visual.components[0] = {{67, 145, 255}, 0.0f, 1.0f / 3.0f, treble};
-    visual.components[1] = {{70, 218, 112}, 1.0f / 3.0f, 2.0f / 3.0f, mid};
-    visual.components[2] = {{244, 75, 72}, 2.0f / 3.0f, 1.0f, bass};
-    visual.componentCount = 3;
+
+    if (style == WaveformRenderStyle::ThreeBand) {
+        visual.components = {{{{81, 137, 255}, bass, 0.65f},
+                              {{255, 170, 75}, mid, 0.71f},
+                              {{232, 247, 255}, treble, 0.77f}}};
+        visual.componentCount = 3;
+        return visual;
+    }
+
+    const float strength = std::sqrt(rms);
+    Rgb8 hue{151, 174, 193};
+    if (style == WaveformRenderStyle::EqColor) {
+        constexpr std::array<Rgb8, 3> ink{{{249, 111, 63}, {237, 214, 96}, {95, 169, 255}}};
+        const std::array levels{bass, mid, treble};
+        const auto dominant = std::max_element(levels.begin(), levels.end()) - levels.begin();
+        if (levels[dominant] > 0.0f) {
+            hue = ink[dominant];
+            for (std::size_t band = 0; band < levels.size(); ++band) {
+                if (band != static_cast<std::size_t>(dominant))
+                    hue = mix(hue, ink[band], 0.5f * std::clamp(
+                        (levels[band] / levels[dominant] - 0.65f) / 0.35f, 0.0f, 1.0f));
+            }
+        }
+        visual.components[0] = {hue, -1.0f, 0.50f + 0.23f * strength};
+        visual.componentCount = 1;
+    } else {
+        constexpr std::array<Rgb8, 5> spectrum{{
+            {247, 58, 91}, {247, 150, 48}, {107, 218, 112},
+            {36, 206, 211}, {65, 139, 249}}};
+        const float warm = bass;
+        const float middle = mid;
+        const float cool = treble * 1.25f;
+        const float total = warm + middle + cool;
+        if (total > 0.0f) {
+            const float position = 2.0f * (middle + 2.0f * cool) / total;
+            const auto left = std::min(3, static_cast<int>(position));
+            hue = mix(spectrum[left], spectrum[left + 1], std::clamp(position - left, 0.0f, 1.0f));
+            const float separated = 2.0f * std::min(warm, cool) / total;
+            hue = mix(hue, mix(spectrum[0], spectrum[4], cool / (warm + cool + 1.0e-8f)), separated);
+
+        }
+        visual.components[0] = {hue, -1.0f, 0.76f};
+        visual.componentCount = 1;
+    }
+    visual.geometryColor = hue;
     return visual;
 }
 
@@ -167,6 +193,33 @@ inline float logarithmicAmplitude(float energy) noexcept
 {
     return std::log1p(std::clamp(energy, 0.0f, 1.0f) * 10.0f)
         / std::log1p(10.0f);
+}
+
+// A separately measured band can extend past a short mixed-signal bin.
+// Layers tied to the mixed signal are clipped by the actual peak silhouette.
+template<typename Draw>
+void drawLayers(const WaveformVisual& visual, double top, double bottom,
+                double baseline, double scale, bool overview, bool rectified,
+                float audibleGain, Draw&& draw)
+{
+    if (bottom <= top)
+        return;
+    const bool independentBands = visual.componentCount == 3;
+    for (std::uint8_t i = 0; i < visual.componentCount; ++i) {
+        const auto& layer = visual.components[i];
+        if (layer.amplitude < 0.0f) {
+            draw(layer, top, bottom);
+            continue;
+        }
+        if (layer.amplitude == 0.0f)
+            continue;
+        const float energy = layer.amplitude * audibleGain;
+        const double radius = scale * (overview ? logarithmicAmplitude(energy) : energy);
+        const double layerTop = baseline - radius;
+        const double layerBottom = rectified ? baseline : baseline + radius;
+        draw(layer, independentBands ? layerTop : std::max(top, layerTop),
+                    independentBands ? layerBottom : std::min(bottom, layerBottom));
+    }
 }
 
 inline float verticalPixelCoverage(double top,

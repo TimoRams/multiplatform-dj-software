@@ -55,6 +55,60 @@ Rectangle {
                 SectionTitle { text: qsTr("Component gallery"); font.pixelSize: UiTheme.fontHeading }
                 Metadata { text: qsTr("Inter · Desktop and touch · Keyboard focus with Tab") }
 
+                SectionTitle { text: qsTr("Waveform comparison") }
+                Metadata {
+                    visible: !waveformComparison.showDeck
+                    text: qsTr("Load a track into Deck A to compare waveform styles.")
+                }
+                ColumnLayout {
+                    id: waveformComparison
+                    Layout.fillWidth: true
+                    readonly property var sourceDeck: typeof deckA !== "undefined" ? deckA : null
+                    readonly property bool showDeck: !!sourceDeck && sourceDeck.hasTrack
+                    visible: showDeck
+
+                    RowLayout {
+                        Metadata { text: qsTr("Zoom") }
+                        Controls.Slider {
+                            id: comparisonZoom
+                            Layout.fillWidth: true
+                            from: 0.06
+                            to: 1.8
+                            value: 0.22
+                        }
+                        Controls.CheckBox {
+                            id: comparisonRectified
+                            text: qsTr("Rectified overview")
+                            checked: true
+                        }
+                    }
+
+                    Repeater {
+                        model: [qsTr("RGB"), qsTr("EQ Color"), qsTr("Three-Band")]
+                        delegate: ColumnLayout {
+                            required property int index
+                            required property string modelData
+                            Layout.fillWidth: true
+                            Metadata { text: modelData }
+                            ScrollingWaveformItem {
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: 78
+                                engine: waveformComparison.showDeck ? waveformComparison.sourceDeck : null
+                                backgroundColor: UiTheme.bgDisplay
+                                pixelsPerPoint: comparisonZoom.value
+                                renderStyle: index
+                            }
+                            OverviewWaveformItem {
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: 38
+                                engine: waveformComparison.showDeck ? waveformComparison.sourceDeck : null
+                                renderStyle: index
+                                rectified: comparisonRectified.checked
+                            }
+                        }
+                    }
+                }
+
                 RowLayout {
                     Layout.fillWidth: true
                     spacing: UiTheme.space6
