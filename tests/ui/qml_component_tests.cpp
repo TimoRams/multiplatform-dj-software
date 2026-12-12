@@ -2841,6 +2841,9 @@ bool appOverlaysRuntimeTests(const std::string& source)
                           && std::abs(statusItem->property("z").toDouble()) < 1e-6,
                       "the live overlay host retains its startup gate and independent local layer ordering");
 
+    // Drive startup manually. A later timer tick would reopen the welcome
+    // overlay and hide the notification buttons during the click checks.
+    loadingTimer->setProperty("running", false);
     QMetaObject::invokeMethod(loadingTimer, "finishLoading");
     ok &= require(!mainLayout->property("visible").toBool()
                       && !startupItem->property("welcomeActive").toBool(),
@@ -2889,8 +2892,9 @@ bool appOverlaysRuntimeTests(const std::string& source)
         stack->setProperty("contentY", std::clamp(contentY + center.y() - stack->height() / 2, qreal(0), maximum));
         return clickItem(window, button, "notification can be dismissed with its close button");
     };
-    QCoreApplication::processEvents();
-    ok &= require(stack && stack->isVisible() && card("startupAudio") && card("recovery"),
+    ok &= require(stack && QTest::qWaitFor([&] {
+                      return stack->isVisible() && card("startupAudio") && card("recovery");
+                  }, 2000),
                   "audio initialization and recovery appear together after startup");
     deckB->setProperty("trackLoadError", QStringLiteral("Deck B cannot open its file"));
     deckA->setProperty("trackLoadError", QStringLiteral("Deck A cannot open its file"));

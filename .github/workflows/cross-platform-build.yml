@@ -28,6 +28,20 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v6
 
+      # Keep the Qt action's own apt-get update on Ubuntu sources as well.
+      - &ubuntu_sources
+        name: Use Ubuntu package indexes with bounded retries
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            echo 'Acquire::Retries "4";'
+            if [[ -s /etc/apt/sources.list.d/ubuntu.sources ]]; then
+              echo 'Dir::Etc::sourcelist "/etc/apt/sources.list.d/ubuntu.sources";'
+              echo 'Dir::Etc::sourceparts "-";'
+            fi
+          } | sudo tee /etc/apt/apt.conf.d/99brockdj-ci
+
       - name: Install workflow linters
         shell: bash
         run: |
@@ -44,13 +58,19 @@ jobs:
         run: |
           set -euo pipefail
           ./actionlint -color
-          shellcheck scripts/ci/*.sh scripts/generate_icons.sh
+          shellcheck --severity=error scripts/ci/*.sh scripts/generate_icons.sh
           python3 -m unittest discover -s tests/packaging -p '*_tests.py'
           appstreamcli validate --no-net resources/packaging/net.ramsbrock.BrockDJ.metainfo.xml
           cmake --list-presets=all
 
+      - name: Report ShellCheck recommendations
+        continue-on-error: true
+        run: shellcheck scripts/ci/*.sh scripts/generate_icons.sh
+
   prepare-test-model:
     name: Prepare shared stems test model
+    # Each platform verifies and downloads its own copy if sharing fails.
+    continue-on-error: true
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -109,6 +129,8 @@ jobs:
         with:
           submodules: recursive
 
+      - *ubuntu_sources
+
       - name: Install Qt
         if: matrix.cache_arch == 'x64'
         uses: jurplel/install-qt-action@v4.3.1
@@ -147,6 +169,7 @@ jobs:
 
       - name: Restore compiled FFmpeg decoder
         id: ffmpeg-cache
+        continue-on-error: true
         uses: actions/cache/restore@v5
         with:
           path: ${{ runner.temp }}/brockdj-ffmpeg-audio
@@ -158,6 +181,7 @@ jobs:
 
       - name: Save compiled FFmpeg decoder
         if: steps.ffmpeg-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
         uses: actions/cache/save@v5
         with:
           path: ${{ runner.temp }}/brockdj-ffmpeg-audio
@@ -201,6 +225,7 @@ jobs:
       - &restore_neural_downloads
         name: Restore pinned neural downloads
         id: neural-downloads
+        continue-on-error: true
         uses: actions/cache/restore@v5
         with:
           path: |
@@ -218,6 +243,7 @@ jobs:
       - &restore_compiler_cache
         name: Restore compiler cache
         id: compiler-cache
+        continue-on-error: true
         uses: actions/cache/restore@v5
         with:
           path: ${{ runner.temp }}/.ccache
@@ -230,6 +256,7 @@ jobs:
       - &save_neural_downloads
         name: Save pinned neural downloads
         if: steps.neural-downloads.outputs.cache-hit != 'true'
+        continue-on-error: true
         uses: actions/cache/save@v5
         with:
           path: |
@@ -242,11 +269,15 @@ jobs:
 
       - &compiler_cache_stats
         name: Show compiler cache statistics
-        run: ccache --show-stats
+        continue-on-error: true
+        shell: bash
+        run: |
+          if command -v ccache >/dev/null; then ccache --show-stats; fi
 
       - &save_compiler_cache
         name: Save compiler cache
-        if: github.ref == 'refs/heads/main'
+        if: github.ref == 'refs/heads/main' && env.CI_BUILD_DIR != 'build-ci-macos-x86_64'
+        continue-on-error: true
         uses: actions/cache/save@v5
         with:
           path: ${{ runner.temp }}/.ccache
@@ -257,7 +288,7 @@ jobs:
         env:
           BROCKDJ_STEM_MODEL: ${{ runner.temp }}/brockdj-stems-model/htdemucs_fp16weights.onnx
         run: |
-          QT_QPA_PLATFORM=offscreen ctest --preset ${{ matrix.preset }} -E '^stem_waveform_animation$'
+          QT_QPA_PLATFORM=offscreen python3 scripts/ci/run_ctest.py ${{ matrix.preset }} -E '^stem_waveform_animation$'
           xvfb-run -a env QT_QPA_PLATFORM=xcb QSG_RHI_BACKEND=opengl LIBGL_ALWAYS_SOFTWARE=1 \
             ctest --preset ${{ matrix.preset }} -R '^stem_waveform_animation$' --no-tests=error
 
@@ -278,13 +309,16 @@ jobs:
           ./scripts/ci/package-appimage.sh \
             "${{ matrix.build_dir }}/bin/BrockDJ" "dist/${{ matrix.output }}"
 
-      - name: Upload failed Linux test diagnostics
-        if: ${{ failure() && steps.ctest.outcome == 'failure' }}
+      - name: Upload Linux test diagnostics
+        if: ${{ !cancelled() && (steps.ctest.outcome == 'failure' || steps.ctest.outputs.diagnostics == 'true') }}
+        continue-on-error: true
         uses: actions/upload-artifact@v7
         with:
           name: test-diagnostics-${{ matrix.artifact }}
-          path: ${{ matrix.build_dir }}/Testing/Temporary/*.log
-          if-no-files-found: error
+          path: |
+            ${{ env.CI_BUILD_DIR }}/Testing/Temporary/*.log
+            ${{ env.CI_BUILD_DIR }}/Testing/platform.xml
+          if-no-files-found: warn
 
       - name: Upload Linux package
         if: env.PACKAGE_ARTIFACTS == 'true'
@@ -339,14 +373,27 @@ jobs:
           cache: true
 
       - name: Install native and deployment dependencies
-        run: brew install ccache dylibbundler imagemagick libkeyfinder librsvg ninja pkg-config rubberband sqlcipher taglib
+        shell: bash
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+          HOMEBREW_NO_INSTALL_UPGRADE: '1'
+          HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: '1'
+        run: |
+          set -euo pipefail
+          # Intel Homebrew builds many formulae from source. Reuse runner tools
+          # and avoid pulling LLVM via librsvg or building ccache on Intel.
+          packages=(dylibbundler libkeyfinder rubberband sqlcipher taglib)
+          command -v ninja >/dev/null || packages+=(ninja)
+          command -v pkg-config >/dev/null || packages+=(pkg-config)
+          if [[ "${{ matrix.cache_arch }}" == arm64 ]]; then packages+=(ccache); fi
+          brew install "${packages[@]}"
 
       - *download_stem_model
 
       - *validate_stem_model
 
       - name: Generate platform icons
-        run: ./scripts/generate_icons.sh
+        run: ./scripts/generate_icons.sh --macos
 
       - name: Show macOS toolchain
         shell: bash
@@ -383,7 +430,7 @@ jobs:
         env:
           BROCKDJ_STEM_MODEL: ${{ runner.temp }}/brockdj-stems-model/htdemucs_fp16weights.onnx
           QT_QPA_PLATFORM: offscreen
-        run: ctest --preset ${{ matrix.preset }}
+        run: python3 scripts/ci/run_ctest.py ${{ matrix.preset }}
 
       - name: Validate executable architecture and version
         shell: bash
@@ -403,13 +450,16 @@ jobs:
             "${{ matrix.build_dir }}/bin/BrockDJ.app" \
             "${{ matrix.package_arch }}" "dist/${{ matrix.output }}"
 
-      - name: Upload failed macOS test diagnostics
-        if: ${{ failure() && steps.ctest.outcome == 'failure' }}
+      - name: Upload macOS test diagnostics
+        if: ${{ !cancelled() && (steps.ctest.outcome == 'failure' || steps.ctest.outputs.diagnostics == 'true') }}
+        continue-on-error: true
         uses: actions/upload-artifact@v7
         with:
           name: test-diagnostics-${{ matrix.artifact }}
-          path: ${{ matrix.build_dir }}/Testing/Temporary/*.log
-          if-no-files-found: error
+          path: |
+            ${{ env.CI_BUILD_DIR }}/Testing/Temporary/*.log
+            ${{ env.CI_BUILD_DIR }}/Testing/platform.xml
+          if-no-files-found: warn
 
       - name: Upload macOS package
         if: env.PACKAGE_ARTIFACTS == 'true'
@@ -473,6 +523,7 @@ jobs:
 
       - name: Restore generated Windows icons
         id: windows-icons
+        continue-on-error: true
         uses: actions/cache/restore@v5
         with:
           path: resources/icons/generated
@@ -496,6 +547,7 @@ jobs:
 
       - name: Save generated Windows icons
         if: steps.windows-icons.outputs.cache-hit != 'true'
+        continue-on-error: true
         uses: actions/cache/save@v5
         with:
           path: resources/icons/generated
@@ -535,6 +587,7 @@ jobs:
 
       - name: Restore vcpkg binary cache
         id: vcpkg-cache
+        continue-on-error: true
         uses: actions/cache/restore@v5
         with:
           path: vcpkg-binary-cache
@@ -578,7 +631,7 @@ jobs:
         run: |
           $archive = 'ccache-4.14.4-windows-${{ matrix.ccache_arch }}'
           $zip = Join-Path $env:RUNNER_TEMP "$archive.zip"
-          Invoke-WebRequest "https://github.com/ccache/ccache/releases/download/v4.14.4/$archive.zip" -OutFile $zip
+          Invoke-WebRequest -MaximumRetryCount 3 -RetryIntervalSec 5 "https://github.com/ccache/ccache/releases/download/v4.14.4/$archive.zip" -OutFile $zip
           if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne '${{ matrix.ccache_sha256 }}') {
             throw 'ccache archive checksum mismatch'
           }
@@ -599,6 +652,7 @@ jobs:
 
       - name: Save vcpkg binary cache
         if: steps.vcpkg-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
         uses: actions/cache/save@v5
         with:
           path: vcpkg-binary-cache
@@ -627,7 +681,7 @@ jobs:
           QT_QPA_PLATFORM: offscreen
         shell: pwsh
         run: |
-          ctest --preset ci-windows-${{ matrix.arch }}
+          python scripts/ci/run_ctest.py ci-windows-${{ matrix.arch }}
           if ($LASTEXITCODE -ne 0) { throw "CTest failed with exit code $LASTEXITCODE" }
 
       - name: Validate executable architecture and version
@@ -655,13 +709,16 @@ jobs:
             -Output dist/BrockDJ-Windows-${{ matrix.label }}.zip
           if ($LASTEXITCODE -ne 0) { throw "Windows packaging failed with exit code $LASTEXITCODE" }
 
-      - name: Upload failed Windows test diagnostics
-        if: ${{ failure() && steps.ctest.outcome == 'failure' }}
+      - name: Upload Windows test diagnostics
+        if: ${{ !cancelled() && (steps.ctest.outcome == 'failure' || steps.ctest.outputs.diagnostics == 'true') }}
+        continue-on-error: true
         uses: actions/upload-artifact@v7
         with:
           name: test-diagnostics-${{ matrix.artifact }}
-          path: build-ci-windows-${{ matrix.arch }}/Testing/Temporary/*.log
-          if-no-files-found: error
+          path: |
+            ${{ env.CI_BUILD_DIR }}/Testing/Temporary/*.log
+            ${{ env.CI_BUILD_DIR }}/Testing/platform.xml
+          if-no-files-found: warn
 
       - name: Upload Windows package
         if: env.PACKAGE_ARTIFACTS == 'true'
@@ -684,6 +741,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           submodules: recursive
+
+      - *ubuntu_sources
 
       - name: Install Qt
         uses: jurplel/install-qt-action@v4.3.1

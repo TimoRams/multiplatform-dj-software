@@ -4,18 +4,30 @@ set(PROJECT_NAME "BrockDJ")
 option(BROCKDJ_ENABLE_STEMS "Build real-time stem separation" ON)
 option(BROCKDJ_ENABLE_BEAT_THIS "Build native neural beat analysis" ON)
 option(BROCKDJ_ENABLE_LINKSEG "Build native LinkSeg song section analysis" ON)
-if(APPLE AND NOT DEFINED CMAKE_OSX_DEPLOYMENT_TARGET)
+if(APPLE)
     set(_brockdj_macos_minimum "13.0")
     if(BROCKDJ_ENABLE_STEMS OR BROCKDJ_ENABLE_BEAT_THIS OR BROCKDJ_ENABLE_LINKSEG)
-        if(CMAKE_OSX_ARCHITECTURES STREQUAL "x86_64" OR
-                (NOT CMAKE_OSX_ARCHITECTURES AND CMAKE_HOST_SYSTEM_PROCESSOR STREQUAL "x86_64"))
+        set(_brockdj_macos_arch "${CMAKE_OSX_ARCHITECTURES}")
+        if(NOT _brockdj_macos_arch)
+            # CMake determines CMAKE_HOST_SYSTEM_PROCESSOR during project().
+            execute_process(COMMAND /usr/bin/uname -m OUTPUT_VARIABLE _brockdj_macos_arch
+                OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
+        endif()
+        if(_brockdj_macos_arch STREQUAL "x86_64")
             set(_brockdj_macos_minimum "13.4")
         else()
             set(_brockdj_macos_minimum "14.0")
         endif()
     endif()
-    set(CMAKE_OSX_DEPLOYMENT_TARGET "${_brockdj_macos_minimum}" CACHE STRING
-        "Minimum supported macOS version")
+    # Older build trees cached BrockDJ's former default before ONNX was enabled.
+    get_property(_brockdj_target_help CACHE CMAKE_OSX_DEPLOYMENT_TARGET PROPERTY HELPSTRING)
+    if(NOT CMAKE_OSX_DEPLOYMENT_TARGET OR
+            (_brockdj_target_help STREQUAL "Minimum supported macOS version" AND
+             CMAKE_OSX_DEPLOYMENT_TARGET VERSION_LESS _brockdj_macos_minimum))
+        message(STATUS "Setting macOS deployment target to ${_brockdj_macos_minimum}")
+        set(CMAKE_OSX_DEPLOYMENT_TARGET "${_brockdj_macos_minimum}" CACHE STRING
+            "Minimum supported macOS version" FORCE)
+    endif()
 endif()
 project(${PROJECT_NAME} VERSION 0.0.1 LANGUAGES C CXX)
 set(BROCKDJ_PROJECT_VERSION "${PROJECT_VERSION}" CACHE STRING "BrockDJ project version" FORCE)

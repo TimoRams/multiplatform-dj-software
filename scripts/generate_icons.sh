@@ -58,16 +58,23 @@ cairosvg.svg2png(url=sys.argv[1], write_to=sys.argv[2],
 
 # ── Generate PNG sizes ───────────────────────────────────────────────────────
 echo "Generating PNG sizes..."
-for SIZE in 16 32 48 64 128 256 512 1024; do
-    rasterize "$SIZE" "$OUT/${SIZE}.png"
-    echo "  ${SIZE}x${SIZE} -> generated/${SIZE}.png"
-done
+SIZES=(16 32 48 64 128 256 512 1024)
+if [[ "${1:-}" == --macos ]]; then
+    swift "$SCRIPT_DIR/ci/render-macos-icons.swift" "$SVG" "$OUT" "${SIZES[@]}"
+else
+    for SIZE in "${SIZES[@]}"; do
+        rasterize "$SIZE" "$OUT/${SIZE}.png"
+        echo "  ${SIZE}x${SIZE} -> generated/${SIZE}.png"
+    done
+fi
 
 # ── Windows .ico ─────────────────────────────────────────────────────────────
 echo ""
 echo "Generating Windows .ico..."
 ICO_SIZES=("$OUT/16.png" "$OUT/32.png" "$OUT/48.png" "$OUT/64.png" "$OUT/128.png" "$OUT/256.png")
-if [[ "$OSTYPE" == msys* || "$OSTYPE" == cygwin* ]]; then
+if [[ "${1:-}" == --macos ]]; then
+    echo "  SKIP: macOS only"
+elif [[ "$OSTYPE" == msys* || "$OSTYPE" == cygwin* ]]; then
     python - "$OUT" <<'PYEOF'
 import struct
 import sys

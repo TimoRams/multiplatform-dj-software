@@ -88,9 +88,9 @@ cmake --build build
 open build/bin/BrockDJ.app
 ```
 
-With stems enabled, Apple Silicon builds require macOS 14 or newer, and Intel
+With stems, Beat This or LinkSeg enabled, Apple Silicon builds require macOS 14 or newer, and Intel
 builds require macOS 13.4 or newer. Builds with
-`-DBROCKDJ_ENABLE_STEMS=OFF -DBROCKDJ_ENABLE_BEAT_THIS=OFF` can target macOS 13.0.
+`-DBROCKDJ_ENABLE_STEMS=OFF -DBROCKDJ_ENABLE_BEAT_THIS=OFF -DBROCKDJ_ENABLE_LINKSEG=OFF` can target macOS 13.0.
 
 ### Windows
 

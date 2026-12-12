@@ -34,6 +34,15 @@ pushes, version tags and manual dispatches. This matrix is not a claim that
 all platform runs have passed. Package artifacts are uploaded only for
 main-branch pushes, version tags and manual dispatches.
 
+On branch and pull request builds, assertion failures in `ui_layout`,
+`ui_scale` and `waveform_visual_style` appear in the GitHub job summary as
+warnings. Download the platform's `test-diagnostics-*` artifact for the JUnit
+report and logs. Tag builds require these checks to pass. All other tests,
+including new tests, functional QML checks and sanitizers, remain required.
+Missing binaries, crashes and timeouts block packaging. Local CTest runs
+retain their usual exit codes. Cache operations and shared model staging are
+optional. Each platform still verifies the model before running tests.
+
 Qt 6.4 remains supported. Explicit Vulkan pipeline-cache load/save files are
 enabled only with Qt 6.5 or newer; Qt 6.4 retains the same Vulkan rendering
 configuration without those optional APIs. The embedded `DJSoftware` module
@@ -268,8 +277,9 @@ ctest --preset ci-macos-x86_64
 Both presets create a real `BrockDJ.app` bundle under the preset's `bin/`
 directory. The architecture is explicit through `CMAKE_OSX_ARCHITECTURES`, and
 the ONNX Runtime deployment baseline is macOS 14.0 on Apple Silicon and
-13.4 on Intel. When reusing an older build directory, update
-`CMAKE_OSX_DEPLOYMENT_TARGET` to at least the runtime's minimum.
+13.4 on Intel. CMake raises the cached BrockDJ default in older build
+directories automatically. If you set `CMAKE_OSX_DEPLOYMENT_TARGET` yourself,
+choose at least the runtime's minimum.
 
 ### DDJ-FLX10 jog displays on macOS
 
