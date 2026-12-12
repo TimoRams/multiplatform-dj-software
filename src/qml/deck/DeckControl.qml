@@ -567,7 +567,13 @@ Item {
                 Layout.maximumHeight: deck.controlsOnly ? 0 : 200
                 deckName: deck.deckName
                 engine: deck.engine
-                beatmatchPeer: deck.beatmatchPeer
+                beatmatchPeer: [
+                    typeof deckA !== "undefined" ? deckA : null,
+                    typeof deckB !== "undefined" ? deckB : null,
+                    typeof deckC !== "undefined" ? deckC : null,
+                    typeof deckD !== "undefined" ? deckD : null,
+                    deck.beatmatchPeer
+                ].find(candidate => candidate && candidate !== deck.engine && candidate.syncMaster) || null
                 onAir: deck.engine ? deck.engine.onAir : false
             }
 
@@ -890,14 +896,13 @@ Item {
                         }
                         FlatBtn {
                             id: syncBtn
-                            property bool isMaster: deck.engine ? deck.engine.syncMaster : false
-                            btnText: isMaster ? "MASTER" : "SYNC"
+                            btnText: "SYNC"
                             Layout.preferredWidth: deck.wBtnLg
                             Layout.minimumWidth: deck.wBtnLg
                             Layout.maximumWidth: deck.wBtnLg
                             fbActive: deck.engine ? deck.engine.syncEnabled : false
-                            fbAccent: isMaster ? UiTheme.cue : UiTheme.sync
-                            fbActiveText: isMaster ? UiTheme.cue : UiTheme.sync
+                            fbAccent: UiTheme.sync
+                            fbActiveText: UiTheme.sync
                             onClicked: {
                                 if (!deck.engine) return
                                 if (deck.engine.syncEnabled) deck.engine.reSync()
@@ -911,6 +916,18 @@ Item {
                                 delay: 400
                                 text: "Same file on multiple decks can sound thin (comb filtering). Nudge phase, use EQ, or polarity (−) on one channel."
                             }
+                        }
+                        FlatBtn {
+                            objectName: "deckMasterButton"
+                            btnText: "MASTER"
+                            Layout.preferredWidth: deck.wBtnLg + 8
+                            Layout.minimumWidth: deck.wBtnLg + 8
+                            Layout.maximumWidth: deck.wBtnLg + 8
+                            enabled: !!deck.engine && deck.engine.hasTrack
+                            fbActive: !!deck.engine && deck.engine.syncMaster === true
+                            fbAccent: UiTheme.cue
+                            fbActiveText: UiTheme.cue
+                            onClicked: deck.engine.makeSyncMaster()
                         }
                         FlatBtn {
                             btnText: "LINK"

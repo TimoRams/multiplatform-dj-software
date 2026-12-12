@@ -85,12 +85,18 @@ void DeckSyncController::applyCoordinatorCommand(const DeckSyncCommand& command)
     }
 
     if (command.masterGeneration != m_masterGeneration) {
+        // A pending tempo or seek from the previous reference must not
+        // move the new master when the decks consume their commands.
+        m_actions.tempoChanged = false;
+        m_actions.seekRequested = false;
+        m_actions.masterGeneration = 0;
+        m_actions.targetTrackGeneration = 0;
         m_masterGeneration = command.masterGeneration;
         resetPhaseState(true);
     }
 
     m_syncEnabled = command.syncEnabled;
-    m_isMaster = command.isMaster && command.syncEnabled;
+    m_isMaster = command.isMaster;
     m_error = SyncError::None;
     ++m_stateGeneration;
 
@@ -265,6 +271,8 @@ bool SyncCoordinator::registerDeck(int deckIndex, DeckSyncController& controller
         return false;
     m_slots[deckIndex].controller = &controller;
     ++m_stateGeneration;
+    selectMaster();
+    distributeCommands();
     return true;
 }
 
@@ -294,14 +302,6 @@ void SyncCoordinator::setDeckSyncEnabled(int deckIndex, bool enabled) noexcept
     if (!controller.setSyncEnabled(enabled))
         return;
 
-    const auto end = m_enableOrder.begin() + m_enableCount;
-    const auto found = std::find(m_enableOrder.begin(), end, deckIndex);
-    if (enabled && found == end && m_enableCount < kMaximumDecks) {
-        m_enableOrder[m_enableCount++] = deckIndex;
-    } else if (!enabled && found != end) {
-        std::move(std::next(found), end, found);
-        m_enableOrder[--m_enableCount] = -1;
-    }
     ++m_stateGeneration;
     selectMaster();
     if (enabled && deckIndex != m_masterDeckIndex)
@@ -312,14 +312,15 @@ void SyncCoordinator::setDeckSyncEnabled(int deckIndex, bool enabled) noexcept
 void SyncCoordinator::requestMaster(int deckIndex, bool requested) noexcept
 {
     if (!requested || m_shuttingDown || !validDeckIndex(deckIndex)
-        || !m_slots[deckIndex].controller
-        || !m_slots[deckIndex].controller->snapshot().syncEnabled)
+        || !m_slots[deckIndex].controller)
+        return;
+    const auto input = m_slots[deckIndex].controller->inputSnapshot();
+    if (!input.hasTrack)
         return;
 
-    const auto end = m_enableOrder.begin() + m_enableCount;
-    const auto found = std::find(m_enableOrder.begin(), end, deckIndex);
-    if (found != end)
-        std::rotate(m_enableOrder.begin(), found, std::next(found));
+    m_manualMaster = deckIndex;
+    m_manualMasterTrack = input.trackGeneration;
+    m_manualMasterPlayed = input.playing;
     ++m_stateGeneration;
     selectMaster();
     distributeCommands();
@@ -348,8 +349,12 @@ void SyncCoordinator::stageDeckInput(int deckIndex, const DeckSyncInputSnapshot&
 
 void SyncCoordinator::updateDeck(int deckIndex, const DeckSyncInputSnapshot& input) noexcept
 {
+    if (m_shuttingDown || !validDeckIndex(deckIndex) || !m_slots[deckIndex].controller)
+        return;
+    const int previousMaster = m_masterDeckIndex;
     stageDeckInput(deckIndex, input);
-    distributeCommands(deckIndex);
+    selectMaster();
+    distributeCommands(previousMaster == m_masterDeckIndex ? deckIndex : -1);
 }
 
 void SyncCoordinator::update() noexcept
@@ -362,13 +367,36 @@ void SyncCoordinator::update() noexcept
 
 void SyncCoordinator::selectMaster() noexcept
 {
-    int selected = -1;
-    for (int i = 0; i < m_enableCount; ++i) {
-        const int index = m_enableOrder[i];
-        if (validDeckIndex(index) && m_slots[index].controller
-            && m_slots[index].controller->snapshot().syncEnabled) {
-            selected = index;
-            break;
+    if (validDeckIndex(m_manualMaster)) {
+        const auto* controller = m_slots[m_manualMaster].controller;
+        const auto input = controller ? controller->inputSnapshot() : DeckSyncInputSnapshot{};
+        if (!input.hasTrack || input.trackGeneration != m_manualMasterTrack
+            || (m_manualMasterPlayed && !input.playing)) {
+            m_manualMaster = -1;
+        } else {
+            m_manualMasterPlayed |= input.playing;
+        }
+    }
+
+    // Keep an equally suitable master across fader moves and short jog holds.
+    const auto rank = [](const DeckSyncInputSnapshot& input) {
+        if (!input.hasTrack)
+            return 0;
+        return 1 + (input.playing ? 2 : 0) + (validPositive(input.effectiveBpm) ? 4 : 0);
+    };
+    int selected = m_manualMaster;
+    if (selected < 0) {
+        selected = validDeckIndex(m_masterDeckIndex) && m_slots[m_masterDeckIndex].controller
+            ? m_masterDeckIndex : -1;
+        int best = selected >= 0 ? rank(m_slots[selected].controller->inputSnapshot()) : -1;
+        for (int index = 0; index < kMaximumDecks; ++index) {
+            if (const auto* controller = m_slots[index].controller) {
+                const int candidate = rank(controller->inputSnapshot());
+                if (candidate > best) {
+                    selected = index;
+                    best = candidate;
+                }
+            }
         }
     }
     if (selected == m_masterDeckIndex)
@@ -398,11 +426,11 @@ void SyncCoordinator::distributeCommands(int onlyDeckIndex) noexcept
         const bool enabled = slot.controller->snapshot().syncEnabled;
         DeckSyncCommand command;
         command.syncEnabled = enabled;
-        command.isMaster = enabled && index == m_masterDeckIndex;
+        command.isMaster = index == m_masterDeckIndex;
         command.phaseArrangeRequested = slot.arrangeRequested;
         command.resyncRequested = slot.resyncRequested;
         command.tightDoubleSync = m_tightDoubleSync;
-        command.targetBpm = hasMaster ? master.effectiveBpm : 0.0;
+        command.targetBpm = hasMaster && master.hasTrack ? master.effectiveBpm : 0.0;
         command.masterBeatPhase = master.beatPhase;
         command.masterBarPosition = master.barPosition;
         command.masterPositionSeconds = master.audiblePositionSeconds;

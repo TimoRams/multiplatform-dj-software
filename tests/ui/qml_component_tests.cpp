@@ -4271,6 +4271,7 @@ bool qmlMergeRuntimeTests()
         infoA->setProperty("engine", QVariant::fromValue(infoEngine.get()));
         infoB->setProperty("engine", QVariant::fromValue(infoEngineB.get()));
         infoB->setProperty("deckName", QStringLiteral("B"));
+        infoEngine->setProperty("syncMaster", false);
         infoA->setProperty("beatmatchPeer", QVariant::fromValue(infoEngineB.get()));
         infoB->setProperty("beatmatchPeer", QVariant::fromValue(infoEngine.get()));
         infoWindow.show();
@@ -4302,16 +4303,27 @@ bool qmlMergeRuntimeTests()
         infoEngineB->setProperty("isPlaying", true);
         QMetaObject::invokeMethod(infoEngineB.get(), "playingChanged");
         ok &= require(QTest::qWaitFor([&] {
-            return fillA && fillB && fillA->isVisible() && fillB->isVisible()
-                && fillA->x() < fillB->x()
-                && std::abs(fillA->width() - fillB->width()) < 0.01
+            return fillA && fillB && fillA->isVisible() && !fillB->isVisible()
                 && std::abs(infoA->property("beatmatchError").toDouble() + 0.10) < 1e-6;
-        }, 500), "peer phase wraps across the beat boundary into mirrored bars");
+        }, 500), "only the follower shows the phase difference across the beat boundary");
+        auto* masterSlot = infoB->findChild<QQuickItem*>("deckBeatmatchGuide");
+        auto* masterGuide = infoB->findChild<QQuickItem*>("deckBeatmatchTrack");
+        ok &= require(guide && masterSlot && masterGuide && !masterGuide->isVisible()
+                          && masterSlot->height() == guide->height() && guide->height() > 0,
+                      "the master reserves the beatmatch row without drawing the bar");
+        const double reservedHeight = masterSlot ? masterSlot->height() : 0.0;
+        const double masterScale = infoB->property("metricScale").toDouble();
+        infoB->setProperty("beatmatchPeer", QVariant::fromValue(static_cast<QObject*>(nullptr)));
+        QCoreApplication::processEvents();
+        ok &= require(masterSlot && masterSlot->height() == reservedHeight
+                          && infoB->property("metricScale").toDouble() == masterScale,
+                      "clearing the peer on the master preserves song-info geometry");
+        infoB->setProperty("beatmatchPeer", QVariant::fromValue(infoEngine.get()));
         infoEngineB->setProperty("atTrackEnd", true);
         ok &= require(QTest::qWaitFor([&] { return fillA && fillB && !fillA->isVisible() && !fillB->isVisible(); }, 500),
                       "both guides clear when a peer reaches EOF with PLAY still armed");
         infoEngineB->setProperty("atTrackEnd", false);
-        ok &= require(QTest::qWaitFor([&] { return fillA && fillB && fillA->isVisible() && fillB->isVisible(); }, 500),
+        ok &= require(QTest::qWaitFor([&] { return fillA && fillB && fillA->isVisible() && !fillB->isVisible(); }, 500),
                       "both guides resume once phase is available again");
         infoEngine->setProperty("phase", 0.05);
         ok &= require(QTest::qWaitFor([&] { return fillA && fillA->width() == 0.0; }, 500),

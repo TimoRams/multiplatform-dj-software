@@ -192,8 +192,9 @@ private:
     void distributeCommands(int onlyDeckIndex = -1) noexcept;
 
     std::array<Slot, kMaximumDecks> m_slots {};
-    std::array<int, kMaximumDecks> m_enableOrder {-1, -1, -1, -1};
-    int m_enableCount = 0;
+    int m_manualMaster = -1;
+    std::uint64_t m_manualMasterTrack = 0;
+    bool m_manualMasterPlayed = false;
     int m_masterDeckIndex = -1;
     std::uint64_t m_masterTrackGeneration = 0;
     std::uint64_t m_masterGeneration = 0;

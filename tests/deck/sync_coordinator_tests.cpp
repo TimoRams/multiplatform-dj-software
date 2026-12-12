@@ -1,3 +1,7 @@
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
+
 #include "deck/sync/DeckSync.h"
 
 #include <array>
@@ -139,27 +143,31 @@ void coordinatorTests()
     }
     assert(coordinator.registeredDeckCount() == 4);
 
+    assert(coordinator.snapshot().masterDeckIndex == 0);
+    assert(decks[0].snapshot().isMaster && !decks[0].snapshot().syncEnabled);
     coordinator.setDeckSyncEnabled(2, true);
-    assert(coordinator.snapshot().masterDeckIndex == 2);
-    const auto generation1 = coordinator.snapshot().masterGeneration;
-    coordinator.setDeckSyncEnabled(0, true);
-    coordinator.setDeckSyncEnabled(1, true);
-    coordinator.setDeckSyncEnabled(3, true);
-    assert(coordinator.snapshot().masterDeckIndex == 2);
+    assert(coordinator.snapshot().masterDeckIndex == 0);
+    assert(decks[2].snapshot().targetBpm == 120.0);
 
+    const auto generation1 = coordinator.snapshot().masterGeneration;
     coordinator.requestMaster(1, true);
     assert(coordinator.snapshot().masterDeckIndex == 1);
+    assert(!decks[0].snapshot().isMaster && decks[1].snapshot().isMaster);
     assert(coordinator.snapshot().masterGeneration > generation1);
-    auto paused = input(1, 121.0, 0.0, false);
-    coordinator.updateDeck(1, paused);
-    assert(coordinator.snapshot().masterDeckIndex == 1);
+    coordinator.updateDeck(1, input(1, 121.0, 0.0, false));
+    assert(coordinator.snapshot().masterDeckIndex == 0);
+    assert(decks[2].snapshot().targetBpm == 120.0);
 
-    coordinator.updateDeck(1, input(2, 128.0));
-    assert(coordinator.snapshot().masterGeneration > generation1);
+    coordinator.requestMaster(1, true); // A paused deck can be selected before starting it.
+    assert(coordinator.snapshot().masterDeckIndex == 1);
+    coordinator.updateDeck(1, input(2, 128.0, 0.0, false));
+    assert(coordinator.snapshot().masterDeckIndex == 0);
     coordinator.unregisterDeck(1);
+    coordinator.updateDeck(0, input(3, 0.0, 0.0, false));
     assert(coordinator.snapshot().masterDeckIndex == 2);
     coordinator.setDeckSyncEnabled(2, false);
-    assert(coordinator.snapshot().masterDeckIndex == 0);
+    assert(coordinator.snapshot().masterDeckIndex == 2);
+    assert(decks[2].snapshot().isMaster);
 
     LinkSyncSnapshot link;
     link.enabled = true;
@@ -168,7 +176,7 @@ void coordinatorTests()
     link.generation = 1;
     coordinator.setLinkSnapshot(link);
     assert(coordinator.snapshot().linkActive);
-    assert(coordinator.snapshot().masterDeckIndex == 0); // Existing product rule: Link is external.
+    assert(coordinator.snapshot().masterDeckIndex == 2); // Link is external to deck election.
 
     coordinator.shutdown();
     assert(coordinator.registeredDeckCount() == 0);

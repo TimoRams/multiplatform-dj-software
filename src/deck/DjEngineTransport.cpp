@@ -1728,6 +1728,13 @@ void DjEngine::setSyncEnabled(bool enabled)
     refreshSyncFacadeSignals();
 }
 
+void DjEngine::makeSyncMaster()
+{
+    m_syncCoordinator.requestMaster(m_deckIndex, true);
+    applyPendingSyncActions();
+    refreshSyncFacadeSignals();
+}
+
 void DjEngine::reSync()
 {
     if (!syncEnabled() || isSyncMaster())

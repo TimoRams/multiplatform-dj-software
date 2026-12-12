@@ -98,6 +98,16 @@ Item {
         }
         AioActionButton {
             owner: controls
+            objectName: "aioMaster"
+            actionText: qsTr("MASTER")
+            Layout.minimumWidth: 52
+            accentColor: UiTheme.cue
+            checked: !!controls.engine && controls.engine.syncMaster === true
+            emphasized: checked
+            onClicked: controls.engine.makeSyncMaster()
+        }
+        AioActionButton {
+            owner: controls
             objectName: "aioJumpBack"
             actionText: "-" + (controls.engine ? controls.engine.beatJumpBeats : 4)
             onClicked: controls.engine.beatJump(-controls.engine.beatJumpBeats)

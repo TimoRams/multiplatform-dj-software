@@ -527,6 +527,7 @@ public slots:
     double quantizeBeats() const noexcept { return m_quantizeBeats; }
     void setQuantizeBeats(double beats);
     void setSyncEnabled(bool enabled);
+    Q_INVOKABLE void makeSyncMaster();
     // Re-aligns the beat phase with the sync master using a tempo nudge (no seek).
     // Intended for "press SYNC again while already synced" — turns off nothing.
     Q_INVOKABLE void reSync();
