@@ -213,7 +213,11 @@ int main(int argc, char** argv)
     probe->advanceTime(220);
     QTest::qWait(220);
     const QImage restored = window.grabWindow();
-    ok &= require(restored == full, "rapid toggles finish at the exact latest target without visual residue");
+    // Metal can return equivalent RGBA8888 and ARGB32 grabs. Compare all
+    // pixels in a common layout, with no tolerance for visual differences.
+    ok &= require(restored.convertToFormat(QImage::Format_ARGB32_Premultiplied)
+                      == full.convertToFormat(QImage::Format_ARGB32_Premultiplied),
+                  "rapid toggles finish at the exact latest target without visual residue");
     if (ok)
         std::cout << "stem waveform GPU animation passed: 40 rapid toggles and offscreen progress\n";
     return ok ? 0 : 1;

@@ -163,7 +163,7 @@ int main(int argc, char** argv)
     }
     juce::AudioBuffer<float> output(2, kBlockSamples);
 
-    WaveformAnalyzer analyzer(&formats, 600);
+    WaveformAnalyzer analyzer(&formats, TrackData::WAVEFORM_POINTS_PER_SECOND);
     std::mutex completionMutex;
     std::condition_variable completionCv;
     std::atomic<bool> analysisFinished { false };
@@ -247,14 +247,14 @@ int main(int argc, char** argv)
         return 6;
     }
 
-    const QString payloadPath = WaveformCache::cachePathFor(deckBPath, 600);
-    const QString renderPath = WaveformCache::renderCachePathFor(deckBPath, 600);
+    const QString payloadPath = WaveformCache::cachePathFor(deckBPath, TrackData::WAVEFORM_POINTS_PER_SECOND);
+    const QString renderPath = WaveformCache::renderCachePathFor(deckBPath, TrackData::WAVEFORM_POINTS_PER_SECOND);
     const qint64 payloadBytes = QFileInfo(payloadPath).size();
     const qint64 renderBytes = QFileInfo(renderPath).size();
 
     WaveformCache::Payload cached;
     const auto cacheLoadStarted = std::chrono::steady_clock::now();
-    const bool cacheLoaded = WaveformCache::loadForFile(deckBPath, 600, &cached);
+    const bool cacheLoaded = WaveformCache::loadForFile(deckBPath, TrackData::WAVEFORM_POINTS_PER_SECOND, &cached);
     const double cacheLoadMs = std::chrono::duration<double, std::milli>(
         std::chrono::steady_clock::now() - cacheLoadStarted).count();
     if (!cacheLoaded)
@@ -273,7 +273,7 @@ int main(int argc, char** argv)
     std::cout << "waveform-pipeline-benchmark"
               << " duration-s=" << durationSeconds
               << " input=" << (realTrack.isEmpty() ? "synthetic" : "file")
-              << " analyzed-duration-s=" << result->totalExpected / 600.0
+              << " analyzed-duration-s=" << result->totalExpected / double(TrackData::WAVEFORM_POINTS_PER_SECOND)
               << " playing-decks=" << playingDecks
               << " audio-pressure=" << audioPressure
               << " analysis-ms=" << analysisMs
