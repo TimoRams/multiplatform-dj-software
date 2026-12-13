@@ -261,7 +261,7 @@ bool constantNumerics(const QString& path, const Analysis& analysis)
         return std::abs(actual - expected) < 1.0e-6f;
     };
     for (const auto& geometry : analysis.geometry) {
-        if (!close(geometry.minimum, 0.0f) || !close(geometry.maximum, value)
+        if (!close(geometry.minimum, value) || !close(geometry.maximum, value)
             || !close(geometry.peak, value) || !close(geometry.rms, value))
             return false;
     }

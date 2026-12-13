@@ -27,7 +27,7 @@ namespace analysis {
 inline constexpr std::uint32_t kCurrentAnalysisVersion = 3;
 
 struct AnalysisSectionVersions final {
-    std::uint32_t geometry = 2;
+    std::uint32_t geometry = 3; // Signed extrema can both lie on the same side of zero.
     std::uint32_t spectralWaveform = 3;
     std::uint32_t overview = 3;
     std::uint32_t beatGrid = 3;
@@ -36,7 +36,7 @@ struct AnalysisSectionVersions final {
     std::uint32_t renderArtifacts = 1;
 
     [[nodiscard]] static constexpr AnalysisSectionVersions current() noexcept
-    { return {2, 2, 2, 3, 1, 7, 1}; }
+    { return {3, 2, 2, 3, 1, 7, 1}; }
 
     [[nodiscard]] constexpr bool waveformCurrent() const noexcept
     {

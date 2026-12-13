@@ -1,3 +1,4 @@
+#include "waveform/WaveformFilters.h"
 #include "WaveformEnvelopePass.h"
 #include "waveform/WaveformAnalyzer.h"
 #include <QDebug>
@@ -25,57 +26,8 @@ struct RawBin {
 // Peak mipmap entry: signed min/max of the mono downmix over a sub-bin.
 struct RawPeak { float minRaw = 0.0f; float maxRaw = 0.0f; };
 
-// Two-pole Butterworth sections at 180 Hz and 3 kHz. The mid band
-// cascades the low high-pass and upper low-pass; the high band uses the
-// upper high-pass directly. These are measurements, not a resynthesis bank.
-struct Biquad {
-    float b0, b1, b2, a1, a2;
-
-    static Biquad butterworth(double sampleRate, double cutoff, bool highPass)
-    {
-        const double omega = 2.0 * juce::MathConstants<double>::pi
-            * std::min(cutoff / sampleRate, 0.45);
-        const double cosine = std::cos(omega);
-        const double inverse = 1.0 / (1.0 + std::sin(omega) / std::sqrt(2.0));
-        const auto edge = static_cast<float>(
-            (1.0 + (highPass ? cosine : -cosine)) * 0.5 * inverse);
-        return {edge, (highPass ? -2.0f : 2.0f) * edge, edge,
-                static_cast<float>(-2.0 * cosine * inverse),
-                static_cast<float>(2.0 * inverse - 1.0)};
-    }
-
-    struct Delay {
-        float first = 0.0f;
-        float second = 0.0f;
-    };
-
-    float process(float input, Delay& delay) const noexcept
-    {
-        const float output = b0 * input + delay.first;
-        delay.first = b1 * input - a1 * output + delay.second;
-        delay.second = b2 * input - a2 * output;
-        return output;
-    }
-};
-
-struct BandCoefficients {
-    Biquad bass, midHighPass, midLowPass, treble;
-
-    static BandCoefficients forSampleRate(double rate)
-    {
-        return {Biquad::butterworth(rate, 180.0, false),
-                Biquad::butterworth(rate, 180.0, true),
-                Biquad::butterworth(rate, 3000.0, false),
-                Biquad::butterworth(rate, 3000.0, true)};
-    }
-};
-
-struct FiltState {
-    struct Channel {
-        Biquad::Delay bass, midHighPass, midLowPass, treble;
-    };
-    std::array<Channel, 8> channels{};
-};
+using waveform::filters::BandCoefficients;
+using waveform::filters::FiltState;
 
 // Sequential block window over a decoder.
 //
@@ -317,7 +269,7 @@ bool runEnvelopePass(const EnvelopePassInput& input)
     const BandCoefficients coefficients =
         BandCoefficients::forSampleRate(sampleRate);
 
-    // Peak mipmap: signed min/max per high-res bin (4× analysis rate).
+    // Peak mipmap: signed min/max per high-res bin (up to 8× analysis rate).
     // Allows the renderer to show actual audio oscillations at high zoom.
     const int requestedPeakRatio = TrackData::PEAK_POINTS_PER_SECOND / m_pointsPerSecond;
     constexpr double kHighResolutionPeakMaxDurationSec = 10.0 * 60.0;
@@ -325,7 +277,7 @@ bool runEnvelopePass(const EnvelopePassInput& input)
     const int peakRatio = trackDurationSec <= kHighResolutionPeakMaxDurationSec
         ? std::clamp(requestedPeakRatio, 1, 8) : 0;
     const int numPeakPoints = numPoints * peakRatio;
-    std::vector<RawPeak> rawPeakBuf;
+    QVector<TrackData::PeakFrame> peakMip;
 
     float globalMaxPeak   = 0.001f;
 
@@ -375,8 +327,8 @@ bool runEnvelopePass(const EnvelopePassInput& input)
     // region changes brightness when the pass overwrites a priority chunk.
     const auto makeGeometry = [&](const RawBin& raw) {
         TrackData::WaveformBin geometry;
-        geometry.minimum = std::clamp(raw.minimum, -1.0f, 0.0f);
-        geometry.maximum = std::clamp(raw.maximum, 0.0f, 1.0f);
+        geometry.minimum = std::clamp(raw.minimum, -1.0f, 1.0f);
+        geometry.maximum = std::clamp(raw.maximum, -1.0f, 1.0f);
         geometry.peak = shapeBin(raw.peak);
         geometry.rms = shapeBin(raw.rms);
         return geometry;
@@ -528,7 +480,7 @@ bool runEnvelopePass(const EnvelopePassInput& input)
     // The legacy vectors are sized before the prologue runs: priority chunks
     // used to be dropped because the target vector was still empty.
     if (numPeakPoints > 0)
-        rawPeakBuf.resize(static_cast<size_t>(numPeakPoints));
+        peakMip.resize(numPeakPoints);
     if (input.retainLegacyWaveform) {
         m_trackData->preallocateSpectralWaveform(totalSpectralBins);
         m_trackData->preallocateWaveform(numPoints);
@@ -604,7 +556,10 @@ bool runEnvelopePass(const EnvelopePassInput& input)
                 const int peakBinBase = bin * peakRatio;
                 for (int pb = 0; pb < peakRatio; ++pb) {
                     const auto& peak = peaks[static_cast<std::size_t>(pb)];
-                    rawPeakBuf[static_cast<std::size_t>(peakBinBase + pb)] = peak;
+                    // Full-scale normalization is known in advance. Pack
+                    // each pair now instead of retaining a second float copy.
+                    const auto pack = [](float v) { return qint8(std::clamp(v, -1.f, 1.f) * 127.f); };
+                    peakMip[peakBinBase + pb] = {pack(peak.minRaw), pack(peak.maxRaw)};
                 }
             }
             globalMaxPeak = std::max(
@@ -632,21 +587,7 @@ bool runEnvelopePass(const EnvelopePassInput& input)
 
     if (!threadShouldExit()) {
         m_trackData->setGlobalMaxPeak(globalMaxPeak);
-        if (!rawPeakBuf.empty()) {
-            m_trackData->reportAnalysisProgress(0.58, true);
-            constexpr float normScale = 127.0f;
-            QVector<TrackData::PeakFrame> peakMip(static_cast<int>(rawPeakBuf.size()));
-            const int peakTotal = static_cast<int>(rawPeakBuf.size());
-            for (int i = 0; i < peakTotal; ++i) {
-                if ((i & 0x1FFFF) == 0 && peakTotal > 0)
-                    m_trackData->reportAnalysisProgress(
-                        0.58 + (static_cast<double>(i) / static_cast<double>(peakTotal)) * 0.02, true);
-                const auto& raw = rawPeakBuf[static_cast<size_t>(i)];
-                peakMip[i].minSample = static_cast<qint8>(
-                    std::clamp(static_cast<int>(raw.minRaw * normScale), -127, 127));
-                peakMip[i].maxSample = static_cast<qint8>(
-                    std::clamp(static_cast<int>(raw.maxRaw * normScale), -127, 127));
-            }
+        if (!peakMip.isEmpty()) {
             m_trackData->setPeakMipData(std::move(peakMip));
         }
     }

@@ -25,9 +25,9 @@ inline WaveformLine makeCanonicalLine(
     };
     WaveformLine line;
     line.minimum = static_cast<std::int16_t>(std::lround(
-        std::clamp(geometry.minimum, -1.0f, 0.0f) * 32767.0f));
+        std::clamp(geometry.minimum, -1.0f, 1.0f) * 32767.0f));
     line.maximum = static_cast<std::int16_t>(std::lround(
-        std::clamp(geometry.maximum, 0.0f, 1.0f) * 32767.0f));
+        std::clamp(geometry.maximum, -1.0f, 1.0f) * 32767.0f));
     line.rms = quantizeUnit(geometry.rms);
     line.bass = quantizeUnit(spectral.bass);
     line.mid = quantizeUnit(spectral.mid);

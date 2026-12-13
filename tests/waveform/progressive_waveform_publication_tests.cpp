@@ -21,6 +21,8 @@ int main(int argc, char** argv)
     TrackData data;
     QVector<TrackData::WaveformBin> waveform(4);
     waveform[0] = {-0.75f, 0.75f, 0.75f, 0.65f};
+    waveform[1] = {0.35f, 0.6f, 0.6f, 0.48f};
+    waveform[2] = {-0.6f, -0.35f, 0.6f, 0.48f};
     QVector<TrackData::RgbWaveformFrame> rgb(4);
     rgb[0].rms = 0.75f;
     rgb[0].bass = 0.95f;
@@ -45,7 +47,9 @@ int main(int argc, char** argv)
     ok &= require(lineChunk && lineChunk->lines && lineChunk->lines->size() == 32
                       && lineChunk->state == WaveformChunkState::Loading,
                   "first progressive line chunk was not staged as loading");
-    if (lineChunk && lineChunk->lines && lineChunk->lines->size() > 8) {
+    if (lineChunk && lineChunk->lines && lineChunk->lines->size() > 10) {
+        ok &= require((*lineChunk->lines)[9].minimum > 0 && (*lineChunk->lines)[10].maximum < 0,
+                      "progressive publication preserves signed crests and troughs");
         const auto& line = (*lineChunk->lines)[8];
         ok &= require(line.maximum > 0 && line.minimum < 0,
                       "progressive canonical line has no visible extent");

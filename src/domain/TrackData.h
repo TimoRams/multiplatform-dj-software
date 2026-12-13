@@ -109,7 +109,7 @@ public:
     using RgbWaveformFrame = SpectralWaveformPoint;
 
     // High-resolution signed min/max peak pair for oscillation rendering.
-    // Stored at PEAK_POINTS_PER_SECOND resolution (4× the analysis rate).
+    // Stored at PEAK_POINTS_PER_SECOND resolution (8× the analysis rate).
     // Values quantized to [-127, +127] representing normalized amplitude [-1, +1].
     // Used by the renderer to show actual audio oscillations at high zoom.
     struct PeakFrame {
@@ -117,7 +117,6 @@ public:
         qint8 maxSample = 0;
     };
     // 8× the analysis rate (1200 pps). At 48 kHz, 1 bin covers 5 samples.
-    // At max zoom (40 px/pt) each bin spans 40/8 = 5 px → sub-pixel with Catmull-Rom.
     static constexpr int WAVEFORM_POINTS_PER_SECOND = 1200;
     static constexpr int PEAK_POINTS_PER_SECOND = 8 * WAVEFORM_POINTS_PER_SECOND;
     static constexpr int SPECTRAL_POINTS_PER_SECOND = 150;
