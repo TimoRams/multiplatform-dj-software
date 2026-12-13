@@ -251,6 +251,22 @@ Expose Qt to CMake if Homebrew did not do so already:
 export CMAKE_PREFIX_PATH="$(brew --prefix qt@6)"
 ```
 
+On Intel, GitHub Actions uses the runner's CMake, Ninja, pkg-config and
+Xcode tools directly. It builds checksum-pinned libraries under
+`$RUNNER_TEMP/brockdj-intel` and caches that directory by runner and
+installer revision. SQLCipher uses CommonCrypto and Rubber Band uses
+Accelerate. To reproduce this setup on an Intel Mac with Qt available,
+run the following from the repository root before configuring a fresh build.
+
+```bash
+export RUNNER_TEMP="$(mktemp -d)"
+./scripts/ci/install-macos-intel.sh
+export PATH="$RUNNER_TEMP/brockdj-intel/bin:$PATH"
+export PKG_CONFIG_PATH="$RUNNER_TEMP/brockdj-intel/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+export CMAKE_PREFIX_PATH="$RUNNER_TEMP/brockdj-intel${CMAKE_PREFIX_PATH:+:$CMAKE_PREFIX_PATH}"
+./scripts/generate_icons.sh --macos
+```
+
 Plain CMake builds for the Mac's own architecture
 (Apple Silicon or Intel). Omit `-G Ninja` to use Makefiles instead:
 

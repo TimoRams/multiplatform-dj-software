@@ -372,7 +372,45 @@ jobs:
           modules: qtshadertools
           cache: true
 
-      - name: Install native and deployment dependencies
+      - name: Restore Intel libraries and deployment tools
+        if: matrix.cache_arch == 'x64'
+        id: intel-native
+        uses: actions/cache/restore@v5
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/brockdj-intel
+          key: macos-intel-${{ matrix.runner }}-${{ hashFiles('scripts/ci/install-macos-intel.sh') }}
+
+      - name: Build pinned Intel libraries with the runner's CMake
+        if: matrix.cache_arch == 'x64' && steps.intel-native.outputs.cache-hit != 'true'
+        run: ./scripts/ci/install-macos-intel.sh
+
+      - name: Verify and activate Intel dependencies
+        if: matrix.cache_arch == 'x64'
+        shell: bash
+        run: |
+          set -euo pipefail
+          prefix="$RUNNER_TEMP/brockdj-intel"
+          test -x "$prefix/bin/dylibbundler"
+          export PKG_CONFIG_PATH="$prefix/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+          for lib in fftw3 libkeyfinder rubberband sqlcipher taglib; do
+            test "$(pkg-config --variable=prefix "$lib")" = "$prefix"
+            pkg-config --modversion "$lib"
+          done
+          echo "$prefix/bin" >> "$GITHUB_PATH"
+          echo "PKG_CONFIG_PATH=$PKG_CONFIG_PATH" >> "$GITHUB_ENV"
+          echo "CMAKE_PREFIX_PATH=$prefix${CMAKE_PREFIX_PATH:+:$CMAKE_PREFIX_PATH}" >> "$GITHUB_ENV"
+
+      - name: Save Intel libraries and deployment tools
+        if: matrix.cache_arch == 'x64' && steps.intel-native.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v5
+        with:
+          path: ${{ runner.temp }}/brockdj-intel
+          key: ${{ steps.intel-native.outputs.cache-primary-key }}
+
+      - name: Install Apple Silicon dependencies
+        if: matrix.cache_arch == 'arm64'
         shell: bash
         env:
           HOMEBREW_NO_AUTO_UPDATE: '1'
@@ -380,12 +418,9 @@ jobs:
           HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: '1'
         run: |
           set -euo pipefail
-          # Intel Homebrew builds many formulae from source. Reuse runner tools
-          # and avoid pulling LLVM via librsvg or building ccache on Intel.
-          packages=(dylibbundler libkeyfinder rubberband sqlcipher taglib)
+          packages=(ccache dylibbundler libkeyfinder rubberband sqlcipher taglib)
           command -v ninja >/dev/null || packages+=(ninja)
           command -v pkg-config >/dev/null || packages+=(pkg-config)
-          if [[ "${{ matrix.cache_arch }}" == arm64 ]]; then packages+=(ccache); fi
           brew install "${packages[@]}"
 
       - *download_stem_model
@@ -430,7 +465,12 @@ jobs:
         env:
           BROCKDJ_STEM_MODEL: ${{ runner.temp }}/brockdj-stems-model/htdemucs_fp16weights.onnx
           QT_QPA_PLATFORM: offscreen
-        run: python3 scripts/ci/run_ctest.py ${{ matrix.preset }}
+        shell: bash
+        run: |
+          # USB fixtures compare canonical paths. macOS aliases /var to /private/var.
+          TMPDIR="$(cd "$RUNNER_TEMP" && pwd -P)"
+          export TMPDIR
+          python3 scripts/ci/run_ctest.py ${{ matrix.preset }}
 
       - name: Validate executable architecture and version
         shell: bash
