@@ -70,6 +70,35 @@ int main()
                       && !waveform_render::showRegularBeatGridTicks(20.0, 128.0)
                       && !waveform_render::showRegularBeatGridTicks(6.72, 240.0),
                   "regular beat ticks thin at wide zoom");
+    for (double direction : {-1., 1.}) {
+        const auto front = waveform_render::tileViewportPriority(4096, 5120, 2048, 4096, int(direction));
+        const auto back = waveform_render::tileViewportPriority(1024, 2048, 2048, 4096, int(direction));
+        ok &= require((front.rank - back.rank) * direction < 0,
+                      "leading tiles take priority over trailing tiles");
+        for (double zoom : {110., 200., 80. / 0.22}) {
+            for (double dpr : {1., 1.5, 2.}) {
+                const double speed = zoom * 0.22 * 1200 * dpr;
+                for (double width : {480., 1280., 2560.}) {
+                    const auto g = waveform_render::playbackGuard(width * dpr, speed * direction);
+                    const double ahead = direction > 0 ? g.right : g.left;
+                    ok &= require(ahead - g.travel >= speed * 0.0449,
+                                  "deep zoom retains two 60 Hz refreshes of raster lead");
+                    ok &= require(width * dpr + g.left + g.right <=
+                                      (waveform_render::kWaveformTilePoolSize - 2) * 1024,
+                                  "directional guard fits the tile pool");
+                }
+                constexpr auto bytes = 1026 * 384 * 4;
+                for (double hz : {60., 120., 144.})
+                    ok &= require(waveform_render::playbackUploadBytes(speed * direction, hz, bytes)
+                                      >= std::ceil(speed / (hz * 1024)) * bytes,
+                                  "upload capacity covers the travel per frame");
+            }
+        }
+    }
+    const auto pausedGuard = waveform_render::playbackGuard(1200, 0);
+    ok &= require(pausedGuard.left == 900 && pausedGuard.right == 900
+                      && waveform_render::playbackUploadBytes(0, 60, 1000000) == 0,
+                  "paused decks keep their original guard and upload budget");
     waveform_render::DownbeatSpacing barLabels;
     ok &= require(barLabels.accept(-45.0, 48.0) && !barLabels.accept(2.0, 48.0)
                       && barLabels.accept(3.0, 48.0) && barLabels.accept(200.0, 48.0),

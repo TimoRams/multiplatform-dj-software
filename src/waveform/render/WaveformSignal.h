@@ -4,6 +4,7 @@
 #include "waveform/WaveformFilters.h"
 
 #include <QPointF>
+#include <cstring>
 
 namespace waveform_render {
 
@@ -64,7 +65,14 @@ public:
         for (int y = 0; y < h; ++y) {
             auto* dst = reinterpret_cast<QRgb*>(image.scanLine(y));
             const auto* row = mask.data() + y * w;
+            // Deep zoom strokes cover only a small fraction of a tile.
+            // Skip transparent runs without touching the destination.
+            constexpr unsigned char empty[16]{};
             for (int x = 0; x < w; ++x) {
+                if ((x & 15) == 0 && x + 16 <= w && std::memcmp(row + x, empty, 16) == 0) {
+                    x += 15;
+                    continue;
+                }
                 if (!row[x])
                     continue;
                 const auto color = colors ? colors[x] : solid;

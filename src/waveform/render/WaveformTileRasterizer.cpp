@@ -283,6 +283,12 @@ WaveformTileRasterizer::find(const RenderTileKey& key)
     return found->second.tile;
 }
 
+bool WaveformTileRasterizer::isRequested(const RenderTileKey& key) const
+{
+    std::lock_guard lock(m_mutex);
+    return m_pendingKeys.contains(key) || m_inFlightKeys.contains(key);
+}
+
 void WaveformTileRasterizer::request(RenderTileRequest request)
 {
     if (!request.snapshot || !request.span.hasSource())
@@ -382,6 +388,23 @@ void WaveformTileRasterizer::setWorkEnabled(bool enabled) noexcept
         m_pendingKeys.clear();
     }
     m_condition.notify_all();
+}
+
+void WaveformTileRasterizer::retainWindow(std::int64_t first, std::int64_t last,
+                                          double viewportBegin, double viewportEnd, int direction)
+{
+    std::lock_guard lock(m_mutex);
+    // Drop obsolete page leases after a seek or a missed frame. Previously
+    // queued guard tiles can now be visible, so their old rank is stale.
+    std::erase_if(m_pending, [&](const RenderTileRequest& tile) {
+        if (tile.key.tileIndex >= first && tile.key.tileIndex <= last)
+            return false;
+        m_pendingKeys.erase(tile.key);
+        return true;
+    });
+    for (auto& tile : m_pending)
+        tile.priority = tileViewportPriority(tile.span.physicalBegin, tile.span.physicalEnd,
+                                             viewportBegin, viewportEnd, direction).rank;
 }
 
 void WaveformTileRasterizer::cancelPendingTiles()

@@ -199,6 +199,7 @@ public:
 
     [[nodiscard]] std::shared_ptr<const RasterizedRenderTile>
     find(const RenderTileKey& key);
+    [[nodiscard]] bool isRequested(const RenderTileKey& key) const;
     void request(RenderTileRequest request);
     [[nodiscard]] std::shared_ptr<const RasterizedOverview>
     findOverview(const OverviewRenderKey& key) const;
@@ -216,6 +217,8 @@ public:
     // retained so zooming back remains instant; only not-yet-started requests
     // are discarded.
     void cancelPendingTiles();
+    void retainWindow(std::int64_t first, std::int64_t last, double viewportBegin,
+                      double viewportEnd, int direction);
     void setActiveTrackGeneration(std::uint64_t generation);
     void clear();
     [[nodiscard]] Stats stats() const;

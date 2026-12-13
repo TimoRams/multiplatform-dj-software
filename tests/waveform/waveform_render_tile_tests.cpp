@@ -40,6 +40,7 @@ int main(int argc, char** argv)
     std::mutex readyMutex;
     std::condition_variable readyCondition;
 
+    const auto cacheOverride = qgetenv("BROCKDJ_WAVEFORM_CACHE_MB");
     qputenv("BROCKDJ_WAVEFORM_CACHE_MB", "1");
     {
         waveform_render::WaveformTileRasterizer configuredRasterizer([] {});
@@ -912,7 +913,10 @@ int main(int argc, char** argv)
         source.reset(881, count, 1200, count);
         ok &= require(source.publish({881, 0, 0, count, count, lines})
                       == WaveformLineStore::PublishResult::Accepted, "PCM fixture published");
+        if (!cacheOverride.isEmpty() && qEnvironmentVariableIsSet("BROCKDJ_BENCH_DEEP_ZOOM"))
+            qputenv("BROCKDJ_WAVEFORM_CACHE_MB", cacheOverride);
         WaveformTileRasterizer worker([&] { readyCondition.notify_all(); });
+        qunsetenv("BROCKDJ_WAVEFORM_CACHE_MB");
         worker.setActiveTrackGeneration(881);
         const auto snapshot = source.snapshot();
         const auto render = [&](double scale, Style style, double dpr = 1.0, int tile = 0) {
@@ -999,6 +1003,93 @@ int main(int argc, char** argv)
             const waveform_visual::EqProjection cut({-1, 0, 0});
             ok &= require(std::abs(cut.apply(bands) - 0.0501187) < 0.0001,
                           "cached EQ uses the deck's -26 dB cut");
+        }
+        if (qEnvironmentVariableIsSet("BROCKDJ_BENCH_DEEP_ZOOM")) {
+            std::cout << "playback cache bytes=" << worker.stats().cacheBudgetBytes << '\n';
+            for (double zoom : {110., 200., 80. / 0.22}) {
+                const double scale = zoom * 0.22 * 2;
+                const auto makeRequest = [&](int tile) {
+                    const auto span = renderTileSpan(tile, scale, count);
+                    auto key = WaveformTileRasterizer::makeKey(*snapshot, tile, span, scale,
+                        384, 2, 0, 0u, Style::Rgb);
+                    key.pcmId = 20;
+                    auto slice = std::make_shared<PcmWindow>();
+                    slice->rate = rate;
+                    slice->channelCount = 2;
+                    const double spp = 40 / scale;
+                    slice->firstSample = std::max(0, int((span.physicalBegin - 2) * spp) - 1);
+                    const auto length = int(std::ceil((span.physicalEnd + 2) * spp)) + 2 - slice->firstSample;
+                    for (auto channel : pcm->channels)
+                        slice->channels.push_back(channel.subspan(slice->firstSample, length));
+                    return RenderTileRequest{key, span, snapshot, scale, 192., 2., 0, {}, peaks, slice, rate};
+                };
+                const auto before = worker.stats();
+                const auto start = std::chrono::steady_clock::now();
+                const double speed = scale * 1200;
+                const int tiles = int(std::ceil(speed / kRenderTilePhysicalWidth));
+                for (int tile = 1; tile <= tiles; ++tile) {
+                    auto req = makeRequest(tile);
+                    const auto key = req.key;
+                    worker.request(std::move(req));
+                    std::unique_lock lock(readyMutex);
+                    ok &= require(readyCondition.wait_for(lock, std::chrono::seconds(3),
+                        [&] { return static_cast<bool>(worker.find(key)); }), "deep zoom playback tile");
+                }
+                std::cout << "Retina zoom=" << zoom << " tiles/s=" << tiles << " worker-ms="
+                          << (worker.stats().totalRasterUsec - before.totalRasterUsec) / 1000.
+                          << " wall-ms=" << std::chrono::duration<double, std::milli>(
+                              std::chrono::steady_clock::now() - start).count() << '\n';
+                // Simulate 60-Hz scene sync. Only charge uploads that fit the
+                // per-frame byte budget. The worker runs asynchronously.
+                constexpr double width = 2560;
+                const auto guard = playbackGuard(width, speed);
+                constexpr int tileBytes = 1026 * 384 * 4;
+                const int uploads = int(playbackUploadBytes(speed, 60., tileBytes) / tileBytes);
+                std::array<int, kWaveformTilePoolSize> resident{};
+                int missingFrames = 0;
+                double anchor = -1.e9;
+                int first = 0, last = 0;
+                const auto epoch = std::chrono::steady_clock::now();
+                for (int frame = 0; frame < 65; ++frame) {
+                    std::this_thread::sleep_until(epoch + std::chrono::microseconds(frame * 1000000 / 60));
+                    const double x = speed * (2. + frame / 60.);
+                    if (x - anchor > guard.travel) {
+                        anchor = x;
+                        first = int(std::floor((x - guard.left) / 1024));
+                        last = int(std::ceil((x + width + guard.right) / 1024)) - 1;
+                        worker.retainWindow(first, last, x, x + width, 1);
+                    }
+                    std::vector<RenderTileRequest> requests;
+                    for (int tile = first; tile <= last; ++tile) {
+                        if (resident[renderTilePoolSlot(tile)] == tile)
+                            continue;
+                        auto req = makeRequest(tile);
+                        req.priority = tileViewportPriority(req.span.physicalBegin,
+                            req.span.physicalEnd, x, x + width, 1).rank;
+                        requests.push_back(std::move(req));
+                    }
+                    std::sort(requests.begin(), requests.end(), [](const auto& a, const auto& b) {
+                        return a.priority < b.priority;
+                    });
+                    int budget = uploads;
+                    for (auto& req : requests) {
+                        const int tile = int(req.key.tileIndex);
+                        if (!worker.find(req.key))
+                            worker.request(std::move(req));
+                        else if (budget > 0) {
+                            resident[renderTilePoolSlot(tile)] = tile;
+                            --budget;
+                        }
+                    }
+                    for (int tile = int(x / 1024); frame >= 5 && tile * 1024 < x + width; ++tile)
+                        if (resident[renderTilePoolSlot(tile)] != tile) {
+                            ++missingFrames;
+                            break;
+                        }
+                }
+                std::cout << "Retina zoom=" << zoom << " incomplete frames after warmup="
+                          << missingFrames << "/60\n";
+            }
         }
         const auto stats = worker.stats();
         std::cout << "signal tiles=" << stats.rasterizedTiles << " total=" << stats.totalRasterUsec

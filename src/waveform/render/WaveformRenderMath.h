@@ -63,14 +63,17 @@ struct TileViewportPriority {
 };
 
 inline TileViewportPriority tileViewportPriority(double tileBegin, double tileEnd,
-                                                double viewportBegin, double viewportEnd) noexcept
+                                                double viewportBegin, double viewportEnd,
+                                                int direction = 0) noexcept
 {
     const bool visible = tileBegin < viewportEnd && tileEnd > viewportBegin;
     const double viewportWidth = std::max(1.0, viewportEnd - viewportBegin);
     const double distance = std::abs(std::midpoint(tileBegin, tileEnd)
                                      - std::midpoint(viewportBegin, viewportEnd));
     const double rank = distance / (viewportWidth + tileEnd - tileBegin);
-    return {visible, visible ? rank : 1.0 + rank};
+    const bool behind = direction > 0 ? tileEnd <= viewportBegin
+                                    : direction < 0 && tileBegin >= viewportEnd;
+    return {visible, visible ? rank : (behind ? 1.0 + kWaveformTilePoolSize : 1.0) + rank};
 }
 
 inline bool isWaveformStrokeColumn(std::int64_t globalPhysicalColumn) noexcept
@@ -285,6 +288,37 @@ inline double densityMix(double samplesPerPixel) noexcept
 }
 
 inline constexpr std::int64_t kRenderTilePhysicalWidth = 1024;
+
+struct PlaybackGuard {
+    double left, right, travel;
+};
+
+// All distances are in raster pixels. Keep room for partial edge tiles and
+// rounding to whole analysis lines. At deep zoom a single refresh can cross
+// multiple tiles, independent of the width of the deck.
+inline PlaybackGuard playbackGuard(double width, double velocity) noexcept
+{
+    const double capacity = (kWaveformTilePoolSize - 2) * kRenderTilePhysicalWidth;
+    const double spare = std::max(0., capacity - width);
+    const double normal = std::min(width * 0.75, spare * 0.5);
+    const double ahead = std::clamp(std::abs(velocity) * 0.070, normal, spare - normal);
+    const double travel = std::clamp(ahead - std::abs(velocity) * 0.045,
+        0., ahead * 0.58);
+    return velocity < 0 ? PlaybackGuard{ahead, normal, travel}
+                        : PlaybackGuard{normal, ahead, travel};
+}
+
+inline std::uint64_t playbackUploadBytes(double velocity, double refreshHz,
+                                         std::uint64_t tileBytes) noexcept
+{
+    if (!std::isfinite(velocity) || std::abs(velocity) < kRenderTilePhysicalWidth * 10)
+        return 0;
+    const double hz = refreshHz >= 24 && refreshHz <= 500 ? refreshHz : 60.;
+    // One extra slot for phase crossings and recovery after a late frame.
+    return (1 + static_cast<std::uint64_t>(std::ceil(
+        std::abs(velocity) / (hz * kRenderTilePhysicalWidth)))) * tileBytes;
+}
+
 // Linear filtering needs one real neighbour on either side of a tile. Without
 // this gutter, the sampler clamps at each texture edge and the waveform makes
 // a small brightness/shape jump whenever a feature crosses a tile boundary.

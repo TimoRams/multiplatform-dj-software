@@ -23,6 +23,7 @@
 #include <QPainter>
 #include <QQuickWindow>
 #include <QScreen>
+#include <QVarLengthArray>
 #include <QSGClipNode>
 #include <QSGGeometry>
 #include <QSGGeometryNode>
@@ -290,11 +291,12 @@ struct CueLabel {
 std::shared_ptr<waveform_render::PcmWindow> pinWaveformWindow(
     AudioPageCache& cache, AudioCacheHandle handle,
     const waveform_render::RenderTileSpan& span, double samplesPerPixel,
-    const std::array<float, 3>& eq, bool& pending)
+    const std::array<float, 3>& eq, bool threeBand, bool& pending)
 {
     const double rate = handle.sampleRate();
+    const double warmup = threeBand || eq != std::array<float, 3>{} ? 0.025 * rate : 0.;
     const auto first = std::max<std::int64_t>(0, static_cast<std::int64_t>(
-        std::floor((span.physicalBegin - 2) * samplesPerPixel - 0.025 * rate)) - 1);
+        std::floor((span.physicalBegin - 2) * samplesPerPixel - warmup)) - 1);
     const auto last = std::min<std::int64_t>(handle.lengthInSamples() - 1,
         static_cast<std::int64_t>(std::ceil((span.physicalEnd + 2) * samplesPerPixel)) + 1);
     if (last < first)
@@ -342,6 +344,7 @@ struct PreparedTileSlot {
     waveform_render::RenderTileKey key;
     std::shared_ptr<const waveform_render::RasterizedRenderTile> ready;
     bool alreadyDisplayed = false;
+    bool queued = false;
     waveform_render::TileViewportPriority priority;
     std::shared_ptr<const waveform_render::PcmWindow> pcm;
 };
@@ -536,6 +539,7 @@ struct WaveformSceneNode final : QSGClipNode {
     std::uint64_t stemRevision = 0;
     std::int64_t windowStartLine = 0;
     std::int64_t windowEndLine = 0;
+    int direction = 0;
     double innerStartLine = 0.0;
     double innerEndLine = 0.0;
     double renderOriginLine = 0.0;
@@ -1559,6 +1563,8 @@ QSGNode* ScrollingWaveformItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNod
     const double pixelsPerLine = pixelsPerSecond
         / static_cast<double>(snapshot->linesPerSecond);
     double playheadSec = currentPlayheadSeconds();
+    double playbackRate = 0;
+    double refreshHz = 0;
     const auto* clock = engine->displayPresentationClock();
     if (clock && !m_slipPreview && engine->isPlaying()
         && !engine->isScratchVisualActive() && !engine->fastSearchActive()) {
@@ -1567,8 +1573,10 @@ QSGNode* ScrollingWaveformItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNod
             std::chrono::steady_clock::now().time_since_epoch()).count();
         if (!scene->hasWindow)
             scene->motion = {};
-        playheadSec = scene->motion.advance(playheadSec, now,
-            screen ? screen->refreshRate() : 0.0, clock->snapshot());
+        const auto audio = clock->snapshot();
+        playbackRate = audio.rate;
+        refreshHz = screen ? screen->refreshRate() : 0.0;
+        playheadSec = scene->motion.advance(playheadSec, now, refreshHz, audio);
     } else {
         scene->motion = {};
     }
@@ -1590,7 +1598,9 @@ QSGNode* ScrollingWaveformItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNod
         std::memory_order_relaxed);
     m_lastRenderedWidth.store(bounds.width(), std::memory_order_relaxed);
 
-    const bool outsideGuard = !scene->hasWindow
+    const double velocity = playbackRate * snapshot->linesPerSecond * rasterScale;
+    const int direction = (velocity > 0) - (velocity < 0);
+    const bool outsideGuard = !scene->hasWindow || direction != scene->direction
         || playheadLine < scene->innerStartLine
         || playheadLine > scene->innerEndLine;
     const bool staticConfigurationChanged = !scene->hasWindow
@@ -1620,7 +1630,7 @@ QSGNode* ScrollingWaveformItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNod
     const bool overlayConfigurationChanged = m_forceRebuild
         || staticConfigurationChanged;
     const bool windowConfigurationChanged = outsideGuard
-        || staticConfigurationChanged;
+        || staticConfigurationChanged || rasterScaleChanged;
     bool renderOriginChanged = false;
 
     const bool rebuild = m_forceRebuild || outsideGuard || configurationChanged || tilesReady;
@@ -1630,18 +1640,13 @@ QSGNode* ScrollingWaveformItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNod
 
         if (windowConfigurationChanged) {
             const double visibleLineCount = bounds.width() / std::max(pixelsPerLine, 1.0e-6);
-            const double maximumHalfWindow =
-                (static_cast<double>(waveform_render::kRenderTilePhysicalWidth)
-                 * static_cast<double>(kWaveformNodePoolSize - 2) * 0.5)
-                / std::max(pixelsPerLine * dpr, 1.0e-6);
-            const double halfWindow = std::max(visibleLineCount * 0.55,
-                std::min(visibleLineCount * 1.25, maximumHalfWindow));
-            const double windowCenterLine = playheadLine
-                + visibleLineCount * (0.5 - playheadPosition());
+            const auto guard = waveform_render::playbackGuard(visibleLineCount * rasterScale, velocity);
+            scene->direction = direction;
+            const double start = playheadLine - visibleLineCount * playheadPosition();
             scene->windowStartLine = static_cast<std::int64_t>(
-                std::floor(windowCenterLine - halfWindow));
+                std::floor(start - guard.left / rasterScale));
             scene->windowEndLine = static_cast<std::int64_t>(
-                std::ceil(windowCenterLine + halfWindow));
+                std::ceil(start + visibleLineCount + guard.right / rasterScale));
             scene->playheadPosition = playheadPosition();
             // Keep local scene-graph coordinates small enough for float matrix
             // precision. Choosing an origin on the global physical-pixel grid
@@ -1656,11 +1661,8 @@ QSGNode* ScrollingWaveformItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNod
                     static_cast<double>(scene->windowStartLine), pixelsPerLine, dpr);
                 renderOriginChanged = true;
             }
-            const double availableGuard = std::max(
-                0.0, halfWindow - visibleLineCount * 0.5);
-            const double rebuildTravel = std::max(1.0, availableGuard * 0.58);
-            scene->innerStartLine = playheadLine - rebuildTravel;
-            scene->innerEndLine = playheadLine + rebuildTravel;
+            scene->innerStartLine = playheadLine - std::min(guard.travel, guard.left * 0.58) / rasterScale;
+            scene->innerEndLine = playheadLine + std::min(guard.travel, guard.right * 0.58) / rasterScale;
         }
 
         scene->positionZoomTransition(
@@ -1677,7 +1679,16 @@ QSGNode* ScrollingWaveformItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNod
         std::size_t assignedTileCount = 0;
         std::uint64_t textureUploadBytesThisFrame = 0;
         bool textureUploadDeferred = false;
-        const auto uploadBudgetBytes = m_textureUploadBudgetBytesPerFrame;
+        const int imageHeight = std::max(1, static_cast<int>(std::ceil(bounds.height() * dpr)));
+        const auto playbackBudget = waveform_render::playbackUploadBytes(velocity, refreshHz,
+            4ull * waveform_render::kRenderTileTexturePhysicalWidth * imageHeight);
+        // Preserve the configured cap. Tall Retina tiles need more than the
+        // normal 8 MiB burst budget at several tiles per refresh.
+        static const auto fastLimit = textureUploadBudgetFromEnv(
+            "BROCKDJ_WAVEFORM_UPLOAD_BUDGET_MAX_MB", 16ull * 1024 * 1024,
+            initialTextureUploadBudgetBytesPerFrame(), 32ull * 1024 * 1024);
+        const auto uploadBudgetBytes = std::max(m_textureUploadBudgetBytesPerFrame,
+            std::min(fastLimit, playbackBudget));
         const bool visualBackgroundWorkEnabled
             = m_tileRasterizer->workEnabled();
         const auto canUploadTexture = [&](std::uint64_t bytes) {
@@ -1797,8 +1808,7 @@ QSGNode* ScrollingWaveformItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNod
             clearWaveformTexture(scene->fallbackNode);
             scene->fallbackVisible = false;
         }
-        std::vector<PreparedTileSlot> preparedTiles;
-        preparedTiles.reserve(scene->waveformNodes.size());
+        QVarLengthArray<PreparedTileSlot, kWaveformNodePoolSize> preparedTiles;
         const auto selectedLodLevel
             = WaveformZoomController::lodLevelForPhysicalPixels(rasterScale);
         const double viewportBegin = (playheadLine
@@ -1819,6 +1829,8 @@ QSGNode* ScrollingWaveformItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNod
                 static_cast<double>(sourceEnd) * rasterScale));
             const auto firstTile = waveform_render::firstRenderTile(physicalBegin);
             const auto lastTile = waveform_render::lastRenderTile(physicalEnd);
+            if (windowConfigurationChanged)
+                m_tileRasterizer->retainWindow(firstTile, lastTile, viewportBegin, viewportEnd, direction);
             for (auto tileIndex = firstTile;
                  tileIndex <= lastTile
                      && assignedTileCount < scene->waveformNodes.size();
@@ -1841,8 +1853,6 @@ QSGNode* ScrollingWaveformItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNod
                     scene->waveformTextureBytes[poolIndex] = 0;
                     continue;
                 }
-                const int imageHeight = std::max(
-                    1, static_cast<int>(std::ceil(bounds.height() * dpr)));
                 auto key = waveform_render::WaveformTileRasterizer::makeKey(
                     *snapshot, tileIndex, tileSpan, rasterScale,
                     imageHeight, dpr, selectedLodLevel,
@@ -1874,14 +1884,17 @@ QSGNode* ScrollingWaveformItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNod
                 }
                 PreparedTileSlot prepared{poolIndex, tileSpan, key};
                 prepared.priority = waveform_render::tileViewportPriority(
-                    tileSpan.physicalBegin, tileSpan.physicalEnd, viewportBegin, viewportEnd);
+                    tileSpan.physicalBegin, tileSpan.physicalEnd, viewportBegin, viewportEnd, direction);
                 prepared.alreadyDisplayed = waveform_render::currentRenderTileKey(
                     scene->waveformTileKeys[poolIndex], key);
                 if (!prepared.alreadyDisplayed)
                     prepared.ready = m_tileRasterizer->find(key);
-                if (usePcm && !prepared.ready && !prepared.alreadyDisplayed) {
+                if (usePcm && !prepared.ready && !prepared.alreadyDisplayed)
+                    prepared.queued = m_tileRasterizer->isRequested(key);
+                if (usePcm && !prepared.ready && !prepared.alreadyDisplayed && !prepared.queued) {
                     prepared.pcm = pinWaveformWindow(engine->waveformAudioCache(), handle,
-                        tileSpan, spp, key.eq, pendingPcm);
+                        tileSpan, spp, key.eq, renderStyle == waveform_visual::WaveformRenderStyle::ThreeBand,
+                        pendingPcm);
                     if (!prepared.pcm) {
                         prepared.key.pcmId = 0;
                         prepared.alreadyDisplayed = waveform_render::currentRenderTileKey(
@@ -1897,7 +1910,7 @@ QSGNode* ScrollingWaveformItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNod
             std::sort(preparedTiles.begin(), preparedTiles.end(),
                       [](const auto& a, const auto& b) { return a.priority.rank < b.priority.rank; });
             for (const auto& prepared : preparedTiles) {
-                if (!prepared.alreadyDisplayed && !prepared.ready) {
+                if (!prepared.alreadyDisplayed && !prepared.ready && !prepared.queued) {
                     m_tileRasterizer->request({
                         prepared.key,
                         prepared.span,
@@ -2070,8 +2083,7 @@ QSGNode* ScrollingWaveformItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNod
                         - kTextureUploadBudgetStepBytesPerFrame);
             }
         }
-        m_textureUploadBudgetBytes.store(
-            m_textureUploadBudgetBytesPerFrame, std::memory_order_relaxed);
+        m_textureUploadBudgetBytes.store(uploadBudgetBytes, std::memory_order_relaxed);
 
         // Every timeline layer uses the same persistent origin. Replacing an
         // off-screen waveform chunk therefore cannot change the pixel phase of
