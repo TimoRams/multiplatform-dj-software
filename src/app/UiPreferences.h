@@ -73,7 +73,7 @@ class WaveformZoomController final : public QObject
 
 public:
     static constexpr double kMinimum = 0.0056;
-    static constexpr double kMaximum = 10.0;
+    static constexpr double kMaximum = 80.0;
     static constexpr double kDefault = 0.22;
     static constexpr double kFactor = 1.15;
 
