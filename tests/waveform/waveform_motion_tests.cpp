@@ -1,3 +1,4 @@
+#include "waveform/render/WaveformMotion.h"
 #include "audio/AudioPresentationClock.h"
 #include "waveform/render/WaveformRenderMath.h"
 
@@ -15,6 +16,56 @@ bool require(bool condition, const char* message)
 int main()
 {
     bool ok = true;
+    {
+        for (const double hz : {60., 120., 144.}) {
+            double rawVariance = 0, shownVariance = 0;
+            for (double rate : {1., -1., 1.25}) {
+                waveform_render::WaveformMotion motion;
+                AudioPresentationPosition audio {0., 0., rate, 300.};
+                double prevRaw = 100, prevShown = 100;
+                for (int frame = 0; frame <= 360; ++frame) {
+                    const double time = frame / hz;
+                    // Independent scene sync and audio callback timing errors.
+                    const double now = time + 0.0008 * std::sin(frame * 2.3);
+                    audio.timestamp = now;
+                    const double raw = 100 + rate * (now + 0.0015 * std::sin(frame * 1.9));
+                    const double shown = motion.advance(raw, now, hz, audio);
+                    if (frame) {
+                        ok &= require((shown - prevShown) * rate > 0
+                                      && std::abs(shown - raw) <= 0.0061 * std::abs(rate),
+                                      "steady playback stays monotonic and follows the transport");
+                        rawVariance += std::pow((raw - prevRaw) / rate - 1 / hz, 2);
+                        shownVariance += std::pow((shown - prevShown) / rate - 1 / hz, 2);
+                    }
+                    prevRaw = raw;
+                    prevShown = shown;
+                }
+                ++audio.seekGeneration;
+                const double t = 361 / hz;
+                const double seek = prevRaw + rate * (1 / hz + 0.003);
+                ok &= require(motion.advance(seek, t, hz, audio) == seek,
+                              "small seeks bypass motion filtering");
+                ok &= require(motion.advance(seek, t + 1 / hz, hz, audio) == seek,
+                              "stalled device cannot free-run");
+                audio.rate = -rate;
+                ok &= require(motion.advance(50, t + 2 / hz, hz, audio) == 50,
+                              "direction changes reset motion");
+                ok &= require(motion.advance(51, t + 1, hz, audio) == 51,
+                              "resume after a long frame snaps to the transport");
+            }
+            const double ratio = std::sqrt(shownVariance / rawVariance);
+            std::cout << "motion " << hz << " Hz relative RMS step error=" << ratio << '\n';
+            ok &= require(ratio < 0.15, "suppress callback and refresh jitter");
+        }
+        waveform_render::WaveformMotion motion;
+        AudioPresentationPosition loop {0., 0., 1., 60., 5., 5.010};
+        motion.advance(5.009, 0, 240, loop);
+        ok &= require(motion.advance(5.003, 1. / 240, 240, loop) == 5.003,
+                      "short loop wraps bypass smoothing");
+        loop.rate = 0;
+        ok &= require(motion.advance(5.004, 2. / 240, 240, loop) == 5.004,
+                      "stop shows exact position");
+    }
     for (const double speed : {0.5, 1.0, 1.5}) {
         for (const double direction : {-1.0, 1.0}) {
             AudioPresentationClock first, second, shifted;

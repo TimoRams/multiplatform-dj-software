@@ -9,6 +9,7 @@
 #include "audio/DeckChannelProcessor.h"
 #include "app/UiPreferences.h"
 #include "WaveformRenderMath.h"
+#include "WaveformMotion.h"
 #include "WaveformTileRasterizer.h"
 #include "waveform/WaveformLineStore.h"
 
@@ -21,6 +22,7 @@
 #include <QMetaObject>
 #include <QPainter>
 #include <QQuickWindow>
+#include <QScreen>
 #include <QSGClipNode>
 #include <QSGGeometry>
 #include <QSGGeometryNode>
@@ -31,6 +33,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <limits>
@@ -524,6 +527,9 @@ struct WaveformSceneNode final : QSGClipNode {
     std::uint64_t viewGeneration = 0;
     bool zoomTransitionActive = false;
 
+    waveform_render::WaveformMotion motion;
+    std::shared_ptr<const brockdj::stems::StemWaveformOverlay> appliedOverlay;
+    QColor appliedBackground;
     bool hasWindow = false;
     std::uint64_t trackGeneration = 0;
     std::uint64_t dataGeneration = 0;
@@ -1552,7 +1558,20 @@ QSGNode* ScrollingWaveformItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNod
         tempoRatio());
     const double pixelsPerLine = pixelsPerSecond
         / static_cast<double>(snapshot->linesPerSecond);
-    const double playheadSec = currentPlayheadSeconds();
+    double playheadSec = currentPlayheadSeconds();
+    const auto* clock = engine->displayPresentationClock();
+    if (clock && !m_slipPreview && engine->isPlaying()
+        && !engine->isScratchVisualActive() && !engine->fastSearchActive()) {
+        const auto* screen = window() ? window()->screen() : nullptr;
+        const double now = std::chrono::duration<double>(
+            std::chrono::steady_clock::now().time_since_epoch()).count();
+        if (!scene->hasWindow)
+            scene->motion = {};
+        playheadSec = scene->motion.advance(playheadSec, now,
+            screen ? screen->refreshRate() : 0.0, clock->snapshot());
+    } else {
+        scene->motion = {};
+    }
     const double playheadLine = playheadSec * static_cast<double>(snapshot->linesPerSecond);
     const double dpr = window() ? std::max(1.0, window()->effectiveDevicePixelRatio()) : 1.0;
     // At rest tiles are cut at the exact display scale, so one texel is one
@@ -1604,7 +1623,8 @@ QSGNode* ScrollingWaveformItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNod
         || staticConfigurationChanged;
     bool renderOriginChanged = false;
 
-    if (m_forceRebuild || outsideGuard || configurationChanged || tilesReady) {
+    const bool rebuild = m_forceRebuild || outsideGuard || configurationChanged || tilesReady;
+    if (rebuild) {
         QElapsedTimer timer;
         timer.start();
 
@@ -2353,12 +2373,18 @@ QSGNode* ScrollingWaveformItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNod
     } else {
         clearWaveformTexture(scene->loopLabel);
     }
-    for (auto* node : scene->waveformNodes)
-        if (node)
-            node->setStems(stemOverlay, m_backgroundColor);
-    for (auto* node : scene->zoomTransitionNodes)
-        if (node)
-            node->setStems(stemOverlay, m_backgroundColor);
+    // A transform-only frame needs no material updates on the tile pools.
+    if (acceleratedStems && (rebuild || scene->appliedOverlay != stemOverlay
+                             || scene->appliedBackground != m_backgroundColor)) {
+        for (auto* node : scene->waveformNodes)
+            if (node)
+                node->setStems(stemOverlay, m_backgroundColor);
+        for (auto* node : scene->zoomTransitionNodes)
+            if (node)
+                node->setStems(stemOverlay, m_backgroundColor);
+        scene->appliedOverlay = stemOverlay;
+        scene->appliedBackground = m_backgroundColor;
+    }
     QMatrix4x4 transform;
     transform.translate(static_cast<float>(timelineTranslation), 0.0f);
     scene->timeline->setMatrix(transform);
