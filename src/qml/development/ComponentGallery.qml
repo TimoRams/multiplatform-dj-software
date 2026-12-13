@@ -72,10 +72,12 @@ Rectangle {
                         Controls.Slider {
                             id: comparisonZoom
                             Layout.fillWidth: true
-                            from: 0.06
-                            to: 1.8
-                            value: 0.22
+                            from: Math.log(0.0056)
+                            to: Math.log(80)
+                            value: Math.log(0.22)
+                            readonly property real scaleValue: Math.exp(value)
                         }
+                        Metadata { text: (comparisonZoom.scaleValue / 0.22).toFixed(2) + "×" }
                         Controls.CheckBox {
                             id: comparisonRectified
                             text: qsTr("Rectified overview")
@@ -89,13 +91,34 @@ Rectangle {
                             required property int index
                             required property string modelData
                             Layout.fillWidth: true
-                            Metadata { text: modelData }
+                            property var diagnostics: ({})
+                            Timer {
+                                interval: 500
+                                running: waveformComparison.visible && root.visible
+                                repeat: true
+                                triggeredOnStart: true
+                                onTriggered: if (typeof inspectWave.renderStats === "function")
+                                                 parent.diagnostics = inspectWave.renderStats()
+                            }
+                            Metadata {
+                                text: {
+                                    const d = parent.diagnostics
+                                    if (!d || d.samplesPerPixel === undefined)
+                                        return modelData
+                                    return modelData + "   " + d.samplesPerPixel.toFixed(2) + " samples/px   "
+                                        + d.pcmTiles + " PCM tiles   " + Math.round(100 * d.densityMix) + "% density   "
+                                        + d.readyVisibleTiles + "/" + d.visibleTiles + " ready   "
+                                        + (d.estimatedGpuTextureBytes / 1048576).toFixed(1) + " MiB GPU   "
+                                        + d.textureUploads + " uploads   " + d.worstTileRasterUsec + " µs max   " + d.backend
+                                }
+                            }
                             ScrollingWaveformItem {
+                                id: inspectWave
                                 Layout.fillWidth: true
                                 Layout.preferredHeight: 78
                                 engine: waveformComparison.showDeck ? waveformComparison.sourceDeck : null
                                 backgroundColor: UiTheme.bgDisplay
-                                pixelsPerPoint: comparisonZoom.value
+                                pixelsPerPoint: comparisonZoom.scaleValue
                                 renderStyle: index
                             }
                             OverviewWaveformItem {

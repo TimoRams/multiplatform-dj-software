@@ -12,19 +12,38 @@ Preview bins take a bounded, centered sample window and prime the filters on pre
 
 ## Presentation
 
-- **RGB** maps the measured band balance along saturated warm, green and cool anchors, with a separate blend for simultaneous lows and highs. The original signed peaks determine the translucent body. The RGB body uses fixed translucency and coverage from the measured peak geometry.
-- **Three-Band** draws blue lows, amber mids and cool-white highs on a common scale. Each band has its own measured radius. In a rectified overview all three start at the same baseline. The same logarithmic compression applies to every band in overview mode.
-- **EQ Color** emphasizes the dominant band with a simpler warm, gold and cool palette, using a single peak body. This describes the source track's spectrum. Deck EQ would require an independent, explicitly approximate gain overlay to avoid changing analysis or re-rasterizing on every control movement.
+- **RGB** uses broadband geometry and maps compressed relative band energy to spectral color. A separate violet mix handles simultaneous lows and highs. Color is interpolated between spectral centers and aggregated in power units across wider pixels.
+- **Three-Band** uses independent signed filter outputs in the PCM view and measured band RMS layers at wider scales. Each layer has the same time origin. The rectified overview uses a common baseline.
+- **EQ Color** uses the deck EQ settings in the tile key. Close views run the mixer filter bank on a short source window with preceding audio to settle its state. Cached views and the overview estimate amplitude and color from band energy and gain. This estimate cannot reproduce phase or exact crossover response. It excludes downstream effects.
 
-Overview and scrolling share spectral mapping. The one-sided RGB overview is driven primarily by RMS with a small peak contribution for attacks. At detailed zoom, RGB scrolling can draw a one-physical-pixel trace from the signed midpoints of high-resolution peak bins. Other zoom levels and tracks without the fine data use the canonical peak envelope. Normal detail tiles composite source-over an opaque base so they can replace the coarse overview. Stem shader sources retain premultiplied transparency. The shader adds the background and scales audible geometry using the existing stem energy model. The mixer signal, transport interpolation, worker queues, tile gutters and scene graph remain on their existing paths.
+## Detail and scrolling
+
+Samples per physical pixel equal the source rate divided by the product of line rate and physical pixels per line. At 48 kHz, 1,200 lines per second and scale 80 on a 1× display, each sample spans two pixels. Each detail tile includes gutters for filtering. The scene graph moves cached textures at subpixel positions between tile changes. Rasterization and filtering run on workers. The software backend can consume the same images.
+
+1. With up to 10 samples per physical pixel, available PCM supplies the whole signal. The item pins decoded pages for visible windows and requests missing data asynchronously. The interim peak view stays usable during a seek. The stroke joins signed sample positions with straight segments and computes antialiased coverage for a width of 0.85 logical pixels. The stronger of the first two channels supplies the signed amplitude at each instant. Opposite-polarity channels remain visible, though a change of dominant channel can introduce a discontinuity.
+2. Between 10 and 32 samples per pixel a smooth weight blends the PCM and cached images in premultiplied space. The fine cache contains signed 8-bit minimum and maximum pairs at 9,600 Hz for tracks up to ten minutes. Larger deferred cache reads can load this section independently. Long tracks and incomplete analyses can use the 1,200 Hz geometry. Peak pairs do not encode every sample or its exact position.
+3. Between 12 and 100 samples per pixel the cached trace progressively gains density shading. Overlapping signed intervals contribute to the opacity of each vertical region. This approximates the distribution of crossings from subintervals. A sparse excursion need not fill the space down to zero. The independent track overview uses aggregated RMS and peaks.
+
+Normal detail tiles composite over the background. Stem shader sources retain premultiplied transparency. Changing zoom, EQ or color does not require decoding the entire track or repeating spectral analysis.
 
 The design references cover separate arrangement and detail views, frequency-readable color choices, and distinct timeline annotations. [djay waveform guide](https://help.algoriddim.com/user-manual/djay-pro-mac/mixing/waveforms), [Traktor manual](https://docs.native-instruments.com/ni-tech-manuals/traktor-pro-manual/en/basic-usage-tutorials), [rekordbox manual](https://cdn.rekordbox.com/files/20221004201925/rekordbox6.6.5_manual_EN.pdf#page=73), [Engine DJ waveform modes](https://support.enginedj.com/support/solutions/articles/69000878658-engine-dj-5-0-release-notes).
 
-Visual style revision 6 separates the direct RGB rendering from previous render keys. The earlier redesign advanced the spectral and overview section revisions and the persisted waveform line sidecar revision because their measurements changed. The RGB palette update reuses those measurements.
+Geometry revision 3 and line cache revision 7 invalidate old zero-anchored measurements. Visual style revision 8 identifies the updated tile rendering. The version 8 payload layout is unchanged. The beat grid and key versions are unchanged.
 
 ## Comparison and validation
 
-The developer Component Gallery has a waveform comparison section. Load a track in Deck A to render all three styles together with a shared scrolling zoom and a centered/rectified overview toggle. The comparison uses the deck's real progressive data and stem state.
+The developer Component Gallery has a waveform comparison section. Load a track in Deck A to render all three styles together with a shared scrolling zoom and a centered/rectified overview toggle. The comparison uses the deck's real progressive data and stem state. Inspect samples per pixel, density weight, PCM tile count, backend, texture memory, uploads and worker timing here. Worker timing excludes scene presentation.
+
+To capture the same initial segment at twelve scales in each style, run the following from the project root after building the tile test. The optional music input is interleaved stereo signed 16-bit native-endian PCM at 48 kHz. Short input loops to ten seconds.
+
+```sh
+mkdir -p build/waveform-synth build/waveform-music
+BROCKDJ_SIGNAL_DIR=build/waveform-synth cmake-build-debug/BrockDJ_waveform_render_tile_tests
+mpg123 -q -s libs/signalsmith-stretch/web/demo/loop.mp3 > build/waveform-loop.raw
+BROCKDJ_TEST_PCM=build/waveform-loop.raw BROCKDJ_SIGNAL_DIR=build/waveform-music cmake-build-debug/BrockDJ_waveform_render_tile_tests
+```
+
+Files use `style-scale.png` with 0 for RGB, 1 for neutral EQ and 2 for Three-Band. Divide scale by 0.22 to obtain the relative deck zoom. Compare 0.528, 0.462 and 0.396 for the 2.4× to 1.8× transition. These are isolated tile captures. Measure frame pacing and overlay alignment separately in the running deck.
 
 Set `BROCKDJ_WAVEFORM_CAPTURE` to an output directory and run `BrockDJ_waveform_visual_style_tests` to save detail tile and fallback overview PNGs for all three styles. The test uses fixed neutral input, dimensions and background. The detail PNG includes the tile's filter gutters. The overview PNG has a transparent background. This isolates styling and rasterization from decoder differences.
 
