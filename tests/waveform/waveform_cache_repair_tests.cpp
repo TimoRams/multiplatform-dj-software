@@ -159,6 +159,25 @@ int main(int argc, char** argv)
                       "a freshly analyzed deck waveform can be saved after invalidation");
     }
 
+    {
+        const QString source = sourceDir.filePath(QStringLiteral("detail.audio"));
+        auto payload = makeValidPayload();
+        payload.peakMip.fill({-60, 28}, kBins * 8);
+        payload.peakMip.back() = {12, 127};
+        ok &= require(writeSourceStub(source) && WaveformCache::saveForFile(source, payload),
+                      "write progressive detail fixture");
+        const auto peaks = WaveformCache::loadDetailPeaks(source, kPointsPerSecond, kBins);
+        ok &= require(peaks.size() == kBins * 8 && peaks.front().minSample == -60
+                          && peaks.back().minSample == 12 && peaks.back().maxSample == 127,
+                      "progressive load restores signed peaks without reading full geometry");
+        ok &= require(WaveformCache::loadDetailPeaks(source, kPointsPerSecond, kBins + 1).isEmpty(),
+                      "reject mismatched progressive timeline");
+        QFile file(pathsFor(source).payload);
+        ok &= require(file.resize(file.size() - 1)
+                      && WaveformCache::loadDetailPeaks(source, kPointsPerSecond, kBins).isEmpty(),
+                      "reject truncated detail data");
+    }
+
     // A valid cache round-trips and is left alone.
     {
         const QString source = sourceDir.filePath(QStringLiteral("intact.audio"));

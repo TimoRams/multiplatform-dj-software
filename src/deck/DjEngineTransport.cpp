@@ -1371,6 +1371,8 @@ void DjEngine::applyPreparedTrackVisuals(TrackVisualResult result)
             result.waveformRenderTotalLines,
             result.waveformRenderLinesPerSecond,
             std::move(result.instantOverview));
+        if (!result.waveformCache.peakMip.isEmpty())
+            m_trackData->setPeakMipData(std::move(result.waveformCache.peakMip));
     } else if (acceptLoadedWaveform && !result.instantOverview.isEmpty()) {
         m_trackData->setTotalExpected(std::max(1, result.instantOverviewExpected));
         m_trackData->setOverviewRgbData(std::move(result.instantOverview));

@@ -51,6 +51,8 @@ public:
     static QString renderCachePathFor(const QString& filePath, int pointsPerSecond);
     static bool invalidateForFile(const QString& filePath, int pointsPerSecond);
     static bool loadForFile(const QString& filePath, int pointsPerSecond, Payload* out);
+    static QVector<TrackData::PeakFrame> loadDetailPeaks(
+        const QString& filePath, int pointsPerSecond, int expectedLines);
     static bool inspectRenderCache(const QString& filePath, int pointsPerSecond,
                                    RenderInfo* out, bool discardInvalid = true);
     static bool streamRenderCache(

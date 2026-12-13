@@ -469,6 +469,45 @@ bool WaveformCache::streamRenderCache(
     return loadedCount == chunkCount;
 }
 
+// The progressive loader already has the overview and canonical lines.
+// Seek directly to the compact final section of the existing v8 payload.
+QVector<TrackData::PeakFrame> WaveformCache::loadDetailPeaks(
+    const QString& filePath, int pointsPerSecond, int expectedLines)
+{
+    if (pointsPerSecond <= 0 || expectedLines <= 0 || expectedLines > kMaxCachedBins)
+        return {};
+    QFile file(cachePathFor(filePath, pointsPerSecond));
+    if (!file.open(QIODevice::ReadOnly))
+        return {};
+    QDataStream in(&file);
+    in.setVersion(kDataStreamVersion);
+    quint32 magic;
+    qint32 version, rate, spectralRate, count, geometry, spectrum, overview, lines, bands, bins, peaks;
+    float maximum;
+    in >> magic >> version >> rate >> spectralRate >> count >> maximum
+       >> geometry >> spectrum >> overview >> lines >> bands >> bins >> peaks;
+    const auto current = analysis::AnalysisSectionVersions::current();
+    if (in.status() != QDataStream::Ok || magic != kMagic || version != kVersion
+        || rate != pointsPerSecond || count != expectedLines || lines != count
+        || geometry != qint32(current.geometry) || spectrum != qint32(current.spectralWaveform)
+        || overview != qint32(current.overview) || spectralRate <= 0 || spectralRate > rate
+        || bands != (qint64(count) * spectralRate + rate - 1) / rate
+        || bins < 0 || bins > TrackData::kOverviewBins || peaks <= 0
+        || peaks > TrackData::PEAK_POINTS_PER_SECOND * kFullPayloadMaximumDurationSeconds
+        || peaks % count != 0 || peaks / count > 8)
+        return {};
+    // QDataStream writes floats as doubles by default. The peak records
+    // are two signed bytes, so byte order does not affect the bulk read.
+    static_assert(sizeof(TrackData::PeakFrame) == 2);
+    const qint64 offset = file.pos() + (4LL * lines + 5LL * (bands + bins)) * 8;
+    if (file.size() != offset + 2LL * peaks || !file.seek(offset))
+        return {};
+    QVector<TrackData::PeakFrame> result(peaks);
+    if (file.read(reinterpret_cast<char*>(result.data()), 2LL * peaks) != 2LL * peaks)
+        return {};
+    return result;
+}
+
 bool WaveformCache::loadForFile(const QString& filePath, int pointsPerSecond, Payload* out)
 {
     if (!out)

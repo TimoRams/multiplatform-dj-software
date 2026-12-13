@@ -783,6 +783,8 @@ TrackVisualResult DeckTrackLoader::prepareVisuals(
             result.waveformRenderTotalLines = renderInfo.totalLines;
             result.instantOverviewExpected = renderInfo.totalLines;
             result.instantOverview = std::move(renderInfo.overview);
+            result.waveformCache.peakMip = WaveformCache::loadDetailPeaks(
+                canonicalPath, renderInfo.pointsPerSecond, renderInfo.totalLines);
         }
     }
     if (result.instantOverview.isEmpty() && request.external
