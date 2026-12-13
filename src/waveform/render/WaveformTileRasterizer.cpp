@@ -1,13 +1,12 @@
 #include "WaveformTileRasterizer.h"
 
 #include "WaveformRenderMath.h"
+#include "WaveformSignal.h"
 #include "waveform/WaveformLineStore.h"
 #include "waveform/WaveformAggregator.h"
 #include "waveform/WaveformVisualStyle.h"
 
 #include <QElapsedTimer>
-#include <QPainter>
-#include <QPainterPath>
 
 #include <algorithm>
 #include <array>
@@ -212,6 +211,9 @@ std::size_t RenderTileKeyHash::operator()(const RenderTileKey& key) const noexce
                         std::hash<std::uint32_t>{}(key.visualStyleRevision));
     value = hashCombine(value, std::hash<std::uint32_t>{}(key.backgroundRgba));
     value = hashCombine(value, std::hash<std::uint8_t>{}(key.renderStyle));
+    for (float knob : key.eq)
+        value = hashCombine(value, std::hash<float>{}(knob));
+    value = hashCombine(value, key.pcmId);
     return hashCombine(value, std::hash<std::uint64_t>{}(key.stemRevision));
 }
 
@@ -296,6 +298,19 @@ void WaveformTileRasterizer::request(RenderTileRequest request)
             return;
         }
 
+        // A knob sweep can produce targets faster than the worker paints.
+        // Keep only the latest unstarted EQ request for a given tile.
+        if (request.key.renderStyle == static_cast<std::uint8_t>(
+                waveform_visual::WaveformRenderStyle::EqColor)) {
+            std::erase_if(m_pending, [&](const RenderTileRequest& older) {
+                if (older.key.tileIndex != request.key.tileIndex
+                    || older.key.renderStyle != request.key.renderStyle
+                    || older.key.eq == request.key.eq)
+                    return false;
+                m_pendingKeys.erase(older.key);
+                return true;
+            });
+        }
         if (m_pending.size() >= kMaximumPendingRequests) {
             const auto worst = std::max_element(
                 m_pending.begin(), m_pending.end(),
@@ -742,15 +757,53 @@ WaveformTileRasterizer::rasterize(const RenderTileRequest& request)
     const double contourZoom = std::clamp((request.physicalPixelsPerLine - 2.0) / 6.0, 0.0, 1.0);
     const double contourMix = contourZoom * contourZoom * (3.0 - 2.0 * contourZoom);
     const float fillOpacity = rgb ? 1.0f : static_cast<float>(std::lerp(1.0, 0.52, contourMix));
-    const auto contourAlpha = renderStyle == waveform_visual::WaveformRenderStyle::EqColor
+    const auto contourAlpha = rgb ? 115
+        : renderStyle == waveform_visual::WaveformRenderStyle::EqColor
         ? static_cast<int>(std::lround(42.0 + 116.0 * contourMix)) : 0;
     const double contourWidth = 1.5 * request.devicePixelRatio;
-    const double slopeScale = contourAlpha > 0 && contourMix > 0.0
+    const double slopeScale = contourAlpha > 0
         ? halfHeight / (32767.0 * request.physicalPixelsPerLine) : 0.0;
 
-    const bool drawSignal = rgb && request.detailPeaks && !request.detailPeaks->isEmpty();
-    QPainterPath signalPath;
-    QPainterPath mutedPath;
+    const auto* peaks = request.detailPeaks.get();
+    const double framesPerLine = peaks && renderStyle != waveform_visual::WaveformRenderStyle::ThreeBand
+        ? static_cast<double>(peaks->size()) / request.snapshot->totalLineCount : 0.0;
+    const double framesPerPixel = framesPerLine / request.physicalPixelsPerLine;
+    const bool fine = framesPerPixel > 0.0;
+    const double sampleRate = request.pcm ? request.pcm->rate : request.sourceRate;
+    const double spp = sampleRate > 0 && linesPerSecond > 0
+        ? sampleRate / (linesPerSecond * request.physicalPixelsPerLine) : 0;
+    const double pcmMix = request.pcm && spp > 0 ? 1.0 - smoothTransition(spp, 10, 32) : 0;
+    const double density = densityMix(spp);
+    const bool coarseDensity = !fine && !interpolateEnvelope && density > 0
+        && renderStyle != waveform_visual::WaveformRenderStyle::ThreeBand;
+    const waveform_visual::EqProjection eq(request.key.eq);
+    SignalDensity histogram(imageHeight);
+    std::vector<float> gains;
+    if (pcmMix > 0 && stemData)
+        gains.assign(imageWidth, 1.f);
+    // A resolved frame has one signed position. Bring its measured range
+    // back gradually as multiple frames share a pixel, without adding a fill.
+    const double rangeWeight = std::clamp((framesPerPixel - 1.0) * 2.0, 0.0, 1.0);
+    const auto sampleAt = [&](double position) {
+        const auto last = peaks->size() - 1;
+        position = std::clamp(position - 0.5, 0.0, static_cast<double>(last));
+        const auto left = static_cast<qsizetype>(position);
+        const auto midpoint = [&](qsizetype index) {
+            const auto& peak = peaks->at(std::clamp(index, qsizetype{0}, last));
+            return (peak.minSample + peak.maxSample) / (2.0 * 127.0);
+        };
+        return sampleEnvelopeCurve(midpoint(left - 1), midpoint(left),
+            midpoint(left + 1), midpoint(left + 2), position - left).value;
+    };
+    // Keep spectral ink independent of stroke coverage. Composite once in
+    // premultiplied space even where several oscillations overlap.
+    QImage signalColors;
+    if (fine || pcmMix > 0) {
+        signalColors = QImage(imageWidth, 1, QImage::Format_ARGB32);
+        signalColors.fill(Qt::transparent);
+    }
+    SignalStroke signalPath(imageWidth, imageHeight, request.devicePixelRatio);
+    SignalStroke mutedPath(imageWidth, imageHeight, request.devicePixelRatio);
     int previousSignalColumn = -2;
     int previousMutedColumn = -2;
 
@@ -779,10 +832,37 @@ WaveformTileRasterizer::rasterize(const RenderTileRequest& request)
                 / request.physicalPixelsPerLine);
         const auto& snapshot = *request.snapshot;
         const auto lastLine = snapshot.totalLineCount - 1;
-        DisplayEnvelope envelope;
+        DisplayEnvelope envelope{};
         double upperSlope = 0.0;
         double lowerSlope = 0.0;
-        if (interpolateEnvelope) {
+        if (fine || pcmMix == 1) {
+            // Weight each line by its overlap with the pixel. A minimum
+            // window of one line smoothly becomes centre interpolation at
+            // close zoom. Signed geometry comes from the fine peaks below.
+            const double center = std::midpoint(sourceBeginExact, sourceEndExact);
+            const double begin = std::max(0.0, std::min(sourceBeginExact, center - 0.5));
+            const double end = std::min(static_cast<double>(snapshot.totalLineCount),
+                                        std::max(sourceEndExact, center + 0.5));
+            bool hasSource = false;
+            waveform_visual::BandPower power;
+            for (auto i = static_cast<std::uint32_t>(begin); i < end; ++i) {
+                const auto* line = availableLine(snapshot, i);
+                if (!line) {
+                    if (coreColumn)
+                        allSourcePresent = false;
+                    continue;
+                }
+                // The interpolation halo alone cannot fill an unpublished column.
+                hasSource |= i < sourceEndExact && i + 1.0 > sourceBeginExact;
+                const double overlap = std::min(end, i + 1.0)
+                    - std::max(begin, static_cast<double>(i));
+                power.add({line->bass / 255.f, line->mid / 255.f,
+                           line->treble / 255.f, line->rms / 255.f}, overlap);
+            }
+            if (!hasSource && pcmMix == 0)
+                continue;
+            envelope.energy = power.amplitudes();
+        } else if (interpolateEnvelope) {
             // Canonical envelopes are measured over a line, so place each
             // measurement at its centre. Never bridge unanalysed audio.
             const double linePosition = std::clamp(
@@ -840,28 +920,9 @@ WaveformTileRasterizer::rasterize(const RenderTileRequest& request)
 
         if (coreColumn)
             result->hasAnySourceData = true;
-        double top = centerY
-            - (envelope.maximum / 32767.0) * halfHeight;
-        double bottom = centerY
-            - (envelope.minimum / 32767.0) * halfHeight;
-        if (!rgb && (envelope.minimum != 0.0 || envelope.maximum != 0.0) && bottom - top < 1.0) {
-            const double middle = (top + bottom) * 0.5;
-            top = middle - 0.5;
-            bottom = middle + 0.5;
-        }
-
+        const float eqGain = renderStyle == waveform_visual::WaveformRenderStyle::EqColor
+            ? eq.apply(envelope.energy) : 1.f;
         const auto visual = waveform_visual::map(renderStyle, envelope.energy);
-        const auto writeEnvelope = [&](double y0, double y1, float amplitudeRatio) {
-            writeVisualStroke(result->image, imageX, y0, y1, visual, centerY,
-                              halfHeight, false, amplitudeRatio, fillOpacity);
-            if (contourAlpha > 0) {
-                // A steeper edge needs more vertical coverage to stay connected.
-                writeEnvelopeContour(result->image, imageX, y0, y1,
-                    contourWidth + upperSlope * amplitudeRatio,
-                    contourWidth + lowerSlope * amplitudeRatio,
-                    visual.geometryColor, contourAlpha);
-            }
-        };
         float audible = 1.0f;
         if (stemData && linesPerSecond > 0.0) {
             const double samplesPerLine = stemData->sampleRate() / linesPerSecond;
@@ -874,27 +935,68 @@ WaveformTileRasterizer::rasterize(const RenderTileRequest& request)
                     energy, request.stems->gains);
             }
         }
-        if (drawSignal) {
-            const auto& peaks = *request.detailPeaks;
-            const double resolution = static_cast<double>(peaks.size()) / snapshot.totalLineCount;
-            const auto sampleAt = [&](double columnBoundary) {
-                const double position = std::clamp(columnBoundary * resolution - 0.5,
-                                                   0.0, peaks.size() - 1.0);
-                const auto left = static_cast<qsizetype>(position);
-                const auto right = std::min(left + 1, peaks.size() - 1);
-                const auto midpoint = [](const TrackData::PeakFrame& peak) {
-                    return (static_cast<double>(peak.minSample) + peak.maxSample) / (2.0 * 127.0);
+        const auto& color = visual.geometryColor;
+        if (fine || pcmMix > 0)
+            signalColors.setPixel(imageX, 0, qRgba(color[0], color[1], color[2], 245));
+        if (!gains.empty())
+            gains[imageX] = audible;
+        if (pcmMix == 1) {
+            if (coreColumn)
+                ++result->renderedColumns;
+            continue;
+        }
+        if (fine) {
+            const double begin = sourceBeginExact * framesPerLine;
+            const double end = sourceEndExact * framesPerLine;
+            const double startAmplitude = sampleAt(begin);
+            const double endAmplitude = sampleAt(end);
+            // Preserve turning points at their actual subpixel times. A
+            // monotone section needs only its two shared boundary samples.
+            double low = std::min(startAmplitude, endAmplitude);
+            double high = std::max(startAmplitude, endAmplitude);
+            double lowTime = -1.0, highTime = -1.0;
+            const auto first = static_cast<qsizetype>(std::ceil(begin - 0.5));
+            for (auto i = first; framesPerPixel > 1.0 && i < peaks->size() && i + 0.5 < end; ++i) {
+                const auto& peak = peaks->at(i);
+                const double midpoint = (peak.minSample + peak.maxSample) / (2.0 * 127.0);
+                const double radius = rangeWeight * (peak.maxSample - peak.minSample) / (2.0 * 127.0);
+                if (midpoint - radius < low) {
+                    low = midpoint - radius;
+                    lowTime = i + 0.5;
+                }
+                if (midpoint + radius > high) {
+                    high = midpoint + radius;
+                    highTime = i + 0.5;
+                }
+            }
+            if (density > 0 && audible > 0) {
+                const double scale = halfHeight * audible * eqGain / 127.0;
+                for (auto i = static_cast<qsizetype>(begin); i < peaks->size() && i < end; ++i) {
+                    const auto& peak = peaks->at(i);
+                    const double overlap = std::min(end, i + 1.0) - std::max(begin, static_cast<double>(i));
+                    histogram.add(centerY - peak.maxSample * scale, centerY - peak.minSample * scale,
+                                  float(overlap));
+                }
+                histogram.composite(result->image, imageX, color, float(density));
+            }
+            const auto extend = [&](SignalStroke& path, int& previousColumn, float gain) {
+                const auto point = [&](double time, double amplitude) {
+                    return QPointF(imageX + (time - begin) / framesPerPixel,
+                                   centerY - std::clamp(amplitude * gain * eqGain, -1.0, 1.0) * halfHeight);
                 };
-                return std::lerp(midpoint(peaks[left]), midpoint(peaks[right]), position - left);
-            };
-            const double startAmplitude = sampleAt(sourceBeginExact);
-            const double endAmplitude = sampleAt(sourceEndExact);
-            const auto extend = [&](QPainterPath& path, int& previousColumn, float gain) {
-                const QPointF start(imageX, centerY - startAmplitude * halfHeight * gain);
-                const QPointF end(imageX + 1.0, centerY - endAmplitude * halfHeight * gain);
                 if (previousColumn + 1 != imageX)
-                    path.moveTo(start);
-                path.lineTo(end);
+                    path.moveTo(point(begin, startAmplitude));
+                if (framesPerPixel <= 1.0 && first + 0.5 > begin && first + 0.5 < end) {
+                    // Keep the measured centre even on a monotone segment.
+                    path.lineTo(point(first + 0.5, sampleAt(first + 0.5)));
+                } else if (lowTime >= 0.0 && lowTime < highTime) {
+                    path.lineTo(point(lowTime, low));
+                }
+                if (highTime >= 0.0)
+                    path.lineTo(point(highTime, high));
+                if (lowTime >= 0.0 && lowTime >= highTime)
+                    path.lineTo(point(lowTime, low));
+                path.lineTo(point(end, endAmplitude));
                 previousColumn = imageX;
             };
             if (audible < 1.0f)
@@ -905,6 +1007,71 @@ WaveformTileRasterizer::rasterize(const RenderTileRequest& request)
                 ++result->renderedColumns;
             continue;
         }
+        // Long sets, imported and still-analysing tracks may only have
+        // canonical signed ranges. Fold them in exactly the same histogram.
+        if (coarseDensity && audible > 0) {
+            const double scale = halfHeight * audible * eqGain / 32767.0;
+            for (auto i = static_cast<std::uint32_t>(sourceBeginExact); i < sourceEndExact; ++i) {
+                if (const auto* line = availableLine(snapshot, i)) {
+                    const double overlap = std::min(sourceEndExact, i + 1.0)
+                        - std::max(sourceBeginExact, static_cast<double>(i));
+                    histogram.add(centerY - line->maximum * scale, centerY - line->minimum * scale,
+                                  float(overlap));
+                }
+            }
+            histogram.composite(result->image, imageX, color, float(density));
+        }
+        const float envelopeOpacity = coarseDensity ? float(1 - 0.84 * density) : 1.f;
+        double top = centerY
+            - std::clamp(envelope.maximum * eqGain / 32767.0, -1.0, 1.0) * halfHeight;
+        double bottom = centerY
+            - std::clamp(envelope.minimum * eqGain / 32767.0, -1.0, 1.0) * halfHeight;
+        // Long tracks and progressive tiles have only canonical extrema.
+        // Join disjoint ranges halfway across their gap without forcing a
+        // zero crossing or reaching into a missing source chunk.
+        if (renderStyle != waveform_visual::WaveformRenderStyle::ThreeBand) {
+            const auto join = [&](double low, double high) {
+                const double otherTop = centerY - high * eqGain / 32767.0 * halfHeight;
+                const double otherBottom = centerY - low * eqGain / 32767.0 * halfHeight;
+                if (otherBottom < top)
+                    top = std::midpoint(top, otherBottom);
+                if (otherTop > bottom)
+                    bottom = std::midpoint(bottom, otherTop);
+            };
+            if (interpolateEnvelope) {
+                const double gap = (upperSlope + lowerSlope) * 0.5 - (bottom - top);
+                if (gap > 0.0) {
+                    top -= gap * 0.5;
+                    bottom += gap * 0.5;
+                }
+            } else {
+                const auto first = static_cast<std::uint32_t>(sourceBeginExact);
+                const auto stop = static_cast<std::uint32_t>(std::ceil(sourceEndExact));
+                if (first > 0)
+                    if (const auto* previous = availableLine(snapshot, first - 1))
+                        join(previous->minimum, previous->maximum);
+                if (stop <= lastLine)
+                    if (const auto* next = availableLine(snapshot, stop))
+                        join(next->minimum, next->maximum);
+            }
+        }
+        if ((top != centerY || bottom != centerY) && bottom - top < 1.0) {
+            const double middle = (top + bottom) * 0.5;
+            top = middle - 0.5;
+            bottom = middle + 0.5;
+        }
+
+        const auto writeEnvelope = [&](double y0, double y1, float amplitudeRatio) {
+            writeVisualStroke(result->image, imageX, y0, y1, visual, centerY,
+                              halfHeight, false, amplitudeRatio, fillOpacity * envelopeOpacity);
+            if (contourAlpha > 0) {
+                // A steeper edge needs more vertical coverage to stay connected.
+                writeEnvelopeContour(result->image, imageX, y0, y1,
+                    contourWidth + upperSlope * amplitudeRatio,
+                    contourWidth + lowerSlope * amplitudeRatio,
+                    visual.geometryColor, int(contourAlpha * envelopeOpacity));
+            }
+        };
         if (audible < 1.0f) {
             // Match the animated stem overlay's continuous fade near unity.
             const float ghost = kMutedStemAlpha * std::clamp((1.0f - audible) * 8.0f, 0.0f, 1.0f);
@@ -928,17 +1095,20 @@ WaveformTileRasterizer::rasterize(const RenderTileRequest& request)
         if (coreColumn)
             ++result->renderedColumns;
     }
-    if (!signalPath.isEmpty() || !mutedPath.isEmpty()) {
-        QPainter painter(&result->image);
-        painter.setRenderHint(QPainter::Antialiasing);
-        // Tiles are already at physical resolution. Stroke the entire trace
-        // once to keep its weight constant, with joined corners through the gutters.
-        painter.setPen(QPen(QColor(111, 121, 138, 105), 1.0,
-                            Qt::SolidLine, Qt::FlatCap, Qt::RoundJoin));
-        painter.drawPath(mutedPath);
-        painter.setPen(QPen(QColor(170, 214, 240, 235), 1.0,
-                            Qt::SolidLine, Qt::FlatCap, Qt::RoundJoin));
-        painter.drawPath(signalPath);
+    mutedPath.composite(result->image, nullptr, qRgba(111, 121, 138, 105));
+    signalPath.composite(result->image, &signalColors, 0, float(1.0 - 0.67 * density));
+    if (pcmMix > 0) {
+        QImage pcm;
+        if (pcmMix < 1) {
+            pcm = QImage(result->image.size(), result->image.format());
+            pcm.fill(qPremultiply(static_cast<QRgb>(request.key.backgroundRgba)));
+        }
+        paintPcmWindow(pcmMix < 1 ? pcm : result->image, *request.pcm, spp,
+                       request.span.physicalBegin - kRenderTileFilterGutterPhysicalPixels,
+                       halfHeight, request.devicePixelRatio, signalColors,
+                       renderStyle == waveform_visual::WaveformRenderStyle::ThreeBand, gains);
+        if (pcmMix < 1)
+            blendTile(result->image, pcm, pcmMix);
     }
     result->hasCompleteSourceData = allSourcePresent && result->hasAnySourceData;
     return result;

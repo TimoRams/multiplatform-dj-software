@@ -18,6 +18,7 @@
 #include <mutex>
 #include <optional>
 #include <thread>
+#include <span>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -40,6 +41,8 @@ struct RenderTileKey final {
         waveform_visual::kDefaultRenderStyle);
     // Non-zero while muted stems are greyed out (StemWaveformOverlay).
     std::uint64_t stemRevision = 0;
+    std::uint64_t pcmId = 0;
+    std::array<float, 3> eq{};
 
     bool operator==(const RenderTileKey&) const noexcept = default;
 };
@@ -82,6 +85,8 @@ struct RenderTileKeyHash final {
 {
     displayed.sourceRevision = required.sourceRevision;
     displayed.stemRevision = required.stemRevision;
+    displayed.pcmId = required.pcmId;
+    displayed.eq = required.eq;
     return displayed == required;
 }
 
@@ -92,6 +97,18 @@ struct RasterizedRenderTile final {
     std::uint64_t renderedColumns = 0;
     bool hasAnySourceData = false;
     bool hasCompleteSourceData = false;
+};
+
+struct PcmWindow {
+    // Each span points into an immutable, pinned page. The owner releases
+    // the read guards immediately after rasterization or cancellation.
+    std::shared_ptr<const void> owner;
+    std::vector<std::span<const float>> channels;
+    std::int64_t firstSample = 0;
+    int channelCount = 0;
+    double rate = 0;
+    // The app supplies the actual channel EQ with zero state per window.
+    std::function<float(int, float)> equalize;
 };
 
 struct RenderTileRequest final {
@@ -105,6 +122,8 @@ struct RenderTileRequest final {
     // Must match key.stemRevision; null draws the plain mix.
     std::shared_ptr<const brockdj::stems::StemWaveformOverlay> stems;
     std::shared_ptr<const QVector<TrackData::PeakFrame>> detailPeaks;
+    std::shared_ptr<const PcmWindow> pcm;
+    double sourceRate = 0;
 };
 
 struct OverviewSample final {

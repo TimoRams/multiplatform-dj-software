@@ -105,6 +105,16 @@ void OverviewWaveformItem::setEngine(DjEngine* engine)
     m_engine = engine;
 
     if (m_engine) {
+        const auto refreshEq = [this] {
+            if (waveform_visual::normalizeStyle(m_renderStyle) != waveform_visual::WaveformRenderStyle::EqColor)
+                return;
+            m_lineOverviewStyle = -1;
+            if (!m_updateThrottle->isActive())
+                m_updateThrottle->start();
+        };
+        connect(m_engine, &DjEngine::eqLowChanged, this, refreshEq);
+        connect(m_engine, &DjEngine::eqMidChanged, this, refreshEq);
+        connect(m_engine, &DjEngine::eqHighChanged, this, refreshEq);
         connect(m_engine, &DjEngine::trackLoaded,    this, &OverviewWaveformItem::onTrackLoaded,    Qt::UniqueConnection);
         connect(m_engine, &DjEngine::trackEjected,   this, &OverviewWaveformItem::onTrackEjected,   Qt::UniqueConnection);
         connect(m_engine, &DjEngine::hotCuesChanged,  this, &OverviewWaveformItem::onHotCuesChanged,  Qt::UniqueConnection);
@@ -283,6 +293,8 @@ void OverviewWaveformItem::paintCompactOverview(QPainter* painter,
     painter->setPen(Qt::NoPen);
 
     const auto style = waveform_visual::normalizeStyle(m_renderStyle);
+    const waveform_visual::EqProjection eq({float(m_engine->eqLow()), float(m_engine->eqMid()),
+                                             float(m_engine->eqHigh())});
     const bool rgb = style == waveform_visual::WaveformRenderStyle::Rgb;
     frameCount = std::min(frameCount, static_cast<int>(frames.size()));
     if (frameCount <= 0 || drawWidth <= 0)
@@ -317,7 +329,9 @@ void OverviewWaveformItem::paintCompactOverview(QPainter* painter,
                 peak = std::max(peak, frames[index].peak);
             }
         }
-        const auto bands = power.amplitudes();
+        auto bands = power.amplitudes();
+        if (style == waveform_visual::WaveformRenderStyle::EqColor)
+            peak = std::min(1.f, peak * eq.apply(bands));
         const float energy = waveform_visual::foldedEnergy(bands.rms, peak);
         if (energy <= 0.0f)
             continue;
@@ -353,6 +367,8 @@ void OverviewWaveformItem::paintCompactOverviewLines(QPainter* painter,
     };
 
     const auto style = waveform_visual::normalizeStyle(m_renderStyle);
+    const waveform_visual::EqProjection eq({float(m_engine->eqLow()), float(m_engine->eqMid()),
+                                             float(m_engine->eqHigh())});
     const bool rgb = style == waveform_visual::WaveformRenderStyle::Rgb;
     const float maxBarH = static_cast<float>(h - 2);
     for (int x = 0; x < w; ++x) {
@@ -374,7 +390,9 @@ void OverviewWaveformItem::paintCompactOverviewLines(QPainter* painter,
         }
         if (power.count == 0.0)
             continue;
-        const auto bands = power.amplitudes();
+        auto bands = power.amplitudes();
+        if (style == waveform_visual::WaveformRenderStyle::EqColor)
+            peakAmplitude = std::min(1.f, peakAmplitude * eq.apply(bands));
         const float energy = waveform_visual::foldedEnergy(bands.rms, peakAmplitude);
         m_overviewHeights[x] = overviewAmplitude(true, rgb, peakAmplitude, bands.rms, energy) * maxBarH;
         m_overviewEnergies[x] = energy;

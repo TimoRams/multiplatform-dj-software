@@ -5,6 +5,8 @@
 #include "StemWaveformTextureNode.h"
 
 #include "TrackData.h"
+#include "audio/cache/AudioPageCache.h"
+#include "audio/DeckChannelProcessor.h"
 #include "app/UiPreferences.h"
 #include "WaveformRenderMath.h"
 #include "WaveformTileRasterizer.h"
@@ -279,6 +281,58 @@ struct CueLabel {
     QString text;
 };
 
+// This runs only on a tile miss during scene sync. Never wait for a decoder.
+// Page leases are bounded by the guarded viewport and outlive deck eject.
+// The rasterizer is joined before application shutdown releases the page cache.
+std::shared_ptr<waveform_render::PcmWindow> pinWaveformWindow(
+    AudioPageCache& cache, AudioCacheHandle handle,
+    const waveform_render::RenderTileSpan& span, double samplesPerPixel,
+    const std::array<float, 3>& eq, bool& pending)
+{
+    const double rate = handle.sampleRate();
+    const auto first = std::max<std::int64_t>(0, static_cast<std::int64_t>(
+        std::floor((span.physicalBegin - 2) * samplesPerPixel - 0.025 * rate)) - 1);
+    const auto last = std::min<std::int64_t>(handle.lengthInSamples() - 1,
+        static_cast<std::int64_t>(std::ceil((span.physicalEnd + 2) * samplesPerPixel)) + 1);
+    if (last < first)
+        return {};
+    auto pages = std::make_shared<std::vector<AudioPageReadGuard>>();
+    auto window = std::make_shared<waveform_render::PcmWindow>();
+    window->owner = pages;
+    window->rate = rate;
+    window->channelCount = std::min(2, handle.channelCount());
+    window->firstSample = first;
+    bool complete = true;
+    for (auto index = AudioPage::pageIndexForSample(first);
+         index <= AudioPage::pageIndexForSample(last); ++index) {
+        auto guard = cache.tryGetPage(handle, index);
+        if (!guard) {
+            // The page can become resident between the miss and the enqueue.
+            pending |= cache.requestPage(handle, index, AudioCachePriority::Background);
+            complete = false;
+            continue;
+        }
+        const auto start = std::max(first, guard->firstSample);
+        const auto stop = std::min(last + 1, guard->firstSample + guard->validSampleCount);
+        if (stop <= start || guard->channelCount < window->channelCount)
+            return {};
+        for (int c = 0; c < window->channelCount; ++c)
+            window->channels.emplace_back(guard->channelData(c) + (start - guard->firstSample),
+                                          static_cast<std::size_t>(stop - start));
+        pages->push_back(std::move(guard));
+    }
+    if (!complete)
+        return {};
+    if (eq != std::array<float, 3>{}) {
+        MixerFilterBank bank;
+        bank.setSnapshot(buildMixerCoefficientSnapshot({eq[0], eq[1], eq[2], 0}, rate, 0, 0));
+        window->equalize = [bank](int channel, float sample) mutable {
+            return bank.process(channel, sample, false);
+        };
+    }
+    return window;
+}
+
 struct PreparedTileSlot {
     std::size_t poolIndex = 0;
     waveform_render::RenderTileSpan span;
@@ -286,6 +340,7 @@ struct PreparedTileSlot {
     std::shared_ptr<const waveform_render::RasterizedRenderTile> ready;
     bool alreadyDisplayed = false;
     waveform_render::TileViewportPriority priority;
+    std::shared_ptr<const waveform_render::PcmWindow> pcm;
 };
 
 void positionWaveformTile(waveform_render::StemWaveformTextureNode* node,
@@ -1060,6 +1115,13 @@ void ScrollingWaveformItem::setEngine(DjEngine* engine)
         ? engineTempoRatio : 1.0;
     m_tempoRatio.store(nextTempoRatio, std::memory_order_relaxed);
     if (m_engine) {
+        const auto refreshEq = [this] {
+            if (renderStyle() == static_cast<int>(waveform_visual::WaveformRenderStyle::EqColor))
+                scheduleTileUpdate();
+        };
+        connect(m_engine, &DjEngine::eqLowChanged, this, refreshEq);
+        connect(m_engine, &DjEngine::eqMidChanged, this, refreshEq);
+        connect(m_engine, &DjEngine::eqHighChanged, this, refreshEq);
         connect(m_engine, &DjEngine::trackLoaded,
                 this, &ScrollingWaveformItem::onTrackLoaded, Qt::UniqueConnection);
         connect(m_engine, &DjEngine::trackEjected,
@@ -1334,8 +1396,9 @@ void ScrollingWaveformItem::onTrackLoaded()
                 this, &ScrollingWaveformItem::onDataUpdated, Qt::UniqueConnection);
         connect(trackData, &TrackData::rgbWaveformUpdated,
                 this, &ScrollingWaveformItem::onDataUpdated, Qt::UniqueConnection);
+        // This publication does not advance the canonical line generation.
         connect(trackData, &TrackData::peakMipUpdated,
-                this, &ScrollingWaveformItem::onDataUpdated, Qt::UniqueConnection);
+                this, &ScrollingWaveformItem::scheduleTileUpdate, Qt::UniqueConnection);
         connect(trackData, &TrackData::overviewRgbUpdated,
                 this, &ScrollingWaveformItem::onDataUpdated, Qt::UniqueConnection);
         connect(trackData, &TrackData::dataCleared,
@@ -1611,8 +1674,8 @@ QSGNode* ScrollingWaveformItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNod
         const auto overviewSnapshot = trackData->getOverviewRgbSnapshot();
         const auto renderStyle = waveform_visual::normalizeStyle(
             m_renderStyle.load(std::memory_order_acquire));
-        const auto detailPeaks = renderStyle == waveform_visual::WaveformRenderStyle::Rgb
-                && rasterScale >= 1.0 && trackData
+        const auto detailPeaks = renderStyle != waveform_visual::WaveformRenderStyle::ThreeBand
+                && trackData
             ? trackData->getPeakMipSnapshot() : nullptr;
 
         constexpr std::uint32_t fallbackWidth = 2048;
@@ -1722,6 +1785,13 @@ QSGNode* ScrollingWaveformItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNod
             - waveform_render::viewportPhysicalPixelCenter(bounds.width(), dpr, playheadPosition())
                 / pixelsPerLine) * rasterScale;
         const double viewportEnd = viewportBegin + bounds.width() / pixelsPerLine * rasterScale;
+        const auto handle = engine->waveformAudioHandle();
+        const auto rate = handle.sampleRate();
+        const double spp = rate / (snapshot->linesPerSecond * rasterScale);
+        m_samplesPerPixel.store(rate / (pixelsPerSecond * dpr), std::memory_order_relaxed);
+        const bool usePcm = handle.isValid() && spp > 0 && spp < 32;
+        bool pendingPcm = false;
+        int pcmCount = 0;
         if (sourceBegin < sourceEnd) {
             const auto physicalBegin = static_cast<std::int64_t>(std::floor(
                 static_cast<double>(sourceBegin) * rasterScale));
@@ -1764,6 +1834,10 @@ QSGNode* ScrollingWaveformItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNod
                     key.sourceRevision ^= static_cast<std::uint64_t>(
                         reinterpret_cast<std::uintptr_t>(detailPeaks.get()));
                 }
+                if (renderStyle == waveform_visual::WaveformRenderStyle::EqColor)
+                    key.eq = {float(engine->eqLow()), float(engine->eqMid()), float(engine->eqHigh())};
+                if (usePcm)
+                    key.pcmId = handle.id();
                 const auto requiredViewKey = waveform_render::viewKeyFor(key);
                 if (!scene->viewKey || *scene->viewKey != requiredViewKey) {
                     m_tileRasterizer->cancelPendingTiles();
@@ -1785,6 +1859,18 @@ QSGNode* ScrollingWaveformItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNod
                     scene->waveformTileKeys[poolIndex], key);
                 if (!prepared.alreadyDisplayed)
                     prepared.ready = m_tileRasterizer->find(key);
+                if (usePcm && !prepared.ready && !prepared.alreadyDisplayed) {
+                    prepared.pcm = pinWaveformWindow(engine->waveformAudioCache(), handle,
+                        tileSpan, spp, key.eq, pendingPcm);
+                    if (!prepared.pcm) {
+                        prepared.key.pcmId = 0;
+                        prepared.alreadyDisplayed = waveform_render::currentRenderTileKey(
+                            scene->waveformTileKeys[poolIndex], prepared.key);
+                        if (!prepared.alreadyDisplayed)
+                            prepared.ready = m_tileRasterizer->find(prepared.key);
+                    }
+                }
+                pcmCount += prepared.key.pcmId != 0;
                 preparedTiles.push_back(std::move(prepared));
             }
             // Request and upload on-screen tiles before guard-band tiles.
@@ -1801,12 +1887,19 @@ QSGNode* ScrollingWaveformItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNod
                         dpr,
                         prepared.priority.rank,
                         rasterStems,
-                        detailPeaks
+                        detailPeaks, prepared.pcm, rate
                     });
                 }
             }
         }
 
+        m_pcmTiles.store(pcmCount, std::memory_order_relaxed);
+        if (pendingPcm && !m_pcmRetryQueued.exchange(true)) {
+            QTimer::singleShot(40, this, [this] {
+                m_pcmRetryQueued.store(false);
+                scheduleTileUpdate();
+            });
+        }
         std::uint64_t readyVisibleTiles = 0;
         std::uint64_t missingVisibleTiles = 0;
         bool viewportReady = true;
@@ -2339,6 +2432,21 @@ QVariantMap ScrollingWaveformItem::renderStats() const
 {
     QVariantMap stats;
     const auto tileStats = m_tileRasterizer->stats();
+    const double spp = m_samplesPerPixel.load();
+    stats.insert(QStringLiteral("samplesPerPixel"), spp);
+    stats.insert(QStringLiteral("pcmTiles"), m_pcmTiles.load());
+    const auto api = window() ? window()->rendererInterface()->graphicsApi() : QSGRendererInterface::Unknown;
+    const char* backend = "Other";
+    switch (api) {
+    case QSGRendererInterface::Metal: backend = "Metal"; break;
+    case QSGRendererInterface::Vulkan: backend = "Vulkan"; break;
+    case QSGRendererInterface::Direct3D11: backend = "D3D11"; break;
+    case QSGRendererInterface::OpenGL: backend = "OpenGL"; break;
+    case QSGRendererInterface::Software: backend = "Software"; break;
+    default: break;
+    }
+    stats.insert(QStringLiteral("backend"), QString::fromLatin1(backend));
+    stats.insert(QStringLiteral("densityMix"), waveform_render::densityMix(spp));
     stats.insert(QStringLiteral("frames"),
                  QVariant::fromValue<qulonglong>(m_frameCount.load(std::memory_order_relaxed)));
     stats.insert(QStringLiteral("frameCount"),

@@ -135,6 +135,9 @@ private:
     std::atomic<bool> m_tilesReady{false};
     std::atomic<bool> m_tileUpdateQueued{false};
     std::atomic<bool> m_contentReady{false};
+    std::atomic<double> m_samplesPerPixel{0.0};
+    std::atomic<bool> m_pcmRetryQueued{false};
+    std::atomic<int> m_pcmTiles{0};
     bool m_forceRebuild = true;
     bool m_rasterWorkEnabled = true;
     bool m_slipPreview = false;
@@ -207,6 +210,6 @@ private:
 
     // Keep the item clamp identical to WaveformZoomController::kMinimum.
     static constexpr float kMinimumZoom = 0.0056f;
-    static constexpr float kMaximumZoom = 10.0f;
+    static constexpr float kMaximumZoom = 80.0f;
     static constexpr float kZoomFactor = 1.15f;
 };

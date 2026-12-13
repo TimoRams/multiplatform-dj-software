@@ -273,6 +273,17 @@ inline double markerLineX(double linePosition,
 
 // Render tiles live on one track-wide physical-pixel grid. Their texture size
 // is deliberately independent of analysis chunk boundaries, zoom and DPR.
+inline double smoothTransition(double value, double begin, double end) noexcept
+{
+    const double t = std::clamp((value - begin) / (end - begin), 0.0, 1.0);
+    return t * t * (3.0 - 2.0 * t);
+}
+
+inline double densityMix(double samplesPerPixel) noexcept
+{
+    return smoothTransition(samplesPerPixel, 12.0, 100.0);
+}
+
 inline constexpr std::int64_t kRenderTilePhysicalWidth = 1024;
 // Linear filtering needs one real neighbour on either side of a tile. Without
 // this gutter, the sampler clamps at each texture edge and the waveform makes
@@ -613,7 +624,7 @@ inline RenderTileRasterSourceSpan renderTileRasterSourceSpan(
     const double gutter = static_cast<double>(
         kRenderTileFilterGutterPhysicalPixels);
     const double interpolationHalo = physicalPixelsPerLine >= kEnvelopeCurveMinPhysicalScale ? 1.5
-        : physicalPixelsPerLine > 1.0 ? 0.5 : 0.0;
+        : physicalPixelsPerLine > 1.0 ? 0.5 : 1.0;
     const double first = std::floor(
         (static_cast<double>(span.physicalBegin) - gutter)
         / physicalPixelsPerLine - interpolationHalo);

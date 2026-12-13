@@ -211,6 +211,10 @@ public:
     }
 
     [[nodiscard]] double pixelsPerSecond() const { return m_pixelsPerSecond; }
+    // During Qt Quick sync the GUI thread is blocked. Copy the generation
+    // token there and retain only guarded pages in asynchronous tile work.
+    [[nodiscard]] AudioCacheHandle waveformAudioHandle() const noexcept { return m_loadedAudioCacheHandle; }
+    [[nodiscard]] AudioPageCache& waveformAudioCache() const noexcept { return m_audioPageCache; }
     [[nodiscard]] double waveformPointsPerSecond() const { return WAVEFORM_POINTS_PER_SECOND; }
 
     // Scratch: bridge PD physics + Hermite pull. Waveform/turntable → setScrubPosition; MIDI → scratchBySeconds.

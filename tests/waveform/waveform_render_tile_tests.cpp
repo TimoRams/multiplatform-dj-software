@@ -1,10 +1,15 @@
 #include "waveform/render/WaveformTileRasterizer.h"
 #include "waveform/WaveformLineStore.h"
+#include "waveform/WaveformFilters.h"
+#include "waveform/WaveformLineBuilder.h"
+#include "waveform/render/WaveformSignal.h"
 #include "stems/StemWaveformOverlay.h"
 
 #include <QCoreApplication>
 #include <QColor>
 #include <QImage>
+#include <QFile>
+#include <QPainter>
 
 #include <algorithm>
 #include <array>
@@ -12,8 +17,10 @@
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
+#include <cstring>
 #include <iostream>
 #include <mutex>
+#include <numbers>
 #include <optional>
 #include <thread>
 
@@ -561,6 +568,12 @@ int main(int argc, char** argv)
             for (auto& line : *lines)
                 line = {static_cast<std::int16_t>(-peak), peak, 200, 190, 110, 90,
                         waveform_line_flags::kAvailable};
+            for (std::size_t i = 0; i < lines->size(); ++i) {
+                auto& line = (*lines)[i];
+                line.bass = i < 32 ? 230 : 10;
+                line.mid = 30;
+                line.treble = i < 32 ? 10 : 230;
+            }
             return closeStore.publish({generation, index, index * chunkSize, chunkSize,
                                        lineCount, std::move(lines)});
         };
@@ -694,11 +707,302 @@ int main(int argc, char** argv)
                                           : inkBelow > 0 && inkBelow <= 3 && inkAbove == 0;
             }
             ok &= require(followsSignal, "the one-pixel signal trace follows positive and negative crests");
+            double flankWidth = 0.0;
+            for (int x = 28; x <= 39; ++x)
+                flankWidth += qAlpha(wave->image.pixel(detailImageX(x), 64)) / 245.0;
+            ok &= require(std::abs(flankWidth - 0.9) < 0.15,
+                          "the steep zero crossing stays as thin as a horizontal trace");
             const auto capture = qEnvironmentVariable("BROCKDJ_SIGNAL_TRACE_CAPTURE");
             if (!capture.isEmpty())
                 ok &= require(wave->image.save(capture), "save the signal trace comparison image");
         }
 
+        // A constant signal must be drawn once, without a second outline.
+        for (const double dpr : {1.0, 2.0}) {
+            for (const double zoom : {1.8, 2.1, 2.4, 10.0 / 0.22}) {
+                const double scale = zoom * 0.22 * dpr;
+                const auto span = waveform_render::renderTileSpan(0, scale, lineCount);
+                auto key = waveform_render::WaveformTileRasterizer::makeKey(
+                    *detailSource, 0, span, scale, int(128 * dpr), dpr, 0, 0u);
+                key.sourceRevision ^= 0x78ab;
+                auto flat = std::make_shared<QVector<TrackData::PeakFrame>>(
+                    lineCount * 8, TrackData::PeakFrame{65, 65});
+                rasterizer.request({key, span, detailSource, scale, 128.0, dpr, 0.0, {}, flat});
+                std::unique_lock lock(readyMutex);
+                readyCondition.wait_for(lock, std::chrono::seconds(2),
+                                        [&] { return static_cast<bool>(rasterizer.find(key)); });
+                const auto tile = rasterizer.find(key);
+                if (!require(tile != nullptr, "constant trace is ready")) {
+                    ok = false;
+                    continue;
+                }
+                double thickness = 0.0;
+                for (int y = 0; y < tile->image.height(); ++y)
+                    thickness += qAlpha(tile->image.pixel(detailImageX(40), y)) / (245.0 * dpr);
+                ok &= require(std::abs(thickness - 0.85) < 0.08,
+                              "trace keeps the same logical thickness across zoom and display scales");
+            }
+        }
+
+        // A decaying 80 Hz kick with a short transient between pixel boundaries.
+        auto kick = std::make_shared<QVector<TrackData::PeakFrame>>();
+        for (int i = 0; i < int(lineCount) * 8; ++i) {
+            const double t = (i % 960) / 9600.0;
+            const auto v = static_cast<qint8>(std::lround(108 * std::exp(-20 * t)
+                * std::sin(2 * std::numbers::pi * 80 * t)));
+            kick->push_back({v, v});
+        }
+        (*kick)[243] = {0, 127};
+        for (double scale : {0.25, 0.396, 0.462, 0.528, 0.792, 0.924, 0.9999, 1.0, 1.056, 2.0, 5.0, 10.0}) {
+            const auto span = waveform_render::renderTileSpan(0, scale, lineCount);
+            auto key = waveform_render::WaveformTileRasterizer::makeKey(
+                *detailSource, 0, span, scale, 128, 1.0, 0, 0u);
+            key.sourceRevision ^= 0x1234;
+            rasterizer.request({key, span, detailSource, scale, 128.0, 1.0, 0.0, {}, kick});
+            std::unique_lock lock(readyMutex);
+            readyCondition.wait_for(lock, std::chrono::seconds(2),
+                                    [&] { return static_cast<bool>(rasterizer.find(key)); });
+            const auto tile = rasterizer.find(key);
+            if (!require(tile != nullptr, "kick waveform is ready")) {
+                ok = false;
+                continue;
+            }
+            const auto& image = tile->image;
+            const auto ink = [&](int x, int first, int end) {
+                for (int y = first; y < end; ++y)
+                    if (qAlpha(image.pixel(detailImageX(x), y)) > 0)
+                        return true;
+                return false;
+            };
+            const int crest = static_cast<int>(30 * scale / 8);
+            const int trough = static_cast<int>(90 * scale / 8);
+            const auto strongestColor = [&](int x) {
+                QColor color(Qt::transparent);
+                for (int y = 0; y < image.height(); ++y) {
+                    const auto pixel = image.pixelColor(detailImageX(x), y);
+                    if (pixel.alpha() > color.alpha())
+                        color = pixel;
+                }
+                return color;
+            };
+            const auto bass = strongestColor(crest);
+            const auto treble = strongestColor(static_cast<int>(48 * scale));
+            ok &= require(bass.red() > bass.blue() + 100 && treble.blue() > treble.red() + 100,
+                          "RGB body and joined trace retain local bass and treble colors across zoom");
+            // The stroke can extend half a pen width beyond the zero
+            // crossing. Only count solid coverage on the opposite side.
+            const auto solidInk = [&](int x, int first, int end) {
+                for (int y = first; y < end; ++y)
+                    if (qAlpha(image.pixel(detailImageX(x), y)) >= 123)
+                        return true;
+                return false;
+            };
+            ok &= require(ink(crest, 0, 64) && !solidInk(crest, 64, 128)
+                          && ink(trough, 65, 128) && !solidInk(trough, 0, 63),
+                          "kick follows both polarities without filling to zero");
+            if (scale == 0.9999) {
+                const auto edge = strongestColor(31);
+                ok &= require(std::abs(edge.red() - bass.red()) < 12
+                              && std::abs(edge.blue() - bass.blue()) < 12,
+                              "a fractional treble overlap cannot recolor the last bass pixel");
+            }
+            if (scale >= 1 && scale <= 5)
+                ok &= require(ink(static_cast<int>(243 * scale / 8), 0, 17),
+                              "subpixel attack survives intermediate zoom");
+            const auto capture = qEnvironmentVariable("BROCKDJ_KICK_CAPTURE");
+            if (!capture.isEmpty())
+                ok &= require(image.save(capture + QString::number(scale) + ".png"),
+                              "save kick waveform");
+        }
+
+    }
+
+    // The raw capture option accepts 48 kHz stereo native-endian signed 16-bit
+    // PCM, e.g. mpg123 -s libs/signalsmith-stretch/web/demo/loop.mp3.
+    {
+        using namespace waveform_render;
+        using Style = waveform_visual::WaveformRenderStyle;
+        constexpr int count = 12000;
+        constexpr int rate = 48000;
+        constexpr int samples = count * 40;
+        std::vector<float> left(samples), right(samples);
+        const auto music = qEnvironmentVariable("BROCKDJ_TEST_PCM");
+        if (!music.isEmpty()) {
+            QFile file(music);
+            if (!file.open(QIODevice::ReadOnly))
+                return 1;
+            const auto bytes = file.readAll();
+            if (bytes.size() < 4)
+                return 1;
+            for (int i = 0; i < samples; ++i) {
+                std::array<qint16, 2> stereo;
+                std::memcpy(stereo.data(), bytes.constData() + (i % (bytes.size() / 4)) * 4, 4);
+                left[i] = stereo[0] / 32768.f;
+                right[i] = stereo[1] / 32768.f;
+            }
+        } else {
+            for (int i = 0; i < samples; ++i) {
+                const double t = double(i) / rate;
+                const double phase = 2 * std::numbers::pi * 750 * t;
+                if (i < 4096)
+                    left[i] = 0.18 + 0.55 * std::sin(phase);
+                else if (t < 1)
+                    left[i] = 0.65 * std::sin(2 * std::numbers::pi * (55 + 2500 * t) * t);
+                else if (t < 2)
+                    left[i] = std::sin(phase) > 0 ? 0.5 : -0.5;
+                else if (t < 3)
+                    left[i] = 0.35 * std::asin(std::sin(phase));
+                right[i] = -left[i];
+            }
+            right[400] = -1;
+        }
+        auto pcm = std::make_shared<PcmWindow>();
+        pcm->rate = rate;
+        pcm->channelCount = 2;
+        pcm->channels = {left, right};
+        auto peaks = std::make_shared<QVector<TrackData::PeakFrame>>();
+        auto lines = std::make_shared<std::vector<WaveformLine>>(count);
+        waveform::filters::FiltState state;
+        const auto filters = waveform::filters::BandCoefficients::forSampleRate(rate);
+        for (int i = 0; i < count; ++i) {
+            float low = 1, high = -1;
+            waveform_visual::BandPower power;
+            for (int bin = 0; bin < 8; ++bin) {
+                float a = 1, b = -1;
+                for (int j = 0; j < 5; ++j) {
+                    const int index = i * 40 + bin * 5 + j;
+                    const float v = std::abs(left[index]) >= std::abs(right[index])
+                        ? left[index] : right[index];
+                    a = std::min(a, v);
+                    b = std::max(b, v);
+                    auto& z = state.channels[0];
+                    const float upper = filters.midHighPass.process(v, z.midHighPass);
+                    power.add({filters.bass.process(v, z.bass), filters.midLowPass.process(upper, z.midLowPass),
+                               filters.treble.process(v, z.treble), v});
+                }
+                low = std::min(low, a);
+                high = std::max(high, b);
+                peaks->push_back({qint8(a * 127), qint8(b * 127)});
+            }
+            const auto bands = power.amplitudes();
+            const auto pack = [](float value) { return quint8(255 * std::min(value, 1.f)); };
+            (*lines)[i] = {qint16(low * 32767), qint16(high * 32767), pack(bands.rms),
+                pack(bands.bass), pack(bands.mid), pack(bands.treble), waveform_line_flags::kAvailable};
+        }
+        // Match the deck's 150 Hz band measurements and linear colour
+        // sampling between successive spectral centres.
+        QVector<TrackData::SpectralWaveformPoint> spectral;
+        for (int first = 0; first < count; first += 8) {
+            waveform_visual::BandPower power;
+            for (int i = first; i < first + 8; ++i) {
+                const auto& line = (*lines)[i];
+                power.add({line.bass / 255.f, line.mid / 255.f, line.treble / 255.f, line.rms / 255.f});
+            }
+            const auto v = power.amplitudes();
+            spectral.push_back({0, v.rms, v.bass, v.mid, v.treble});
+        }
+        for (int i = 0; i < count; ++i) {
+            auto& line = (*lines)[i];
+            const auto v = waveform::interpolateSpectral(spectral, i, count);
+            line.bass = quint8(v.bass * 255);
+            line.mid = quint8(v.mid * 255);
+            line.treble = quint8(v.treble * 255);
+        }
+        WaveformLineStore source;
+        source.reset(881, count, 1200, count);
+        ok &= require(source.publish({881, 0, 0, count, count, lines})
+                      == WaveformLineStore::PublishResult::Accepted, "PCM fixture published");
+        WaveformTileRasterizer worker([&] { readyCondition.notify_all(); });
+        worker.setActiveTrackGeneration(881);
+        const auto snapshot = source.snapshot();
+        const auto render = [&](double scale, Style style, double dpr = 1.0, int tile = 0) {
+            const auto span = renderTileSpan(tile, scale, count);
+            auto key = WaveformTileRasterizer::makeKey(*snapshot, tile, span, scale,
+                int(128 * dpr), dpr, 0, 0u, style);
+            key.pcmId = scale > 1.25 ? 19 : 0;
+            worker.request({key, span, snapshot, scale, 128., dpr, 0, {}, peaks,
+                            key.pcmId ? pcm : nullptr, rate});
+            std::unique_lock lock(readyMutex);
+            readyCondition.wait_for(lock, std::chrono::seconds(3),
+                                    [&] { return static_cast<bool>(worker.find(key)); });
+            const auto ready = worker.find(key);
+            if (!ready)
+                return QImage{};
+            return ready->image;
+        };
+        const auto directory = qEnvironmentVariable("BROCKDJ_SIGNAL_DIR");
+        for (const auto style : {Style::Rgb, Style::EqColor, Style::ThreeBand}) {
+            for (double scale : {80., 10., 4., 2., 1.26, 1.24, 0.528, 0.462, 0.396, 0.22, 0.12, 0.086}) {
+                const auto image = render(scale, style);
+                ok &= require(!image.isNull(), "waveform at each density is ready");
+                if (!directory.isEmpty() && !image.isNull()) {
+                    QImage capture(image.size(), QImage::Format_RGB32);
+                    capture.fill(0xff101114u);
+                    QPainter painter(&capture);
+                    painter.drawImage(0, 0, image);
+                    painter.end();
+                    ok &= require(capture.save(directory + QString("/%1-%2.png").arg(int(style)).arg(scale)),
+                                  "save the spectral comparison");
+                }
+            }
+        }
+        {
+            QImage occupancy(2, 128, QImage::Format_ARGB32_Premultiplied);
+            occupancy.fill(Qt::transparent);
+            SignalDensity bins(128);
+            for (int i = 0; i < 10; ++i)
+                bins.add(21, i == 0 ? 50 : 27, 1);
+            bins.composite(occupancy, 0, {255, 60, 30}, 1);
+            bins.add(80, 83, 1);
+            bins.composite(occupancy, 1, {90, 160, 255}, 1);
+            ok &= require(qAlpha(occupancy.pixel(0, 25)) > qAlpha(occupancy.pixel(0, 45))
+                          && qAlpha(occupancy.pixel(0, 45)) > 0 && !occupancy.pixel(0, 64)
+                          && !occupancy.pixel(1, 25) && occupancy.pixel(1, 82),
+                          "density retains sparse attacks without zero fill or carryover");
+        }
+        if (music.isEmpty()) {
+            for (const auto dpr : {1., 1.25, 1.5, 1.75, 2.}) {
+                const auto image = render(80 * dpr, Style::Rgb, dpr);
+                if (image.isNull()) {
+                    ok = false;
+                    continue;
+                }
+                const auto centroid = [&](int sample) {
+                    const int x = 1 + qRound(sample * 2 * dpr);
+                    double sum = 0, weight = 0;
+                    for (int y = 0; y < image.height(); ++y) {
+                        const int alpha = qAlpha(image.pixel(x, y));
+                        sum += (y + 0.5) * alpha;
+                        weight += alpha;
+                    }
+                    return weight ? sum / (weight * dpr) : -1.;
+                };
+                const auto layout = verticalMarkerLayout(128);
+                const double scale = 64 - layout.waveformInset;
+                for (int sample : {16, 48, 80, 112})
+                    ok &= require(std::abs(centroid(sample) - (64 - left[sample] * scale)) < 0.9,
+                                  "signed PCM extrema retain phase and DC offset at fractional DPR");
+            }
+            const auto signal = render(80, Style::Rgb);
+            if (!signal.isNull()) {
+                bool impulse = false;
+                for (int y = 108; y < 128; ++y)
+                    impulse |= qAlpha(signal.pixel(801, y)) > 0;
+                ok &= require(impulse, "single right-channel transient survives at its sample time");
+            }
+            const auto adjacent = render(80, Style::Rgb, 1., 1);
+            bool same = !adjacent.isNull() && !signal.isNull();
+            for (int y = 0; same && y < signal.height(); ++y)
+                same = signal.pixel(1025, y) == adjacent.pixel(1, y);
+            ok &= require(same, "PCM signal matches across the filter gutter");
+            waveform_visual::BandEnergy bands{1, 0, 0, 1};
+            const waveform_visual::EqProjection cut({-1, 0, 0});
+            ok &= require(std::abs(cut.apply(bands) - 0.0501187) < 0.0001,
+                          "cached EQ uses the deck's -26 dB cut");
+        }
+        const auto stats = worker.stats();
+        std::cout << "signal tiles=" << stats.rasterizedTiles << " total=" << stats.totalRasterUsec
+                  << " us max=" << stats.worstRasterUsec << " us\n";
     }
 
     // Regression: the coarse whole-track fallback overview must never be shown

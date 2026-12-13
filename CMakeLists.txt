@@ -78,6 +78,7 @@ if(BROCKDJ_OPTIMIZE_DEBUG_ANALYSIS AND NOT MSVC
     # in the local Debug build. Disable the option when stepping through them.
     set_property(SOURCE
         "${CMAKE_CURRENT_SOURCE_DIR}/src/audio/TimeStretchProcessor.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/waveform/render/WaveformTileRasterizer.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/audio/cache/CachedPlaybackAudioSource.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/audio/RenderModeRouter.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/audio/internal/ScratchResampler.cpp"

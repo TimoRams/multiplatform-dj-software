@@ -22,7 +22,7 @@ inline constexpr WaveformRenderStyle kDefaultRenderStyle
 // Bump this when the visual interpretation for an existing style changes.
 // The style value is deliberately part of the revision, so a cached RGB tile
 // can coexist with its 3-band counterpart and is reused on a switch back.
-inline constexpr std::uint32_t kStyleAlgorithmRevision = 6;
+inline constexpr std::uint32_t kStyleAlgorithmRevision = 8;
 
 [[nodiscard]] constexpr WaveformRenderStyle normalizeStyle(int value) noexcept
 {
@@ -71,6 +71,34 @@ struct BandPower final {
             return {};
         const auto finish = [this](double power) { return static_cast<float>(std::sqrt(power / count)); };
         return {finish(bass), finish(mid), finish(treble), finish(rms)};
+    }
+};
+
+// Energy-domain estimate for cached lines outside the PCM window. The
+// mixer uses -26 dB at full cut and +6 dB at full boost (no hard mute).
+struct EqProjection {
+    std::array<float, 3> gains{1, 1, 1};
+    explicit EqProjection(std::array<float, 3> knobs)
+    {
+        for (int i = 0; i < 3; ++i)
+            if (std::abs(knobs[i]) >= 0.005f)
+                gains[i] = std::pow(10.f, knobs[i] * (knobs[i] < 0 ? 1.3f : 0.3f));
+    }
+
+    float apply(BandEnergy& bands) const noexcept
+    {
+        const auto power = [&] {
+            return bands.bass * bands.bass + bands.mid * bands.mid + bands.treble * bands.treble;
+        };
+        const float input = power();
+        if (input <= 0.f)
+            return 1.f;
+        bands.bass *= gains[0];
+        bands.mid *= gains[1];
+        bands.treble *= gains[2];
+        const float ratio = std::sqrt(power() / input);
+        bands.rms = std::min(1.f, bands.rms * ratio);
+        return ratio;
     }
 };
 
@@ -162,19 +190,33 @@ inline Rgb8 mix(Rgb8 a, Rgb8 b, float amount) noexcept
         visual.componentCount = 1;
     } else {
         constexpr std::array<Rgb8, 5> spectrum{{
-            {247, 58, 91}, {247, 150, 48}, {107, 218, 112},
-            {36, 206, 211}, {65, 139, 249}}};
-        const float warm = bass;
-        const float middle = mid;
-        const float cool = treble * 1.25f;
+            {252, 43, 82}, {255, 96, 34}, {44, 236, 134},
+            {27, 207, 246}, {96, 132, 255}}};
+        // A soft knee keeps a strong bass hit from masking simultaneous
+        // percussion. Preserve zero and keep hue independent of peak gain.
+        const float reference = std::max({bass, mid, treble, 1.e-8f});
+        const auto compress = [reference](float v) { return v / (1.f + 0.20f * v / reference); };
+        const float warm = compress(bass);
+        const float middle = compress(mid);
+        const float cool = compress(treble) * 1.25f;
         const float total = warm + middle + cool;
         if (total > 0.0f) {
+            // Neighbouring bands follow the palette. Simultaneous bass
+            // and hats follow a separate magenta route around neutral grey.
             const float position = 2.0f * (middle + 2.0f * cool) / total;
             const auto left = std::min(3, static_cast<int>(position));
             hue = mix(spectrum[left], spectrum[left + 1], std::clamp(position - left, 0.0f, 1.0f));
             const float separated = 2.0f * std::min(warm, cool) / total;
-            hue = mix(hue, mix(spectrum[0], spectrum[4], cool / (warm + cool + 1.0e-8f)), separated);
-
+            const float balance = cool / (warm + cool + 1.0e-8f);
+            constexpr Rgb8 violet{217, 74, 255};
+            const auto accent = balance < 0.5f ? mix(spectrum[0], violet, balance * 2)
+                                               : mix(violet, spectrum[4], 2 * balance - 1);
+            hue = mix(hue, accent, separated);
+            const auto floor = *std::min_element(hue.begin(), hue.end());
+            const auto ceiling = *std::max_element(hue.begin(), hue.end());
+            const float cut = std::max(0.f, floor - 42.f) * 0.76f;
+            for (auto& channel : hue)
+                channel = static_cast<std::uint8_t>(std::lround((channel - cut) * ceiling / (ceiling - cut)));
         }
         visual.components[0] = {hue, -1.0f, 0.76f};
         visual.componentCount = 1;
