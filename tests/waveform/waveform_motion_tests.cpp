@@ -57,6 +57,27 @@ int main()
             std::cout << "motion " << hz << " Hz relative RMS step error=" << ratio << '\n';
             ok &= require(ratio < 0.15, "suppress callback and refresh jitter");
         }
+        // A busy renderer may present at half refresh or occasionally
+        // miss a refresh. Preserve the elapsed intervals without injecting
+        // render-thread wakeup jitter into the next scroll step.
+        for (double hz : {60., 120., 144., 240.}) {
+            waveform_render::WaveformMotion cadence;
+            AudioPresentationPosition clock {0., 0., 1., 300.};
+            double time = 0, previous = cadence.advance(20., 0., hz, clock);
+            double squaredError = 0;
+            for (int i = 1; i <= 360; ++i) {
+                const double interval = (i % 3 == 0 ? 1. : 2.) / hz;
+                time += interval;
+                clock.timestamp = time + 0.00055 * std::sin(i * 2.3);
+                const double shown = cadence.advance(20. + clock.timestamp,
+                                                      clock.timestamp, hz, clock);
+                squaredError += std::pow(shown - previous - interval, 2);
+                previous = shown;
+            }
+            const double rmsMs = 1000 * std::sqrt(squaredError / 360);
+            std::cout << "mixed cadence " << hz << " Hz RMS step error (ms)=" << rmsMs << '\n';
+            ok &= require(rmsMs < 0.15, "stable movement across missed refreshes");
+        }
         waveform_render::WaveformMotion motion;
         AudioPresentationPosition loop {0., 0., 1., 60., 5., 5.010};
         motion.advance(5.009, 0, 240, loop);

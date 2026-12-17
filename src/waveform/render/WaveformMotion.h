@@ -21,10 +21,16 @@ public:
             && !(raw == lastRaw && audio.timestamp == previous.timestamp);
         double next = raw;
         if (continuous) {
-            // Use the display cadence only for near-regular frames. A missed
-            // refresh, variable cadence or long stall must not build up lag.
-            const double period = refreshHz >= 24 && refreshHz <= 500 ? 1.0 / refreshHz : dt;
-            const double step = std::abs(dt - period) < period * 0.35 ? period : dt;
+            // A frame can span multiple refreshes, e.g. 60 fps on a 120 Hz
+            // panel. Account for the whole interval while rejecting wakeup
+            // jitter. Keep measured time for irregular or unknown cadences.
+            double step = dt;
+            if (refreshHz >= 24 && refreshHz <= 500) {
+                const double intervals = dt * refreshHz;
+                const double nearest = std::round(intervals);
+                if (nearest >= 1 && std::abs(intervals - nearest) < 0.35)
+                    step = nearest / refreshHz;
+            }
             const double prediction = displayed + rate * step;
             const double error = raw - prediction;
             const double direction = rate > 0 ? 1.0 : -1.0;
