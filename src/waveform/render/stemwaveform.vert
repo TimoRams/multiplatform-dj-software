@@ -7,6 +7,7 @@ layout(location = 1) out vec4 stemEnergy;
 layout(std140, binding = 0) uniform buf {
     mat4 qt_Matrix;
     float qt_Opacity;
+    float textureWidth;
     vec4 gains;
     vec4 background;
 };

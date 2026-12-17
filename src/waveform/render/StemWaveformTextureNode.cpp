@@ -65,6 +65,9 @@ public:
             const float opacity = state.opacity();
             std::memcpy(bytes->data() + 64, &opacity, 4);
         }
+        // Reuse the std140 padding before gains (offset 80).
+        const float width = static_cast<float>(material->texture->textureSize().width());
+        std::memcpy(bytes->data() + 68, &width, sizeof(width));
         std::memcpy(bytes->data() + 80, &material->gains, 16);
         std::memcpy(bytes->data() + 96, &material->background, 16);
         return true;
@@ -189,7 +192,9 @@ void StemWaveformTextureNode::setStems(
     const auto gains = overlay ? overlay->gains : brockdj::stems::StemWaveformTransition::Gains {1, 1, 1, 1};
     if (data && overlay->changesMix()) {
         refreshStemEnergy(*overlay);
-    } else if (m_data && data != m_data.get()) {
+    } else if (m_data) {
+        // At unity use the original single quad again. Subdivided UVs can
+        // round differently at fractional DPI and leave a visible residue.
         m_data.reset();
         m_energy.clear();
         rebuildGeometry();

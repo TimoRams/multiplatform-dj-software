@@ -11,6 +11,7 @@
 #include <QVulkanInstance>
 #endif
 
+#include <cmath>
 #include <iostream>
 
 namespace {
@@ -63,8 +64,12 @@ protected:
             image.fill(Qt::transparent);
             QPainter painter(&image);
             painter.fillRect(QRect(0, 20, 516, 88), QColor(235, 75, 40));
+            // Isolated bright transients against the actual deck background.
+            for (int x = 2; x < image.width(); x += 4)
+                painter.fillRect(QRect(x, 2, 1, 14), Qt::white);
             painter.end();
             node->setTexture(window()->createTextureFromImage(image));
+            node->setFiltering(QSGTexture::Linear);
             node->setSourceRect({2, 0, 512, 128});
             node->configure({0, 0, 512, 0, 512}, 1, 1200);
             node->setRect(boundingRect());
@@ -213,11 +218,34 @@ int main(int argc, char** argv)
     probe->advanceTime(220);
     QTest::qWait(220);
     const QImage restored = window.grabWindow();
+    ok &= require(probe->vertexCount == 6, "unity restores the original single quad");
     // Metal can return equivalent RGBA8888 and ARGB32 grabs. Compare all
     // pixels in a common layout, with no tolerance for visual differences.
     ok &= require(restored.convertToFormat(QImage::Format_ARGB32_Premultiplied)
                       == full.convertToFormat(QImage::Format_ARGB32_Premultiplied),
                   "rapid toggles finish at the exact latest target without visual residue");
+    // A one-texel-wide peak moves through every subpixel phase. Measure
+    // displayed light, not the sum of gamma-encoded channel values.
+    const double dpr = window.effectiveDevicePixelRatio();
+    probe->setTransformOrigin(QQuickItem::TopLeft);
+    probe->setScale(1.0 / dpr);
+    double darkest = 1.0, brightest = 0.0;
+    for (int i = 0; i <= 8; ++i) {
+        probe->setX(i / (8.0 * dpr));
+        const auto frame = window.grabWindow();
+        if (frame.isNull())
+            return 1;
+        double light = 0;
+        const int begin = 16, end = std::min(496, frame.width() - 2);
+        for (int x = begin; x < end; ++x)
+            light += std::pow(frame.pixelColor(x, 8).redF(), 2.2);
+        light /= end - begin;
+        darkest = std::min(darkest, light);
+        brightest = std::max(brightest, light);
+    }
+    std::cout << "DPR " << dpr << " scroll light min/max: " << darkest << " / " << brightest << '\n';
+    ok &= require(brightest > 0.2 && darkest > 0.90 * brightest,
+                  "subpixel motion retains bright transient energy");
     if (ok)
         std::cout << "stem waveform GPU animation passed: 40 rapid toggles and offscreen progress\n";
     return ok ? 0 : 1;
