@@ -1518,6 +1518,41 @@ int runApplication(int argc, char *argv[])
                                 std::fprintf(stderr, "[startup-smoke] Library BPM edit did not update Deck 1\n");
                                 return false;
                             }
+                            auto* memory = libraryHeader->findChild<QQuickItem*>(QStringLiteral("prepareStoreMemory"));
+                            auto* time = libraryHeader->findChild<QQuickItem*>(QStringLiteral("prepareTime"));
+                            if (!memory || !time || !memory->isVisible() || !time->isVisible())
+                                return false;
+                            tap(time);
+                            if (!libraryHeader->property("remainingTime").toBool())
+                                return false;
+                            tap(time);
+                            const auto cueCount = runtime.deckA->memoryCues().size();
+                            tap(memory);
+                            if (runtime.deckA->memoryCues().size() != cueCount + 1) {
+                                qWarning() << "[startup-smoke] Prepare did not store the memory cue";
+                                return false;
+                            }
+                            tap(loopTab);
+                            auto* length = libraryHeader->findChild<QQuickItem*>(QStringLiteral("prepareLoopLength"));
+                            auto* beatLoop = libraryHeader->findChild<QQuickItem*>(QStringLiteral("prepareBeatLoop"));
+                            if (!length || !beatLoop || !length->isVisible()
+                                || !QMetaObject::invokeMethod(length, "activated", Q_ARG(int, 3))
+                                || libraryHeader->property("loopBeats").toDouble() != 2.0)
+                                return false;
+                            if (!beatLoop->isEnabled() || !beatLoop->isVisible()) {
+                                qWarning() << "[startup-smoke] Manual BPM did not enable the Prepare loop controls";
+                                return false;
+                            }
+                            tap(beatLoop);
+                            if (!runtime.deckA->loopActive() || std::abs(runtime.deckA->loopLengthBeats() - 2.0) > 0.01)
+                                return false;
+                            capture(QStringLiteral("library-loop-tools"));
+                            tap(beatLoop);
+                            if (runtime.deckA->loopActive())
+                                return false;
+                            tap(gridTab);
+                            capture(QStringLiteral("library-grid-tools"));
+                            tap(hotCueTab);
                             WaveformCache::Payload previewCache;
                             previewCache.pointsPerSecond = DjEngine::WAVEFORM_POINTS_PER_SECOND;
                             previewCache.spectralPointsPerSecond = previewCache.pointsPerSecond;
@@ -1613,6 +1648,8 @@ int runApplication(int argc, char *argv[])
                             const auto* syncB = item(second, "libraryDeckSync");
                             const auto* quantizeB = item(second, "libraryDeckQuantize");
                             if (!waveA || !waveB || !overviewA || !overviewB || !padB
+                                || !waveA->property("numberedCues").toBool() || !waveB->property("numberedCues").toBool()
+                                || !overviewA->property("numberedCues").toBool() || !overviewB->property("numberedCues").toBool()
                                 || !padB->property("populated").toBool()
                                 || padB->property("cueLabel").toString() != QStringLiteral("First beat")
                                 || padB->property("accentColor").value<QColor>() != QColor(QStringLiteral("#72baff"))

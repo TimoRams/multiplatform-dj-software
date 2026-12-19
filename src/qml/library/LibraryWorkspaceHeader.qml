@@ -27,7 +27,12 @@ Rectangle {
     signal sourceRequested()
     readonly property bool hasTrack: !!deck && deck.hasTrack
     readonly property string trackPath: hasTrack ? deck.trackFilePath : ""
-    onTrackPathChanged: markersDialog.close()
+    onTrackPathChanged: {
+        markersDialog.close()
+        cueMenu.close()
+        cueEditor.close()
+        bpmEditor.close()
+    }
     readonly property var secondDeck: typeof deckB !== "undefined" ? deckB : null
     readonly property real playheadPosition: settingsManager ? settingsManager.waveformPlayheadPosition : 0.5
     readonly property bool waveformMotionActive: deckVisible && !!deck
@@ -50,6 +55,11 @@ Rectangle {
     readonly property bool gridEditable: gridReady && (!deck.readOnlyExternalTrack || deck.externalGridShiftAllowed)
     property int preparationPage: 0
     property bool remainingTime: false
+    readonly property int memoryCount: hasTrack ? deck.memoryCues.length : 0
+    readonly property real displayTime: Math.max(0, remainingTime ? duration - positionSec : positionSec)
+    readonly property string timeText: (remainingTime ? "−" : "")
+        + (browser ? browser.formatPreviewTime(displayTime) : "0:00")
+    property real loopBeats: 4
     property int overviewHeight: 46
 
     Component.onCompleted: {
@@ -58,7 +68,7 @@ Rectangle {
                 Number(settingsManager.getUiState("libraryOverviewHeight", "46")) || 46))
     }
     implicitHeight: (dual && !expanded ? dualDeckHeight
-        + (primary ? workspaceBar.implicitHeight + headerLayout.spacing : 0)
+        + (primary ? Math.max(UiTheme.sourceTileSide, workspaceBar.implicitHeight) + headerLayout.spacing : 0)
         : headerLayout.implicitHeight) + (dual && !primary ? 0 : 12)
     color: UiTheme.background
 
@@ -78,7 +88,7 @@ Rectangle {
     }
 
     Shortcut {
-        sequence: StandardKey.Find
+        sequences: [StandardKey.Find]
         enabled: header.visible && header.primary && !!header.browser
         onActivated: header.browser.setFocusedPanel("search")
     }
@@ -87,11 +97,13 @@ Rectangle {
         id: prepControl
         property bool quiet: false
         touchTarget: header.compact && !!hostWindow && hostWindow.allInOneMode
-        labelSize: 11
-        implicitHeight: touchTarget ? 36 : 28
+        labelSize: header.dual ? 11 : UiTheme.fontBody
+        implicitHeight: header.dual ? 24 : touchTarget ? 36 : 28
         density: "compact"
         variant: quiet ? "ghost" : "outline"
-        showActiveMarker: emphasized
+        showActiveMarker: false
+        leftPadding: header.dual ? UiTheme.space2 : UiTheme.space4
+        rightPadding: leftPadding
     }
 
     component ToolButton: PrepButton {
@@ -101,7 +113,20 @@ Rectangle {
         Controls.ToolTip.text: text
     }
 
-    component PreparationTab: PrepButton {
+    component Segment: PrepButton {
+        variant: "segment"
+        Accessible.selected: emphasized
+    }
+
+    component MemoryAction: IconButton {
+        density: "compact"
+        variant: "ghost"
+        touchTarget: false
+        Controls.ToolTip.visible: hovered
+        Controls.ToolTip.text: Accessible.name
+    }
+
+    component PreparationTab: Segment {
         required property int page
         objectName: "libraryPreparationTab" + page
         Layout.fillWidth: header.dual
@@ -191,19 +216,19 @@ Rectangle {
             }
             SegmentedGroup {
                 visible: !header.sourceOpen
-                PrepButton {
+                Segment {
                     text: qsTr("Single")
                     quiet: true
                     emphasized: !header.dual && !header.expanded
                     onClicked: header.deckLayoutRequested(false)
                 }
-                PrepButton {
+                Segment {
                     text: qsTr("Dual")
                     quiet: true
                     emphasized: header.dual && !header.expanded
                     onClicked: header.deckLayoutRequested(true)
                 }
-                PrepButton {
+                Segment {
                     text: header.expanded ? qsTr("Restore decks") : qsTr("Expand")
                     quiet: true
                     emphasized: header.expanded
@@ -213,6 +238,8 @@ Rectangle {
             SegmentedGroup {
                 visible: header.deckVisible && !!header.zoomController
                 IconButton {
+                    density: "compact"
+                    touchTarget: false
                     objectName: "libraryWaveformZoomOut"
                     glyph: "minus"
                     variant: "ghost"
@@ -232,6 +259,8 @@ Rectangle {
                     Accessible.name: qsTr("Wellenform-Zoom %1").arg(text)
                 }
                 IconButton {
+                    density: "compact"
+                    touchTarget: false
                     objectName: "libraryWaveformZoomIn"
                     glyph: "plus"
                     variant: "ghost"
@@ -265,18 +294,19 @@ Rectangle {
             PrepButton {
                 id: libraryActions
                 text: qsTr("Sammlung")
+                quiet: true
                 onClicked: collectionMenu.open()
 
-                Controls.Menu {
+                UiMenu {
                     id: collectionMenu
                     y: libraryActions.height
-                    Controls.MenuItem {
+                    MenuEntry {
                         text: qsTr("Neue Playlist…")
                         enabled: header.browser && header.browser.workspaceCanImport
                         onTriggered: header.browser.openCreatePlaylist("", "")
                     }
-                    Controls.MenuSeparator {}
-                    Controls.MenuItem {
+                    UiMenuSeparator {}
+                    MenuEntry {
                         text: qsTr("Quellenbaum")
                         checkable: true
                         checked: header.browser && header.browser.workspaceTreeVisible
@@ -285,7 +315,7 @@ Rectangle {
                             header.browser.saveWorkspacePanelSetting("libraryTreeVisible", checked)
                         }
                     }
-                    Controls.MenuItem {
+                    MenuEntry {
                         text: qsTr("Track-Details")
                         checkable: true
                         enabled: header.browser && header.browser.workspaceInspectorAvailable
@@ -295,13 +325,28 @@ Rectangle {
                             header.browser.saveWorkspacePanelSetting("libraryInspectorVisible", checked)
                         }
                     }
-                    Controls.MenuItem {
+                    MenuEntry {
+                        visible: !prepareSettings.visible
+                        enabled: !prepareSettings.visible
+                        implicitHeight: enabled ? UiTheme.menuRowHeight : 0
                         text: qsTr("Einstellungen…")
                         onTriggered: header.settingsRequested()
                     }
                 }
             }
-            PrepButton { text: qsTr("Performance"); onClicked: header.performanceRequested() }
+            IconButton {
+                id: prepareSettings
+                objectName: "prepareSettingsButton"
+                visible: !header.compact
+                glyph: "settings"
+                variant: "ghost"
+                density: "compact"
+                Accessible.name: qsTr("Einstellungen")
+                Controls.ToolTip.visible: hovered || visualFocus
+                Controls.ToolTip.text: Accessible.name
+                onClicked: header.settingsRequested()
+            }
+            PrepButton { variant: "primary"; text: qsTr("Performance"); onClicked: header.performanceRequested() }
         }
 
         Rectangle {
@@ -327,16 +372,8 @@ Rectangle {
                 implicitHeight: trackInfo.implicitHeight + 2 * header.panelInset
                 Layout.fillHeight: true
                 color: UiTheme.surface
+                radius: UiTheme.controlRadius
                 border.color: UiTheme.borderSubtle
-                Rectangle {
-                    anchors.top: parent.top
-                    anchors.left: parent.left
-                    anchors.bottom: parent.bottom
-                    anchors.margins: 1
-                    width: UiTheme.dividerWidth
-                    color: header.hasTrack ? header.deckAccent : UiTheme.borderStrong
-                }
-
                 ColumnLayout {
                     id: trackInfo
                     anchors.fill: parent
@@ -352,6 +389,13 @@ Rectangle {
                             fill: UiTheme.surfaceInset
                         }
                         Item { Layout.fillWidth: true }
+                        Text {
+                            visible: !header.dual
+                            text: !header.hasTrack ? qsTr("Leer") : header.deck.isPlaying ? qsTr("Wiedergabe")
+                                : header.gridReady ? qsTr("Bereit") : qsTr("Ohne Grid")
+                            font.pixelSize: UiTheme.fontMetadata
+                            color: header.hasTrack && header.deck.isPlaying ? UiTheme.play : UiTheme.textMuted
+                        }
                         StatusDot {
                             visible: header.hasTrack
                             ink: header.deck && header.deck.isPlaying ? UiTheme.play
@@ -366,11 +410,11 @@ Rectangle {
                         spacing: 9
 
                         Rectangle {
-                            Layout.preferredWidth: header.dual ? 42 : 54
+                            Layout.preferredWidth: header.dual ? 42 : 56
                             Layout.preferredHeight: Layout.preferredWidth
                             color: UiTheme.surfaceRaised
                             border.color: UiTheme.borderSubtle
-                            radius: UiTheme.radiusSmall
+                            radius: UiTheme.compactRadius
                             clip: true
 
                             UiIcon {
@@ -426,9 +470,9 @@ Rectangle {
                         PrepButton {
                             objectName: "libraryTrackBpm"
                             Layout.minimumWidth: 52
-                            labelSize: header.dual ? 11 : 13
+                            labelSize: header.dual ? 11 : UiTheme.fontValue
                             text: header.hasTrack && header.deck.currentBpm > 0
-                                ? Number(header.deck.currentBpm).toFixed(1) + " BPM" : "— BPM"
+                                ? Number(header.deck.currentBpm).toFixed(header.dual ? 1 : 2) + " BPM" : "— BPM"
                             enabled: header.hasTrack && (!header.deck.readOnlyExternalTrack || header.gridEditable)
                             onClicked: bpmEditor.open()
                             Accessible.name: qsTr("Beatgrid-Tempo bearbeiten")
@@ -441,22 +485,81 @@ Rectangle {
                         Item { Layout.fillWidth: true }
                         PrepButton {
                             quiet: true
-                            labelSize: header.dual ? 12 : 15
-                            text: header.browser
-                                ? (header.remainingTime ? "−" : "") + header.browser.formatPreviewTime(
-                                    Math.max(0, header.remainingTime ? header.duration - header.positionSec
-                                                                     : header.positionSec)) : ""
+                            visible: header.dual
+                            labelSize: 12
+                            text: header.timeText
                             Accessible.name: header.remainingTime ? qsTr("Restzeit") : qsTr("Spielzeit")
                             enabled: header.hasTrack
                             onClicked: header.remainingTime = !header.remainingTime
                         }
                     }
+                    RowLayout {
+                        visible: !header.dual
+                        Layout.fillWidth: true
+                        PrepButton {
+                            objectName: "prepareTime"
+                            quiet: true
+                            leftPadding: 0
+                            rightPadding: 0
+                            labelSize: UiTheme.px(23)
+                            text: header.timeText
+                            contentItem: Text {
+                                text: parent.text
+                                font.family: UiTheme.numericFontFamily
+                                font.pixelSize: parent.labelSize
+                                font.weight: Font.DemiBold
+                                color: parent.labelColor
+                                verticalAlignment: Text.AlignVCenter
+                            }
+                            enabled: header.hasTrack
+                            Accessible.name: header.remainingTime ? qsTr("Restzeit") : qsTr("Spielzeit")
+                            Controls.ToolTip.visible: hovered
+                            Controls.ToolTip.text: qsTr("Zwischen Spielzeit und Restzeit wechseln")
+                            onClicked: header.remainingTime = !header.remainingTime
+                        }
+                        Item { Layout.fillWidth: true }
+                        Text {
+                            text: header.browser ? "/ " + header.browser.formatPreviewTime(header.duration) : ""
+                            color: UiTheme.textMuted
+                            font.family: UiTheme.numericFontFamily
+                            font.pixelSize: UiTheme.fontValue
+                        }
+                    }
                     Item { Layout.fillHeight: true }
                     RowLayout {
+                        visible: !header.dual
                         Layout.fillWidth: true
-                        spacing: 6
+                        spacing: UiTheme.space2
+                        MemoryAction {
+                            glyph: "chevronLeft"
+                            enabled: header.memoryCount > 0
+                            Accessible.name: qsTr("Vorheriger Memory Cue")
+                            onClicked: header.deck.jumpMemoryCue(-1)
+                        }
+                        MemoryAction {
+                            objectName: "prepareStoreMemory"
+                            glyph: "plus"
+                            text: qsTr("Memory") + (header.memoryCount ? " · " + header.memoryCount : "")
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            variant: "outline"
+                            enabled: header.hasTrack && header.memoryCount < 32
+                            Accessible.name: qsTr("Memory Cue speichern")
+                            onClicked: header.deck.storeMemoryCue(qsTr("Memory Cue"))
+                        }
+                        MemoryAction {
+                            glyph: "chevronRight"
+                            enabled: header.memoryCount > 0
+                            Accessible.name: qsTr("Nächster Memory Cue")
+                            onClicked: header.deck.jumpMemoryCue(1)
+                        }
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: UiTheme.space3
                         HeldDeckButton {
                             objectName: "libraryWorkspaceCue"
+                            implicitHeight: header.dual ? 28 : UiTheme.fieldHeight("standard")
                             Layout.fillWidth: true
                             Layout.preferredWidth: 1
                             enabled: header.hasTrack
@@ -467,12 +570,15 @@ Rectangle {
                             onDeckPressed: target => target.cueButtonPress()
                             onDeckReleased: target => target.cueButtonRelease()
                         }
-                        PrepButton {
+                        IconButton {
                             objectName: "libraryWorkspacePlay"
+                            density: header.dual ? "compact" : "standard"
+                            touchTarget: false
+                            glyph: !header.hasTrack ? "load" : header.deck.isPlaying ? "pause" : "play"
                             Layout.fillWidth: true
                             Layout.preferredWidth: 1
                             text: !header.hasTrack ? qsTr("Laden")
-                                : (header.deck.isPlaying ? qsTr("Ⅱ  Pause") : qsTr("▶  Play"))
+                                : (header.deck.isPlaying ? qsTr("Pause") : qsTr("Play"))
                             enabled: header.deck && (header.hasTrack || (header.browser
                                 && (!!header.browser.activeTrackFilePath
                                     || header.browser.isExternalTrack(header.browser.activeTrackId)
@@ -488,14 +594,12 @@ Rectangle {
                 }
             }
 
-            Rectangle {
+            Item {
                 objectName: "libraryWaveformSurface"
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 Layout.minimumWidth: 0
                 implicitHeight: waveformLayout.implicitHeight + 2 * header.panelInset
-                color: UiTheme.surface
-                border.color: UiTheme.borderSubtle
 
                 GridLayout {
                     id: waveformLayout
@@ -504,24 +608,23 @@ Rectangle {
                     columns: 1
                     rowSpacing: header.dual ? UiTheme.space1 : UiTheme.space2
                     columnSpacing: 0
-                    Rectangle {
+                    Item {
                         Layout.fillWidth: true
                         Layout.fillHeight: true
                         Layout.minimumHeight: header.dual ? 24 : 40
                         Layout.preferredHeight: header.stacked ? 56 : 84
                         Layout.row: header.dual && header.primary ? 7 : 0
-                        color: UiTheme.bgDisplay
-                        border.color: UiTheme.borderSubtle
                         clip: true
                         ScrollingWaveformItem {
                             id: scrollingWaveform
                             objectName: "libraryScrollingWaveform"
                             anchors.fill: parent
                             anchors.margins: 1
+                            numberedCues: true
                             engine: header.deckVisible ? header.deck : null
                             pixelsPerPoint: header.waveformZoom
                             playheadPosition: header.playheadPosition
-                            backgroundColor: UiTheme.bgDisplay
+                            backgroundColor: header.color
                             renderStyle: header.renderStyle
                             rasterWorkEnabled: (typeof renderPressurePolicy === "undefined" || !renderPressurePolicy)
                                 ? true : renderPressurePolicy.waveformRasterWorkEnabled
@@ -604,27 +707,19 @@ Rectangle {
                         }
                     }
 
-                    Rectangle {
+                    Item {
                         Layout.fillWidth: true
                         Layout.row: header.dual && header.primary ? 6 : 1
                         Layout.preferredHeight: header.dual ? 28 : header.overviewHeight
-                        border.color: UiTheme.borderSubtle
-                        color: UiTheme.bgDisplay
                         clip: true
                         OverviewWaveformItem {
                             objectName: "libraryOverviewWaveform"
                             anchors.fill: parent
                             anchors.margins: UiTheme.dividerWidth
+                            numberedCues: true
                             engine: header.deckVisible ? header.deck : null
                             rectified: true
                             renderStyle: 0 // RGB frequency colours
-                        }
-                        Rectangle {
-                            anchors.left: parent.left
-                            anchors.right: parent.right
-                            anchors.bottom: parent.bottom
-                            height: 1
-                            color: UiTheme.borderStrong
                         }
                         Rectangle {
                             visible: header.hasTrack
@@ -847,7 +942,7 @@ Rectangle {
                                 Layout.fillWidth: true
                                 Layout.preferredWidth: 1
                                 Layout.minimumWidth: 0
-                                Layout.preferredHeight: header.dual ? 33 : Math.max(28, implicitHeight)
+                                Layout.preferredHeight: header.dual ? 33 : Math.max(36, implicitHeight)
                                 enabled: header.hasTrack
                                 text: cueLabel
                                 accentColor: populated && marker.color ? marker.color : UiTheme.cue
@@ -860,44 +955,55 @@ Rectangle {
                                 onDeckReleased: target => target.releaseHotCuePad(index)
 
                                 background: Rectangle {
-                                    radius: UiTheme.radiusSmall
+                                    radius: UiTheme.compactRadius
                                     color: cuePad.down ? UiTheme.controlPressed
-                                        : cuePad.hovered ? UiTheme.controlHover : UiTheme.surfaceRaised
+                                        : cuePad.hovered ? UiTheme.controlHover
+                                        : cuePad.populated ? Qt.tint(UiTheme.surfaceRaised,
+                                            Qt.rgba(cuePad.accentColor.r, cuePad.accentColor.g, cuePad.accentColor.b, 0.13))
+                                        : UiTheme.surfaceInset
                                     border.color: cuePad.visualFocus ? UiTheme.focus
                                         : cuePad.down ? cuePad.accentColor : UiTheme.borderSubtle
 
                                     Rectangle {
                                         anchors.left: parent.left
-                                        anchors.right: parent.right
-                                        anchors.top: parent.top
-                                        anchors.margins: 1
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        anchors.leftMargin: 1
                                         visible: cuePad.populated
-                                        height: 2
+                                        width: 3
+                                        height: parent.height - 10
+                                        radius: 1
                                         color: cuePad.accentColor
                                     }
                                 }
                                 contentItem: RowLayout {
                                     anchors.fill: parent
-                                    anchors.leftMargin: 5
-                                    anchors.rightMargin: 5
+                                    anchors.leftMargin: UiTheme.space4
+                                    anchors.rightMargin: UiTheme.space4
                                     spacing: 3
                                     Text {
                                         text: cuePad.slotLetter
                                         color: cuePad.populated ? cuePad.accentColor : UiTheme.textMuted
-                                        font.pixelSize: 10
+                                        font.pixelSize: UiTheme.fontMetadata
                                         font.weight: Font.DemiBold
                                     }
                                     Text {
                                         Layout.fillWidth: true
-                                        text: cuePad.cueLabel
+                                        text: cuePad.populated ? cuePad.cueLabel : ""
                                         textFormat: Text.PlainText
                                         elide: Text.ElideRight
                                         horizontalAlignment: Text.AlignHCenter
-                                        color: cuePad.populated ? UiTheme.textPrimary : UiTheme.textLabel
-                                        font.pixelSize: 11
+                                        color: UiTheme.textPrimary
+                                        font.pixelSize: UiTheme.fontMetadata
+                                    }
+                                    UiIcon {
+                                        visible: !cuePad.populated
+                                        kind: "plus"
+                                        ink: cuePad.hovered ? UiTheme.textPrimary : UiTheme.textMuted
+                                        Layout.preferredWidth: UiTheme.iconSmall
+                                        Layout.preferredHeight: UiTheme.iconSmall
                                     }
                                     Text {
-                                        visible: cuePad.populated && cuePad.width >= 112 && cuePad.cueLabel !== cuePad.timeLabel
+                                        visible: cuePad.populated && cuePad.width >= 112 && !cuePad.isLoop && cuePad.cueLabel !== cuePad.timeLabel
                                         text: cuePad.timeLabel
                                         color: UiTheme.textMuted
                                         font.family: UiTheme.numericFontFamily
@@ -923,7 +1029,7 @@ Rectangle {
                         Layout.fillWidth: true
                         Layout.row: header.dual ? (header.primary ? 3 : 5) : 6
                         visible: header.preparationPage === 1
-                        columns: width >= 750 ? 9 : 5
+                        columns: width >= 800 ? 10 : 5
                         columnSpacing: 3
                         rowSpacing: 3
 
@@ -937,6 +1043,8 @@ Rectangle {
                             Layout.fillWidth: true
                             Layout.minimumWidth: 0
                             density: "compact"
+                            implicitHeight: header.dual ? 24 : 28
+                            font.pixelSize: UiTheme.fontBody
                             model: [0.5, 1, 2, 4, 8, 16, 32, 64]
                             currentIndex: model.indexOf(header.hasTrack ? header.deck.beatJumpBeats : 4)
                             enabled: header.gridReady
@@ -950,7 +1058,27 @@ Rectangle {
                         }
                         ToolButton { text: qsTr("Loop In"); enabled: header.hasTrack; onClicked: header.deck.setLoopIn() }
                         ToolButton { text: qsTr("Loop Out"); enabled: header.hasTrack && header.deck.loopInSet; onClicked: header.deck.setLoopOut() }
-                        ToolButton { text: qsTr("4-Beat-Loop"); enabled: header.gridReady; onClicked: header.deck.toggleLoop4Beats() }
+                        ComboBox {
+                            objectName: "prepareLoopLength"
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            density: "compact"
+                            implicitHeight: header.dual ? 24 : 28
+                            font.pixelSize: UiTheme.fontBody
+                            readonly property var lengths: [0.25, 0.5, 1, 2, 4, 8, 16, 32, 64]
+                            model: lengths.map(n => qsTr("%1 Beats").arg(n))
+                            currentIndex: lengths.indexOf(header.loopBeats)
+                            Accessible.name: qsTr("Auto-Loop-Länge")
+                            onActivated: index => header.loopBeats = lengths[index]
+                        }
+                        ToolButton {
+                            objectName: "prepareBeatLoop"
+                            text: qsTr("Loop %1").arg(header.loopBeats)
+                            enabled: header.gridReady
+                            emphasized: header.hasTrack && header.deck.loopActive
+                                && Math.abs(header.deck.loopLengthBeats - header.loopBeats) < 0.01
+                            onClicked: header.deck.setBeatLoop(header.loopBeats)
+                        }
                         ToolButton { text: qsTr("Loop ÷2"); enabled: header.hasTrack && header.deck.loopActive; onClicked: header.deck.halveLoopLength() }
                         ToolButton { text: qsTr("Loop ×2"); enabled: header.hasTrack && header.deck.loopActive; onClicked: header.deck.doubleLoopLength() }
                         ToolButton { text: qsTr("Loop aus"); enabled: header.hasTrack && header.deck.loopActive; onClicked: header.deck.deactivateLoop() }
@@ -960,17 +1088,24 @@ Rectangle {
                         Layout.fillWidth: true
                         Layout.row: header.dual ? (header.primary ? 3 : 5) : 7
                         visible: header.preparationPage === 2
-                        columns: width >= 690 ? 7 : 4
+                        columns: width >= 800 ? 9 : 5
                         columnSpacing: 3
                         rowSpacing: 3
 
                         ToolButton {
-                            text: qsTr("BPM bearbeiten")
+                            text: qsTr("BPM ändern")
                             enabled: header.hasTrack && (!header.deck.readOnlyExternalTrack || header.gridEditable)
                             onClicked: bpmEditor.open()
                         }
-                        ToolButton { text: qsTr("Downbeat setzen"); enabled: header.gridEditable; onClicked: header.deck.setDownbeatAtCurrentPosition() }
+                        ToolButton {
+                            text: qsTr("Downbeat")
+                            Accessible.name: qsTr("Downbeat setzen")
+                            enabled: header.gridEditable
+                            onClicked: header.deck.setDownbeatAtCurrentPosition()
+                        }
                         ToolButton { text: "−10 ms"; enabled: header.gridEditable; onClicked: header.deck.nudgeBeatgridMs(-10) }
+                        ToolButton { text: "−1 ms"; enabled: header.gridEditable; onClicked: header.deck.nudgeBeatgridMs(-1) }
+                        ToolButton { text: "+1 ms"; enabled: header.gridEditable; onClicked: header.deck.nudgeBeatgridMs(1) }
                         ToolButton { text: "+10 ms"; enabled: header.gridEditable; onClicked: header.deck.nudgeBeatgridMs(10) }
                         ToolButton { text: "÷2 BPM"; enabled: header.gridEditable; onClicked: header.deck.halveBpm() }
                         ToolButton { text: "×2 BPM"; enabled: header.gridEditable; onClicked: header.deck.doubleBpm() }
@@ -1000,6 +1135,7 @@ Rectangle {
                     visible: header.dual
                     Layout.fillHeight: true
                     Layout.preferredWidth: header.width >= 1000 ? 172 : 142
+                    radius: UiTheme.controlRadius
                     color: UiTheme.surface
                     border.color: UiTheme.borderSubtle
 
@@ -1075,19 +1211,19 @@ Rectangle {
                             ToolButton {
                                 text: qsTr("Tools")
                                 onClicked: deckTools.open()
-                                Controls.Menu {
+                                UiMenu {
                                     id: deckTools
-                                    Controls.MenuItem {
+                                    MenuEntry {
                                         text: qsTr("Cues & Loops")
                                         enabled: header.hasTrack
                                         onTriggered: markersDialog.open()
                                     }
-                                    Controls.MenuItem {
+                                    MenuEntry {
                                         text: qsTr("Tempo and channel level…")
                                         enabled: header.hasTrack
                                         onTriggered: deckAdjustments.open()
                                     }
-                                    Controls.MenuItem {
+                                    MenuEntry {
                                         text: qsTr("Eject track")
                                         enabled: header.hasTrack && !header.deck.isPlaying
                                         onTriggered: header.deck.ejectTrack()
@@ -1133,7 +1269,7 @@ Rectangle {
         contentItem: ColumnLayout {
             Controls.Label { text: qsTr("Deck %1 · Tempo and channel").arg(header.deckLetter) }
             Controls.Label { text: qsTr("Tempo range") }
-            Controls.ComboBox {
+            ComboBox {
                 id: tempoRange
                 Layout.fillWidth: true
                 Accessible.name: qsTr("Tempo range")
@@ -1145,7 +1281,7 @@ Rectangle {
             Controls.Label {
                 text: qsTr("Pitch: %1%").arg(header.deck ? Number(header.deck.tempoPercent).toFixed(2) : "0.00")
             }
-            Controls.Slider {
+            Slider {
                 Layout.fillWidth: true
                 Accessible.name: qsTr("Pitch adjustment")
                 from: header.deck ? -header.deck.tempoRangePercent : -8
@@ -1155,7 +1291,7 @@ Rectangle {
                 onMoved: if (header.deck) header.deck.tempoPercent = value
             }
             Controls.Label { text: qsTr("Channel fader") }
-            Controls.Slider {
+            Slider {
                 Layout.fillWidth: true
                 Accessible.name: qsTr("Channel fader")
                 from: 0
@@ -1167,7 +1303,7 @@ Rectangle {
         }
     }
 
-    Controls.Dialog {
+    UiDialog {
         id: markersDialog
         objectName: "libraryMarkersDialog"
         parent: Controls.Overlay.overlay
@@ -1260,7 +1396,7 @@ Rectangle {
                             Accessible.name: qsTr("Loop %1 anspringen").arg(text)
                             onClicked: header.deck.triggerSavedLoop(index)
                         }
-                        Controls.CheckBox {
+                        UiCheckBox {
                             text: qsTr("Auto-Loop")
                             Accessible.name: qsTr("Auto-Loop für Pad %1").arg("ABCDEFGH".charAt(index))
                             checked: modelData.armed === true
@@ -1315,7 +1451,7 @@ Rectangle {
             }
             Text {
                 Layout.fillWidth: true
-                text: qsTr("Setzt ein Raster mit konstantem Tempo.")
+                text: qsTr("Passt das Tempo an. Bei dynamischen Grids bleiben Tempowechsel erhalten.")
                 color: UiTheme.textSecondary
                 wrapMode: Text.WordWrap
                 font.pixelSize: UiTheme.fontBody
@@ -1349,14 +1485,14 @@ Rectangle {
         }
     }
 
-    Controls.Menu {
+    UiMenu {
         id: cueMenu
         property var targetDeck: null
         property var marker: null
         property string trackPath: ""
         property int slotIndex: -1
-        Controls.MenuItem {
-            text: qsTr("Edit cue name and color…")
+        MenuEntry {
+            text: qsTr("Name und Farbe ändern…")
             onTriggered: {
                 cueEditor.targetDeck = cueMenu.targetDeck
                 cueEditor.trackPath = cueMenu.trackPath
@@ -1366,7 +1502,8 @@ Rectangle {
                 cueEditor.open()
             }
         }
-        Controls.MenuItem {
+        MenuEntry {
+            destructive: true
             text: qsTr("Cue-Pad leeren")
             onTriggered: {
                 if (cueMenu.targetDeck && cueMenu.targetDeck.trackFilePath === cueMenu.trackPath)
@@ -1374,7 +1511,7 @@ Rectangle {
             }
         }
 
-        Controls.Dialog {
+        UiDialog {
             id: cueEditor
             property var targetDeck: null
             property string trackPath: ""
@@ -1382,7 +1519,8 @@ Rectangle {
             parent: Controls.Overlay.overlay
             anchors.centerIn: parent
             modal: true
-            title: qsTr("Edit cue pad %1").arg("ABCDEFGH".charAt(slotIndex))
+            width: Math.min(360, header.width - 24)
+            title: qsTr("Cue-Pad %1").arg("ABCDEFGH".charAt(slotIndex))
             standardButtons: Controls.Dialog.Ok | Controls.Dialog.Cancel
             onOpened: cueName.forceActiveFocus()
             onAccepted: {
@@ -1391,10 +1529,35 @@ Rectangle {
             }
             contentItem: ColumnLayout {
                 Controls.Label { text: qsTr("Name") }
-                Controls.TextField { id: cueName; Layout.fillWidth: true; maximumLength: 80; Accessible.name: qsTr("Cue name") }
-                Controls.Label { text: qsTr("Color (hex)") }
-                Controls.TextField {
+                TextInputField { id: cueName; Layout.fillWidth: true; maximumLength: 80; Accessible.name: qsTr("Cue name") }
+                Controls.Label { text: qsTr("Farbe") }
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: UiTheme.space2
+                    Repeater {
+                        model: ["#ef4444", "#f97316", "#facc15", "#4ade80", "#2dd4bf", "#60a5fa", "#a78bfa", "#f472b6"]
+                        Controls.AbstractButton {
+                            id: swatch
+                            required property string modelData
+                            Layout.fillWidth: true
+                            implicitHeight: UiTheme.controlHeightSmall
+                            Accessible.name: qsTr("Farbe %1").arg(modelData)
+                            checked: cueColor.text.toLowerCase() === modelData
+                            background: Rectangle {
+                                color: swatch.modelData
+                                radius: UiTheme.compactRadius
+                                border.width: swatch.visualFocus || swatch.hovered ? 2 : 0
+                                border.color: UiTheme.textPrimary
+                            }
+                            contentItem: UiIcon { visible: swatch.checked; kind: "check"; ink: UiTheme.background }
+                            onClicked: cueColor.text = modelData
+                        }
+                    }
+                }
+                TextInputField {
                     id: cueColor
+                    invalid: !acceptableInput
+                    placeholderText: "#RRGGBB"
                     Layout.fillWidth: true
                     Accessible.name: qsTr("Cue color in hex")
                     validator: RegularExpressionValidator { regularExpression: /^#[0-9a-fA-F]{6}$/ }

@@ -637,6 +637,8 @@ void TrackData::setBpm(double bpm)
                 gridChanged = true;
             }
             m_bpm = bpm;
+            // Manual tempo entry can provide the first BPM for an unanalysed track.
+            m_isBpmAnalyzed = std::isfinite(bpm) && bpm > 0.0;
             changed = true;
         }
     }

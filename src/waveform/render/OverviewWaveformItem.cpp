@@ -1,4 +1,5 @@
 #include "OverviewWaveformItem.h"
+#include "CueBadge.h"
 
 #include "stems/StemWaveformOverlay.h"
 #include "StemWaveformAnimator.h"
@@ -58,6 +59,7 @@ const QColor kMutedStemGrey(92, 95, 104, 150);
 OverviewWaveformItem::OverviewWaveformItem(QQuickItem* parent)
     : QQuickPaintedItem(parent)
 {
+    connect(this, &OverviewWaveformItem::numberedCuesChanged, this, [this] { update(); });
     setAntialiasing(true);
     setOpaquePainting(false);
     setRenderTarget(QQuickPaintedItem::FramebufferObject);
@@ -532,6 +534,9 @@ void OverviewWaveformItem::paintCueMarkers(QPainter* painter, int w, int h) cons
     if (std::isfinite(mainCue) && mainCue >= 0.0)
         drawMarker(markerX(mainCue), QColor("#f2b134"), 1.5);
 
+    struct Badge { qreal x; QColor color; int number; };
+    std::array<Badge, 8> badges {};
+    int count = 0;
     const QVariantList cues = m_engine->hotCues();
     for (const QVariant& v : cues) {
         const QVariantMap m = v.toMap();
@@ -550,6 +555,10 @@ void OverviewWaveformItem::paintCueMarkers(QPainter* painter, int w, int h) cons
         c.setAlpha(230);
 
         drawMarker(x, c, m_rectified ? 1.5 : 2.2);
+        if (m_numberedCues && count < int(badges.size())) {
+            badges[count++] = {x, c, cueIndex + 1};
+            continue;
+        }
         if (m_rectified)
             continue;
 
@@ -574,6 +583,22 @@ void OverviewWaveformItem::paintCueMarkers(QPainter* painter, int w, int h) cons
         f.setPixelSize(9);
         painter->setFont(f);
         painter->drawText(badgeRect, Qt::AlignCenter, QString::number(cueIndex + 1));
+    }
+    // Place labels after all stems so a neighbouring line cannot mask a digit.
+    // Reserve room on the right for the remaining labels, including at EOF.
+    if (count > 0) {
+        std::sort(badges.begin(), badges.begin() + count, [](const Badge& a, const Badge& b) {
+            return a.x == b.x ? a.number < b.number : a.x < b.x;
+        });
+        const int side = std::min({15, h, w / count - 1});
+        int next = 0;
+        for (int i = 0; i < count && side >= 10; ++i) {
+            const auto& badge = badges[i];
+            const int limit = w - (count - i) * (side + 1);
+            const int left = std::clamp(qRound(badge.x) + 2, next, limit);
+            waveform_render::drawCueNumber(*painter, QRectF(left, 0, side, side), badge.color, badge.number);
+            next = left + side + 1;
+        }
     }
     painter->restore();
 }

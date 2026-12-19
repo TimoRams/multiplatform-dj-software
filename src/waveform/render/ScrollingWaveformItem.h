@@ -27,6 +27,7 @@ class StemWaveformAnimator;
 class ScrollingWaveformItem : public QQuickItem
 {
     Q_OBJECT
+    Q_PROPERTY(bool numberedCues MEMBER m_numberedCues NOTIFY numberedCuesChanged)
     Q_PROPERTY(DjEngine* engine READ engine WRITE setEngine NOTIFY engineChanged)
     Q_PROPERTY(float pixelsPerPoint READ pixelsPerPoint WRITE setPixelsPerPoint NOTIFY pixelsPerPointChanged)
     Q_PROPERTY(double tempoRatio READ tempoRatio NOTIFY tempoRatioChanged)
@@ -97,6 +98,7 @@ public:
     Q_INVOKABLE void resetRenderStats();
 
 signals:
+    void numberedCuesChanged();
     void engineChanged();
     void pixelsPerPointChanged();
     void tempoRatioChanged();
@@ -122,6 +124,7 @@ private slots:
     void onTimelineScaleChanged();
 
 private:
+    bool m_numberedCues = false;
     static float clampZoom(float pixelsPerPoint);
 
     QPointer<DjEngine> m_engine;

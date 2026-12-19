@@ -21,6 +21,7 @@ class StemWaveformAnimator;
 
 class OverviewWaveformItem : public QQuickPaintedItem {
     Q_OBJECT
+    Q_PROPERTY(bool numberedCues MEMBER m_numberedCues NOTIFY numberedCuesChanged)
     Q_PROPERTY(DjEngine* engine READ engine WRITE setEngine NOTIFY engineChanged)
     Q_PROPERTY(bool rectified READ rectified WRITE setRectified NOTIFY rectifiedChanged)
     Q_PROPERTY(int renderStyle READ renderStyle WRITE setRenderStyle
@@ -47,6 +48,7 @@ public:
     void paint(QPainter* painter) override;
 
 signals:
+    void numberedCuesChanged();
     void engineChanged();
     void rectifiedChanged();
     void renderStyleChanged();
@@ -65,6 +67,7 @@ private slots:
     void refreshStemOverlay();    // stem mutes grey out the inaudible share
 
 private:
+    bool m_numberedCues = false;
     void paintCompactOverview(QPainter* painter,
                               const QVector<TrackData::RgbWaveformFrame>& frames,
                               int frameCount, int drawWidth, int w, int h);

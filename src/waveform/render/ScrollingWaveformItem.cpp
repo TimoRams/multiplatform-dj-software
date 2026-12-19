@@ -1,4 +1,5 @@
 #include "ScrollingWaveformItem.h"
+#include "CueBadge.h"
 
 #include "stems/StemWaveformOverlay.h"
 #include "StemWaveformAnimator.h"
@@ -283,6 +284,11 @@ struct CueLabel {
     double linePosition = 0.0;
     QColor color;
     QString text;
+    int number = 0;
+    bool alignLeftOfMarker = false;
+    double offset = 0;
+    int nameWidth = 86;
+    float softwareHeight = 0;
 };
 
 // This runs only on a tile miss during scene sync. Never wait for a decoder.
@@ -687,35 +693,46 @@ QSGSimpleTextureNode* replaceCueLabelNode(QSGSimpleTextureNode* previous,
         return previous;
     }
 
-    constexpr qreal badgeHeight = kCueBadgeHeight;
-    constexpr int maximumTextWidth = 86;
+    const bool numbered = label.number > 0;
+    const qreal badgeHeight = numbered ? 18 : kCueBadgeHeight;
     QFont font;
     font.setBold(true);
-    font.setPixelSize(9);
+    font.setPixelSize(numbered ? 11 : 9);
     const QFontMetrics metrics(font);
-    const QString text = metrics.elidedText(
-        label.text.isEmpty() ? QStringLiteral("CUE") : label.text,
-        Qt::ElideRight, maximumTextWidth);
-    const qreal badgeWidth = std::clamp<qreal>(
-        static_cast<qreal>(metrics.horizontalAdvance(text) + 10), 22.0, 96.0);
+    const QString text = metrics.elidedText(label.text, Qt::ElideRight, label.nameWidth);
+    QString cacheKey = numbered ? QString::number(label.number) + ":" + text : text;
+    // The Qt software scene graph skips custom vertex-colour geometry.
+    // Include the pointer in the same cached image on that backend only.
+    const bool softwareMarker = label.softwareHeight > 0;
+    const qreal markerInset = softwareMarker ? 7 + label.offset : 0;
+    if (softwareMarker)
+        cacheKey += QStringLiteral("/%1/%2").arg(label.softwareHeight).arg(markerInset);
+    const qreal badgeWidth = numbered
+        ? badgeHeight + (text.isEmpty() ? 0 : metrics.horizontalAdvance(text) + 10)
+        : std::clamp<qreal>(metrics.horizontalAdvance(text) + 10, 22.0, 96.0);
     const double x = waveform_render::snappedTimelineX(
         label.linePosition, originLine, pixelsPerLine, devicePixelRatio);
+    const auto left = [&](qreal width) {
+        if (numbered)
+            return x + label.offset - markerInset;
+        return label.alignLeftOfMarker ? x - width - 7 : x - width * 0.5;
+    };
 
     // Repositioning is one setRect() call; repainting is a QImage fill plus
     // a fresh GPU texture upload. Hot cue badges keep the same text/colour
     // across most guard-window rebases (the cues themselves don't move), so
     // skip the repaint — and the texture churn that comes with it — when
     // nothing about the badge's appearance actually changed.
-    if (previous && cachedText == text && cachedColor == label.color
+    if (previous && cachedText == cacheKey && cachedColor == label.color
         && !localRect.isEmpty()) {
-        localRect.moveLeft(x - localRect.width() * 0.5);
+        localRect.moveLeft(left(localRect.width()));
         previous->setRect(localRect);
         return previous;
     }
 
     const qreal dpr = std::max(1.0, devicePixelRatio);
-    const QSize texels(static_cast<int>(std::ceil(badgeWidth * dpr)),
-                       static_cast<int>(std::ceil(badgeHeight * dpr)));
+    const QSize texels(static_cast<int>(std::ceil((badgeWidth + markerInset) * dpr)),
+                       static_cast<int>(std::ceil(std::max<qreal>(badgeHeight, label.softwareHeight) * dpr)));
     // Display the texture 1:1 so it is never resampled across texels.
     const QSizeF texelExactSize(texels.width() / dpr, texels.height() / dpr);
     QImage image(texels, QImage::Format_RGBA8888_Premultiplied);
@@ -724,16 +741,43 @@ QSGSimpleTextureNode* replaceCueLabelNode(QSGSimpleTextureNode* previous,
 
     QPainter painter(&image);
     painter.setRenderHint(QPainter::Antialiasing, true);
-    QColor fill = label.color.isValid() ? label.color : QColor(224, 64, 64);
-    fill.setAlpha(245);
-    painter.setBrush(fill);
-    painter.setPen(QPen(QColor(0, 0, 0, 180), 1.0));
-    painter.drawRoundedRect(QRectF(0.5, 0.5, badgeWidth - 1.0, badgeHeight - 1.0), 2.0, 2.0);
-    const int brightness = (fill.red() * 299 + fill.green() * 587 + fill.blue() * 114) / 1000;
-    painter.setPen(brightness < 145 ? QColor(248, 248, 248) : QColor(17, 17, 17));
-    painter.setFont(font);
-    painter.drawText(QRectF(2.0, 0.0, badgeWidth - 4.0, badgeHeight),
-                     Qt::AlignCenter, text);
+    if (softwareMarker) {
+        const auto caps = waveform_render::mainCueCaps(label.softwareHeight, 1.0f);
+        painter.setBrush(label.color);
+        painter.setPen(Qt::NoPen);
+        for (const auto& cap : {caps.top, caps.bottom}) {
+            const QPointF triangle[] = {{7 - cap.halfWidth, cap.base}, {7 + cap.halfWidth, cap.base},
+                                        {7, cap.tip}};
+            painter.drawPolygon(triangle, 3);
+        }
+        painter.setPen(QPen(label.color, 1.5));
+        painter.drawLine(QPointF(7, caps.top.tip), QPointF(7, caps.bottom.tip));
+        painter.translate(markerInset, 0);
+    }
+    if (numbered) {
+        if (!text.isEmpty()) {
+            painter.setBrush(QColor(20, 20, 23, 245));
+            painter.setPen(QPen(label.color, 1));
+            painter.drawRoundedRect(QRectF(0.5, 0.5, badgeWidth - 1, badgeHeight - 1), 3, 3);
+            painter.setFont(font);
+            painter.setPen(Qt::white);
+            painter.drawText(QRectF(badgeHeight, 0, badgeWidth - badgeHeight, badgeHeight),
+                             Qt::AlignCenter, text);
+        }
+        waveform_render::drawCueNumber(painter, QRectF(0, 0, badgeHeight, badgeHeight),
+                                       label.color, label.number);
+    } else {
+        QColor fill = label.color.isValid() ? label.color : QColor(224, 64, 64);
+        fill.setAlpha(245);
+        painter.setBrush(fill);
+        painter.setPen(QPen(QColor(0, 0, 0, 180), 1.0));
+        painter.drawRoundedRect(QRectF(0.5, 0.5, badgeWidth - 1.0, badgeHeight - 1.0), 2.0, 2.0);
+        const int brightness = (fill.red() * 299 + fill.green() * 587 + fill.blue() * 114) / 1000;
+        painter.setPen(brightness < 145 ? QColor(248, 248, 248) : QColor(17, 17, 17));
+        painter.setFont(font);
+        painter.drawText(QRectF(2.0, 0.0, badgeWidth - 4.0, badgeHeight),
+                         Qt::AlignCenter, text);
+    }
     painter.end();
 
     auto* texture = window->createTextureFromImage(image);
@@ -746,14 +790,14 @@ QSGSimpleTextureNode* replaceCueLabelNode(QSGSimpleTextureNode* previous,
     node->setTexture(texture);
     node->setOwnsTexture(true);
     node->setFiltering(QSGTexture::Linear);
-    localRect = QRectF(QPointF(x - texelExactSize.width() * 0.5, 0.0), texelExactSize);
+    localRect = QRectF(QPointF(left(texelExactSize.width()), 0.0), texelExactSize);
     node->setRect(localRect);
     if (previous) {
         parent->removeChildNode(previous);
         delete previous;
     }
     parent->appendChildNode(node);
-    cachedText = text;
+    cachedText = cacheKey;
     cachedColor = label.color;
     return node;
 }
@@ -1047,6 +1091,7 @@ float ScrollingWaveformItem::clampZoom(float pixelsPerPoint)
 ScrollingWaveformItem::ScrollingWaveformItem(QQuickItem* parent)
     : QQuickItem(parent)
 {
+    connect(this, &ScrollingWaveformItem::numberedCuesChanged, this, &ScrollingWaveformItem::invalidateGeometry);
     setFlag(ItemHasContents, true);
     connect(this, &QQuickItem::visibleChanged, this, &ScrollingWaveformItem::requestUpdate);
     m_textureUploadBudgetBytesPerFrame = initialTextureUploadBudgetBytesPerFrame();
@@ -2225,14 +2270,40 @@ QSGNode* ScrollingWaveformItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNod
                 color.setAlpha(215);
                 const double linePosition = cue.value(QStringLiteral("positionSec")).toDouble()
                     * snapshot->linesPerSecond;
-                cueLines.push_back({
-                    linePosition, color, 0.0f, static_cast<float>(bounds.height()),
-                    verticalLayout.hotCueLinePhysicalWidth});
+                if (!std::isfinite(linePosition))
+                    continue;
+                cueLines.push_back({linePosition, color, 0.0f, height,
+                    m_numberedCues ? float(1.5 * dpr) : verticalLayout.hotCueLinePhysicalWidth,
+                    m_numberedCues ? waveform_render::mainCueCaps(height, 1.0f)
+                                   : waveform_render::MainCueCaps{}});
+                const int number = cue.value(QStringLiteral("index")).toInt() + 1;
                 QString label = cue.value(QStringLiteral("label")).toString().trimmed();
-                if (label.isEmpty())
-                    label = QStringLiteral("HOT CUE %1")
-                        .arg(cue.value(QStringLiteral("index")).toInt() + 1);
-                cueLabels.push_back({linePosition, color, label});
+                const QString fallback = QStringLiteral("HOT CUE %1").arg(number);
+                if (m_numberedCues && label.compare(fallback, Qt::CaseInsensitive) == 0)
+                    label.clear();
+                else if (!m_numberedCues && label.isEmpty())
+                    label = fallback;
+                cueLabels.push_back({linePosition, color, label, m_numberedCues ? number : 0});
+            }
+            if (m_numberedCues) {
+                // Keep the marker at its exact time. Shorten names before moving
+                // adjacent badges, and never let the playhead cover the number.
+                std::stable_sort(cueLabels.begin(), cueLabels.end(), [](const auto& a, const auto& b) {
+                    return a.linePosition < b.linePosition;
+                });
+                double next = -std::numeric_limits<double>::infinity();
+                for (std::size_t i = 0; i < cueLabels.size(); ++i) {
+                    auto& badge = cueLabels[i];
+                    const double x = badge.linePosition * pixelsPerLine;
+                    if (!acceleratedStems)
+                        badge.softwareHeight = height;
+                    badge.offset = std::max(7.0, next - x);
+                    next = x + badge.offset + 20;
+                    if (i + 1 < cueLabels.size()) {
+                        const double space = cueLabels[i + 1].linePosition * pixelsPerLine + 7 - next;
+                        badge.nameWidth = int(std::clamp(space - 10, 0.0, 86.0));
+                    }
+                }
             }
             const double mainCueSec = engine->mainCueSec();
             if (std::isfinite(mainCueSec) && mainCueSec >= 0.0) {
@@ -2241,7 +2312,7 @@ QSGNode* ScrollingWaveformItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNod
                 cueLines.push_back({linePosition, color, 0.0f, height,
                                     verticalLayout.cueLinePhysicalWidth,
                                     waveform_render::mainCueCaps(height, kCueBadgeHeight)});
-                cueLabels.push_back({linePosition, color, QStringLiteral("CUE")});
+                cueLabels.push_back({linePosition, color, QStringLiteral("CUE"), 0, m_numberedCues});
             }
             writeMarkerGeometry(scene->cueLines, cueLines,
                                 scene->renderOriginLine, pixelsPerLine, dpr);
