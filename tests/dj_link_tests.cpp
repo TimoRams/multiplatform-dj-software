@@ -85,6 +85,51 @@ private slots:
         QCOMPARE(clock.position(4200), 0.);
     }
 
+    void smoothNetworkPlayback()
+    {
+        PlayerClock clock;
+        const QVariantMap transport{{"track", 1}, {"playState", 3}, {"playing", true}};
+        clock.observe(0, transport, {});
+        clock.precise(0, 10.);
+        double previous = 10.;
+        // 30 Hz source with alternating early and late packet arrival.
+        for (int ms = 1, frame = 1; ms < 1500; ++ms) {
+            const int source = qRound(frame * 1000. / 30.);
+            if (ms == source + (frame % 2 ? 5 : -5)) {
+                clock.precise(ms, 10. + source / 1000.);
+                ++frame;
+            }
+            if (ms % 200 == 0)
+                clock.observe(ms, transport, {});
+            const double now = clock.position(ms);
+            QVERIFY(now - previous > 0.00090 && now - previous < 0.00110);
+            QVERIFY(std::abs(now - (10. + ms / 1000.)) < 0.007);
+            previous = now;
+        }
+        clock.precise(1500, 5.);
+        QCOMPARE(clock.position(1500), 5.);
+        clock.precise(1533, 5.);
+        QCOMPARE(clock.position(1590), 5.);
+        clock.precise(1600, 4.93);
+        QVERIFY(clock.position(1610) < 4.93);
+        QCOMPARE(clock.position(1700), clock.position(1900));
+    }
+
+    void estimatedBeatJitter()
+    {
+        Export song;
+        song.setGrid({{0.,1}, {0.5,2}, {1.,3}, {1.5,4}});
+        PlayerClock clock;
+        clock.status(0, 1, 1, 120, song.grid);
+        clock.status(540, 2, 1, 120, song.grid);
+        QCOMPARE(clock.position(540), .54);
+        QVERIFY(clock.position(550) > .54);
+        clock.status(1020, 3, 1, 120, song.grid);
+        QVERIFY(clock.position(1020) > .98);
+        clock.status(1100, 1, 1, 120, song.grid);
+        QCOMPARE(clock.position(1100), 0.);
+    }
+
     void jogMotion()
     {
         PlayerClock clock;
@@ -681,6 +726,96 @@ private slots:
             QCOMPARE(menu.rows.at(4).at(0).toUInt(), 98305u);
             QCOMPARE(menu.rows.at(1).at(1).toInt(), id == 1 ? 12 : 8);
         }
+    }
+
+    void monitorLoopAlignment()
+    {
+        Export song;
+        song.setGrid({{0.,1}, {0.50,2}, {1.,3}, {1.5,4}, {1.99,1}, {2.47,2}});
+        QVariantMap fields{{"loopStart", 7 * 0.065536}, {"loopEnd", 37 * 0.065536}, {"loopBeats",4}};
+        const auto loop = displayLoop(fields, song.grid);
+        QVERIFY(loop.aligned);
+        QCOMPARE(loop.start, 0.50);
+        QCOMPARE(loop.end, 2.47);
+        fields["loopBeats"] = 3;
+        QVERIFY(!displayLoop(fields, song.grid).aligned);
+        fields["loopBeats"] = 4;
+        fields["loopStart"] = 0.31;
+        QCOMPARE(displayLoop(fields, song.grid).start, 0.31);
+        QVERIFY(!displayLoop(fields, {}).aligned);
+        song.addCue(0, 0.331, 2.449, "Off grid", "");
+        fields["cues"] = song.cues;
+        QCOMPARE(displayLoop(fields, {}).start, 0.331);
+        QCOMPARE(displayLoop(fields, {}).end, 2.449);
+        PlayerClock clock;
+        QVariantMap status{{"track",1},{"playState",4},{"playing",true},{"looping",true},
+                           {"loopStart",0.0},{"loopEnd",0.5},{"beat",1}};
+        clock.observe(0, status, song.grid);
+        QCOMPARE(clock.position(625), 0.125);
+        clock.precise(630, 2.0);
+        QCOMPARE(clock.position(630), 2.0);
+    }
+
+    void monitorLoopsAndMixer()
+    {
+        QByteArray p(0x1ca, 0);
+        p.replace(0, 10, magic);
+        p[10] = 10;
+        p[123] = 4;
+        p.replace(124, 4, "1.20");
+        p[157] = 9;
+        p[165] = 8;
+        p.replace(0x1be, 4, be(30));
+        p[0x1c9] = 4;
+        const auto loop = decode(50002, p)->fields;
+        QVERIFY(loop.value("looping").toBool());
+        QCOMPARE(loop.value("firmware").toString(), QString("1.20"));
+        QCOMPARE(loop.value("jogMode").toString(), QString("VINYL"));
+        QCOMPARE(loop.value("cueBeats").toInt(), 8);
+        p[157] = 11;
+        p[186] = 1;
+        p.replace(164, 2, QByteArray::fromHex("01ff"));
+        const auto emergency = decode(50002, p)->fields;
+        QVERIFY(emergency.value("slipping").toBool());
+        QVERIFY(emergency.value("emergency").toBool());
+        QCOMPARE(emergency.value("cueBeats").toInt(), -1);
+        QCOMPARE(loop.value("loopEnd").toDouble(), 1.96608);
+        QCOMPARE(loop.value("loopBeats").toInt(), 4);
+        QCOMPARE(decode(50002, p.left(208))->fields.value("loopEnd").toDouble(), 0.);
+        p[123] = 5;
+        QCOMPARE(decode(50002, p.left(0x1c2))->fields.value("loopEnd").toDouble(), 1.96608);
+        QCOMPARE(decode(50002, p.left(0x1c2))->fields.value("loopBeats").toInt(), 0);
+        p[123] = 3;
+        p.replace(0x1be, 4, be(0));
+        QCOMPARE(decode(50002, p)->fields.value("loopEnd").toDouble(), 0.);
+        p[10] = 0x39;
+        p.replace(11, 7, "DJM-V10");
+        p[47] = 98;
+        p[0xcc] = 1;
+        const auto mix = decode(50002, p)->fields.value("mix").toMap();
+        QCOMPARE(mix.value("strips").toList().size(), 6);
+        QCOMPARE(mix.value("strips").toList().first().toMap().value("fader").toInt(), 98);
+        QVERIFY(mix.value("fxOn").toBool());
+        QVERIFY(!decode(50002, p.left(0xe5)));
+        p[10] = 2;
+        p.replace(36, 4, QByteArray::fromHex("00010202"));
+        QCOMPARE(decode(50001, p.left(40))->fields.value("faderCommand").toString(), QString("CH 1 START  ·  CH 2 STOP"));
+        p[37] = p[38] = 0;
+        p[10] = 0x29;
+        p[33] = 33;
+        p[39] = 0x30;
+        p.replace(40, 4, be(1048576));
+        p.replace(46, 2, be(12500).right(2));
+        const auto mixer = decode(50002, p)->fields;
+        QVERIFY(mixer.value("sync").toBool() && mixer.value("master").toBool());
+        QCOMPARE(mixer.value("bpm").toDouble(), 125.);
+        p[10] = 3;
+        p[36] = p[46] = 1;
+        p[39] = p[45] = 0;
+        QCOMPARE(decode(50001, p.left(53))->fields.value("channels").toList(),
+                 QVariantList({true, false, false, false, false, true}));
+        QCOMPARE(decode(50001, p.left(45))->fields.value("channels").toList().size(), 4);
+        QVERIFY(!decode(50001, p.left(44)));
     }
 
     void cueFormats()

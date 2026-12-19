@@ -51,6 +51,10 @@ QByteArray laptopPacket(int type, int size);
 QByteArray displaySettings(const QVariantMap& options);
 QByteArray laptopPresence(const QHostAddress& ip, const QByteArray& mac, quint8 counter);
 // Display only. Never feed an extrapolated time back into transport or sync.
+struct LoopRange {
+    double start = 0, end = 0;
+    bool aligned = false;
+};
 struct PlayerClock {
     void observe(qint64 now, const QVariantMap& fields, QByteArrayView grid);
     void precise(qint64 now, double seconds);
@@ -59,7 +63,10 @@ struct PlayerClock {
     bool hasPositionSince(qint64 since) const { return lastExact >= 0 && lastExact >= since; }
     bool estimated(qint64 now) const { return lastExact < 0 || now - lastExact > 250; }
 private:
+    LoopRange loop;
     double anchor = 0, speed = 0, lastReported = -1;
+    double transportRate = 0, correction = 0;
+    bool cruising = false;
     qint64 at = -1, lastExact = -1, beatAt = -1;
     quint32 lastBeat = 0;
     bool hadGrid = false, trackingJog = false;
@@ -75,6 +82,7 @@ struct Message {
 QByteArray detailColumns(QByteArrayView blob, bool rgb, int duration);
 QString previewImage(const QByteArray& blob);
 QByteArray normalizedGrid(QByteArrayView payload);
+LoopRange displayLoop(const QVariantMap& fields, QByteArrayView grid);
 QVariantList decodeCues(const Message& message);
 QVariantMap fetch(const QHostAddress& host, int localNumber, int slot, quint32 track, bool gridOnly = false, int trackType = 1);
 }

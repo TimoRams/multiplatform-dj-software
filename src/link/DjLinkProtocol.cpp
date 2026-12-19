@@ -21,6 +21,54 @@ namespace
     }
 }
 
+LoopRange displayLoop(const QVariantMap& fields, QByteArrayView grid)
+{
+    LoopRange range{fields.value("loopStart").toDouble(), fields.value("loopEnd").toDouble()};
+    const int beats = fields.value("loopBeats").toInt();
+    const int count = (grid.size() - 20) / 16;
+    if (range.end <= range.start)
+        return range;
+
+    // Prefer a uniquely matching stored loop, including off-grid loops.
+    constexpr double unit = 0.065536;
+    const auto cues = fields.value("cues").toList();
+    LoopRange saved;
+    for (const auto& entry : cues) {
+        const auto cue = entry.toMap();
+        const double a = cue.value("ms").toDouble() / 1000.;
+        const double b = cue.value("endMs").toDouble() / 1000.;
+        if (b <= a || a < range.start - 0.0005 || a > range.start + unit + 0.0005
+            || b < range.end - 0.0005 || b > range.end + unit + 0.0005)
+            continue;
+        if (saved.aligned && (saved.start != a || saved.end != b))
+            return range;
+        saved = {a, b, true};
+    }
+    if (saved.aligned)
+        return saved;
+    if (beats < 1 || beats >= count)
+        return range;
+
+    // Status timestamps are coarse. Only use grid precision when *both*
+    // endpoints agree with one grid interval of the reported beat length.
+    auto time = [&](int i) { return qFromLittleEndian<quint32>(grid.data() + 24 + i * 16) / 1000.; };
+    int lo = 0, hi = count - beats;
+    while (lo < hi) {
+        const int mid = (lo + hi) / 2;
+        if (time(mid) < range.start - 0.0005)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    for (int i = lo; i < count - beats && time(i) <= range.start + unit + 0.0005; ++i) {
+        const double end = time(i + beats);
+        if (end < range.end - 0.0005 || end > range.end + unit + 0.0005)
+            continue;
+        return {time(i), end, true};
+    }
+    return range;
+}
+
 QVariantList decodeCues(const Message& message)
 {
     QVariantList cues;
@@ -123,7 +171,58 @@ std::optional<Event> decode(quint16 port, QByteArrayView p)
         m["track"] = word(p, 44);
         m["beat"] = word(p, 160) == 0xffffffff ? 0u : word(p, 160);
         m["barBeat"] = byte(p, 166);
-        m["playState"] = byte(p, 123);
+        m["playState"] = state;
+        m["firmware"] = QString::fromLatin1(p.sliced(124, 4)).section(QChar::Null, 0, 0).trimmed();
+        m["bpmSync"] = bool(flags & 2) && bool(flags & 16);
+        m["slipping"] = byte(p, 157) == 0x0b;
+        m["jogMode"] = byte(p, 157) == 9 ? "VINYL" : byte(p, 157) == 13 ? "CDJ" : "";
+        m["emergency"] = state == 0x12 || byte(p, 186) == 1;
+        m["unsafeEject"] = byte(p, 184) == 1 || byte(p, 185) == 1;
+        const int countdown = qFromBigEndian<quint16>(p.data() + 164);
+        m["cueBeats"] = countdown <= 256 ? countdown : -1;
+        m["handoff"] = byte(p, 159);
+        // Older status variants end before the optional beat-count field.
+        const bool extended = p.size() >= 0x1c2;
+        const double start = extended ? word(p, 0x1b6) * 0.065536 : 0;
+        const double end = extended ? word(p, 0x1be) * 0.065536 : 0;
+        const int beats = p.size() >= 0x1ca ? qFromBigEndian<quint16>(p.data() + 0x1c8) : 0;
+        const bool valid = state >= 3 && state <= 9 && start < end && end <= 65535;
+        m["looping"] = state == 4 || valid;
+        m["loopStart"] = valid ? start : 0;
+        m["loopEnd"] = valid ? end : 0;
+        m["loopBeats"] = valid || state == 4 ? beats : 0;
+    } else if ((port == 50001 || port == 50002) && type == 0x39 && p.size() >= 0xe6
+               && e.model.startsWith("DJM-")) {
+        // Optional DJM state, independent of the four/six on-air flags.
+        QVariantList strips;
+        const int count = e.model.startsWith("DJM-V10") ? 6 : 4;
+        for (int i = 0; i < count; ++i) {
+            const int base = 36 + i * 24;
+            strips.append(QVariantMap{{"fader", byte(p, base + 11)}, {"cue", bool(byte(p, base + 9))},
+                                      {"high", byte(p, base + 3)}, {"mid", byte(p, base + 4)},
+                                      {"low", byte(p, base + 6)}, {"trim", byte(p, base + 1)}});
+        }
+        m["mix"] = QVariantMap{{"strips", strips}, {"cross", byte(p, 0xb4)}, {"master", byte(p, 0xb7)},
+                               {"fxOn", bool(byte(p, 0xcc))}, {"depth", byte(p, 0xcb)},
+                               {"low", bool(byte(p, 0xc6))}, {"mid", bool(byte(p, 0xc7))},
+                               {"high", bool(byte(p, 0xc8))}};
+        return e;
+    } else if (port == 50001 && type == 2 && p.size() >= 40) {
+        // Momentary commands, never infer a channel fader position from them.
+        QStringList actions;
+        for (int i = 0; i < 4; ++i) {
+            const int command = byte(p, 36 + i);
+            if (command <= 1)
+                actions.append(QStringLiteral("CH %1 %2").arg(i + 1).arg(command ? "STOP" : "START"));
+        }
+        m["faderCommand"] = actions.join("  ·  ");
+        return e;
+    } else if (port == 50001 && type == 3 && p.size() >= 0x2d) {
+        QVariantList channels;
+        for (int i = 0; i < (p.size() >= 0x35 ? 6 : 4); ++i)
+            channels.append(bool(byte(p, i < 4 ? 36 + i : 41 + i)));
+        m["channels"] = channels;
+        return e;
     } else if (port == 50001 && type == 0x28 && p.size() >= 96) {
         m["barBeat"] = byte(p, 92);
     } else if (port == 50001 && type == 0x0b && p.size() >= 60) {
@@ -135,6 +234,9 @@ std::optional<Event> decode(quint16 port, QByteArrayView p)
         m["bpm"] = word(p, 56) / 10.0;
         return e;
     } else if (port == 50002 && type == 0x29 && p.size() >= 56) {
+        m["mixer"] = e.number == 33 || e.model.startsWith("DJM");
+        m["sync"] = bool(byte(p, 39) & 16);
+        m["handoff"] = byte(p, 54);
         m["master"] = bool(byte(p, 39) & 32);
         m["barBeat"] = byte(p, 55);
     } else {
@@ -147,6 +249,8 @@ std::optional<Event> decode(quint16 port, QByteArrayView p)
         const auto raw = word(p, offset);
         const double ratio = !raw && type == 10 && !byte(p, 139) ? 1. : raw / 1048576.0;
         const auto bpm = qFromBigEndian<quint16>(p.data() + offset + 6);
+        if (type == 10 || type == 0x29)
+            m["sourceBpm"] = bpm == 65535 ? 0. : bpm / 100.;
         if (bpm != 65535 && ratio <= 4) {
             m["pitch"] = (ratio - 1) * 100;
             m["bpm"] = bpm * ratio / 100;
@@ -268,16 +372,24 @@ void PlayerClock::observe(qint64 now, const QVariantMap& fields, QByteArrayView 
     if (fields.contains("position")) {
         precise(now, fields.value("position").toDouble());
     } else if (fields.contains("track")) {
-        // During a scratch the local fader and PLAY flag don't describe
-        // platter motion. Keep the high-resolution stream authoritative.
-        if (trackingJog && hasPositionSince(now - 100))
-            return;
+        loop = fields.value("looping").toBool() ? displayLoop(fields, grid) : LoopRange{};
         const int state = fields.value("playState").toInt();
         const bool moving = fields.value("playing").toBool() && !fields.value("held").toBool()
             && (state == 0 || state == 3 || state == 4 || state == 7);
         double rate = moving ? 1 + fields.value("pitch").toDouble() / 100 : 0;
         if (fields.value("reverse").toBool())
             rate = -rate;
+        // Retain the expected speed even while precise positions drive the display.
+        transportRate = rate;
+        if (trackingJog && hasPositionSince(now - 100)) {
+            if (cruising && !rate) {
+                anchor = lastReported;
+                at = now;
+                cruising = false;
+                speed = correction = 0;
+            }
+            return;
+        }
         status(now, fields.value("beat").toUInt(), rate, fields.value("bpm").toDouble(), grid);
     }
 }
@@ -285,8 +397,19 @@ void PlayerClock::observe(qint64 now, const QVariantMap& fields, QByteArrayView 
 double PlayerClock::position(qint64 now) const
 {
     // Do not run indefinitely when the player drops off the network.
-    const qint64 horizon = trackingJog ? 25 : 750;
-    return qMax(0., anchor + speed * std::clamp<qint64>(now - at, 0, horizon) / 1000.);
+    // Normal 30 Hz reports are farther apart than the short scratch horizon.
+    const qint64 horizon = trackingJog ? (cruising ? 100 : 25) : 750;
+    const double elapsed = std::clamp<qint64>(now - at, 0, horizon) / 1000.;
+    const double limit = std::abs(speed) * elapsed * 0.08;
+    const double next = anchor + speed * elapsed + std::clamp(correction, -limit, limit);
+    // Only wrap estimates. A real jog/seek sample is always authoritative.
+    if (!trackingJog && estimated(now) && loop.end > loop.start && anchor >= loop.start && anchor < loop.end
+        && (next >= loop.end || next < loop.start)) {
+        const double length = loop.end - loop.start;
+        const double offset = std::fmod(next - loop.start, length);
+        return loop.start + (offset < 0 ? length + offset : offset);
+    }
+    return qMax(0., next);
 }
 
 void PlayerClock::precise(qint64 now, double seconds)
@@ -295,17 +418,29 @@ void PlayerClock::precise(qint64 now, double seconds)
         return;
     // Measure signed source motion, including jog movement while paused.
     // Equal timestamps are a hold. Never extrapolate a cue jump or UDP burst.
+    const double predicted = position(now);
     const auto dt = now - lastExact;
     // Never carry a scratch velocity across a gap in the stream.
     if (trackingJog && dt > 100)
         speed = 0;
     trackingJog = lastExact >= 0 && (dt <= 100 || seconds == lastReported);
-    if (trackingJog) {
-        const double slope = dt > 0 ? (seconds - lastReported) * 1000. / dt : 0.;
+    const double delta = seconds - lastReported;
+    // Filter network arrival jitter only when source motion agrees with
+    // transport. Holds, jog reversals, seeks and loop wraps take effect now.
+    cruising = trackingJog && dt > 0 && delta * transportRate > 0
+        && std::abs(delta - transportRate * dt / 1000.) < 0.014
+        && std::abs(seconds - predicted) < 0.020;
+    correction = 0;
+    anchor = seconds;
+    if (cruising) {
+        anchor = predicted;
+        speed = transportRate;
+        correction = seconds - predicted;
+    } else if (trackingJog) {
+        const double slope = dt > 0 ? delta * 1000. / dt : 0.;
         speed = std::abs(slope) <= 4. ? slope : 0.;
     }
     lastReported = seconds;
-    anchor = seconds;
     at = lastExact = now;
 }
 
@@ -313,8 +448,10 @@ void PlayerClock::status(qint64 now, quint32 beat, double rate, double bpm, QByt
 {
     anchor = position(now);
     at = now;
-    trackingJog = false;
-    speed = qBound(-4., rate, 4.);
+    trackingJog = cruising = false;
+    transportRate = speed = qBound(-4., rate, 4.);
+    if (!speed || !estimated(now))
+        correction = 0;
     const bool changed = beat != lastBeat;
     if (changed)
         beatAt = now;
@@ -324,7 +461,14 @@ void PlayerClock::status(qint64 now, quint32 beat, double rate, double bpm, QByt
         const auto index = speed < 0 && beat < quint32((grid.size() - 20) / 16) ? beat : beat - 1;
         const double marker = qFromLittleEndian<quint32>(grid.data() + 24 + 16 * index) / 1000.;
         // Late grid delivery must not restart the currently playing beat.
-        anchor = marker + speed * std::clamp<qint64>(now - beatAt, 0, 1500) / 1000.;
+        const double target = marker + speed * std::clamp<qint64>(now - beatAt, 0, 1500) / 1000.;
+        const bool adjacent = speed > 0 ? beat == lastBeat + 1 : beat + 1 == lastBeat;
+        if (hadGrid && adjacent && speed && std::abs(target - anchor) < 0.12) {
+            correction = target - anchor;
+        } else {
+            anchor = target;
+            correction = 0;
+        }
     } else if (lastExact < 0 && !valid && beat && changed && bpm > 0 && speed > 0
                && (!lastBeat || beat < lastBeat || beat - lastBeat > 1)) {
         anchor = (beat - 1) * 60. * speed / bpm;

@@ -49,7 +49,7 @@ private:
     struct Peer {
         QHostAddress ip;
         int number = 0;
-        qint64 seen = 0, statusAt = -1;
+        qint64 seen = 0, statusAt = -1, channelsAt = -1, mixerAt = -1, faderAt = -1, mixAt = -1;
         quint32 pendingTrack = 0;
         qint64 pendingUntil = 0;
         djlink::PlayerClock playhead;

@@ -353,12 +353,24 @@ void DjNetwork::receive(QUdpSocket* socket)
                 report(tr("Player %1 · Track bestätigt").arg(peer.number));
             }
         }
+        if (event->fields.contains("mix"))
+            peer.mixAt = peer.seen;
+        if (event->fields.contains("faderCommand"))
+            peer.faderAt = peer.seen;
+        if (event->fields.contains("channels"))
+            peer.channelsAt = peer.seen;
+        if (event->fields.contains("mixer"))
+            peer.mixerAt = peer.seen;
         peer.playhead.observe(peer.seen, event->fields, peer.grid);
         if (peer.statusAt >= 0 && event->fields.contains("position")) {
             // Precise position carries tenths of a BPM. Keep the more precise
             // status tempo and avoid alternating between two rounded values.
             event->fields.remove("bpm");
             event->fields.remove("pitch");
+        }
+        if (event->fields.contains("sourceBpm") && !event->fields.contains("bpm")) {
+            m.remove("bpm");
+            m.remove("pitch");
         }
         m.insert(event->fields);
         m["model"] = event->model;
@@ -578,11 +590,30 @@ void DjNetwork::tick()
             it->fields["renewing"] = true;
             introduce(it->ip);
         }
+        if (it->mixAt >= 0 && now - it->mixAt > 1500) {
+            it->mixAt = -1;
+            it->fields.remove("mix");
+        }
+        if (it->faderAt >= 0 && now - it->faderAt > 2500) {
+            it->faderAt = -1;
+            it->fields.remove("faderCommand");
+        }
+        if (it->channelsAt >= 0 && now - it->channelsAt > 2500) {
+            it->channelsAt = -1;
+            it->fields.remove("channels");
+        }
+        if (it->mixerAt >= 0 && now - it->mixerAt > 2500) {
+            it->mixerAt = -1;
+            for (auto key : {"master", "sync", "handoff", "bpm", "pitch", "barBeat", "sourceBpm"})
+                it->fields.remove(key);
+        }
         if (it->statusAt >= 0 && now - it->statusAt > 2500 && !it->playhead.hasPositionSince(now - 2500)) {
             it->statusAt = -1;
             it->generation = ++generation;
             for (auto key : { "track", "title", "artist", "key", "playing", "master", "onAir", "sync", "wave",
-                     "detail", "beat", "position", "duration" })
+                     "detail", "beat", "position", "duration", "looping", "loopStart", "loopEnd", "loopBeats",
+                     "album", "genre", "cues", "reverse", "held", "barBeat", "pitch", "bpm", "playState",
+                     "bpmSync", "slipping", "emergency", "unsafeEject", "sourceBpm", "jogMode", "cueBeats", "handoff" })
                 it->fields.remove(key);
             it->grid.clear();
             it->columns.clear();
@@ -607,6 +638,14 @@ QVariantList DjNetwork::devices() const
     QVariantList result;
     for (const auto& p : peers) {
         auto fields = p.fields;
+        if (fields.value("looping").toBool()) {
+            const auto loop = djlink::displayLoop(fields, p.grid);
+            fields["loopStart"] = loop.start;
+            fields["loopEnd"] = loop.end;
+            fields["loopAligned"] = loop.aligned;
+        }
+        if (!p.columns.isEmpty())
+            fields["waveSeconds"] = p.columns.size() / 300.;
         fields["hasDetail"] = !p.columns.isEmpty();
         fields["gridBeats"] = p.grid.isEmpty() ? 0 : (p.grid.size() - 20) / 16;
         fields["player"] = p.number >= 1 && p.number <= 6 && p.statusAt >= 0;
