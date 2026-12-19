@@ -188,6 +188,11 @@ int main(int argc, char** argv)
         WaveformCache::Payload loaded;
         ok &= require(WaveformCache::loadForFile(source, kPointsPerSecond, &loaded),
                       "a valid cache loads back");
+        WaveformCache::Payload link;
+        ok &= require(WaveformCache::loadForFile(source, kPointsPerSecond, &link, true)
+                          && !link.spectral.isEmpty() && link.spectral == loaded.spectral
+                          && link.waveform.isEmpty() && link.overview.isEmpty() && link.peakMip.isEmpty(),
+                      "LINK Export reads only the original spectral frames");
         ok &= require(loaded.totalExpected == kBins,
                       "a valid cache round-trips its bin count");
         ok &= require(loaded.sections.waveformCurrent(),

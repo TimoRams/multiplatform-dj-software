@@ -824,6 +824,12 @@ endif()
 
 find_package(Qt6 REQUIRED COMPONENTS Test)
 
+add_executable(BrockDJ_dj_link_tests tests/dj_link_tests.cpp src/link/DjLinkProtocol.cpp src/link/LinkCatalog.cpp src/link/LinkSource.cpp src/link/LinkSource.h src/link/StageState.cpp)
+target_include_directories(BrockDJ_dj_link_tests PRIVATE src)
+target_link_libraries(BrockDJ_dj_link_tests PRIVATE Qt6::Core Qt6::Sql Qt6::Network Qt6::Gui Qt6::Test)
+target_compile_features(BrockDJ_dj_link_tests PRIVATE cxx_std_23)
+add_test(NAME dj_link COMMAND BrockDJ_dj_link_tests)
+
 add_executable(BrockDJ_ui_scale_tests tests/ui/ui_scale_tests.cpp)
 target_include_directories(BrockDJ_ui_scale_tests PRIVATE src)
 target_link_libraries(BrockDJ_ui_scale_tests PRIVATE Qt6::Core)

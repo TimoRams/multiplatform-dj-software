@@ -50,7 +50,7 @@ public:
     static QString cachePathFor(const QString& filePath, int pointsPerSecond);
     static QString renderCachePathFor(const QString& filePath, int pointsPerSecond);
     static bool invalidateForFile(const QString& filePath, int pointsPerSecond);
-    static bool loadForFile(const QString& filePath, int pointsPerSecond, Payload* out);
+    static bool loadForFile(const QString& filePath, int pointsPerSecond, Payload* out, bool spectralOnly = false);
     static QVector<TrackData::PeakFrame> loadDetailPeaks(
         const QString& filePath, int pointsPerSecond, int expectedLines);
     static bool inspectRenderCache(const QString& filePath, int pointsPerSecond,

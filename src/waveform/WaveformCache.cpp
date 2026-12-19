@@ -508,7 +508,7 @@ QVector<TrackData::PeakFrame> WaveformCache::loadDetailPeaks(
     return result;
 }
 
-bool WaveformCache::loadForFile(const QString& filePath, int pointsPerSecond, Payload* out)
+bool WaveformCache::loadForFile(const QString& filePath, int pointsPerSecond, Payload* out, bool spectralOnly)
 {
     if (!out)
         return false;
@@ -536,7 +536,8 @@ bool WaveformCache::loadForFile(const QString& filePath, int pointsPerSecond, Pa
 
     const auto discard = [&](const char* reason) {
         f.close();
-        discardUnusableCache(filePath, pointsPerSecond, reason);
+        if (!spectralOnly)
+            discardUnusableCache(filePath, pointsPerSecond, reason);
         return false;
     };
 
@@ -574,6 +575,14 @@ bool WaveformCache::loadForFile(const QString& filePath, int pointsPerSecond, Pa
     payload.totalExpected = totalExpected;
     payload.globalMaxPeak = globalMaxPeak;
     payload.sections = expectedSections;
+    if (spectralOnly) {
+        // QDataStream stores the four floats per waveform bin as doubles.
+        const auto start = f.pos() + 32LL * wfCount;
+        if (rgbCount > 512 * 1024 || f.size() != start + 40LL * (rgbCount + overviewCount) + 2LL * peakCount
+            || !f.seek(start))
+            return false;
+        wfCount = overviewCount = peakCount = 0;
+    }
     payload.waveform.reserve(wfCount);
     payload.spectral.reserve(rgbCount);
     payload.overview.reserve(overviewCount);
@@ -647,7 +656,7 @@ bool WaveformCache::loadForFile(const QString& filePath, int pointsPerSecond, Pa
 
     if (in.status() != QDataStream::Ok)
         return discard("payload body is truncated");
-    if (!f.atEnd())
+    if (!spectralOnly && !f.atEnd())
         return discard("payload body has trailing bytes");
 
     *out = std::move(payload);
