@@ -2743,10 +2743,10 @@ Item {
                                 ClockLabel { text: qsTr("Live stem analysis (when loading or using stem controls)") }
                                 ClockSwitch {
                                     objectName: "stemsAutoSwitch"
-                                    enabled: !!stemsSection.ctl && stemsSection.ctl.modelInstalled
+                                    enabled: !!settingsManager && !!stemsSection.ctl && stemsSection.ctl.modelInstalled
                                         && !stemsSection.ctl.switchingModel
-                                    checked: settingsManager.stemsEnabled
-                                    onToggled: settingsManager.stemsEnabled = checked
+                                    checked: !!settingsManager && settingsManager.stemsEnabled
+                                    onToggled: if (settingsManager) settingsManager.stemsEnabled = checked
                                 }
                             }
 
@@ -2757,8 +2757,9 @@ Item {
                                 ClockLabel { text: "Experimental GPU acceleration" }
                                 ClockSwitch {
                                     objectName: "stemsGpuSwitch"
-                                    checked: settingsManager.stemsGpuAcceleration
-                                    onToggled: settingsManager.stemsGpuAcceleration = checked
+                                    enabled: !!settingsManager
+                                    checked: !!settingsManager && settingsManager.stemsGpuAcceleration
+                                    onToggled: if (settingsManager) settingsManager.stemsGpuAcceleration = checked
                                 }
                             }
 
@@ -2802,6 +2803,7 @@ Item {
 
             ScrollView {
                 id: usbSettingsPage
+                enabled: !!settingsManager
                 clip: true
                 readonly property var usbManager: typeof deviceLibraryManager !== "undefined" ? deviceLibraryManager : null
                 readonly property bool recoveryNeeded: {
@@ -2831,13 +2833,13 @@ Item {
                         RowLayout {
                             ClockLabel { text: qsTr("Enable automatic discovery") }
                             ClockSwitch {
-                                checked: settingsManager.getUiState("localRbEnabled", "1") === "1"
-                                onToggled: settingsManager.setUiState("localRbEnabled", checked ? "1" : "0")
+                                checked: !!settingsManager && settingsManager.getUiState("localRbEnabled", "1") === "1"
+                                onToggled: if (settingsManager) settingsManager.setUiState("localRbEnabled", checked ? "1" : "0")
                             }
                             ClockLabel { text: qsTr("Automatically refresh") }
                             ClockSwitch {
-                                checked: settingsManager.getUiState("localRbAutoRefresh", "1") === "1"
-                                onToggled: settingsManager.setUiState("localRbAutoRefresh", checked ? "1" : "0")
+                                checked: !!settingsManager && settingsManager.getUiState("localRbAutoRefresh", "1") === "1"
+                                onToggled: if (settingsManager) settingsManager.setUiState("localRbAutoRefresh", checked ? "1" : "0")
                             }
                         }
                         RowLayout {
@@ -2845,9 +2847,9 @@ Item {
                             TextField {
                                 id: localRbPath
                                 Layout.fillWidth: true
-                                text: settingsManager.getUiState("localRbPath", "")
+                                text: settingsManager ? settingsManager.getUiState("localRbPath", "") : ""
                                 placeholderText: "~/Library/Pioneer/rekordbox/master.db"
-                                onEditingFinished: settingsManager.setUiState("localRbPath", text)
+                                onEditingFinished: if (settingsManager) settingsManager.setUiState("localRbPath", text)
                             }
                             Button { text: qsTr("Browse"); onClicked: localRbPicker.open() }
                             Button {
@@ -2860,7 +2862,7 @@ Item {
                                 title: qsTr("Select local library database")
                                 nameFilters: [qsTr("Database files (*.db)"), qsTr("All files (*)")]
                                 onAccepted: {
-                                    if (typeof deviceLibraryManager !== "undefined" && deviceLibraryManager) {
+                                    if (settingsManager && typeof deviceLibraryManager !== "undefined" && deviceLibraryManager) {
                                         localRbPath.text = deviceLibraryManager.localRbFilePath(selectedFile)
                                         settingsManager.setUiState("localRbPath", localRbPath.text)
                                     }
@@ -2910,15 +2912,15 @@ Item {
                             Layout.fillWidth: true
                             TextField {
                                 Layout.fillWidth: true
-                                text: settingsManager.getUiState("localRbFrom", "")
+                                text: settingsManager ? settingsManager.getUiState("localRbFrom", "") : ""
                                 placeholderText: qsTr("External audio path prefix")
-                                onEditingFinished: settingsManager.setUiState("localRbFrom", text)
+                                onEditingFinished: if (settingsManager) settingsManager.setUiState("localRbFrom", text)
                             }
                             TextField {
                                 Layout.fillWidth: true
-                                text: settingsManager.getUiState("localRbTo", "")
+                                text: settingsManager ? settingsManager.getUiState("localRbTo", "") : ""
                                 placeholderText: qsTr("Local audio directory")
-                                onEditingFinished: settingsManager.setUiState("localRbTo", text)
+                                onEditingFinished: if (settingsManager) settingsManager.setUiState("localRbTo", text)
                             }
                         }
                         ClockStatus {
@@ -2930,9 +2932,9 @@ Item {
                             ClockLabel { text: "Read USB libraries exported by rekordbox™" }
                             ClockSwitch {
                                 objectName: "usbLibraryReadSwitch"
-                                checked: settingsManager.usbLibraryReadEnabled
+                                checked: !!settingsManager && settingsManager.usbLibraryReadEnabled
                                 Accessible.name: "Read compatible USB libraries"
-                                onToggled: settingsManager.usbLibraryReadEnabled = checked
+                                onToggled: if (settingsManager) settingsManager.usbLibraryReadEnabled = checked
                             }
                         }
                         ClockStatus {
@@ -2943,10 +2945,10 @@ Item {
                             ClockLabel { text: "Allow writing to USB libraries" }
                             ClockSwitch {
                                 objectName: "usbLibraryWriteSwitch"
-                                enabled: settingsManager.usbLibraryReadEnabled
-                                checked: settingsManager.usbLibraryWriteEnabled
+                                enabled: !!settingsManager && settingsManager.usbLibraryReadEnabled
+                                checked: !!settingsManager && settingsManager.usbLibraryWriteEnabled
                                 Accessible.name: "Allow writing to USB libraries"
-                                onToggled: settingsManager.usbLibraryWriteEnabled = checked
+                                onToggled: if (settingsManager) settingsManager.usbLibraryWriteEnabled = checked
                             }
                         }
                         ClockStatus {
@@ -2968,7 +2970,7 @@ Item {
                             Layout.minimumWidth: 0
                             text: "Restore interrupted edit on selected USB"
                             objectName: "usbRecoverEditsButton"
-                            enabled: settingsManager.usbLibraryWriteEnabled && usbSettingsPage.usbManager
+                            enabled: !!settingsManager && settingsManager.usbLibraryWriteEnabled && usbSettingsPage.usbManager
                                 && usbSettingsPage.usbManager.selectedDeviceReady
                                 && !usbSettingsPage.usbManager.usbWritesPending && usbSettingsPage.recoveryNeeded
                             onClicked: usbSettingsPage.usbManager.recoverUsbEdits(usbSettingsPage.usbManager.selectedDeviceId)

@@ -5424,6 +5424,21 @@ bool stemsSettingsRuntimeTests()
     QCoreApplication::processEvents();
     ok &= require(activeDevice->property("text").toString() == QStringLiteral("No audio device open"),
                   "active audio clears the displayed interface when the device closes");
+
+    // ApplicationLifecycle clears services before releasing the settings window.
+    QStringList teardownErrors;
+    const auto observer = QObject::connect(&engine, &QQmlEngine::warnings, [&](const QList<QQmlError>& errors) {
+        for (const auto& error : errors)
+            if (error.description().contains("TypeError") || error.description().contains("ReferenceError"))
+                teardownErrors.append(error.toString());
+    });
+    engine.rootContext()->setContextProperty("settingsManager", static_cast<QObject*>(nullptr));
+    QCoreApplication::processEvents();
+    QObject::disconnect(observer);
+    for (const auto& error : teardownErrors)
+        std::cerr << error.toStdString() << '\n';
+    ok &= require(teardownErrors.isEmpty() && !usbRead->isEnabled() && !usbWrite->isEnabled()
+                      && !automatic->isEnabled(), "settings can outlive their manager during teardown");
     return ok;
 }
 
