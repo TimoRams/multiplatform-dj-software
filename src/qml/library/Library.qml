@@ -2992,7 +2992,7 @@ Rectangle {
             return markers
         }
         property real token: 0
-        color: Design.UiTheme.panelInset
+        color: "transparent"
         radius: largeTouchPreview ? Design.UiTheme.radiusSmall : 0
         border.width: largeTouchPreview ? 1 : 0
         border.color: playing ? Design.UiTheme.focus : Design.UiTheme.borderSubtle
@@ -3053,6 +3053,45 @@ Rectangle {
                     width: 1
                     height: parent.height
                     color: modelData.color || Design.UiTheme.cue
+                }
+            }
+            // Only the labels move to avoid collisions. The thin lines above
+            // always retain their exact track positions.
+            Repeater {
+                model: {
+                    if (previewImage.height < 12 || !previewCell.cues.length)
+                        return []
+                    const hot = previewCell.cues.filter(cue => cue.index !== undefined)
+                        .sort((a, b) => a.positionSec - b.positionSec || a.index - b.index)
+                    const available = Math.floor(previewImage.width)
+                    const step = Math.min(13, Math.floor(available / Math.max(1, hot.length)))
+                    if (step < 10)
+                        return []
+                    let next = 0
+                    return hot.map((cue, i) => {
+                        const anchor = Math.round(available * cue.positionSec / previewCell.duration)
+                        const left = Math.max(next, Math.min(anchor + 1, available - (hot.length - i) * step))
+                        next = left + step
+                        return { left: left, size: step - 1, cue: cue }
+                    })
+                }
+                delegate: Rectangle {
+                    id: cueBadge
+                    required property var modelData
+                    x: modelData.left
+                    width: modelData.size
+                    height: width
+                    radius: 2
+                    color: modelData.cue.color || Design.UiTheme.cue
+                    Text {
+                        anchors.centerIn: parent
+                        text: Number(cueBadge.modelData.cue.index) + 1
+                        color: cueBadge.color.r * 0.299 + cueBadge.color.g * 0.587
+                            + cueBadge.color.b * 0.114 < 0.55 ? "white" : "black"
+                        font.family: Design.UiTheme.uiFontFamily
+                        font.pixelSize: 9
+                        font.bold: true
+                    }
                 }
             }
         }
@@ -3148,7 +3187,7 @@ Rectangle {
                         height: columnStrip.height
                         color: columnHeader.dropColumn === modelData || headerMouse.containsMouse
                             ? Design.UiTheme.controlHover : cell.sorted
-                            ? Design.UiTheme.controlSelected : libraryRoot.bgHeader
+                            ? Design.UiTheme.surfaceRaised : libraryRoot.bgHeader
 
                         Loader {
                             anchors.centerIn: parent
@@ -3183,7 +3222,7 @@ Rectangle {
                             height: width
                             kind: "chevronDown"
                             rotation: columnHeader.ascending ? 180 : 0
-                            ink: Design.UiTheme.productAccent
+                            ink: Design.UiTheme.textPrimary
                         }
 
                         MouseArea {
@@ -3327,11 +3366,13 @@ Rectangle {
                 font.pixelSize: window.sp(10); font.bold: true
                 anchors.verticalCenter: parent.verticalCenter
             }
-            Text {
+            Design.UiIcon {
                 visible: sh.activeSortField === sh.field
-                text: sh.activeSortAscending ? "▲" : "▼"
-                color: libraryRoot.accentBlue
-                font.pixelSize: window.sp(8)
+                kind: "chevronDown"
+                rotation: sh.activeSortAscending ? 180 : 0
+                width: Design.UiTheme.iconSmall
+                height: width
+                ink: Design.UiTheme.textPrimary
                 anchors.verticalCenter: parent.verticalCenter
             }
         }
@@ -5088,14 +5129,33 @@ Rectangle {
         signal tapped()
 
         density: "compact"
-        variant: "ghost"
+        variant: "segment"
         emphasized: isActive
-        showActiveMarker: true
-        accentColor: Design.UiTheme.productAccent
+        showActiveMarker: false
         touchTarget: false
         height: libraryRoot.touchMode ? 36 : implicitHeight
-        labelSize: 11
-        text: label + (isActive ? (ascending ? " ↑" : " ↓") : "")
+        labelSize: Design.UiTheme.fontBody
+        text: label
+        contentItem: Row {
+            spacing: Design.UiTheme.space2
+            Text {
+                anchors.verticalCenter: parent.verticalCenter
+                text: pill.label
+                font.family: Design.UiTheme.uiFontFamily
+                font.pixelSize: pill.labelSize
+                font.weight: pill.isActive ? Font.DemiBold : Font.Medium
+                color: pill.labelColor
+            }
+            Design.UiIcon {
+                anchors.verticalCenter: parent.verticalCenter
+                visible: pill.isActive
+                kind: "chevronDown"
+                rotation: pill.ascending ? 180 : 0
+                width: Design.UiTheme.iconSmall
+                height: width
+                ink: pill.labelColor
+            }
+        }
         Accessible.name: isActive ? (ascending ? qsTr("%1, aufsteigend").arg(label)
                                               : qsTr("%1, absteigend").arg(label)) : label
         onClicked: tapped()
@@ -5526,28 +5586,19 @@ Rectangle {
                             }
                         }
 
-                        Rectangle {
+                        Design.IconButton {
+                            objectName: "libraryImportPlaylist"
                             anchors.right: parent.right; anchors.rightMargin: 36
                             anchors.bottom: parent.bottom; anchors.bottomMargin: 4
-                            width: 22; height: 22; radius: 0
-                            color: importPlaylistHover.containsMouse ? Design.UiTheme.panelRaised : Design.UiTheme.panelInset
-                            border.color: importPlaylistHover.containsMouse ? Design.UiTheme.borderHover : libraryRoot.borderSub
-                            border.width: 1
-
-                            Text {
-                                anchors.centerIn: parent; text: "\u2193"
-                                color: importPlaylistHover.containsMouse ? libraryRoot.textPrimary : libraryRoot.textSecond
-                                font.pixelSize: window.sp(12)
+                            width: 22; height: 22
+                            glyph: "load"
+                            density: "compact"
+                            Accessible.name: qsTr("Playlist importieren")
+                            onClicked: {
+                                importPlaylistFileDialog.parentId = ""
+                                importPlaylistFileDialog.open()
                             }
-                            MouseArea {
-                                id: importPlaylistHover; anchors.fill: parent
-                                hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                                onClicked: {
-                                    importPlaylistFileDialog.parentId = ""
-                                    importPlaylistFileDialog.open()
-                                }
-                            }
-                            ToolTip.visible: importPlaylistHover.containsMouse
+                            ToolTip.visible: hovered
                             ToolTip.delay: 500
                             ToolTip.text: qsTr("Playlist importieren (M3U, M3U8, PLS, XSPF oder RB XML)")
                         }
@@ -5635,10 +5686,11 @@ Rectangle {
                                 anchors.left: parent.left
                                 anchors.leftMargin: 14 + modelData.depth * 14
                                 spacing: 5
-                                Text {
+                                Design.UiIcon {
                                     visible: modelData.hasChildren
-                                    text: libraryRoot.expandedPlaylists[modelData.id] ? "▾" : "▸"
-                                    color: libraryRoot.textSecond; font.pixelSize: window.sp(9)
+                                    kind: libraryRoot.expandedPlaylists[modelData.id] ? "chevronDown" : "chevronRight"
+                                    width: 18; height: width
+                                    ink: libraryRoot.textPrimary
                                     anchors.verticalCenter: parent.verticalCenter
                                 }
                                 Item {
@@ -5712,7 +5764,7 @@ Rectangle {
                                 }
                                 onClicked: (mouse) => {
                                     var arrowX = 14 + modelData.depth * 14
-                                    if (modelData.hasChildren && mouse.x >= arrowX && mouse.x < arrowX + 12) {
+                                    if (modelData.hasChildren && mouse.x >= arrowX - 6 && mouse.x < arrowX + 23) {
                                         libraryRoot.toggleExpanded(modelData.id)
                                         // Sync sidebar cursor to this item
                                         libraryRoot.sidebarCursorIndex = plRow.sidebarIndex
@@ -7035,9 +7087,9 @@ Rectangle {
 
                             Text {
                                 anchors.verticalCenter: parent.verticalCenter
-                                text: "SORT"
-                                color: libraryRoot.textDim
-                                font.pixelSize: window.sp(9); font.bold: true; font.letterSpacing: 1.0
+                                text: qsTr("Sortieren")
+                                color: Design.UiTheme.textMuted
+                                font.pixelSize: Design.UiTheme.fontMetadata
                             }
                             Rectangle {
                                 width: 1; height: 12; color: libraryRoot.borderMain
@@ -7284,9 +7336,9 @@ Rectangle {
 
                             Text {
                                 anchors.verticalCenter: parent.verticalCenter
-                                text: "SORT"
-                                color: libraryRoot.textDim
-                                font.pixelSize: window.sp(9); font.bold: true; font.letterSpacing: 1.0
+                                text: qsTr("Sortieren")
+                                color: Design.UiTheme.textMuted
+                                font.pixelSize: Design.UiTheme.fontMetadata
                             }
                             Rectangle {
                                 width: 1; height: 12; color: libraryRoot.borderMain
