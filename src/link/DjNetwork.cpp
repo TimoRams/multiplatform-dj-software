@@ -964,30 +964,59 @@ void LinkWaveform::paint(QPainter* painter)
     const double start = overview ? 0 : cursor * 150 - span / 2;
     const double scale = w / span;
     const int center = overview ? h : h / 2;
-    // Peak pooling preserves transients at small zoom. Interpolate at
-    // sub-column positions so slow playback doesn't jump by whole columns.
-    auto sampleAt = [&](int i) { return qFromBigEndian<quint16>(columns.constData() + i * 2); };
-    auto amplitude = [](int v) { return (v >> 2) & 31; };
-    for (int x = 0; count && x < w; ++x) {
-        const double pos = start + x / scale;
-        if (pos < 0 || pos >= count)
-            continue;
-        const int i = int(pos);
-        int value = sampleAt(i);
-        const int end = qMin(count, int(pos + 1 / scale));
-        for (int j = i + 1; j < end; ++j) {
-            const int other = sampleAt(j);
-            if (amplitude(other) > amplitude(value))
-                value = other;
+    // Anchor peak buckets to the track, not the changing left edge of the
+    // viewport. Translate the finished pixels rather than reselecting peaks
+    // (and their colours) for every fractional pixel of motion.
+    auto drawColumns = [&](QPainter& target, int origin, int width) {
+        auto sampleAt = [&](int i) { return qFromBigEndian<quint16>(columns.constData() + i * 2); };
+        auto amplitude = [](int v) { return (v >> 2) & 31; };
+        for (int x = 0; x < width; ++x) {
+            const double pos = (origin + x) / scale;
+            if (pos < 0 || pos >= count)
+                continue;
+            const int i = int(pos);
+            int value = sampleAt(i);
+            const int end = qMin(count, int((origin + x + 1) / scale));
+            for (int j = i + 1; j < end; ++j) {
+                const int other = sampleAt(j);
+                if (amplitude(other) > amplitude(value))
+                    value = other;
+            }
+            const int next = scale > 1 && i + 1 < count ? sampleAt(i + 1) : value;
+            auto blend = [&](int a, int b) { return a + (b - a) * (pos - i); };
+            const int extent = qRound(blend(amplitude(value), amplitude(next)) * (center - 1) / 31.);
+            if (!extent)
+                continue;
+            auto channel = [&](int shift) { return 45 + qRound(30 * blend(value >> shift & 7, next >> shift & 7)); };
+            const QColor color(channel(13), channel(10), channel(7));
+            target.fillRect(x, center - extent, 1, overview ? extent : 2 * extent, color);
         }
-        const int next = scale > 1 && i + 1 < count ? sampleAt(i + 1) : value;
-        auto blend = [&](int a, int b) { return a + (b - a) * (pos - i); };
-        const int extent = qRound(blend(amplitude(value), amplitude(next)) * (center - 1) / 31.);
-        if (!extent)
-            continue;
-        auto channel = [&](int shift) { return 45 + qRound(30 * blend(value >> shift & 7, next >> shift & 7)); };
-        const QColor color(channel(13), channel(10), channel(7));
-        painter->fillRect(x, center - extent, 1, overview ? extent : 2 * extent, color);
+    };
+    if (overview && count) {
+        drawColumns(*painter, 0, w);
+    } else if (count) {
+        const double left = start * scale;
+        if (stripSource.constData() != columns.constData() || stripScale != scale
+            || strip.width() != 2 * w + 4 || strip.height() != h
+            || left < stripOrigin + 1 || left + w > stripOrigin + strip.width() - 1) {
+            if (strip.size() != QSize(2 * w + 4, h))
+                strip = QImage(2 * w + 4, h, QImage::Format_ARGB32_Premultiplied);
+            if (!strip.isNull()) {
+                strip.fill(Qt::transparent);
+                stripOrigin = int(std::floor(left)) - w / 2 - 2;
+                stripScale = scale;
+                stripSource = columns;
+                QPainter cache(&strip);
+                drawColumns(cache, stripOrigin, strip.width());
+            }
+        }
+        painter->save();
+        painter->setRenderHint(QPainter::SmoothPixmapTransform);
+        painter->drawImage(QPointF(stripOrigin - left, 0), strip);
+        painter->restore();
+    } else {
+        strip = {};
+        stripSource.clear();
     }
     if (!overview && !grid.isEmpty()) {
         // Grid records carry the bar beat and absolute source milliseconds.

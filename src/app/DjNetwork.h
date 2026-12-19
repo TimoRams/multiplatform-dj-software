@@ -1,4 +1,5 @@
 #pragma once
+#include <QImage>
 #include "link/LinkSource.h"
 #include "link/StageState.h"
 #include <QElapsedTimer>
@@ -113,5 +114,10 @@ private:
     QVariantList cues;
     double loopStart = 0, loopEnd = 0, duration = 0;
     double seconds = 8, cursor = -1, lastSpan = 0;
+    // Render-thread cache. Keep one viewport of travel around the current view.
+    QImage strip;
+    QByteArray stripSource;
+    double stripScale = 0;
+    int stripOrigin = 0;
     QByteArray columns, grid;
 };
