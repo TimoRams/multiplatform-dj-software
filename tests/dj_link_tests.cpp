@@ -495,13 +495,39 @@ private slots:
         }
         QCOMPARE(read(12345, 65536).mid(76), audio.mid(12345, 0xfc00));
         QCOMPARE(read(0, 32768).mid(76), audio.left(32768));
-        QCOMPARE(read(audio.size(), 32768), be(5));
+        const auto eof = read(audio.size(), 32768);
+        QCOMPARE(eof.size(), 76);
+        QCOMPARE(word(eof, 0), 0u);
+        QCOMPARE(word(eof, 72), 0u);
         const auto result = fetch(QHostAddress::LocalHost, 5, 4, 77);
         QCOMPARE(result.value("columns").toByteArray(), track.columns);
         QCOMPARE(result.value("title").toString(), track.title);
         QCOMPARE(result.value("artist").toString(), track.artist);
         QCOMPARE(result.value("duration").toInt(), 12);
         QVERIFY(result.value("wave").toString().startsWith("data:image/png;base64,"));
+    }
+
+    void slowMediaDoesNotBlockMetadata()
+    {
+        QTemporaryFile file;
+        QVERIFY(file.open());
+        file.write("audio");
+        file.flush();
+        Export track {77, file.fileName(), "Slow", "Artist", 12, 12800, 1, "song.mp3"};
+        track.addCue(1, 2, 0, "Intro", "#ff0000");
+        LinkSource source(track, QHostAddress::LocalHost, QHostAddress::LocalHost, nullptr);
+        source.loadMedia = [](Export& item, bool, QThread*) {
+            QThread::msleep(2100);
+            item.setWaveform(QByteArray(3600, 124), QByteArray(5400, 55));
+        };
+        QSignalSpy ready(&source, &LinkSource::listening);
+        source.start();
+        QTRY_VERIFY_WITH_TIMEOUT(!ready.isEmpty(), 3000);
+        const auto result = fetch(QHostAddress::LocalHost, 5, 4, 77);
+        QVERIFY(!result.contains("wave"));
+        QCOMPARE(result.value("title").toString(), track.title);
+        QCOMPARE(result.value("columns").toByteArray().size(), 3600);
+        QCOMPARE(result.value("cues").toList().size(), 1);
     }
 
     void libraryShare()
@@ -672,6 +698,12 @@ private slots:
         QCOMPARE(word(result, 24), 0u);
         const auto read = call + be(6) + QByteArray(16, 0) + result.mid(28, 32) + be(2) + be(3) + be(3);
         QCOMPARE(track.rpc(read, 100003, 1, 2, file).right(4), QByteArray("cde\0", 4));
+        for (int offset : {6, 8}) {
+            const auto eof = track.rpc(read.chopped(12) + be(offset) + be(8192) + be(8192), 100003, 1, 2, file);
+            QCOMPARE(word(eof, 24), 0u);
+            QCOMPARE(eof.size(), 100);
+            QCOMPARE(word(eof, 96), 0u);
+        }
         for (int i = 0; i < 40; ++i)
             QVERIFY(track.rpc(read.left(i), 100003, 1, 2, file).isEmpty());
     }

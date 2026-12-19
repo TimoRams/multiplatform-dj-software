@@ -104,7 +104,9 @@ QByteArray Export::rpc(QByteArrayView p, int service, quint16 mount, quint16 nfs
     }
     if (proc == 6 && !dir && p.size() >= 44) {
         const auto offset = word(p, 32);
-        if (offset >= size || !file.seek(offset))
+        if (offset >= size || !word(p, 36))
+            return header + be(0) + attrs(false) + be(0);
+        if (!file.seek(offset))
             return header + be(5);
         const auto count = qMin(qMin(word(p, 36), maxRead), size - offset);
         const auto data = file.read(count);
@@ -264,13 +266,19 @@ QByteArray Export::reply(const Message& m, QList<QVariantList>& menu, qint64 siz
     const QByteArray empty;
     switch (m.type) {
     case 0x3006: return blob(0x4d02, QByteArray(160, 0));
+    case 0x2205: // VBR notification
+    case 0x3201:
+    case 0x3203:
+    case 0x3503:
     case 0x2005: return {}; // Player-generated preview notification, no reply or disk write.
     case 0x2003:
     case 0x2103: return blob(0x4002, match ? (m.args.value(2).toUInt() ? mediumCover : smallCover) : empty);
     case 0x2004: return blob(0x4402, id && m.args.value(2).toUInt() == id ? preview : empty);
     case 0x2104: return send(0x4702, { m.type, 1, 0, empty, 36, 0, 0, 0, empty });
     case 0x2204: return blob(0x4602, match ? grid : empty, 0);
-    case 0x2504: return send(0x4502, { m.type, 0, 0, empty });
+    // An unavailable VBR seek map still has a fixed 400-word table
+    // and a trailing sample count. Never claim a non-zero seek offset.
+    case 0x2504: return blob(0x4502, match ? QByteArray(1604, 0) : empty);
     case 0x2904: return blob(0x4a02, match ? mono : empty);
     case 0x2a04: return send(0x4c02, { m.type, 50, 0, empty });
     case 0x2b04: return send(0x4e02, { m.type, 0, 0, empty, 0 });
@@ -437,6 +445,11 @@ void LinkSource::run()
                     remote.toString().toLatin1() + "/255.255.255.255", catalog.get());
                 if (result.isEmpty())
                     continue;
+                if (service == 100003 && word(d.data(), 20) == 6 && result.size() >= 28
+                    && word(result, 24) && (!warning.isValid() || warning.elapsed() > 3000)) {
+                    warning.start();
+                    emit transferError(tr("Audio-Lesefehler für %1 (NFS %2)").arg(remote.toString()).arg(word(result, 24)));
+                }
                 if (socket.writeDatagram(result, remote, d.senderPort()) == result.size()) {
                     if (service == 100005) {
                         const auto proc = word(d.data(), 20);
@@ -463,6 +476,7 @@ void LinkSource::run()
         QPointer<QTcpSocket> client;
         QTimer* pump;
         Message request;
+        QPointer<QTimer> deadline;
     };
     QHash<quint64, QList<Waiting>> pending;
     // Keep beatgrid requests independent of full-track audio decoding.
@@ -490,6 +504,10 @@ void LinkSource::run()
                     emit gridReady(item.id, item.grid);
                 const auto requests = pending.take(key);
                 for (const auto& wait : requests) {
+                    if (!wait.deadline)
+                        continue;
+                    wait.deadline->stop();
+                    wait.deadline->deleteLater();
                     const auto client = wait.client;
                     if (!client || client->state() != QAbstractSocket::ConnectedState
                         || !allowed.contains(client->peerAddress()))
@@ -544,9 +562,13 @@ void LinkSource::run()
                         menus = QHash<int,CatalogMenu> { }]() mutable {
                         if (s->property("mediaPending").toBool() || !allowed.contains(s->peerAddress()))
                             return;
+                        if (s->bytesToWrite() > 2 * 1024 * 1024) {
+                            pump->start(25);
+                            return;
+                        }
                         timeout->start();
                         input += s->readAll();
-                        if (input.size() > 16384 || s->bytesToWrite() > 2 * 1024 * 1024)
+                        if (input.size() > 16384)
                             return s->abort();
                         if (discovery) {
                             if (input.size() < 19)
@@ -569,7 +591,11 @@ void LinkSource::run()
                             const int used = m.parse(input);
                             if (!used)
                                 break;
-                            if (used < 0 || s->bytesToWrite() > 2 * 1024 * 1024)
+                            if (s->bytesToWrite() > 2 * 1024 * 1024) {
+                                pump->start(25);
+                                return;
+                            }
+                            if (used < 0)
                                 return s->abort();
                             if (m.type == 0x100)
                                 return s->disconnectFromHost();
@@ -593,7 +619,21 @@ void LinkSource::run()
                                 if (track && (pending.contains(key) || pending.size() < 12)) {
                                     schedule(*track, part);
                                     s->setProperty("mediaPending", true);
-                                    pending[key].append({s, pump, m});
+                                    // Do not let an optional full-file decode stall the DB session.
+                                    auto* deadline = new QTimer(s);
+                                    deadline->setSingleShot(true);
+                                    pending[key].append({s, pump, m, deadline});
+                                    connect(deadline, &QTimer::timeout, s, [&, key, s, pump, deadline, m] {
+                                        pending[key].removeIf([deadline](const Waiting& w) {
+                                            return !w.client || w.deadline == deadline;
+                                        });
+                                        deadline->deleteLater();
+                                        QList<QVariantList> unused;
+                                        s->write(Export{}.reply(m, unused, 0));
+                                        s->setProperty("mediaPending", false);
+                                        pump->start(0);
+                                    });
+                                    deadline->start(1500);
                                     return;
                                 }
                             }
@@ -623,5 +663,7 @@ void LinkSource::run()
     emit listening();
     if (!isInterruptionRequested())
         exec();
+    pool.clear();
+    pool.waitForDone();
 }
 }

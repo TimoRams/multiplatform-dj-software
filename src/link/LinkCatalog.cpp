@@ -197,6 +197,10 @@ QByteArray LinkCatalog::reply(const Message& m, CatalogMenu& menu) const
         const auto* song = track(key(1));
         return song ? song->reply(m,menu.rows,sizes.value(song->id)) : send(0x4000,{m.type,0});
     }
+    if (m.type == 0x2504) {
+        if (const auto* song = track(key(1)))
+            return song->reply(m, menu.rows, sizes.value(song->id));
+    }
     if (m.type < 0x1000 || m.type >= 0x2000)
         return empty.reply(m,menu.rows,0);
     menu = {};
@@ -244,7 +248,7 @@ QByteArray LinkCatalog::reply(const Message& m, CatalogMenu& menu) const
         menu.tracks=ordered;
         break;
     case 0x1200:
-        if (m.args.size()<3)
+        if (m.args.size()<3 || !key(2))
             menu.tracks=ordered;
         else if (track(key(2)))
             menu.tracks.append(key(2));
