@@ -11,7 +11,7 @@ Controls.Popup {
     width: parent.width
     height: parent.height
     modal: true
-    padding: 16
+    padding: 10
     closePolicy: Controls.Popup.CloseOnEscape
     background: Rectangle { color: UiTheme.background }
     DjNetwork {
@@ -29,6 +29,7 @@ Controls.Popup {
     readonly property string activeAdapter: adapter.model.find(item => item.ip === page.activeIp)?.name || page.activeIp
     onClosed: requestShareAfterDiscovery = false
     function dismissForQuit() {
+        deckPopup.close()
         confirmation.close()
         page.close()
     }
@@ -65,6 +66,26 @@ Controls.Popup {
     property string confirmAction: ""
     property string trackPath: ""
 
+    function preciseTime(seconds) {
+        const ms = Math.round(seconds * 1000)
+        return time(ms / 1000) + "." + String(ms % 1000).padStart(3, "0")
+    }
+    function sourceLabel(d) {
+        if (!d.source) return ""
+        const slots = {1:"CD", 2:"SD", 3:"USB", 4:"LINK Export", 6:"Streaming", 7:"USB 2", 9:"Beatport LINK", 14:"Beatport LINK"}
+        return (slots[d.slot] || ("Slot " + d.slot)) + "  ·  #" + d.source
+    }
+    function transport(d) {
+        if (d.emergency) return "EMERGENCY LOOP"
+        if (d.playState === 2) return "LOAD"
+        if (d.playState === 6) return "CUE"
+        if (d.playState === 7) return "CUE PLAY"
+        if (d.playState === 8) return "SCRATCH"
+        if (d.playState === 9) return "SEARCH"
+        if (d.playState === 17) return "END"
+        if (d.playState === 5) return "PAUSE"
+        return d.held && d.playing ? "HOLD" : d.reverse ? "REV" : d.playing ? "PLAY" : "STOP"
+    }
     function time(s) {
         return Math.floor(s/60) + ":" + String(Math.floor(s%60)).padStart(2, "0")
     }
@@ -138,18 +159,130 @@ Controls.Popup {
         textFormat: Text.PlainText
         elide: Text.ElideRight
     }
+    readonly property var players: roster.filter(d => d.linkPlayer || d.player)
+        .sort((a,b) => a.number - b.number || String(a.ip).localeCompare(String(b.ip)))
+    readonly property var others: roster.filter(d => !d.linkPlayer && !d.player)
+    property string detailId: ""
+    function deckInk(number) { return UiTheme.deckColor("ABCD"[(number-1)%4]) }
+    function zoom(closer) { span = Math.max(2, Math.min(32, span * (closer ? 0.5 : 2))) }
+    function loopText(d) {
+        return "LOOP" + (d.loopBeats ? "  ·  " + d.loopBeats + " beats" : "")
+            + (d.loopEnd > 0 ? (d.loopAligned ? "   " : "   ≈ ") + preciseTime(d.loopStart) + " – " + preciseTime(d.loopEnd) : "")
+    }
+    function rhythm(d) {
+        return [d.pitch !== undefined ? Number(d.pitch).toFixed(2) + " %" : "",
+                d.beat ? "Beat " + d.beat + (d.barBeat ? " / " + d.barBeat : "") : "",
+                d.cueBeats > 0 ? qsTr("Cue in %1 Beats").arg(d.cueBeats) : ""].filter(Boolean).join("   ")
+    }
+
+    component WallClock: Row {
+        id: digits
+        spacing: 4
+        property string value: Qt.formatTime(new Date(), "HH:mm:ss")
+        Accessible.role: Accessible.StaticText
+        Accessible.name: value
+        Timer {
+            interval: 250
+            running: page.visible
+            repeat: true
+            triggeredOnStart: true
+            onTriggered: digits.value = Qt.formatTime(new Date(), "HH:mm:ss")
+        }
+        Repeater {
+            model: 8
+            delegate: Item {
+                id: digit
+                required property int index
+                readonly property bool colon: index === 2 || index === 5
+                readonly property int mask: colon ? 0 : [63,6,91,79,102,109,125,7,127,111][Number(digits.value[index])]
+                width: colon ? 5 : 21
+                height: 38
+                Repeater {
+                    model: digit.colon ? 2 : 7
+                    delegate: Rectangle {
+                        required property int index
+                        readonly property bool horizontal: index === 0 || index === 3 || index === 6
+                        x: digit.colon ? 0 : horizontal ? 3 : index < 3 ? 17 : 0
+                        y: digit.colon ? 10 + index * 14 : [0,3,20,34,20,3,17][index]
+                        width: !digit.colon && horizontal ? 15 : 4
+                        height: digit.colon || horizontal ? 4 : 15
+                        radius: 2
+                        color: digit.colon || (digit.mask & (1 << index)) ? UiTheme.textPrimary : UiTheme.surfaceRaised
+                    }
+                }
+            }
+        }
+    }
+
+    UiDialog {
+        id: deckPopup
+        parent: Controls.Overlay.overlay
+        anchors.centerIn: parent
+        width: Math.min(page.width - 24, 590)
+        height: 340
+        modal: true
+        readonly property var d: page.players.find(item => item.uid === page.detailId) || ({})
+        title: qsTr("Deck %1 · %2").arg(d.number || "–").arg(d.model || "")
+        standardButtons: Controls.Dialog.Close
+        contentItem: ColumnLayout {
+            spacing: 8
+            Detail { Layout.fillWidth: true; text: [deckPopup.d.protocol,deckPopup.d.ip,deckPopup.d.firmware ? "FW " + deckPopup.d.firmware : ""].filter(Boolean).join("  ·  ") }
+            Detail { Layout.fillWidth: true; text: [deckPopup.d.artist,deckPopup.d.title].filter(Boolean).join("  ·  "); color: UiTheme.textPrimary; font.pixelSize: 16 }
+            Detail { Layout.fillWidth: true; text: [deckPopup.d.album,deckPopup.d.genre,page.sourceLabel(deckPopup.d)].filter(Boolean).join("  ·  ") }
+            Detail {
+                Layout.fillWidth: true
+                text: [deckPopup.d.sourceBpm > 0 ? qsTr("Original %1 BPM").arg(Number(deckPopup.d.sourceBpm).toFixed(2)) : "",
+                       deckPopup.d.gridBeats ? qsTr("Beatgrid · %1 Beats").arg(deckPopup.d.gridBeats) : deckPopup.d.gridChecked ? qsTr("Kein Beatgrid verfügbar") : "",
+                       deckPopup.d.cues?.length ? qsTr("%1 Cue-/Loop-Marker").arg(deckPopup.d.cues.length) : ""].filter(Boolean).join("   ")
+            }
+            Detail { Layout.fillWidth: true; text: page.rhythm(deckPopup.d) }
+            Detail { visible: !!deckPopup.d.looping; text: page.loopText(deckPopup.d); color: UiTheme.warning }
+            Detail { Layout.fillWidth: true; text: deckPopup.d.detail || "" }
+            RowLayout {
+                Button {
+                    visible: !!deckPopup.d.track && !!deckPopup.d.canShare
+                    density: "compact"
+                    text: qsTr("Neu abrufen")
+                    onClicked: network.retry(deckPopup.d.uid)
+                }
+                Button {
+                    visible: !!deckPopup.d.canShare && !network.shared && !network.libraryShared
+                    enabled: !!page.deck && page.deck.hasTrack && !page.deck.readOnlyExternalTrack
+                    density: "compact"
+                    text: qsTr("Track freigeben…")
+                    onClicked: { deckPopup.close(); page.confirm("share", page.detailId) }
+                }
+                Button {
+                    visible: !!deckPopup.d.canLoad
+                    text: qsTr("Auf Deck %1 laden…").arg(deckPopup.d.number || "")
+                    density: "compact"
+                    onClicked: { deckPopup.close(); page.confirm("load", page.detailId) }
+                }
+            }
+        }
+    }
     contentItem: ColumnLayout {
-        spacing: 12
+        spacing: 5
         RowLayout {
             spacing: 12
+            WallClock {}
             Detail { text: qsTr("DJ-Netzwerk"); font.pixelSize: 21; font.weight: Font.DemiBold; color: UiTheme.textPrimary }
             Detail { Layout.fillWidth: true; text: network.status || qsTr("Netzwerk aus") }
-            Button { density: "compact"; variant: "ghost"; text: "−"; enabled: page.span < 32; Accessible.name: qsTr("Wellenform verkleinern"); onClicked: page.span *= 2 }
+            Button {
+                id: config
+                visible: network.running
+                checkable: true
+                density: "compact"
+                variant: "ghost"
+                text: qsTr("Verbindung")
+            }
+            Button { density: "compact"; variant: "ghost"; text: "−"; enabled: page.span < 32; Accessible.name: qsTr("Wellenform verkleinern"); onClicked: page.zoom(false) }
             Detail { text: page.span + " s" }
-            Button { density: "compact"; variant: "ghost"; text: "+"; enabled: page.span > 2; Accessible.name: qsTr("Wellenform vergrößern"); onClicked: page.span /= 2 }
+            Button { density: "compact"; variant: "ghost"; text: "+"; enabled: page.span > 2; Accessible.name: qsTr("Wellenform vergrößern"); onClicked: page.zoom(true) }
             Button { text: qsTr("Zurück zu Prepare"); onClicked: page.close() }
         }
         RowLayout {
+            visible: !network.running || config.checked
             spacing: 8
             ComboBox {
                 id: adapter
@@ -210,13 +343,14 @@ Controls.Popup {
         Detail {
             Layout.fillWidth: true
             color: UiTheme.textMuted
-            visible: network.running
+            visible: network.running && config.checked
             text: network.diagnostics
         }
         Detail {
             Layout.fillWidth: true
             color: UiTheme.textMuted
             wrapMode: Text.Wrap
+            visible: !network.running || config.checked
             text: !adapter.count ? qsTr("Kein aktiver IPv4-Netzwerkadapter gefunden.")
                 : page.roster.some(d => d.model === "XDJ-AZ") ? qsTr("XDJ-AZ · PRO DJ LINK Mode deaktiviert die internen Decks 3 und 4. Der Monitor zeigt die im Netzwerk gemeldeten Decks.")
                 : mode.currentIndex === 0 ? qsTr("PRO DJ LINK · Status und Beats, sofern empfangen. StageLinQ · Geräteerkennung.")
@@ -224,6 +358,7 @@ Controls.Popup {
         }
         Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: UiTheme.borderSubtle }
         RowLayout {
+            visible: !network.running || config.checked
             UiSwitch {
                 objectName: "linkExportLibrary"
                 text: qsTr("Bibliothek freigeben")
@@ -256,166 +391,274 @@ Controls.Popup {
             }
         }
         ListView {
+            id: tracks
             Layout.fillHeight: true
             Layout.fillWidth: true
+            Layout.minimumHeight: 80
             clip: true
-            spacing: 8
-            model: page.roster.length
+            spacing: 4
+            model: page.players.length
+            // Only collapse secondary information when four lanes need the space.
+            readonly property bool compact: height < 4 * 120 + 3 * spacing
             Controls.ScrollBar.vertical: UiScrollBar {}
             Detail {
                 anchors.centerIn: parent
                 width: parent.width - 32
                 horizontalAlignment: Text.AlignHCenter
-                visible: !parent.count
+                visible: !tracks.count
                 wrapMode: Text.Wrap
-                text: network.running ? qsTr("Warte auf Geräte im gewählten Netzwerk …")
-                    : qsTr("Verbinde Player und Laptop mit demselben DJ-Netzwerk.\nFür Waveforms den Monitor wählen, für Laptop-Tracks die Bibliothek freigeben.")
+                text: network.running ? qsTr("Warte auf Player im gewählten Netzwerk …")
+                    : qsTr("Verbinde Player und Laptop mit demselben DJ-Netzwerk.\nFür Waveforms den Deck-Monitor wählen.")
             }
             delegate: Rectangle {
-                id: row
+                id: lane
                 required property int index
-                readonly property var d: page.roster[index] || ({})
-                readonly property bool showTimeline: !!d.hasDetail || d.gridBeats > 0
-                function sampleWaveforms() {
-                    if (d.hasDetail)
-                        overviewPlot.sample(network, d.uid, 0)
-                    if (showTimeline)
-                        scrollingPlot.refresh()
-                }
-                Component.onCompleted: sampleWaveforms()
-                onDChanged: if (overviewPlot && scrollingPlot) sampleWaveforms()
-                width: ListView.view.width - 12
-                height: details.implicitHeight + 24
+                readonly property var d: page.players[index] || ({})
+                readonly property color accent: page.deckInk(d.number)
+                width: tracks.width - (tracks.contentHeight > tracks.height ? 10 : 0)
+                height: Math.ceil(info.implicitHeight) + 8
                 color: UiTheme.surface
-                radius: UiTheme.controlRadius
+                Rectangle { width: 3; height: parent.height; color: lane.accent }
                 ColumnLayout {
-                    id: details
-                    anchors { left: parent.left; right: parent.right; top: parent.top; margins: 12 }
-                    spacing: 8
+                    id: info
+                    anchors { left: parent.left; leftMargin: 12; verticalCenter: parent.verticalCenter }
+                    width: Math.min(350, Math.max(230, lane.width * 0.255))
+                    spacing: 3
                     RowLayout {
-                        spacing: 12
+                        spacing: 8
+                        Detail { text: "D" + (lane.d.number || "–"); color: lane.accent; font.pixelSize: 18; font.bold: true }
                         Detail {
-                            text: row.d.linkPlayer ? qsTr("Deck %1").arg(row.d.number)
-                                : row.d.number === 33 ? qsTr("Mixer") : row.d.number ? "#" + row.d.number : "Engine"
-                            color: UiTheme.productAccent
+                            text: lane.d.bpm ? Number(lane.d.bpm).toFixed(2) : "–"
                             font.pixelSize: 18
+                            font.weight: Font.DemiBold
+                            color: UiTheme.textPrimary
+                        }
+                        Detail { text: lane.d.key || ""; color: lane.accent }
+                        Detail {
+                            Layout.fillWidth: true
+                            horizontalAlignment: Text.AlignRight
+                            text: [lane.d.master ? "MASTER" : "", lane.d.onAir ? "ON AIR" : ""].filter(Boolean).join("  ")
+                            color: lane.d.onAir ? UiTheme.play : UiTheme.warning
+                            font.weight: Font.DemiBold
+                            font.pixelSize: 11
+                        }
+                        Button {
+                            density: "compact"
+                            variant: "ghost"
+                            text: "•••"
+                            Accessible.name: qsTr("Deck %1 · Details und Aktionen").arg(lane.d.number)
+                            onClicked: {
+                                page.detailId = lane.d.uid
+                                deckPopup.open()
+                            }
+                        }
+                    }
+                    Detail {
+                        Layout.fillWidth: true
+                        text: lane.d.title || (lane.d.track ? "Track #" + lane.d.track : lane.d.model || "")
+                        font.pixelSize: 14
+                        font.weight: Font.DemiBold
+                        color: UiTheme.textPrimary
+                    }
+                    Detail {
+                        Layout.fillWidth: true
+                        text: [lane.d.artist, page.sourceLabel(lane.d)].filter(Boolean).join("  ·  ")
+                        font.pixelSize: 12
+                        Layout.minimumHeight: 15
+                        color: UiTheme.textMuted
+                    }
+                    RowLayout {
+                        spacing: 6
+                        Detail {
+                            text: page.transport(lane.d)
+                            color: lane.d.emergency || lane.d.unsafeEject ? UiTheme.error : lane.d.playing ? UiTheme.play : UiTheme.textSecondary
+                            font.pixelSize: 11
                             font.weight: Font.DemiBold
                         }
                         Detail {
                             Layout.fillWidth: true
-                            text: [row.d.model,row.d.protocol,row.d.ip,row.d.software,row.d.version].filter(Boolean).join("  ·  ")
+                            text: [lane.d.slipping ? "SLIP" : "", lane.d.sync ? lane.d.bpmSync ? "BPM SYNC" : "SYNC" : "",
+                                   lane.d.unsafeEject ? qsTr("Medium entfernt") : lane.d.jogMode].filter(Boolean).join("  ")
+                            font.pixelSize: 11
                         }
-                        Detail { visible: !!row.d.stageStatus; text: row.d.stageStatus || "" }
-                        Button {
-                            visible: !!row.d.canStage
-                            density: "compact"
-                            text: row.d.listening ? qsTr("Status trennen") : qsTr("Deckstatus abrufen")
-                            onClicked: network.stage(row.d.uid)
-                        }
-                        Detail { visible: !!row.d.master; text: "MASTER"; color: UiTheme.warning }
-                        Detail { visible: !!row.d.sync; text: "SYNC" }
-                        Detail { visible: !!row.d.onAir; text: "ON AIR"; color: UiTheme.play }
-                        Detail { visible: !!row.d.player; text: row.d.playing ? "PLAY" : "STOP" }
                         Detail {
-                            visible: !!row.d.bpm
-                            text: Number(row.d.bpm || 0).toFixed(2) + " BPM"
-                            font.pixelSize: 18
-                            font.weight: Font.DemiBold
+                            text: lane.d.position === undefined ? "–:––" : (lane.d.approx ? "≈ " : "") + page.time(lane.d.position)
+                                + (lane.d.duration ? "  −" + page.time(Math.max(0, lane.d.duration - lane.d.position)) : "")
+                            font.pixelSize: 12
+                        }
+                    }
+                    Detail {
+                        Layout.fillWidth: true
+                        visible: !tracks.compact
+                        Layout.minimumHeight: 15
+                        text: page.rhythm(lane.d)
+                        font.pixelSize: 12
+                        color: UiTheme.textMuted
+                    }
+                }
+                Item {
+                    anchors { left: info.right; leftMargin: 12; verticalCenter: info.verticalCenter; right: parent.right }
+                    height: info.height
+                    clip: true
+                    LinkWaveform {
+                        id: plot
+                        anchors.fill: parent
+                        seconds: page.span
+                        FrameAnimation {
+                            running: page.visible && plot.visible && !!lane.d.uid && (!!lane.d.hasDetail || !!lane.d.gridBeats || !!lane.d.loopEnd || !!lane.d.cues)
+                            onTriggered: plot.sample(network, lane.d.uid, lane.d.position || 0)
+                        }
+                        visible: !!lane.d.uid && (!!lane.d.hasDetail || !!lane.d.gridBeats || !!lane.d.loopEnd || !!lane.d.cues?.length)
+                    }
+                    Rectangle { anchors.horizontalCenter: parent.horizontalCenter; width: 2; height: parent.height; color: UiTheme.textPrimary; visible: plot.visible }
+                    Detail {
+                        anchors.centerIn: parent
+                        visible: !plot.visible
+                        text: lane.d.detail || (lane.d.track ? qsTr("Keine Detailwellenform") : qsTr("Kein Track geladen"))
+                        color: UiTheme.textMuted
+                    }
+                    WheelHandler {
+                        acceptedModifiers: Qt.ControlModifier
+                        onWheel: event => page.zoom(event.angleDelta.y > 0)
+                    }
+                }
+            }
+        }
+        ListView {
+            id: devices
+            visible: count > 0
+            Layout.fillWidth: true
+            Layout.preferredHeight: Math.min(contentHeight, 100)
+            model: page.others.length
+            clip: true
+            spacing: 4
+            Controls.ScrollBar.vertical: UiScrollBar {}
+            delegate: Rectangle {
+                id: unit
+                required property int index
+                readonly property var d: page.others[index] || ({})
+                width: devices.width - 8
+                height: controls.implicitHeight + 10
+                color: UiTheme.surface
+                ColumnLayout {
+                    id: controls
+                    anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; margins: 10 }
+                    spacing: 4
+                    RowLayout {
+                        spacing: 8
+                        Detail { text: unit.d.model || ""; font.weight: Font.DemiBold; color: UiTheme.textPrimary }
+                        Detail { text: [unit.d.ip,unit.d.software,unit.d.version,unit.d.stageStatus].filter(Boolean).join(" · "); Layout.fillWidth: true; color: UiTheme.textMuted }
+                        Detail { visible: !!unit.d.master; text: "MASTER"; color: UiTheme.warning }
+                        Detail { visible: !!unit.d.sync; text: "SYNC" }
+                        Detail { visible: !!unit.d.channels; text: "ON AIR"; font.pixelSize: 11 }
+                        Repeater {
+                            model: unit.d.channels || []
+                            delegate: Rectangle {
+                                required property int index
+                                required property bool modelData
+                                implicitWidth: 32
+                                implicitHeight: 20
+                                radius: 4
+                                color: modelData ? UiTheme.play : UiTheme.surfaceRaised
+                                Detail { anchors.centerIn: parent; text: parent.index + 1; color: parent.modelData ? UiTheme.background : UiTheme.textSecondary }
+                            }
+                        }
+                        Detail { text: unit.d.faderCommand || ""; color: UiTheme.productAccent }
+                        Detail { visible: unit.d.handoff > 0 && unit.d.handoff < 255; text: "MASTER → " + unit.d.handoff }
+                        Repeater {
+                            model: unit.d.barBeat > 0 && unit.d.barBeat <= 4 ? 4 : 0
+                            delegate: Rectangle {
+                                required property int index
+                                implicitWidth: 12
+                                implicitHeight: 5
+                                radius: 2
+                                color: unit.d.barBeat === index + 1 ? UiTheme.productAccent : UiTheme.textMuted
+                            }
+                        }
+                        Detail { visible: !!unit.d.bpm || !!unit.d.mixer; text: "LINK  " + (unit.d.bpm ? Number(unit.d.bpm).toFixed(2) : "–") + " BPM"; font.weight: Font.DemiBold }
+                        Button {
+                            visible: !!unit.d.canStage
+                            density: "compact"
+                            text: unit.d.listening ? qsTr("Status trennen") : qsTr("Deckstatus abrufen")
+                            onClicked: network.stage(unit.d.uid)
                         }
                     }
                     RowLayout {
-                        visible: !!row.d.track
-                        Detail {
-                            Layout.fillWidth: true
-                            text: [row.d.artist,row.d.title || (row.d.protocol === "StageLinQ" ? "–" : "Track #" + row.d.track),row.d.key].filter(Boolean).join("  ·  ")
-                            font.pixelSize: 16
-                            color: UiTheme.textPrimary
-                            font.weight: Font.Medium
+                        visible: !!unit.d.mix
+                        Repeater {
+                            model: unit.d.mix?.strips || []
+                            delegate: RowLayout {
+                                required property int index
+                                required property var modelData
+                                Detail { text: "CH " + (index + 1); color: modelData.cue ? UiTheme.warning : UiTheme.textSecondary }
+                                Rectangle {
+                                    Layout.fillWidth: true
+                                    implicitHeight: 5
+                                    color: UiTheme.surfaceRaised
+                                    Rectangle { width: parent.width * modelData.fader / 255; height: parent.height; color: UiTheme.deckB }
+                                }
+                            }
                         }
                         Detail {
-                            text: (row.d.approx ? "≈ " : "") + (row.d.position === undefined ? "–:––" : page.time(row.d.position))
-                                + " / " + (row.d.duration ? page.time(row.d.duration) : "–:––")
+                            text: unit.d.mix ? "XF " + unit.d.mix.cross + "   MASTER " + unit.d.mix.master
+                                + "   FX " + (unit.d.mix.fxOn ? "ON" : "OFF") + "  " + Math.round(100 * unit.d.mix.depth / 255) + "%  "
+                                + [unit.d.mix.low ? "LO" : "", unit.d.mix.mid ? "MID" : "", unit.d.mix.high ? "HI" : ""].filter(Boolean).join(" ") : ""
                         }
+                    }
+                }
+            }
+        }
+        RowLayout {
+            visible: page.players.length > 0
+            spacing: 6
+            Repeater {
+                model: page.players.length
+                delegate: Rectangle {
+                    id: mini
+                    required property int index
+                    readonly property var d: page.players[index] || ({})
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 1
+                    implicitHeight: 88
+                    color: UiTheme.surface
+                    clip: true
+                    RowLayout {
+                        anchors { left: parent.left; right: parent.right; top: parent.top; margins: 6 }
+                        Detail { text: "D" + (mini.d.number || "–"); color: page.deckInk(mini.d.number); font.bold: true }
+                        Detail { Layout.fillWidth: true; text: mini.d.title || mini.d.model || ""; font.weight: Font.Medium }
+                        Detail { text: mini.d.duration ? page.time(mini.d.duration) : ""; font.pixelSize: 12 }
                     }
                     Item {
-                        Layout.fillWidth: true
-                        Layout.preferredHeight: 34
-                        visible: !!row.d.hasDetail || !!row.d.wave
+                        anchors { left: parent.left; right: parent.right; top: parent.top; topMargin: 27; bottom: parent.bottom; bottomMargin: 19 }
                         Image {
                             anchors.fill: parent
-                            visible: !row.d.hasDetail
-                            source: visible ? row.d.wave || "" : ""
+                            visible: !mini.d.hasDetail
+                            source: visible ? mini.d.wave || "" : ""
                             cache: false
-                            sourceClipRect: Qt.rect(0, 0, 400, 32)
+                            sourceClipRect: Qt.rect(0,0,400,32)
                         }
                         LinkWaveform {
                             id: overviewPlot
                             anchors.fill: parent
                             overview: true
-                            visible: !!row.d.hasDetail
+                            visible: !!mini.d.uid && (!!mini.d.hasDetail || !!mini.d.loopEnd || !!mini.d.cues?.length)
                         }
                         Rectangle {
                             height: parent.height
                             width: 2
                             color: UiTheme.textPrimary
-                            visible: row.d.position !== undefined && !!row.d.duration
-                            x: visible ? Math.max(0, Math.min(1, row.d.position / row.d.duration)) * (parent.width-width) : 0
+                            visible: mini.d.position !== undefined && !!mini.d.duration
+                            x: visible ? Math.max(0, Math.min(1, mini.d.position / (mini.d.waveSeconds || mini.d.duration))) * (parent.width-width) : 0
                         }
                     }
-                    Item {
-                        Layout.fillWidth: true
-                        Layout.preferredHeight: row.d.hasDetail ? 104 : 36
-                        visible: row.showTimeline
-                        LinkWaveform {
-                            id: scrollingPlot
-                            anchors.fill: parent
-                            seconds: page.span
-                            function refresh() { sample(network, row.d.uid || "", row.d.position || 0) }
-                            onSecondsChanged: if (visible && row.d) refresh()
-                        }
-                        FrameAnimation {
-                            // Jog positions also arrive while paused. sample() skips
-                            // unchanged frames before requesting a repaint.
-                            running: scrollingPlot.visible && page.visible && row.showTimeline
-                            onTriggered: scrollingPlot.refresh()
-                        }
-                        Rectangle {
-                            anchors.horizontalCenter: parent.horizontalCenter
-                            height: parent.height
-                            width: 2
-                            color: UiTheme.textPrimary
-                        }
-                    }
-                    RowLayout {
-                        visible: !!row.d.canShare || (!!row.d.track && row.d.protocol !== "StageLinQ")
-                        Detail {
-                            Layout.fillWidth: true
-                            text: [row.d.source ? qsTr("Quelle %1 · Slot %2").arg(row.d.source).arg(row.d.slot) : "",
-                                   row.d.gridBeats > 0 ? qsTr("Beatgrid · %1 Beats").arg(row.d.gridBeats)
-                                       : row.d.gridChecked ? qsTr("Kein Beatgrid verfügbar") : "",
-                                   row.d.beat ? "Beat " + row.d.beat + (row.d.barBeat ? " / " + row.d.barBeat : "") : "",
-                                   row.d.pitch !== undefined ? Number(row.d.pitch).toFixed(2)+" %" : "", row.d.detail].filter(Boolean).join("    ")
-                            color: UiTheme.textMuted
-                        }
-                        Button {
-                            visible: !!row.d.track && !!row.d.canShare
-                            density: "compact"
-                            text: qsTr("Neu abrufen")
-                            onClicked: network.retry(row.d.uid)
-                        }
-                        Button {
-                            visible: !!row.d.canShare && !network.shared && !network.libraryShared
-                            enabled: !!page.deck && page.deck.hasTrack && !page.deck.readOnlyExternalTrack
-                            density: "compact"
-                            text: qsTr("Track freigeben…")
-                            onClicked: page.confirm("share",row.d.uid)
-                        }
-                        Button {
-                            visible: !!row.d.canLoad
-                            text: qsTr("Auf Deck %1 laden…").arg(row.d.number || "")
-                            density: "compact"
-                            onClicked: page.confirm("load",row.d.uid)
-                        }
+                    function refresh() { if (overviewPlot && d.uid) overviewPlot.sample(network, d.uid, 0) }
+                    Component.onCompleted: refresh()
+                    onDChanged: refresh()
+                    Detail {
+                        anchors { bottom: parent.bottom; bottomMargin: 2; left: parent.left; leftMargin: 6; right: parent.right }
+                        text: mini.d.looping ? page.loopText(mini.d) : page.rhythm(mini.d)
+                        font.pixelSize: 11
+                        color: mini.d.looping ? UiTheme.warning : UiTheme.textMuted
                     }
                 }
             }

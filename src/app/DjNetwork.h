@@ -110,6 +110,8 @@ signals:
     void optionsChanged();
 private:
     bool overview = false;
+    QVariantList cues;
+    double loopStart = 0, loopEnd = 0, duration = 0;
     double seconds = 8, cursor = -1, lastSpan = 0;
     QByteArray columns, grid;
 };

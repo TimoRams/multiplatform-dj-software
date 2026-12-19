@@ -76,6 +76,10 @@ The server starts preparing waveform data on a file-info request or the first wa
 
 Some players send waveform, on-air or VBR notifications during loading. Sending a generic menu reply could leave an unexpected transaction ahead of the next answer. Those messages receive no response. A missing VBR seek table uses the [fixed 1604-byte compatibility payload](https://github.com/chrisle/rbxport/blob/e69b807757a543d9ee61ea1779e6a9070057d23f/crates/rbl-link/src/blobs.rs). No seek positions or proprietary phrase tags are generated. Audio is served as stored, so codec and sample-rate support still depend on the target player.
 
+## Live monitor
+
+While connected, use **Verbindung** to show network and sharing controls. The local 24-hour clock is independent of player time. Device numbers order the stacked waveforms and the overview strip. Use **+**, **−** or Ctrl + mouse wheel over a lane to set a common 2–32 second window. Open the **•••** menu for metadata, grid details, retrieval and permitted deck actions. Four player lanes and a mixer fit at 1280 × 720 with connection controls collapsed. Additional players are accessible by scrolling. Each waveform takes its height from the adjacent information block, independent of the number of decks.
+
 ## Cues and loops
 
 The library snapshot reads CuePoints, SavedLoops and local performance metadata. Single-track sharing takes the deck state at confirmation. Restart sharing when safe to include subsequent edits. Negative pre-roll points are omitted. Up to ten memory entries are shared, with saved loops taking priority. Hot cue numbers retain their slots. The [legacy record format](https://github.com/chrisle/rbxport/blob/e69b807757a543d9ee61ea1779e6a9070057d23f/crates/rbl-dbserver/src/legacy_cues.rs) uses 150 Hz frames and an inclusive last loop frame. Extended records carry milliseconds and UTF-16LE names. The player decides whether to auto-load hot cues. The share remains read-only. Player edits and separate hot cue banks are declined using the corresponding cue response.

@@ -936,9 +936,18 @@ void LinkWaveform::sample(DjNetwork* network, const QString& id, double position
     if (!overview && it->statusAt >= 0)
         position = it->playhead.position(network->elapsed.elapsed());
     const double next = overview ? 0 : position;
-    if (cursor == next && lastSpan == seconds && columns.constData() == it->columns.constData()
+    const auto markers = it->fields.value("cues").toList();
+    const auto loop = djlink::displayLoop(it->fields, it->grid);
+    const double in = loop.start, out = loop.end;
+    const double length = it->fields.value("duration").toDouble();
+    if (markers == cues && in == loopStart && out == loopEnd && length == duration
+        && cursor == next && lastSpan == seconds && columns.constData() == it->columns.constData()
         && grid.constData() == it->grid.constData())
         return;
+    cues = markers;
+    loopStart = in;
+    loopEnd = out;
+    duration = length;
     cursor = next;
     lastSpan = seconds;
     columns = it->columns;
@@ -949,9 +958,9 @@ void LinkWaveform::sample(DjNetwork* network, const QString& id, double position
 void LinkWaveform::paint(QPainter* painter)
 {
     const int w = int(width()), h = int(height()), count = columns.size() / 2;
-    if ((!count && (overview || grid.isEmpty())) || w < 1 || h < 2 || !std::isfinite(cursor))
+    if ((!count && overview && duration <= 0) || w < 1 || h < 2 || !std::isfinite(cursor))
         return;
-    const double span = overview ? count : qBound(2., seconds, 32.) * 150;
+    const double span = overview ? (count ? count : duration * 150) : qBound(2., seconds, 32.) * 150;
     const double start = overview ? 0 : cursor * 150 - span / 2;
     const double scale = w / span;
     const int center = overview ? h : h / 2;
@@ -999,4 +1008,97 @@ void LinkWaveform::paint(QPainter* painter)
             painter->fillRect(x, h - (bar ? 6 : 3), bar ? 3 : 1, bar ? 6 : 3, ink);
         }
     }
+    if (cues.isEmpty() && loopEnd <= loopStart)
+        return;
+    // Quantize only once, using the same rounding as the grid lines.
+    auto xAt = [&](double time) { return qRound((time * 150 - start) * scale); };
+    auto shade = [&](int a, int b, QColor ink, bool active) {
+        if (b < 0 || a >= w)
+            return;
+        const int left = qMax(0, a), right = qMin(w, b);
+        QColor wash = ink;
+        wash.setAlpha(active ? 55 : 18);
+        painter->fillRect(left, 0, qMax(1, right - left), h, wash);
+        const int border = active ? 2 : 1;
+        painter->fillRect(left, active ? 0 : h - 2, right - left, 2, ink);
+        painter->fillRect(a, 0, border, h, ink);
+        painter->fillRect(b, 0, border, h, ink);
+        if (active) {
+            painter->fillRect(a, h - 3, 8, 3, ink);
+            painter->fillRect(b - 6, h - 3, 8, 3, ink);
+        }
+    };
+    struct Tag {
+        int x;
+        QColor ink;
+        QString text, name;
+    };
+    QList<Tag> hot, memory;
+    for (const auto& value : std::as_const(cues)) {
+        const auto cue = value.toMap();
+        const int slot = cue.value("slot").toInt();
+        const double time = cue.value("ms").toDouble() / 1000;
+        const double end = cue.value("endMs").toDouble() / 1000;
+        QColor ink(cue.value("color").toString());
+        if (!ink.isValid())
+            ink = slot ? QColor("#63e2ac") : QColor("#ffd086");
+        ink.setAlpha(255);
+        if (ink.lightness() < 90)
+            ink.setHsl(ink.hslHue(), ink.hslSaturation(), 130);
+        const int x = xAt(time);
+        if (end > time)
+            shade(x, xAt(end), ink, false);
+        if (x >= 0 && x < w)
+            (slot ? hot : memory).append(Tag{x, ink, slot ? QString::number(slot) : end > time ? "L" : "M",
+                                            cue.value("label").toString()});
+    }
+    if (loopEnd > loopStart)
+        shade(xAt(loopStart), xAt(loopEnd), QColor("#ffba52"), true);
+
+    auto font = painter->font();
+    font.setPixelSize(overview ? 11 : 12);
+    font.setWeight(QFont::Bold);
+    painter->setFont(font);
+    const int height = overview ? 16 : 19;
+    const QColor dark(10, 11, 14, 230);
+    auto drawLane = [&](QList<Tag>& tags, bool top) {
+        std::stable_sort(tags.begin(), tags.end(), [](const Tag& a, const Tag& b) { return a.x < b.x; });
+        const int y = top ? 0 : h - height;
+        const int edge = top ? height : y - 1;
+        const int step = height + 3;
+        int free = 0;
+        for (int i = 0; i < tags.size(); ++i) {
+            const auto& tag = tags[i];
+            const int x = tag.x;
+            // Keep the stem at the exact sample even if neighbouring badges
+            // need to move to stay legible near either edge of the viewport.
+            const int limit = w - height - (tags.size() - i - 1) * step;
+            const int left = qMax(free, qMin(x + 2, limit));
+            const int next = i + 1 < tags.size() ? qMin(tags[i+1].x, limit + step) : w;
+            const int room = qMin(125, next - left - height - 12);
+            const auto name = !overview && room > 24
+                ? painter->fontMetrics().elidedText(tag.name, Qt::ElideRight, room) : QString{};
+            const int extra = name.isEmpty() ? 0 : painter->fontMetrics().horizontalAdvance(name) + 10;
+            free = left + step + extra;
+            const int inset = qMin(height, h / 3);
+            painter->fillRect(x - 1, inset, 3, h - 2 * inset, dark);
+            painter->fillRect(x, inset, 1, h - 2 * inset, tag.ink);
+            if (left + height > w)
+                continue;
+            painter->fillRect(qMin(x, left), edge, qAbs(left - x) + 1, 1, tag.ink);
+            const QRect badge(left, y, height, height);
+            painter->fillRect(badge.adjusted(-1, -1, 1, 1), dark);
+            painter->fillRect(badge, tag.ink);
+            painter->setPen(qGray(tag.ink.rgb()) > 135 ? Qt::black : Qt::white);
+            painter->drawText(badge, Qt::AlignCenter, tag.text);
+            if (extra) {
+                const QRect label(left + height, y, extra, height);
+                painter->fillRect(label, dark);
+                painter->setPen(Qt::white);
+                painter->drawText(label, Qt::AlignCenter, name);
+            }
+        }
+    };
+    drawLane(hot, true);
+    drawLane(memory, false);
 }
