@@ -42,6 +42,7 @@ Rectangle {
     Flickable {
         id: railFlick
         anchors.fill: parent
+        anchors.bottomMargin: drives.height
         contentHeight: tiles.height
         clip: true
         interactive: contentHeight > height
@@ -67,41 +68,6 @@ Rectangle {
             checked: rail.browser.workspaceLocalRbActive
             onClicked: if (!rail.browser.openWorkspaceProvider("local-rb"))
                 window.openLibrarySourceView()
-        }
-        LibraryTile {
-            objectName: "librarySourceUsb"
-            text: qsTr("USB")
-            Accessible.name: qsTr("USB Devices")
-            iconKind: "usb"
-            checked: !!rail.browser.workspacePhysicalSourceId
-            onClicked: devicesMenu.popup()
-
-            Controls.Menu {
-                id: devicesMenu
-                Instantiator {
-                    model: rail.browser.workspaceUsbDevices
-                    onObjectAdded: (index, item) => devicesMenu.insertItem(index, item)
-                    onObjectRemoved: (index, item) => devicesMenu.removeItem(item)
-                    Controls.MenuItem {
-                        required property var modelData
-                        required property int index
-                        text: modelData.name + (modelData.libraryAvailable
-                            ? (modelData.libraryType === "rekordboxDeviceLibraryPlus"
-                                ? qsTr(" · OneLibrary") : qsTr(" · RB Device Library"))
-                            : qsTr(" · Library unavailable")) + (rail.browser.workspaceUsbDevices.some(
-                                other => other.id !== modelData.id && other.name === modelData.name)
-                                    ? qsTr(" (USB %1)").arg(index + 1) : "")
-                        enabled: modelData.ready && modelData.libraryAvailable
-                        checkable: true
-                        checked: rail.browser.workspacePhysicalSourceId === modelData.id
-                        onTriggered: rail.browser.openWorkspaceProvider(modelData.id)
-                    }
-                }
-                Controls.MenuItem {
-                    text: rail.browser.workspaceUsbDevices.length ? qsTr("Manage USB devices…") : qsTr("No USB devices · Open Source…")
-                    onTriggered: window.openLibrarySourceView()
-                }
-            }
         }
         LibraryTile {
             id: filesTile
@@ -143,6 +109,28 @@ Rectangle {
         }
     }
 
+    NavigationTile {
+        id: drives
+        objectName: "libraryDrivesToggle"
+        anchors.bottom: parent.bottom
+        width: rail.width
+        height: rail.tileHeight
+        text: qsTr("Drives")
+        Accessible.name: text
+        iconKind: "usb"
+        checked: rail.browser.drivesOpen
+        onClicked: rail.browser.drivesOpen = !rail.browser.drivesOpen
+        UiIcon {
+            anchors.right: parent.right
+            anchors.rightMargin: 2
+            y: Math.round((parent.height - height) / 2) - 7
+            width: 14
+            height: width
+            kind: drives.checked ? "chevronLeft" : "chevronRight"
+            ink: drives.labelColor
+        }
+    }
+
     Controls.Dialog {
         id: syncDialog
         title: qsTr("Sync Manager")
@@ -166,9 +154,9 @@ Rectangle {
                     : qsTr("Select a playlist in Collection to export it.")
             }
             Button {
-                text: qsTr("Playlist auf RB USB exportieren…")
+                text: qsTr("Playlist auf USB exportieren…")
                 variant: "primary"
-                enabled: rail.browser.workspaceCanExport && rail.browser.rbUsbExporterAvailable
+                enabled: rail.browser.workspaceCanExport && rail.browser.usbExporterAvailable
                 onClicked: {
                     syncDialog.close()
                     rail.browser.openRbUsbExport()
@@ -176,7 +164,7 @@ Rectangle {
             }
             Controls.Label {
                 Layout.fillWidth: true
-                visible: !rail.browser.rbUsbExporterAvailable
+                visible: !rail.browser.usbExporterAvailable
                 wrapMode: Text.WordWrap
                 text: qsTr("Dieser Build enthält den direkten Player-Export noch nicht.")
             }

@@ -27,6 +27,10 @@ Rectangle {
     // ── External API ───────────────────────────────────────────────────────
     readonly property bool workspaceMode: window && window.libraryWorkspaceActive === true
     readonly property bool workspaceDualDeck: workspaceMode && window.libraryDualDeck === true
+    property bool drivesOpen: false
+    property int drivesWidth: 250
+    property var openDrives: ({})
+    readonly property int drivesLimit: Math.max(204, Math.min(460, Math.floor(width * 0.35)))
     property bool workspaceTreeVisible: true
     readonly property var columnSpecs: ({
         artwork: { label: qsTr("Cover"), width: 44 },
@@ -204,18 +208,19 @@ Rectangle {
         rbPlaylistExportDialog.open()
     }
 
-    readonly property bool rbUsbExporterAvailable: !!libraryDb && libraryDb.rbUsbExportAvailable()
+    readonly property bool usbExporterAvailable: !!libraryDb
 
     function openRbUsbExport(playlistId = currentPlaylistId, playlistName = currentPlaylistName) {
-        if (!rbUsbExporterAvailable || !playlistId || libraryDb.healthBusy)
+        if (!usbExporterAvailable || !playlistId || libraryDb.healthBusy)
             return
         rbUsbExportDialog.playlistId = playlistId
         rbUsbExportDialog.trackId = ""
         rbUsbExportDialog.selectionName = playlistName
+        rbUsbExportDialog.deviceId = ""
         rbUsbExportDialog.open()
     }
 
-    readonly property bool canExportContextTrack: rbUsbExporterAvailable && !!ctxTrackId
+    readonly property bool canExportContextTrack: usbExporterAvailable && !!ctxTrackId
         && !!ctxFilePath && !isExternalTrack(ctxTrackId)
 
     function openRbUsbTrackExport() {
@@ -224,6 +229,7 @@ Rectangle {
         rbUsbExportDialog.playlistId = ""
         rbUsbExportDialog.trackId = ctxTrackId
         rbUsbExportDialog.selectionName = ctxTitle
+        rbUsbExportDialog.deviceId = ""
         rbUsbExportDialog.open()
     }
 
@@ -794,7 +800,7 @@ Rectangle {
     }
 
     function isExternalTrack(trackId) {
-        return !!trackId && (trackId.startsWith("rekordbox:") || trackId.startsWith("local-rb:"))
+        return !!trackId && (trackId.startsWith("engine:") || trackId.startsWith("rekordbox:") || trackId.startsWith("local-rb:"))
     }
 
     function autoPlayRows() {
@@ -2586,6 +2592,7 @@ Rectangle {
 
     Component.onCompleted: {
         if (typeof settingsManager !== "undefined" && settingsManager) {
+            drivesWidth = Math.max(204, Math.min(460, Number(settingsManager.getUiState("libraryDrivesWidth", "250")) || 250))
             workspaceTreeWidth = Math.max(154, Math.min(360, Number(settingsManager.getUiState("libraryTreeWidth", "216")) || 216))
             workspaceInspectorWidth = Math.max(168, Math.min(340, Number(settingsManager.getUiState("libraryInspectorWidth", "214")) || 214))
             workspaceInspectorVisible = settingsManager.getUiState("libraryInspectorVisible", "true") !== "false"
@@ -5170,6 +5177,7 @@ Rectangle {
     component WorkspaceResizeHandle: MouseArea {
         id: resizeHandle
         required property bool inspector
+        property bool drives: false
         property real startX
         property real startWidth
         width: 7
@@ -5181,7 +5189,7 @@ Rectangle {
         hoverEnabled: true
         preventStealing: true
         cursorShape: Qt.SplitHCursor
-        Accessible.name: inspector ? qsTr("Breite der Track-Details") : qsTr("Breite des Quellenbaums")
+        Accessible.name: drives ? qsTr("Breite der Laufwerke") : inspector ? qsTr("Breite der Track-Details") : qsTr("Breite des Quellenbaums")
 
         onPressed: mouse => {
             startX = mapToItem(libraryRoot, mouse.x, mouse.y).x
@@ -5191,7 +5199,9 @@ Rectangle {
             if (!pressed)
                 return
             const delta = mapToItem(libraryRoot, mouse.x, mouse.y).x - startX
-            if (inspector)
+            if (drives)
+                libraryRoot.drivesWidth = Math.round(Math.max(204, Math.min(libraryRoot.drivesLimit, startWidth + delta)))
+            else if (inspector)
                 libraryRoot.workspaceInspectorWidth = Math.round(Math.max(168,
                     Math.min(libraryRoot.workspaceInspectorLimit, startWidth - delta)))
             else
@@ -5202,7 +5212,9 @@ Rectangle {
         onCanceled: saveWidth()
 
         function saveWidth() {
-            if (inspector)
+            if (drives)
+                libraryRoot.saveWorkspacePanelSetting("libraryDrivesWidth", libraryRoot.drivesWidth)
+            else if (inspector)
                 libraryRoot.saveWorkspacePanelSetting("libraryInspectorWidth", libraryRoot.workspaceInspectorWidth)
             else
                 libraryRoot.saveWorkspacePanelSetting("libraryTreeWidth", libraryRoot.workspaceTreeWidth)
@@ -5229,8 +5241,279 @@ Rectangle {
         }
 
         Rectangle {
+            objectName: "workspaceDrives"
+            visible: libraryRoot.workspaceMode && libraryRoot.drivesOpen
+            Layout.preferredWidth: Math.min(libraryRoot.drivesWidth, libraryRoot.drivesLimit)
+            Layout.minimumWidth: Layout.preferredWidth
+            Layout.maximumWidth: Layout.preferredWidth
+            WorkspaceResizeHandle { objectName: "drivesResize"; inspector: false; drives: true }
+            Layout.fillHeight: true
+            color: Design.UiTheme.navigationSurface
+            Rectangle {
+                anchors.right: parent.right
+                width: 1
+                height: parent.height
+                color: libraryRoot.borderSub
+            }
+            ColumnLayout {
+                anchors.fill: parent
+                anchors.margins: 8
+                spacing: 4
+                RowLayout {
+                    Layout.fillWidth: true
+                    Text {
+                        Layout.fillWidth: true
+                        text: qsTr("Drives") + "  ·  " + libraryRoot.workspaceUsbDevices.length
+                        font.weight: Font.DemiBold
+                        font.pixelSize: 13
+                        color: libraryRoot.textPrimary
+                    }
+                    Design.IconButton {
+                        glyph: "sync"
+                        variant: "ghost"
+                        density: "compact"
+                        Accessible.name: qsTr("Laufwerke aktualisieren")
+                        ToolTip.visible: hovered
+                        ToolTip.text: Accessible.name
+                        onClicked: deviceLibraryManager.rescanNow()
+                    }
+                }
+                ListView {
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    clip: true
+                    spacing: 4
+                    model: libraryRoot.workspaceUsbDevices
+                    ScrollBar.vertical: Design.UiScrollBar {}
+                    Text {
+                        visible: parent.count === 0
+                        width: parent.width
+                        text: qsTr("Kein USB-Laufwerk verbunden")
+                        color: libraryRoot.textSecond
+                        font.pixelSize: 12
+                        wrapMode: Text.WordWrap
+                    }
+                    delegate: ColumnLayout {
+                        id: driveRow
+                        required property var modelData
+                        readonly property var drive: modelData
+                        readonly property bool active: libraryRoot.workspacePhysicalSourceId === drive.id
+                        readonly property bool expanded: libraryRoot.openDrives[drive.id] ?? active
+                        property var folders: ({})
+                        readonly property var playlists: expanded && drive.libraryAvailable
+                            ? deviceLibraryManager.playlistsForDevice(drive.id) : []
+                        readonly property bool blank: drive.ready && drive.libraryType === "genericUsb"
+                        readonly property bool writable: drive.ready && !drive.volumeReadOnly
+                            && !drive.operationPending && !drive.scanning && !drive.recoveryRequired
+                        width: ListView.view.width - 6
+                        spacing: 4
+                        ItemDelegate {
+                            objectName: "driveRow_" + driveRow.drive.libraryType
+                            Layout.fillWidth: true
+                            implicitHeight: 48
+                            padding: 6
+                            Accessible.name: driveRow.drive.name + " " + formatLabel.text
+                            ToolTip.visible: hovered && !!driveRow.drive.mountPath
+                            ToolTip.text: driveRow.drive.mountPath || ""
+                            onClicked: {
+                                const state = Object.assign({}, libraryRoot.openDrives)
+                                state[driveRow.drive.id] = !driveRow.expanded
+                                libraryRoot.openDrives = state
+                            }
+                            background: Rectangle {
+                                radius: Design.UiTheme.controlRadius
+                                color: libraryRoot.workspacePhysicalSourceId === driveRow.drive.id
+                                    ? Design.UiTheme.blueDim : parent.hovered || parent.down
+                                    ? Design.UiTheme.panelRaised : "transparent"
+                                border.width: parent.visualFocus ? 1 : 0
+                                border.color: Design.UiTheme.focus
+                            }
+                            contentItem: RowLayout {
+                                spacing: 5
+                                Design.UiIcon {
+                                    kind: driveRow.expanded ? "chevronDown" : "chevronRight"
+                                    implicitWidth: 18
+                                }
+                                ColumnLayout {
+                                    spacing: 2
+                                    Text {
+                                        Layout.fillWidth: true
+                                        text: driveRow.drive.name
+                                        textFormat: Text.PlainText
+                                        color: libraryRoot.textPrimary
+                                        font.pixelSize: 12
+                                        font.weight: Font.DemiBold
+                                        elide: Text.ElideMiddle
+                                    }
+                                    Text {
+                                        id: formatLabel
+                                        Layout.fillWidth: true
+                                        text: !driveRow.drive.ready ? qsTr("Nicht eingebunden")
+                                            : driveRow.drive.libraryType === "engineDj" ? "Engine DJ"
+                                            : driveRow.drive.hasEngine ? "rekordbox + Engine DJ"
+                                            : driveRow.drive.libraryType === "rekordboxDeviceLibraryPlus" ? "rekordbox · OneLibrary"
+                                            : driveRow.drive.libraryType === "rekordboxLegacy" ? "rekordbox · Legacy"
+                                            : qsTr("USB · %1").arg(driveRow.drive.fileSystemType || "")
+                                        color: libraryRoot.textSecond
+                                        font.pixelSize: 11
+                                        elide: Text.ElideRight
+                                    }
+                                }
+                            }
+                        }
+                        ColumnLayout {
+                            visible: driveRow.expanded
+                            Layout.fillWidth: true
+                            Layout.leftMargin: 8
+                            spacing: 4
+                            Text {
+                                Layout.fillWidth: true
+                                text: driveRow.drive.libraryAvailable && !driveRow.drive.operationPending
+                                    ? (driveRow.drive.trackCount === 1 ? qsTr("1 Track") : qsTr("%1 Tracks").arg(driveRow.drive.trackCount))
+                                        + "  ·  " + (driveRow.drive.playlistCount === 1 ? qsTr("1 Playlist")
+                                            : qsTr("%1 Playlists").arg(driveRow.drive.playlistCount))
+                                    : driveRow.drive.status || ""
+                                textFormat: Text.PlainText
+                                color: libraryRoot.textSecond
+                                wrapMode: Text.Wrap
+                                font.pixelSize: 11
+                            }
+                            Design.Button {
+                                Layout.fillWidth: true
+                                objectName: "driveBrowseLibrary"
+                                visible: driveRow.drive.libraryAvailable
+                                density: "compact"
+                                text: qsTr("Alle Tracks")
+                                checked: driveRow.active && libraryRoot.usbBrowseMode === "tracks"
+                                onClicked: {
+                                    if (libraryRoot.openWorkspaceProvider(driveRow.drive.id))
+                                        libraryRoot.openUsbAllTracks()
+                                }
+                            }
+                            Text {
+                                visible: driveRow.drive.libraryAvailable
+                                text: driveRow.playlists.length ? qsTr("Playlists") : qsTr("Keine Playlists")
+                                color: libraryRoot.textSecond
+                                font.pixelSize: 11
+                                font.weight: Font.DemiBold
+                                Layout.topMargin: 3
+                            }
+                            ListView {
+                                id: driveLists
+                                visible: count > 0
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: Math.min(count * 30, Math.max(90, libraryRoot.height * 0.4))
+                                model: libraryRoot.buildWorkspaceUsbTree(driveRow.playlists, driveRow.folders)
+                                clip: true
+                                interactive: contentHeight > height
+                                ScrollBar.vertical: Design.UiScrollBar {}
+                                delegate: ItemDelegate {
+                                    id: driveList
+                                    required property var modelData
+                                    readonly property var entry: modelData.entry
+                                    readonly property bool selected: driveRow.active
+                                        && libraryRoot.usbBrowseMode === "playlistTracks"
+                                        && libraryRoot.usbPreviewPlaylistId === entry.id
+                                    objectName: "drivePlaylist"
+                                    width: driveLists.width - 6
+                                    height: 30
+                                    leftPadding: 5 + Math.min(6, entry.depth) * 12
+                                    rightPadding: 6
+                                    Accessible.name: entry.name
+                                    ToolTip.visible: hovered && driveTitle.truncated
+                                    ToolTip.text: entry.name
+                                    background: Rectangle {
+                                        radius: Design.UiTheme.compactRadius
+                                        color: driveList.selected ? Design.UiTheme.blueDim
+                                            : driveList.hovered || driveList.down ? Design.UiTheme.panelRaised : "transparent"
+                                        border.width: driveList.visualFocus ? 1 : 0
+                                        border.color: Design.UiTheme.focus
+                                    }
+                                    contentItem: RowLayout {
+                                        spacing: 6
+                                        Design.UiIcon {
+                                            kind: driveList.entry.folder
+                                                ? (driveRow.folders[driveList.entry.id] ? "chevronDown" : "chevronRight") : "playlist"
+                                            ink: driveList.selected ? libraryRoot.accentBlue : libraryRoot.textSecond
+                                        }
+                                        Text {
+                                            id: driveTitle
+                                            Layout.fillWidth: true
+                                            text: driveList.entry.name
+                                            textFormat: Text.PlainText
+                                            color: libraryRoot.textPrimary
+                                            elide: Text.ElideRight
+                                            font.pixelSize: 12
+                                        }
+                                        Text {
+                                            visible: !driveList.entry.folder
+                                            text: driveList.entry.trackCount
+                                            color: libraryRoot.textSecond
+                                            font.pixelSize: 11
+                                        }
+                                    }
+                                    onClicked: {
+                                        const item = entry
+                                        if (item.folder) {
+                                            const state = Object.assign({}, driveRow.folders)
+                                            state[item.id] = !state[item.id]
+                                            driveRow.folders = state
+                                        } else if (libraryRoot.openWorkspaceProvider(driveRow.drive.id)) {
+                                            libraryRoot.openUsbPlaylistTracks(item, "source")
+                                        }
+                                    }
+                                }
+                            }
+                            Design.Button {
+                                Layout.fillWidth: true
+                                objectName: "driveCreateLibrary"
+                                visible: driveRow.writable && driveRow.blank
+                                enabled: !!libraryDb && !libraryDb.healthBusy
+                                text: qsTr("Library erstellen…")
+                                density: "compact"
+                                onClicked: {
+                                    rbUsbExportDialog.playlistId = ""
+                                    rbUsbExportDialog.trackId = ""
+                                    rbUsbExportDialog.selectionName = driveRow.drive.name
+                                    rbUsbExportDialog.deviceId = driveRow.drive.id
+                                    rbUsbExportDialog.open()
+                                }
+                            }
+                            Design.Button {
+                                Layout.fillWidth: true
+                                visible: driveRow.writable && libraryRoot.workspaceCanExport
+                                    && (driveRow.blank || driveRow.drive.libraryAvailable)
+                                enabled: !!libraryDb && !libraryDb.healthBusy
+                                text: qsTr("Playlist exportieren…")
+                                density: "compact"
+                                onClicked: {
+                                    libraryRoot.openRbUsbExport()
+                                    rbUsbExportDialog.deviceId = driveRow.drive.id
+                                }
+                            }
+                            Design.UsbDeviceAction {
+                                Layout.fillWidth: true
+                                device: driveRow.drive
+                                text: pending ? "…" : canMount ? qsTr("Einbinden") : qsTr("Zum Auswerfen halten")
+                                onMountRequested: deviceLibraryManager.mountDevice(deviceId)
+                                onEjectRequested: deviceLibraryManager.ejectDevice(deviceId)
+                            }
+                        }
+                    }
+                }
+                Design.Button {
+                    Layout.fillWidth: true
+                    variant: "ghost"
+                    text: qsTr("Geräte verwalten…")
+                    onClicked: window.openLibrarySourceView()
+                }
+            }
+        }
+
+        Rectangle {
             objectName: "workspaceExternalSidebar"
             visible: libraryRoot.workspaceMode && libraryRoot.activeTab === "usb" && libraryRoot.workspaceTreeVisible
+                     && (!libraryRoot.drivesOpen || libraryRoot.workspaceLocalRbActive)
             Layout.preferredWidth: libraryRoot.sidebarW
             Layout.minimumWidth: Layout.preferredWidth
             Layout.maximumWidth: Layout.preferredWidth
@@ -5377,11 +5660,12 @@ Rectangle {
                                 anchors.leftMargin: 4 + usbTreeRow.displayedDepth * usbTreeRow.step
                                 anchors.rightMargin: 5
                                 spacing: 4
-                                Text {
-                                    Layout.preferredWidth: 12
-                                    horizontalAlignment: Text.AlignHCenter
-                                    text: usbTreeRow.entry.folder ? (usbTreeRow.expanded ? "▾" : "▸") : ""
-                                    color: libraryRoot.textSecond
+                                Design.UiIcon {
+                                    visible: usbTreeRow.entry.folder
+                                    Layout.preferredWidth: 18
+                                    Layout.preferredHeight: 18
+                                    kind: usbTreeRow.expanded ? "chevronDown" : "chevronRight"
+                                    ink: libraryRoot.textPrimary
                                 }
                                 Text {
                                     text: usbTreeRow.entry.folder ? "▰" : "≡"
@@ -8180,7 +8464,7 @@ Rectangle {
                                 Row {
                                     visible: !libraryRoot.workspaceColumnTable
                                     anchors.left: parent.left; anchors.leftMargin: 10; anchors.verticalCenter: parent.verticalCenter; spacing: 5
-                                    Text { text: "SORT"; color: libraryRoot.textDim; font.pixelSize: window.sp(9); font.bold: true }
+                                    Text { anchors.verticalCenter: parent.verticalCenter; text: qsTr("Sortieren"); color: Design.UiTheme.textMuted; font.pixelSize: Design.UiTheme.fontMetadata }
                                     SortPill { label: "Titel"; ascending: deviceLibraryManager ? deviceLibraryManager.sortAscending : true; isActive: deviceLibraryManager && deviceLibraryManager.sortField === "title"; onTapped: deviceLibraryManager.toggleSort("title") }
                                     SortPill { label: "Künstler"; ascending: deviceLibraryManager ? deviceLibraryManager.sortAscending : true; isActive: deviceLibraryManager && deviceLibraryManager.sortField === "artist"; onTapped: deviceLibraryManager.toggleSort("artist") }
                                     SortPill { label: "Album"; ascending: deviceLibraryManager ? deviceLibraryManager.sortAscending : true; isActive: deviceLibraryManager && deviceLibraryManager.sortField === "album"; onTapped: deviceLibraryManager.toggleSort("album") }
@@ -8388,7 +8672,7 @@ Rectangle {
                                                       ? libraryRoot.usbPreviewFolderEntries.length + " entries"
                                                       : (libraryRoot.usbPreviewPlaylist
                                                          ? (deviceLibraryManager
-                                                           ? deviceLibraryManager.trackCount + " tracks"
+                                                           ? (deviceLibraryManager.trackCount === 1 ? qsTr("1 Track") : qsTr("%1 Tracks").arg(deviceLibraryManager.trackCount))
                                                            : "")
                                                          : "")
                                                 color: libraryRoot.textDim
@@ -8807,8 +9091,8 @@ Rectangle {
             if (libraryRoot.workspaceCanImport)
                 items.push({ label: qsTr("Playlist oder RB XML importieren…"), handler: () => libraryRoot.openWorkspaceImport() })
             if (libraryRoot.workspaceCanExport) {
-                if (libraryRoot.rbUsbExporterAvailable)
-                    items.push({ label: qsTr("Auf RB USB exportieren…"), handler: () => libraryRoot.openRbUsbExport() })
+                if (libraryRoot.usbExporterAvailable)
+                    items.push({ label: qsTr("Auf USB exportieren…"), handler: () => libraryRoot.openRbUsbExport() })
                 items.push({ label: qsTr("Export playlist…"), handler: () => libraryRoot.openWorkspacePlaylistExport() })
                 items.push({ label: qsTr("Playlist als RB XML exportieren…"), handler: () => libraryRoot.openRbPlaylistExport() })
             }
@@ -8917,7 +9201,7 @@ Rectangle {
 
         MenuItem {
             id: singleTrackUsbExport
-            text: qsTr("Track auf RB USB exportieren…")
+            text: qsTr("Track auf USB exportieren…")
             visible: libraryRoot.canExportContextTrack
             enabled: visible && !libraryDb.healthBusy
             onTriggered: libraryRoot.openRbUsbTrackExport()
@@ -9302,8 +9586,8 @@ Rectangle {
             onTriggered: libraryRoot.openPlaylistExport(playlistContextMenu.targetId, playlistContextMenu.targetName)
         }
         MenuItem {
-            text: qsTr("Auf RB USB exportieren…")
-            visible: libraryRoot.rbUsbExporterAvailable
+            text: qsTr("Auf USB exportieren…")
+            visible: libraryRoot.usbExporterAvailable
             height: visible ? implicitHeight : 0
             enabled: !!libraryDb && !libraryDb.healthBusy
             contentItem: Text { text: parent.text; color: libraryRoot.textPrimary; font.pixelSize: window.sp(11); leftPadding: 12 }
@@ -9504,26 +9788,34 @@ Rectangle {
         }
     }
 
-    Dialog {
+    Design.UiDialog {
         id: rbUsbExportDialog
+        readonly property bool rbAvailable: !!libraryDb && libraryDb.rbUsbExportAvailable()
+        readonly property bool createOnly: !playlistId && !trackId
+        readonly property bool existing: !!target && target.libraryType !== "genericUsb"
+        readonly property bool engine: existing ? target.libraryType === "engineDj" : !rbAvailable || usbFormat.currentIndex === 1
         property string playlistId: ""
         property string trackId: ""
         property string selectionName: ""
         property string deviceId: ""
         readonly property var targets: libraryRoot.workspaceUsbDevices.filter(device =>
             device.ready && !device.volumeReadOnly && !device.operationPending
-            && !device.libraryAvailable && device.libraryType === "genericUsb")
+            && !device.scanning && !device.recoveryRequired
+            && (device.libraryType === "genericUsb" || (!createOnly && device.libraryAvailable
+                && (device.libraryType === "engineDj" || (rbAvailable && device.libraryType === "rekordboxDeviceLibraryPlus")))))
         readonly property var target: targets.find(device => device.id === deviceId) || null
-        title: trackId ? qsTr("Track auf RB USB exportieren") : qsTr("Playlist auf RB USB exportieren")
+        title: createOnly ? qsTr("Leere Library erstellen") : trackId ? qsTr("Track auf USB exportieren") : qsTr("Playlist auf USB exportieren")
         modal: true
         parent: Overlay.overlay
         anchors.centerIn: parent
         width: Math.min(460, parent.width - 24)
         standardButtons: Dialog.Cancel
-        onOpened: deviceId = ""
         contentItem: ColumnLayout {
+            spacing: Design.UiTheme.space4
             Label {
                 Layout.fillWidth: true
+                color: Design.UiTheme.textPrimary
+                font.weight: Font.DemiBold
                 text: rbUsbExportDialog.selectionName
                 textFormat: Text.PlainText
                 elide: Text.ElideRight
@@ -9531,7 +9823,29 @@ Rectangle {
             Label {
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
-                text: qsTr("Die Audiodateien und beide Player-Formate werden auf einen Stick ohne vorhandene Geräte-Library geschrieben.")
+                text: rbUsbExportDialog.createOnly ? qsTr("Eine leere Player-Library wird angelegt. Das Laufwerk wird nicht formatiert.")
+                    : rbUsbExportDialog.existing
+                      ? qsTr("Gleichnamige Playlists werden aktualisiert. Andere Playlists und vorhandene Audiodateien bleiben erhalten.")
+                      : qsTr("Neue Library mit Playlist und Audiodateien erstellen.")
+            }
+            Design.ComboBox {
+                id: usbFormat
+                visible: !rbUsbExportDialog.existing
+                Layout.fillWidth: true
+                Accessible.name: qsTr("Player-Format")
+                model: rbUsbExportDialog.rbAvailable
+                    ? ["rekordbox · OneLibrary + Device Library", "Engine DJ · Database2"] : ["Engine DJ · Database2"]
+            }
+            Label {
+                Layout.fillWidth: true
+                visible: rbUsbExportDialog.engine
+                wrapMode: Text.WordWrap
+                text: qsTr("Engine DJ · Experimentell. Vor dem Auftritt am Player prüfen. Keine vorberechneten Waveforms.")
+            }
+            Label {
+                Layout.fillWidth: true
+                text: rbUsbExportDialog.existing ? (rbUsbExportDialog.engine ? "Engine DJ" : "rekordbox") : qsTr("Ziel-Laufwerk")
+                color: Design.UiTheme.textSecondary
             }
             Design.ComboBox {
                 id: rbUsbTarget
@@ -9546,27 +9860,40 @@ Rectangle {
             Label {
                 Layout.fillWidth: true
                 visible: rbUsbExportDialog.targets.length === 0
-                text: qsTr("Kein beschreibbarer USB-Stick ohne Geräte-Library gefunden.")
+                text: qsTr("Kein passendes beschreibbares Laufwerk gefunden.")
                 wrapMode: Text.WordWrap
+            }
+            Label {
+                Layout.fillWidth: true
+                visible: !!rbUsbExportDialog.target
+                text: rbUsbExportDialog.target ? rbUsbExportDialog.target.mountPath : ""
+                textFormat: Text.PlainText
+                elide: Text.ElideMiddle
+                color: Design.UiTheme.textSecondary
             }
             Design.Button {
                 Layout.alignment: Qt.AlignRight
-                text: qsTr("Auf USB schreiben")
+                text: rbUsbExportDialog.createOnly ? qsTr("Library erstellen") : qsTr("Auf USB schreiben")
                 variant: "primary"
-                enabled: !!rbUsbExportDialog.target && !!libraryDb && !libraryDb.healthBusy
+                enabled: !!rbUsbExportDialog.target && !!libraryDb && !libraryDb.healthBusy && !deviceLibraryManager.usbWritesPending
                 onClicked: {
                     const target = rbUsbExportDialog.target
                     if (!target)
                         return
                     rbUsbExportDialog.close()
-                    const started = rbUsbExportDialog.trackId
+                    const started = rbUsbExportDialog.createOnly
+                        ? libraryDb.createPlayerUsb(target.mountPath, rbUsbExportDialog.engine)
+                        : rbUsbExportDialog.engine
+                        ? libraryDb.exportEngineUsb(rbUsbExportDialog.playlistId, rbUsbExportDialog.selectionName,
+                                                    rbUsbExportDialog.trackId, target.mountPath)
+                        : rbUsbExportDialog.trackId
                         ? libraryDb.exportRbUsbTrack(rbUsbExportDialog.trackId, target.mountPath)
                         : libraryDb.exportRbUsb(rbUsbExportDialog.playlistId, rbUsbExportDialog.selectionName, target.mountPath)
                     if (!started)
                         libraryRoot._showPlaylistFileResult(qsTr("Export fehlgeschlagen"),
                             qsTr("Der USB-Export ist momentan nicht verfügbar."), true)
                     else if (libraryDb.healthBusy)
-                        libraryRoot._showPlaylistFileResult(qsTr("RB-USB-Export läuft"),
+                        libraryRoot._showPlaylistFileResult(qsTr("USB-Export läuft"),
                             qsTr("BrockDJ kopiert die Songs und erstellt die Player-Datenbanken."), false)
                 }
             }
@@ -9690,9 +10017,11 @@ Rectangle {
         function onHealthTaskFinished(task, result) {
             if (task === "rbUsbExport") {
                 if (result.ok && deviceLibraryManager)
-                    deviceLibraryManager.rescanNow()
-                libraryRoot._showPlaylistFileResult(result.ok ? qsTr("RB USB fertig") : qsTr("Export fehlgeschlagen"),
-                    result.ok ? (result.tracks === 1
+                    deviceLibraryManager.refreshExport(result.mountPath)
+                libraryRoot._showPlaylistFileResult(result.ok ? qsTr("USB-Export fertig") : qsTr("Export fehlgeschlagen"),
+                    result.ok ? result.created ? qsTr("%1-Library erstellt.").arg(result.engine ? "Engine DJ" : "rekordbox")
+                              : result.engine ? qsTr("Engine DJ · %1 Tracks und eine Playlist exportiert.").arg(result.tracks)
+                              : (result.tracks === 1
                         ? qsTr("Ein Song und eine Playlist wurden für beide Player-Formate exportiert.")
                         : qsTr("%1 Songs und die Playlist wurden für beide Player-Formate exportiert.").arg(result.tracks))
                               : result.error, !result.ok)

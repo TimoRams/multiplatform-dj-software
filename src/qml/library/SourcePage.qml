@@ -41,7 +41,7 @@ Rectangle {
             return []
         const rows = []
         if (device.libraryAvailable) {
-            rows.push({id: device.id, title: device.libraryType === "rekordboxDeviceLibraryPlus"
+            rows.push({id: device.id, title: device.libraryType === "engineDj" ? "Engine DJ" : device.libraryType === "rekordboxDeviceLibraryPlus"
                 ? qsTr("OneLibrary") : qsTr("RB Device Library"), detail: device.status || qsTr("Tracks and playlists"), icon: "library"})
         }
         return rows

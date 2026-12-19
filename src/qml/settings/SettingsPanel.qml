@@ -2929,7 +2929,7 @@ Item {
                         }
                         RowLayout {
                             Layout.fillWidth: true
-                            ClockLabel { text: "Read USB libraries exported by rekordbox™" }
+                            ClockLabel { text: "Read rekordbox™ and Engine DJ USB libraries" }
                             ClockSwitch {
                                 objectName: "usbLibraryReadSwitch"
                                 checked: !!settingsManager && settingsManager.usbLibraryReadEnabled
@@ -2938,7 +2938,7 @@ Item {
                             }
                         }
                         ClockStatus {
-                            text: "Browse exported playlists and load tracks, cues and beat grids directly from a compatible USB device. Ordinary USB file browsing remains available when this is off."
+                            text: "Browse playlists and load tracks. Engine DJ libraries are read-only and currently load without cues or beat grids. Ordinary USB file browsing remains available when this is off."
                         }
                         RowLayout {
                             Layout.fillWidth: true

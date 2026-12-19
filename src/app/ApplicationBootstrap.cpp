@@ -55,6 +55,7 @@
 #include "audio/TimeStretchProcessor.h"
 #include "library/LibraryManager.h"
 #include "library/devices/DeviceLibraryManager.h"
+#include "library/usb/PlayerUsbExport.h"
 #include "library/MediaIoScheduler.h"
 #include "library/LibraryCoverService.h"
 #include "library/LibraryPreviewPlayer.h"
@@ -1127,7 +1128,7 @@ int runApplication(int argc, char *argv[])
                             const auto* rail = window->findChild<QQuickItem*>(QStringLiteral("librarySourceRail"));
                             const auto* local = window->findChild<QQuickItem*>(QStringLiteral("librarySourceLocal"));
                             const auto* rb = window->findChild<QQuickItem*>(QStringLiteral("libraryRailRbLibrary"));
-                            const auto* usb = window->findChild<QQuickItem*>(QStringLiteral("librarySourceUsb"));
+                            const auto* usb = window->findChild<QQuickItem*>(QStringLiteral("libraryDrivesToggle"));
                             const auto* header = window->findChild<QQuickItem*>(QStringLiteral("libraryWorkspaceSourceButton"));
                             const auto* decks = window->findChild<QQuickItem*>(QStringLiteral("libraryWorkspaceDecks"));
                             const auto side = header ? header->width() : 0;
@@ -1142,7 +1143,7 @@ int runApplication(int argc, char *argv[])
                                 && local->mapToScene({0, 0}) == railOrigin
                                 && rail->isAncestorOf(rb)
                                 && (!rb->isVisible() || rb->mapToScene({0, 0}) == railOrigin + QPointF(0, local->height()))
-                                && usb->mapToScene({0, 0}) == railOrigin + QPointF(0, local->height() * (rb->isVisible() ? 2 : 1));
+                                && usb->mapToScene({0, 0}) == railOrigin + QPointF(0, rail->height() - usb->height());
                         };
                         QTemporaryDir dropDirectory;
                         const auto deliverLibraryDrop = [&runtime, window, libraryHeader, browser, &capture,
@@ -1432,6 +1433,119 @@ int runApplication(int argc, char *argv[])
                             const auto* rail = browser->findChild<QQuickItem*>(QStringLiteral("librarySourceRail"));
                             const auto* localTile = rail ? rail->findChild<QQuickItem*>(QStringLiteral("librarySourceLocal")) : nullptr;
                             if (!localTile)
+                                return false;
+                            const auto* drives = rail->findChild<QQuickItem*>(QStringLiteral("libraryDrivesToggle"));
+                            auto* column = browser->findChild<QQuickItem*>(QStringLiteral("workspaceDrives"));
+                            if (!drives || !column || column->isVisible())
+                                return false;
+                            tap(drives);
+                            if (!column->isVisible() || !sidebar->isVisible())
+                                return false;
+                            QTemporaryDir engineVolume;
+                            if (!engineVolume.isValid())
+                                return false;
+                            brockdj::library::RekordboxXmlLibrary fixture;
+                            brockdj::library::RekordboxXmlTrack track;
+                            track.path = audioFixture.filePath();
+                            track.title = QStringLiteral("Drive preview");
+                            fixture.tracks.append(track);
+                            brockdj::library::RekordboxXmlNode list;
+                            list.name = QStringLiteral("Prepare");
+                            fixture.playlists.append(list);
+                            auto secondSong = track;
+                            secondSong.path = dropDirectory.filePath("different.wav");
+                            secondSong.title = QStringLiteral("Second track");
+                            QFile different(secondSong.path);
+                            if (!QFile::copy(track.path, secondSong.path) || !different.open(QIODevice::ReadWrite)
+                                || !different.seek(different.size() - 20) || different.write("test", 4) != 4)
+                                return false;
+                            different.close();
+                            QTemporaryDir rbVolume;
+                            if (!rbVolume.isValid())
+                                return false;
+                            for (bool engine : {true, false}) {
+                                if (!engine && !runtime.libraryDb->rbUsbExportAvailable())
+                                    continue;
+                                const auto root = engine ? engineVolume.path() : rbVolume.path();
+                                auto apply = [&](const auto& data, bool update) {
+                                    const auto message = brockdj::library::stageAndPublishUsb(root, data, engine, update,
+                                        [](const QString&) { return QString{}; });
+                                    if (!message.isEmpty())
+                                        qCritical() << "[startup-smoke] USB export" << engine << message;
+                                    return message.isEmpty();
+                                };
+                                if (!apply(brockdj::library::RekordboxXmlLibrary{}, false) || !apply(fixture, true))
+                                    return false;
+                                auto extra = fixture;
+                                extra.playlists.first().name = QStringLiteral("Late set");
+                                extra.tracks.append(secondSong);
+                                auto revised = fixture;
+                                revised.tracks.first() = secondSong;
+                                if (!apply(extra, true) || !apply(revised, true) || !apply(revised, true))
+                                    return false;
+                            }
+                            auto* devices = runtime.deviceLibraryManager.get();
+                            devices->inspectTestSystemDevices({
+                                QVariantMap{{"device", "engine-smoke"}, {"name", "Club Set"},
+                                            {"mountPath", engineVolume.path()}, {"fileSystemType", "exFAT"}},
+                                QVariantMap{{"device", "empty-smoke"}, {"name", "Backup"},
+                                            {"mountPath", dropDirectory.path()}, {"fileSystemType", "FAT32"}}});
+                            timer.restart();
+                            QQuickItem* drive = nullptr;
+                            do {
+                                QCoreApplication::processEvents();
+                                drive = findItem(findItem, column, QStringLiteral("driveRow_engineDj"));
+                                QThread::msleep(2);
+                            } while ((devices->busy() || !drive) && timer.elapsed() < 2500);
+                            if (!drive || !findItem(findItem, column, QStringLiteral("driveRow_genericUsb")))
+                                return false;
+                            tap(drive);
+                            if (!findItem(findItem, column, QStringLiteral("driveBrowseLibrary")))
+                                return false;
+                            capture(QStringLiteral("library-drives"));
+                            const auto* driveWidthHandle = findItem(findItem, column, QStringLiteral("drivesResize"));
+                            if (!driveWidthHandle)
+                                return false;
+                            const auto handlePos = driveWidthHandle->mapToScene({3, driveWidthHandle->height() / 2});
+                            const auto resized = handlePos + QPointF(34, 0);
+                            const auto oldWidth = column->width();
+                            sendMouse(QEvent::MouseButtonPress, handlePos, Qt::LeftButton, Qt::LeftButton);
+                            sendMouse(QEvent::MouseMove, resized, Qt::NoButton, Qt::LeftButton);
+                            sendMouse(QEvent::MouseButtonRelease, resized, Qt::LeftButton, Qt::NoButton);
+                            QCoreApplication::processEvents();
+                            if (browser->property("drivesWidth").toInt() <= oldWidth)
+                                return false;
+                            auto* driveList = findItem(findItem, column, QStringLiteral("drivePlaylist"));
+                            if (!driveList)
+                                return false;
+                            tap(driveList);
+                            QCoreApplication::processEvents();
+                            if (browser->property("usbBrowseMode").toString() != "playlistTracks" || devices->trackCount() != 1)
+                                return false;
+                            capture(QStringLiteral("library-drive-playlist"));
+                            auto* allSongs = findItem(findItem, column, QStringLiteral("driveBrowseLibrary"));
+                            if (!allSongs)
+                                return false;
+                            tap(allSongs);
+                            if (devices->trackCount() != 2)
+                                return false;
+                            tap(localTile);
+                            drive = findItem(findItem, column, QStringLiteral("driveRow_engineDj"));
+                            if (!drive)
+                                return false;
+                            tap(drive);
+                            auto* blank = findItem(findItem, column, QStringLiteral("driveRow_genericUsb"));
+                            if (!blank)
+                                return false;
+                            QCoreApplication::processEvents();
+                            tap(blank);
+                            QCoreApplication::processEvents();
+                            if (!findItem(findItem, column, QStringLiteral("driveCreateLibrary")))
+                                return false;
+                            capture(QStringLiteral("library-drive-empty"));
+                            devices->inspectTestSystemDevices({});
+                            tap(drives);
+                            if (column->isVisible())
                                 return false;
                             browser->setProperty("searchText", QStringLiteral("Deck"));
                             for (const auto& entry : {std::pair{"libraryRailFiles", "files"},

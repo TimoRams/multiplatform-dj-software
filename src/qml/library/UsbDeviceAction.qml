@@ -17,7 +17,8 @@ Controls.Button {
 
     visible: canMount || canEject || pending
     enabled: !pending && (canMount || canEject)
-    text: pending ? "…" : canMount ? "MOUNT" : "EJECT"
+    implicitHeight: UiTheme.fieldHeight("compact")
+    text: pending ? "…" : canMount ? qsTr("Mount") : qsTr("Eject")
     Accessible.name: pending ? (device.status || "USB operation in progress")
                              : canMount ? "Mount USB" : "Hold to eject USB"
     Controls.ToolTip.visible: hovered && canHoldToEject && !pressed
@@ -51,7 +52,8 @@ Controls.Button {
     }
 
     background: Rectangle {
-        color: control.hovered ? UiTheme.panelRaised : UiTheme.inspectorSurface
+        radius: UiTheme.controlRadius
+        color: UiTheme.controlFill("outline", control.enabled, false, control.hovered, control.down, UiTheme.blue)
         border.color: control.visualFocus ? UiTheme.focus : UiTheme.borderSubtle
         clip: true
         Rectangle {
@@ -59,14 +61,16 @@ Controls.Button {
             y: 1
             height: Math.max(0, parent.height - 2)
             width: Math.max(0, parent.width - 2) * control.fillProgress
+            radius: UiTheme.compactRadius
             color: UiTheme.blueDim
         }
     }
     contentItem: Text {
         text: control.text
         color: UiTheme.textPrimary
-        font.pixelSize: 10
-        font.bold: true
+        font.family: UiTheme.uiFontFamily
+        font.pixelSize: 12
+        font.weight: Font.Medium
         horizontalAlignment: Text.AlignHCenter
         verticalAlignment: Text.AlignVCenter
     }
