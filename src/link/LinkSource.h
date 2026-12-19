@@ -19,6 +19,9 @@ struct Export {
     QByteArray rgbOverview, bandOverview, bands, mono, smallCover, mediumCover, grid;
     QString libraryId, musicalKey, album, genre;
     quint32 artistId = 1, albumId = 1;
+    QVariantList cues;
+    void addCue(int slot, double start, double end, QString label, QString color);
+    void addPerformance(const QVariantList& memory, const QVariantList& loops);
     void setArtwork(const QByteArray& encoded);
     void readGrid(const QString& database);
     void setGrid(const QList<QPair<double, int>>& markers);

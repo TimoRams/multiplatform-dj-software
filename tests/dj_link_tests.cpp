@@ -544,6 +544,12 @@ private slots:
             QVERIFY(q.exec("CREATE TABLE BeatGridMarkers(track_id TEXT,beat_index INTEGER,position_sec REAL,beat_in_bar INTEGER)"));
             QVERIFY(q.exec("INSERT INTO BeatGridMarkers VALUES ('a',0,-0.25,3),('a',1,0.25,4),('a',2,0.75,1)"));
             QVERIFY(q.exec("CREATE TABLE Locations(id INTEGER PRIMARY KEY, track_id TEXT,file_path TEXT)"));
+            QVERIFY(q.exec("CREATE TABLE CuePoints(track_id TEXT,cue_index INTEGER,position_sec REAL,label TEXT,color TEXT)"));
+            QVERIFY(q.exec("INSERT INTO CuePoints VALUES ('a',7,1.234,'Einstieg 🎧','#ff2288')"));
+            QVERIFY(q.exec("CREATE TABLE SavedLoops(track_id TEXT,loop_index INTEGER,in_sec REAL,out_sec REAL,label TEXT,color TEXT)"));
+            QVERIFY(q.exec("INSERT INTO SavedLoops VALUES ('a',0,2.1,4.2,'Repeat','#ffffff')"));
+            QVERIFY(q.exec("CREATE TABLE Meta(key TEXT,value TEXT)"));
+            QVERIFY(q.exec(R"(INSERT INTO Meta VALUES ('performance/local:a','{"memoryCues":[{"positionSec":1.5}]}'))"));
             QVERIFY(q.exec("CREATE TABLE Playlists(id TEXT,name TEXT,parent_id TEXT,sort_order INTEGER)"));
             QVERIFY(q.exec("CREATE TABLE PlaylistItems(playlist_id TEXT,track_id TEXT,position INTEGER)"));
             QVERIFY(q.exec("INSERT INTO Tracks VALUES ('a','Alpha','Test',12,128),('b','Beta','Artist',8,127),('c','Coda',' test ',8,127)"));
@@ -595,6 +601,16 @@ private slots:
         QCOMPARE(media.value("columns").toByteArray().size(), 12 * 300);
         QCOMPARE(media.value("grid").toByteArray().size(), 52);
         QCOMPARE(media.value("key").toString(), QString("Am"));
+        QCOMPARE(media.value("album").toString(), QString("Club"));
+        const auto cues = media.value("cues").toList();
+        QCOMPARE(cues.size(), 3);
+        QCOMPARE(cues[0].toMap().value("label").toString(), QString("Einstieg 🎧"));
+        QCOMPARE(cues[0].toMap().value("slot").toInt(), 8);
+        QCOMPARE(cues[0].toMap().value("color").toString(), QString("#ff2288"));
+        QCOMPARE(cues[0].toMap().value("ms").toInt(), 1234);
+        QCOMPARE(cues[1].toMap().value("ms").toInt(), 1500);
+        QCOMPARE(cues[2].toMap().value("endMs").toInt(), 4200);
+        QVERIFY(catalog.track(2)->cues.isEmpty());
         QSignalSpy local(&source, &LinkSource::waveformReady);
         QSignalSpy localGrid(&source, &LinkSource::gridReady);
         emit source.requestWaveform(1);
@@ -667,6 +683,49 @@ private slots:
         }
     }
 
+    void cueFormats()
+    {
+        Export song;
+        song.id = 42;
+        song.addCue(2, 0, 0, "Start", "#11ff55");
+        song.addCue(4, 1, 0, "D", "");
+        song.addCue(0, 3.125, 6, "Loop", "");
+        song.addCue(0, 3.125, 6, "Duplicate", "");
+        song.addCue(3, -1, 0, "Invalid", "");
+        QList<QVariantList> menu;
+        for (quint16 type : {0x2104, 0x2b04}) {
+            Message m;
+            const auto response = song.reply({9, type, {1, song.id}}, menu, 10);
+            QCOMPARE(m.parse(response), response.size());
+            const auto cues = decodeCues(m);
+            if (type == 0x2104) {
+                QCOMPARE(cues.size(), 2);
+                QCOMPARE(cues[0].toMap().value("ms").toInt(), 3125);
+                QCOMPARE(cues[0].toMap().value("endMs").toInt(), 6000);
+                QCOMPARE(cues[1].toMap().value("slot").toInt(), 2);
+            } else {
+                QCOMPARE(cues.size(), 3);
+                QCOMPARE(m.args[3].toByteArray().mid(4, 16).toHex(), QByteArray("020001000000e80300000000ffffffff"));
+                m.args[3] = QByteArray(m.args[2].toInt(), 0);
+                QVERIFY(decodeCues(m).isEmpty());
+            }
+        }
+        Message vbr;
+        const auto map = song.reply({7, 0x2504, {1, song.id}}, menu, 10);
+        QCOMPARE(vbr.parse(map), map.size());
+        QCOMPARE(vbr.type, 0x4502);
+        QCOMPARE(vbr.args[3].toByteArray(), QByteArray(1604, 0));
+        for (quint16 type : {0x2205, 0x2005, 0x3201, 0x3203, 0x3503})
+            QVERIFY(song.reply({7, type, {}}, menu, 10).isEmpty());
+        for (quint16 type : {0x2101, 0x2201, 0x2105, 0x2705}) {
+            Message m;
+            const auto response = song.reply({8, type, {1, song.id}}, menu, 10);
+            QCOMPARE(m.parse(response), response.size());
+            QCOMPARE(m.type, type == 0x2705 ? 0x4e02 : 0x4702);
+            QCOMPARE(m.args[1].toInt(), 50);
+        }
+    }
+
     void emptyCueTable()
     {
         Export song;
@@ -677,7 +736,9 @@ private slots:
         QCOMPARE(m.parse(packet), packet.size());
         QCOMPARE(m.type, 0x4702);
         QCOMPARE(m.id, 7u);
-        QCOMPARE(m.args.size(), 9);
+        QCOMPARE(m.args.size(), 11);
+        QCOMPARE(m.args[9].toInt(), 0);
+        QVERIFY(m.args[10].toByteArray().isEmpty());
         QCOMPARE(m.args[4].toInt(), 36);
         QVERIFY(m.args[3].toByteArray().isEmpty());
         QVERIFY(m.args[8].toByteArray().isEmpty());

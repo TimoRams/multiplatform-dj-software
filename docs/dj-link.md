@@ -64,6 +64,8 @@ Track rows link to artwork by track ID. For tracks with embedded artwork support
 | `0x2004` | 400 preview columns and 100 miniature columns |
 | `0x2904` | 150 Hz monochrome detail with a little-endian header |
 | `0x2c04` / `0x2d04` | RGB overview and detail (PWV4/5), three-band overview and detail (PWV6/7), or PWV3 from EXT |
+| `0x2104` | Legacy cues A–C, memory points and saved loops, with millisecond sidecars |
+| `0x2b04` | Extended cues A–H, names, hot cue RGB values, memory points and saved loops |
 | `0x2204` | Saved beat markers with source times and local tempo where available |
 
 The [DBServer response format](https://github.com/chrisle/rbxport/blob/e69b807/crates/rbl-link/src/blobs.rs) uses a little-endian padded length before each big-endian ANLZ section. The player chooses its own display mode. For an RGB comparison, select RGB on the player and reload the track. Verify the cover in TRACK and on deck, the full overview, scrolling detail after seeking, and beat alignment. Repeat with another track and then return to the first one.
@@ -73,6 +75,10 @@ Grid queries use a separate high-priority database job, independent of waveform 
 The server starts preparing waveform data on a file-info request or the first waveform request. Two background workers share a 32 MiB session cache. Simultaneous requests for the same asset share one job. Cover extraction and waveform preparation run separately from audio file transfers. For an analysed song, the loader seeks directly to the spectral frames. Otherwise it decodes the track using the USB export waveform reader. This first request can take longer. The detail limit is 524,288 columns (about 58 minutes at 150 Hz). This does not limit audio file transfers. Each optional asset request waits at most 1.5 seconds for its worker. On timeout, the server replies with the corresponding unavailable response and continues serving the next request. The worker can still fill the cache. A player that never requests that asset again may need a reload to see it. Audio reads are independent. NFS reads at EOF return success with zero bytes. Genuine read errors surface in network status.
 
 Some players send waveform, on-air or VBR notifications during loading. Sending a generic menu reply could leave an unexpected transaction ahead of the next answer. Those messages receive no response. A missing VBR seek table uses the [fixed 1604-byte compatibility payload](https://github.com/chrisle/rbxport/blob/e69b807757a543d9ee61ea1779e6a9070057d23f/crates/rbl-link/src/blobs.rs). No seek positions or proprietary phrase tags are generated. Audio is served as stored, so codec and sample-rate support still depend on the target player.
+
+## Cues and loops
+
+The library snapshot reads CuePoints, SavedLoops and local performance metadata. Single-track sharing takes the deck state at confirmation. Restart sharing when safe to include subsequent edits. Negative pre-roll points are omitted. Up to ten memory entries are shared, with saved loops taking priority. Hot cue numbers retain their slots. The [legacy record format](https://github.com/chrisle/rbxport/blob/e69b807757a543d9ee61ea1779e6a9070057d23f/crates/rbl-dbserver/src/legacy_cues.rs) uses 150 Hz frames and an inclusive last loop frame. Extended records carry milliseconds and UTF-16LE names. The player decides whether to auto-load hot cues. The share remains read-only. Player edits and separate hot cue banks are declined using the corresponding cue response.
 
 ## Verification
 

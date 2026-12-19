@@ -395,6 +395,9 @@ void DjNetwork::query(Peer& peer, const QString& id)
         if (!song)
             return;
         peer.requested = true;
+        peer.fields["cues"] = song->cues;
+        peer.fields["album"] = song->album;
+        peer.fields["genre"] = song->genre;
         peer.fields["title"] = song->title;
         peer.fields["artist"] = song->artist;
         peer.fields["duration"] = song->seconds;
@@ -406,6 +409,8 @@ void DjNetwork::query(Peer& peer, const QString& id)
     if (source == 17 && server && server->peer == peer.ip && server->song.id == m.value("track").toUInt()) {
         peer.requested = true;
         report(tr("Deck %1 meldet den freigegebenen Track").arg(peer.number));
+        peer.fields["cues"] = server->song.cues;
+        peer.fields["album"] = server->song.album;
         peer.fields["title"] = server->song.title;
         peer.fields["artist"] = server->song.artist;
         peer.fields["duration"] = server->song.seconds;
@@ -418,7 +423,8 @@ void DjNetwork::query(Peer& peer, const QString& id)
             emit server->requestWaveform(server->song.id);
         return;
     }
-    if (jobs >= 2 || m.value("kind").toInt() != 1)
+    const int kind = m.value("kind").toInt();
+    if (jobs >= 2 || (kind != 1 && kind != 6))
         return;
     QHostAddress host;
     for (auto it = peers.cbegin(); it != peers.cend(); ++it) {
@@ -466,7 +472,7 @@ void DjNetwork::query(Peer& peer, const QString& id)
             ? tr("Nur Übersicht · keine Detaildaten") : tr("Keine DBServer-Waveform verfügbar");
     });
     watcher->setFuture(
-        QtConcurrent::run(djlink::fetch, host, number, m.value("slot").toInt(), m.value("track").toUInt(), gridOnly));
+        QtConcurrent::run(djlink::fetch, host, number, m.value("slot").toInt(), m.value("track").toUInt(), gridOnly, kind));
 }
 
 void DjNetwork::stage(QString id)
@@ -725,6 +731,13 @@ void DjNetwork::share(QString device, QObject* deck)
     const auto id = QRandomGenerator::global()->bounded(1, 0x7fffffff);
     djlink::Export song { quint32(id), path, title.left(160), artist.left(160), duration, qRound(bpm * 100),
         formats[ext], "BrockDJ-" + QByteArray::number(id) + "." + ext.toLatin1() };
+    for (const auto& value : player->hotCues()) {
+        const auto cue = value.toMap();
+        if (cue.value("set").toBool())
+            song.addCue(cue.value("index", -1).toInt() + 1, cue.value("positionSec", -1).toDouble(),
+                        0, cue.value("label").toString(), cue.value("color").toString());
+    }
+    song.addPerformance(player->memoryCues(), player->savedLoops());
     song.musicalKey = player->trackKey();
     song.album = player->trackAlbum().left(160);
     if (const auto frames = track->getRgbWaveformSnapshot())

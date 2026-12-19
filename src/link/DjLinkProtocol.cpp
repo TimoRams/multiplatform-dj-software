@@ -21,6 +21,59 @@ namespace
     }
 }
 
+QVariantList decodeCues(const Message& message)
+{
+    QVariantList cues;
+    const bool extended = message.type == 0x4e02;
+    if ((!extended && message.type != 0x4702) || message.args.value(1).toUInt())
+        return {};
+    const auto records = message.args.value(3).toByteArray();
+    const auto times = message.args.value(8).toByteArray();
+    if (records.size() != message.args.value(2).toUInt())
+        return {};
+    QByteArrayView data(records);
+    while (!data.isEmpty() && cues.size() < 64) {
+        if (data.size() < 36)
+            return {};
+        const auto len = extended ? qFromLittleEndian<quint32>(data.data()) : 36u;
+        if (len < (extended ? 0x4au : 36u) || len > data.size())
+            return {};
+        const int slot = byte(data, extended ? 4 : 2);
+        const bool loop = extended ? byte(data, 6) == 2 : byte(data, 0) != 0;
+        const int rate = extended ? qFromLittleEndian<quint16>(data.data() + 10) : 150;
+        if (!rate)
+            return {};
+        double ms = qFromLittleEndian<quint32>(data.data() + 12) * 1000. / rate;
+        double end = loop ? (qFromLittleEndian<quint32>(data.data() + 16) + (extended ? 0. : 1.)) * 1000. / rate : 0;
+        QString label, color;
+        if (extended) {
+            const int bytes = qFromLittleEndian<quint16>(data.data() + 0x48);
+            const int at = 0x4a + bytes;
+            if (at > int(len) || bytes % 2)
+                return {};
+            label.resize(qMin(bytes / 2, 128));
+            qFromLittleEndian<quint16>(data.data() + 0x4a, label.size(), label.data());
+            label.remove(QChar::Null);
+            if (at + 8 <= int(len)) {
+                const QColor rgb(byte(data, at + 5), byte(data, at + 6), byte(data, at + 7));
+                if (rgb != Qt::black)
+                    color = rgb.name();
+            }
+        } else if (times.size() >= (cues.size() + 1) * 8) {
+            const auto* t = times.constData() + cues.size() * 8;
+            ms = qFromLittleEndian<quint32>(t);
+            if (loop)
+                end = qFromLittleEndian<quint32>(t + 4);
+        }
+        if (slot > 8 || ms > 65535000 || end > 65535000 || (loop && end <= ms))
+            return {};
+        cues.append(QVariantMap{{"slot", slot}, {"ms", qRound(ms)}, {"endMs", qRound(end)},
+                                 {"label", label}, {"color", color}});
+        data = data.sliced(len);
+    }
+    return data.isEmpty() ? cues : QVariantList{};
+}
+
 std::optional<Event> decode(quint16 port, QByteArrayView p)
 {
     Event e;
@@ -441,7 +494,7 @@ QByteArray normalizedGrid(QByteArrayView payload)
 
 // Called exclusively on a worker. Bound the total time, data and menu size
 // independently of how slowly a disconnected or busy player replies.
-QVariantMap fetch(const QHostAddress& host, int localNumber, int slot, quint32 track, bool gridOnly)
+QVariantMap fetch(const QHostAddress& host, int localNumber, int slot, quint32 track, bool gridOnly, int trackType)
 {
     QVariantMap result;
     QDeadlineTimer deadline(12000);
@@ -495,7 +548,7 @@ QVariantMap fetch(const QHostAddress& host, int localNumber, int slot, quint32 t
     };
     if (ask({ 0xfffffffe, 0, { localNumber } }).type != 0x4000)
         return result;
-    const auto main = (localNumber << 24) | (1 << 16) | (slot << 8) | 1;
+    const auto main = (localNumber << 24) | (1 << 16) | (slot << 8) | trackType;
     const auto data = main + (7 << 16);
     // Grid data is useful on its own even if artwork, previews or metadata
     // are unavailable. A retry can request just this small response.
@@ -537,6 +590,12 @@ QVariantMap fetch(const QHostAddress& host, int localNumber, int slot, quint32 t
             case 7:
                 result["artist"] = label;
                 break;
+            case 6:
+                result["genre"] = label;
+                break;
+            case 2:
+                result["album"] = label;
+                break;
             case 11:
                 result["duration"] = row.args[1].toUInt();
                 break;
@@ -561,6 +620,13 @@ QVariantMap fetch(const QHostAddress& host, int localNumber, int slot, quint32 t
         }
         if (!columns.isEmpty())
             result["columns"] = columns;
+    }
+    if (trackType == 1 && !deadline.hasExpired()) {
+        auto cues = ask({7, 0x2b04, {data, track, 0}});
+        if (cues.type && (cues.type != 0x4e02 || cues.args.value(1).toUInt() == 50) && !deadline.hasExpired())
+            cues = ask({8, 0x2104, {data, track}});
+        if (cues.type == 0x4e02 || cues.type == 0x4702)
+            result["cues"] = decodeCues(cues);
     }
     db.write(Message { 0xfffffffe, 0x100, { } }.encode());
     db.disconnectFromHost();

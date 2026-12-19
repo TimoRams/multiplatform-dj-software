@@ -1,5 +1,7 @@
 #include "LinkCatalog.h"
 #include <QFileInfo>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QSqlDatabase>
 #include <QSqlQuery>
 #include <QSqlError>
@@ -99,6 +101,33 @@ bool LinkCatalog::read(const QString& path)
             ordered.append(id);
             ids.insert(key,id);
         }
+        // Older libraries may lack one or more of these optional tables.
+        if (q.exec("SELECT track_id,cue_index,position_sec,label,color FROM CuePoints "
+                   "WHERE cue_index BETWEEN 0 AND 7 AND position_sec IS NOT NULL ORDER BY track_id,cue_index")) {
+            while (q.next()) {
+                auto song = songs.find(ids.value(q.value(0).toString()));
+                if (song != songs.end())
+                    song->addCue(q.value(1).toInt() + 1, q.value(2).toDouble(), 0,
+                                 q.value(3).toString(), q.value(4).toString());
+            }
+        }
+        if (q.exec("SELECT track_id,in_sec,out_sec,label,color FROM SavedLoops WHERE out_sec > in_sec ORDER BY track_id,loop_index")) {
+            while (q.next()) {
+                auto song = songs.find(ids.value(q.value(0).toString()));
+                if (song != songs.end())
+                    song->addCue(0, q.value(1).toDouble(), q.value(2).toDouble(),
+                                 q.value(3).toString(), q.value(4).toString());
+            }
+        }
+        if (q.exec("SELECT substr(key,19),value FROM Meta WHERE key LIKE 'performance/local:%'")) {
+            while (q.next()) {
+                auto song = songs.find(ids.value(q.value(0).toString()));
+                if (song == songs.end())
+                    continue;
+                const auto data = QJsonDocument::fromJson(q.value(1).toByteArray()).object().toVariantMap();
+                song->addPerformance(data.value("memoryCues").toList(), data.value("loops").toList());
+            }
+        }
         if (songs.isEmpty() || !q.exec("SELECT id,name,parent_id FROM Playlists ORDER BY sort_order,name,id"))
             return false;
         QHash<QString,quint32> listIds;
@@ -197,7 +226,7 @@ QByteArray LinkCatalog::reply(const Message& m, CatalogMenu& menu) const
         const auto* song = track(key(1));
         return song ? song->reply(m,menu.rows,sizes.value(song->id)) : send(0x4000,{m.type,0});
     }
-    if (m.type == 0x2504) {
+    if (m.type == 0x2104 || m.type == 0x2b04 || m.type == 0x2504) {
         if (const auto* song = track(key(1)))
             return song->reply(m, menu.rows, sizes.value(song->id));
     }

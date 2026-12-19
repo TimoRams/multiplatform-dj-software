@@ -244,6 +244,97 @@ static QByteArray atom(const char* type, quint32 stride, quint32 flags, const QB
     return little(result.size()) + result;
 }
 
+void Export::addCue(int slot, double start, double end, QString label, QString color)
+{
+    if (slot < 0 || slot > 8 || !std::isfinite(start) || !std::isfinite(end)
+        || start < 0 || start > 65535 || end > 65535 || (end != 0 && end <= start))
+        return;
+    const int ms = qRound(start * 1000), out = qRound(end * 1000);
+    if (end && out <= ms)
+        return;
+    int index = 0, memory = 0;
+    for (const auto& value : std::as_const(cues)) {
+        const auto cue = value.toMap();
+        const int other = cue.value("slot").toInt(), time = cue.value("ms").toInt();
+        if (other == slot && (slot || (time == ms && cue.value("endMs").toInt() == out)))
+            return;
+        if (!other)
+            ++memory;
+        if (slot ? other && other < slot : other || time <= ms)
+            ++index;
+    }
+    if (!slot && memory >= 10)
+        return;
+    label = label.remove(QChar::Null).left(64);
+    if (!label.isEmpty() && label.back().isHighSurrogate())
+        label.chop(1);
+    cues.insert(index, QVariantMap{{"slot", slot}, {"ms", ms}, {"endMs", out},
+                                   {"label", label}, {"color", color.left(9)}});
+}
+
+void Export::addPerformance(const QVariantList& memory, const QVariantList& loops)
+{
+    for (const auto& value : loops) {
+        const auto loop = value.toMap();
+        if (loop.value("set").toBool() && loop.value("outSec").toDouble() > 0)
+            addCue(0, loop.value("inSec", -1).toDouble(), loop.value("outSec").toDouble(),
+                   loop.value("label").toString(), loop.value("color").toString());
+    }
+    for (const auto& value : memory) {
+        const auto cue = value.toMap();
+        addCue(0, cue.value("positionSec", -1).toDouble(), 0, cue.value("label").toString(), cue.value("color").toString());
+    }
+}
+
+// Extended players use milliseconds and UTF-16LE. Older players read
+// memory first, then A-C, in 150 Hz frames with an exact time sidecar.
+static void encodeCues(const QVariantList& cues, bool extended, QByteArray& entries,
+                       QByteArray& times, int& hot, int& memory)
+{
+    const int totalMemory = std::count_if(cues.begin(), cues.end(), [](const QVariant& cue) {
+        return !cue.toMap().value("slot").toInt();
+    });
+    for (int i = 0; i < cues.size(); ++i) {
+        const int index = extended ? i : (i + cues.size() - totalMemory) % cues.size();
+        const auto cue = cues[index].toMap();
+        const int slot = cue.value("slot").toInt();
+        const int ms = cue.value("ms").toInt(), end = cue.value("endMs").toInt();
+        if (!extended) {
+            if (slot > 3)
+                continue;
+            entries += little(0x100 | (slot << 16) | int(end > 0)) + QByteArray(8, 0)
+                + little(ms * 3 / 20) + little(end ? qMax(0, end * 3 / 20 - 1) : 0) + QByteArray(16, 0);
+            times += little(ms) + little(end ? end : ms);
+        } else {
+            const QString label = cue.value("label").toString();
+            const int bytes = label.isEmpty() ? 0 : (label.size() + 1) * 2;
+            QByteArray record(0x7c + bytes, 0);
+            auto put = [&](int pos, quint32 n) { qToLittleEndian(n, record.data() + pos); };
+            put(0, record.size());
+            record[4] = slot;
+            record[6] = end ? 2 : 1;
+            qToLittleEndian<quint16>(1000, record.data() + 10);
+            put(12, ms);
+            put(16, end ? quint32(end) : 0xffffffffu);
+            qToLittleEndian<quint16>(slot || !memory ? 0xffff : memory - 1, record.data() + 32);
+            qToLittleEndian<quint16>(slot || memory + 1 >= totalMemory ? 0xffff : memory + 1, record.data() + 34);
+            record[0x34] = 0x56;
+            qToLittleEndian<quint16>(bytes, record.data() + 0x48);
+            qToLittleEndian<quint16>(label.utf16(), label.size(), record.data() + 0x4a);
+            const int at = 0x4a + bytes;
+            record[at] = 0x2c;
+            const QColor color(cue.value("color").toString());
+            if (slot && color.isValid()) {
+                record[at + 5] = char(color.red());
+                record[at + 6] = char(color.green());
+                record[at + 7] = char(color.blue());
+            }
+            entries += record;
+        }
+        slot ? ++hot : ++memory;
+    }
+}
+
 QByteArray Export::reply(const Message& m, QList<QVariantList>& menu, qint64 size) const
 {
     auto send = [&](quint16 type, QVariantList args) { return Message { m.id, type, args }.encode(); };
@@ -274,14 +365,31 @@ QByteArray Export::reply(const Message& m, QList<QVariantList>& menu, qint64 siz
     case 0x2003:
     case 0x2103: return blob(0x4002, match ? (m.args.value(2).toUInt() ? mediumCover : smallCover) : empty);
     case 0x2004: return blob(0x4402, id && m.args.value(2).toUInt() == id ? preview : empty);
-    case 0x2104: return send(0x4702, { m.type, 1, 0, empty, 36, 0, 0, 0, empty });
+    case 0x2101: // Separate hot cue banks and writes are unsupported.
+    case 0x2201:
+    case 0x2105:
+    case 0x2705:
+    case 0x2104:
+    case 0x2b04: {
+        const bool extended = m.type == 0x2b04 || m.type == 0x2705;
+        const bool read = match && (m.type == 0x2104 || m.type == 0x2b04);
+        QByteArray entries, times;
+        int hot = 0, memory = 0;
+        if (read)
+            encodeCues(cues, extended, entries, times, hot, memory);
+        const int status = !read ? 50 : entries.isEmpty() ? 1 : 0;
+        if (extended)
+            return send(0x4e02, {m.type, status, int(entries.size()), entries, hot + memory});
+        QVariantList args{m.type, status, int(entries.size()), entries, 36, hot, memory, int(times.size()), times};
+        args << 0 << empty; // The legacy envelope includes the final empty pair even on refusal.
+        return send(0x4702, args);
+    }
     case 0x2204: return blob(0x4602, match ? grid : empty, 0);
     // An unavailable VBR seek map still has a fixed 400-word table
     // and a trailing sample count. Never claim a non-zero seek offset.
     case 0x2504: return blob(0x4502, match ? QByteArray(1604, 0) : empty);
     case 0x2904: return blob(0x4a02, match ? mono : empty);
     case 0x2a04: return send(0x4c02, { m.type, 50, 0, empty });
-    case 0x2b04: return send(0x4e02, { m.type, 0, 0, empty, 0 });
     case 0x2c04:
     case 0x2d04: {
         const auto type = little(m.args.value(2).toUInt());

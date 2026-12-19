@@ -75,5 +75,6 @@ struct Message {
 QByteArray detailColumns(QByteArrayView blob, bool rgb, int duration);
 QString previewImage(const QByteArray& blob);
 QByteArray normalizedGrid(QByteArrayView payload);
-QVariantMap fetch(const QHostAddress& host, int localNumber, int slot, quint32 track, bool gridOnly = false);
+QVariantList decodeCues(const Message& message);
+QVariantMap fetch(const QHostAddress& host, int localNumber, int slot, quint32 track, bool gridOnly = false, int trackType = 1);
 }
