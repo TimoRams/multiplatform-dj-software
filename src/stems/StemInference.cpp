@@ -6,6 +6,9 @@
 #if BROCKDJ_HAS_ONNXRUNTIME
 #include "inference/OnnxRuntimeContext.h"
 #include <onnxruntime_cxx_api.h>
+#ifdef __linux__
+#include <dlfcn.h>
+#endif
 
 #include <array>
 #include <initializer_list>
@@ -132,6 +135,14 @@ private:
         const auto providers = Ort::GetAvailableProviders();
         if (std::find(providers.begin(), providers.end(), "CUDAExecutionProvider") == providers.end())
             return false;
+#ifdef __linux__
+        // ORT lists bundled providers even on Intel-only machines. Avoid
+        // loading CUDA's math libraries if the driver itself is unavailable.
+        void* driver = dlopen("libcuda.so.1", RTLD_LAZY | RTLD_LOCAL);
+        if (!driver)
+            return false;
+        dlclose(driver);
+#endif
         try {
             Ort::CUDAProviderOptions cuda;
             cuda.Update({

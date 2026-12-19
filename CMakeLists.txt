@@ -347,7 +347,7 @@ if(BROCKDJ_REQUIRE_STEMS AND (NOT BROCKDJ_ENABLE_STEMS OR NOT BROCKDJ_HAS_ONNXRU
 endif()
 
 function(brockdj_link_onnxruntime target)
-    target_link_libraries(${target} PRIVATE ThirdPartyOnnxRuntime)
+    target_link_libraries(${target} PRIVATE ThirdPartyOnnxRuntime ${CMAKE_DL_LIBS})
     if(WIN32)
         add_custom_command(TARGET ${target} POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E copy_if_different
