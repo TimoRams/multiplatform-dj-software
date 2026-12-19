@@ -290,6 +290,7 @@ cp "$beat_model/beat_this_small0.onnx" "$beat_model/manifest.json" "$beat_model/
 
 mkdir -p "$appdir/usr/share/doc/BrockDJ"
 cp "$repo_root/NOTICE" "$appdir/usr/share/doc/BrockDJ/NOTICE"
+cp "$repo_root/assets/licenses/libdjinterop.txt" "$appdir/usr/share/doc/BrockDJ/libdjinterop.txt"
 ffmpeg_distribution="${BROCKDJ_FFMPEG_DISTRIBUTION_DIR:?Set BROCKDJ_FFMPEG_DISTRIBUTION_DIR to the share/brockdj-ffmpeg directory from install-ffmpeg-audio.sh}"
 ffmpeg_prefix="$(realpath -e "$ffmpeg_distribution/../..")"
 for library in avformat avcodec avutil; do

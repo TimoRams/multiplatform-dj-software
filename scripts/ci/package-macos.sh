@@ -119,6 +119,7 @@ if [[ -d "$beat_model" ]]; then
     rmdir "$beat_model" "$(dirname "$beat_model")"
 fi
 cp "$repo_root/NOTICE" "$app/Contents/Resources/NOTICE"
+cp "$repo_root/assets/licenses/libdjinterop.txt" "$app/Contents/Resources/libdjinterop.txt"
 
 load_rpaths() {
     otool -arch "$expected_arch" -l "$1" | awk '

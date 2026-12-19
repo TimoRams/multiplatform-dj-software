@@ -1,6 +1,7 @@
 #pragma once
 
 #include "library/RekordboxXml.h"
+#include "library/devices/rekordbox/RekordboxTypes.h"
 
 #include <QByteArray>
 #include <QDir>
@@ -74,7 +75,9 @@ struct Track {
 };
 
 struct Library {
-    QString playlist;
+    QVector<Playlist> playlists;
+    std::array<QList<QByteArray>, 4> previousRows;
+    bool updating = false;
     QString date;
     QList<Track> tracks;
     QList<Name> artists;
@@ -89,6 +92,7 @@ inline constexpr std::array keys{
 inline constexpr std::array colors{"Pink", "Red", "Orange", "Yellow", "Green", "Aqua", "Blue", "Purple"};
 
 QString writeFile(const QString& path, const QByteArray& data);
+QString loadLegacyRows(const QString& path, Library& library);
 QString writeLegacyIndex(const QString& path, const Library& library);
 QString writeModernIndex(const QString& path, const Library& library);
 QString writeAnalysis(const QDir& root, Track& track);

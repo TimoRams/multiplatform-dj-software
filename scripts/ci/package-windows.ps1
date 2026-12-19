@@ -24,6 +24,7 @@ New-Item -ItemType Directory -Force $stage | Out-Null
 $stagedExe = Join-Path $stage 'BrockDJ.exe'
 Copy-Item $Executable $stagedExe
 Copy-Item (Join-Path $repoRoot 'NOTICE') (Join-Path $stage 'NOTICE')
+Copy-Item (Join-Path $repoRoot 'assets/licenses/libdjinterop.txt') (Join-Path $stage 'libdjinterop.txt')
 $beatModel = Join-Path (Split-Path -Parent $Executable) 'models/beat_this'
 $beatModelStage = Join-Path $stage 'models/beat_this'
 New-Item -ItemType Directory -Force $beatModelStage | Out-Null

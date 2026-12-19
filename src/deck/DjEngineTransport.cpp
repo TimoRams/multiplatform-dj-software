@@ -888,7 +888,8 @@ void DjEngine::loadExternalTrack(const QVariantMap& request)
     const auto& settings = SettingsManager::getInstance();
     const bool allowed = sourceType == QStringLiteral("localRb")
         ? settings.getUiState("localRbEnabled", "1") == "1"
-        : sourceType == QStringLiteral("rekordboxDevice") && settings.usbLibraryReadEnabled();
+        : (sourceType == QStringLiteral("rekordboxDevice") || sourceType == QStringLiteral("engineDj"))
+            && settings.usbLibraryReadEnabled();
     if (!allowed || !request.value(QStringLiteral("readOnlyExternal")).toBool()) {
         reportTrackLoadError(QStringLiteral("Rejected untrusted external track request"));
         return;

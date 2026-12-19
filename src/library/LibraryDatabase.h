@@ -237,6 +237,9 @@ public:
     Q_INVOKABLE bool exportRbUsb(const QString& playlistId, const QString& playlistName,
                                  const QString& mountPath);
     Q_INVOKABLE bool exportRbUsbTrack(const QString& trackId, const QString& mountPath);
+    Q_INVOKABLE bool createPlayerUsb(const QString& mountPath, bool engine);
+    Q_INVOKABLE bool exportEngineUsb(const QString& playlistId, const QString& playlistName,
+                                     const QString& trackId, const QString& mountPath);
     bool rbUsbExportInProgressAt(const QString& mountPath) const;
 
     // Human-readable mirrored database status for the exit dialog.
@@ -308,7 +311,7 @@ private:
     QString prepareRbExport(const QVariantList& rows, const QString& playlistName,
                             brockdj::library::RekordboxXmlLibrary& library) const;
     bool exportRbUsbSelection(const QString& playlistId, const QString& playlistName,
-                              const QString& trackId, const QString& mountPath);
+                              const QString& trackId, const QString& mountPath, bool engine = false, bool createOnly = false);
 
     QSqlDatabase m_db;
     QString m_healthTask;

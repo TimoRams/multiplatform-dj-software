@@ -109,7 +109,7 @@ bool AutomixController::startVisibleList(const QVariantList& rows, int selectedR
         const auto row = rows.at(i).toMap();
         const auto path = row.value(QStringLiteral("filePath")).toString();
         const auto id = row.value(QStringLiteral("trackId")).toString();
-        const bool external = id.startsWith(QLatin1String("rekordbox:"))
+        const bool external = id.startsWith(QLatin1String("engine:")) || id.startsWith(QLatin1String("rekordbox:"))
             || id.startsWith(QLatin1String("local-rb:"));
         if (path.isEmpty() && !external)
             continue;

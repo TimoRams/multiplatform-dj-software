@@ -99,6 +99,8 @@ public:
     Q_INVOKABLE void recoverUsbEdits(const QString& deviceId);
 public slots:
     void rescanNow();
+    void refreshExport(const QString& mountPath);
+    QVariantList playlistsForDevice(const QString& id) const;
 
 public:
     Q_INVOKABLE void mountDevice(const QString& deviceId);
@@ -172,6 +174,7 @@ private:
         quint64 localRevision = 0;
         bool allTracks = false;
         bool allowEditSnapshot = false;
+        bool engineDj = false;
         QString filter;
         QString sortField;
         bool sortAscending = true;

@@ -74,7 +74,7 @@ sudo apt install -y \
   qml6-module-qtquick-controls qml6-module-qtquick-dialogs qml6-module-qtquick-layouts \
   qml6-module-qtquick-shapes qml6-module-qtquick-templates qml6-module-qtquick-window \
   libasound2-dev libjack-jackd2-dev libusb-1.0-0-dev \
-  libtag1-dev librubberband-dev libsqlcipher-dev libfftw3-dev \
+  libtag1-dev librubberband-dev libsqlcipher-dev libsqlite3-dev zlib1g-dev libfftw3-dev \
   libavformat-dev libavcodec-dev libavutil-dev \
   libfontconfig1-dev libfreetype6-dev libgl1-mesa-dev \
   imagemagick libx11-dev libxcomposite-dev libxcursor-dev libxext-dev librsvg2-bin \

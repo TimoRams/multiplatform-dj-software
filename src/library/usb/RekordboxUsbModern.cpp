@@ -306,28 +306,28 @@ void insertBrowseOptions(Database& db)
 
 void insertNames(Database& db, const Library& library)
 {
-    for (size_t index = 0; index < keys.size(); ++index)
+    for (size_t index = 0; !library.updating && index < keys.size(); ++index)
         db.insert("key", {number(index + 1), db.quote(QString::fromLatin1(keys[index]))});
-    for (size_t index = 0; index < colors.size(); ++index)
+    for (size_t index = 0; !library.updating && index < colors.size(); ++index)
         db.insert("color", {number(index + 1), db.quote(QString::fromLatin1(colors[index]))});
 
-    for (qsizetype i = 0; i < library.artists.size(); ++i) {
+    for (qsizetype i = library.previousRows[2].size(); i < library.artists.size(); ++i) {
         const auto& text = library.artists[i].text;
         db.insert("artist", {number(i + 1), db.quote(text), db.quote(text.toCaseFolded())});
     }
-    for (qsizetype i = 0; i < library.albums.size(); ++i) {
+    for (qsizetype i = library.previousRows[3].size(); i < library.albums.size(); ++i) {
         const auto& album = library.albums[i];
         db.insert("album", {number(i + 1), db.quote(album.text), number(album.artist), "0", "0",
                              db.quote(album.text.toCaseFolded())});
     }
-    for (qsizetype i = 0; i < library.genres.size(); ++i)
+    for (qsizetype i = library.previousRows[1].size(); i < library.genres.size(); ++i)
         db.insert("genre", {number(i + 1), db.quote(library.genres[i].text)});
 }
 
 void insertTracks(Database& db, const Library& library)
 {
-    db.insert("playlist", {"1", "1", db.quote(library.playlist), "0", "0", "0"});
-    qint64 cueId = 0;
+    for (const auto& list : library.playlists)
+        db.insert("playlist", {number(list.id), number(list.id), db.quote(list.name), "0", "0", "0"});
     for (const auto& track : library.tracks) {
         const auto& source = *track.source;
         const auto id = number(track.id);
@@ -345,14 +345,18 @@ void insertTracks(Database& db, const Library& library)
             number(track.masterContentId()), db.quote(track.analysisPath), number(analysedBits),
             number(contentLink), "0", "0", "0", "0"
         });
-        db.insert("playlist_content", {"1", id, id});
         for (const auto& cue : track.cues) {
             db.insert("cue", {
-                number(++cueId), id, number(cue.slot), number(cue.colorIndex), db.quote(cue.name), number(cue.loop),
+                "NULL", id, number(cue.slot), number(cue.colorIndex), db.quote(cue.name), number(cue.loop),
                 "0", "0", number(qint64(cue.start) * 1000), number(qint64(cue.end) * 1000),
                 "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0"
             });
         }
+    }
+    for (const auto& list : library.playlists) {
+        int position = 0;
+        for (auto id : list.trackIds)
+            db.insert("playlist_content", {number(list.id), number(id), number(++position)});
     }
 }
 
@@ -366,11 +370,18 @@ QString writeModernIndex(const QString& path, const Library& library)
         Database db(*api, path);
         db.exec(detail::cipherKeyPragma);
         db.exec("PRAGMA journal_mode=DELETE; BEGIN IMMEDIATE;");
-        db.exec(schema);
-        insertBrowseOptions(db);
+        if (library.updating) {
+            db.exec("DELETE FROM playlist_content; DELETE FROM playlist;");
+        } else {
+            db.exec(schema);
+            insertBrowseOptions(db);
+        }
         insertNames(db, library);
         insertTracks(db, library);
-        db.insert("property", {"'BrockDJ'", "'1000'", number(library.tracks.size()), db.quote(library.date), "0", "0"});
+        if (library.updating)
+            db.exec("UPDATE property SET numberOfContents=(SELECT count(*) FROM content)");
+        else
+            db.insert("property", {"'BrockDJ'", "'1000'", number(library.tracks.size()), db.quote(library.date), "0", "0"});
         db.exec("COMMIT");
         return db.error();
     }

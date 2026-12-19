@@ -120,3 +120,12 @@ https://github.com/morgan76/LinkSeg
 https://github.com/elicwhite/LinkSeg-web/tree/694d27356082712dc82a3e06dbf9c7d543c9e399
 https://huggingface.co/elicwhite/linkseg-7c-onnx/tree/b15f9d9f5f68409cbd2cc0e78beb208df497c6f5
 https://creativecommons.org/licenses/by/4.0/
+
+## Engine DJ compatibility
+
+Engine DJ is a trademark of inMusic. BrockDJ is an independent project.
+The Engine library writer uses libdjinterop 0.28.0 under LGPL v3 or later.
+Source for rebuilding and relinking the library is pinned at
+https://github.com/xsco/libdjinterop/tree/d61727c5a3369f79d11b70afba6c925ddeb7f54c
+See libdjinterop.txt in the distribution or assets/licenses/libdjinterop.txt
+in the source tree for the license texts and bundled header notices.

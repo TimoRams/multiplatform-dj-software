@@ -1,5 +1,7 @@
 #include "library/devices/DeviceLibraryManager.h"
 #include <QAbstractListModel>
+#include "EngineLibrary.h"
+#include "ContainedMediaPath.h"
 #include "library/devices/rekordbox/LocalRbDatabase.h"
 #include "library/PlainTrackSearch.h"
 #include "library/devices/rekordbox/RekordboxAnalysisWriter.h"
@@ -242,6 +244,17 @@ bool hasFile(const QString& root, const QString& relative)
     return info.exists() && info.isFile() && info.isReadable();
 }
 
+rekordbox::DeviceLibraryKind detectLibrary(const QString& root, bool& hasEngine)
+{
+    using Kind = rekordbox::DeviceLibraryKind;
+    hasEngine = hasFile(root, brockdj::engineusb::databasePath);
+    if (hasFile(root, QStringLiteral("PIONEER/rekordbox/exportLibrary.db")))
+        return Kind::DeviceLibraryPlus;
+    if (hasFile(root, QStringLiteral("PIONEER/rekordbox/export.pdb")))
+        return Kind::LegacyPdb;
+    return hasEngine ? Kind::EngineDj : Kind::GenericUsb;
+}
+
 bool likelyRemovableMount(const QString& root)
 {
 #ifdef Q_OS_LINUX
@@ -348,6 +361,7 @@ struct DeviceLibraryManager::DeviceState {
     bool ejectable = false;
     int pendingAnalysisReads = 0;
     quint64 scanGeneration = 0;
+    bool hasEngine = false;
     rekordbox::DeviceLibraryKind kind = rekordbox::DeviceLibraryKind::GenericUsb;
     std::shared_ptr<const rekordbox::DeviceIndex> index;
     QString status;
@@ -533,6 +547,20 @@ DeviceLibraryManager::~DeviceLibraryManager()
     m_usbWriteAllowed->store(false);
 }
 
+void DeviceLibraryManager::refreshExport(const QString& mountPath)
+{
+    for (auto& device : m_devices) {
+        if (device.mountPath != mountPath || !device.ready || device.kind == rekordbox::DeviceLibraryKind::LocalRb)
+            continue;
+        device.kind = detectLibrary(mountPath, device.hasEngine);
+        device.identityMountPath.clear();
+        queueIndex(device.id);
+        publishDevices();
+        return;
+    }
+    rescanNow();
+}
+
 void DeviceLibraryManager::rescanNow()
 {
 #if defined(BROCKDJ_HAS_QT_DBUS)
@@ -711,13 +739,7 @@ void DeviceLibraryManager::applySystemVolumes(QVector<SystemVolume> volumes)
                 state.colorHex = rekordbox::DeviceIdentityReader::colorHex(identity.color);
                 state.identityMountPath = volume.mountPath;
             }
-            const bool legacy = hasFile(volume.mountPath,
-                                        QStringLiteral("PIONEER/rekordbox/export.pdb"));
-            const bool plus = hasFile(volume.mountPath,
-                                      QStringLiteral("PIONEER/rekordbox/exportLibrary.db"));
-            state.kind = plus ? rekordbox::DeviceLibraryKind::DeviceLibraryPlus
-                                : (legacy ? rekordbox::DeviceLibraryKind::LegacyPdb
-                                        : rekordbox::DeviceLibraryKind::GenericUsb);
+            state.kind = detectLibrary(volume.mountPath, state.hasEngine);
             if (!state.operationPending) {
                 if (state.kind == rekordbox::DeviceLibraryKind::GenericUsb)
                     state.status = QStringLiteral("Mounted");
@@ -832,7 +854,7 @@ void DeviceLibraryManager::inspectStorageVolumes(const QList<QStorageInfo>& volu
         const bool rekordboxSignature = hasFile(
             root, QStringLiteral("PIONEER/rekordbox/export.pdb"))
             || hasFile(root, QStringLiteral("PIONEER/rekordbox/exportLibrary.db"));
-        if (!rekordboxSignature && !likelyRemovableMount(root))
+        if (!rekordboxSignature && !hasFile(root, brockdj::engineusb::databasePath) && !likelyRemovableMount(root))
             continue;
         roots.append(root);
 
@@ -858,11 +880,7 @@ void DeviceLibraryManager::inspectStorageVolumes(const QList<QStorageInfo>& volu
         state.driveObjectPath = nativeRemovableDisk(storage);
         state.systemManaged = !state.driveObjectPath.isEmpty();
         state.volumeReadOnly = storage.isReadOnly();
-        const bool legacy = hasFile(root, QStringLiteral("PIONEER/rekordbox/export.pdb"));
-        const bool plus = hasFile(root, QStringLiteral("PIONEER/rekordbox/exportLibrary.db"));
-        state.kind = plus ? rekordbox::DeviceLibraryKind::DeviceLibraryPlus
-                            : (legacy ? rekordbox::DeviceLibraryKind::LegacyPdb
-                                    : rekordbox::DeviceLibraryKind::GenericUsb);
+        state.kind = detectLibrary(root, state.hasEngine);
         m_devices.insert(id, state);
         if (!m_deviceOrder.contains(id))
             m_deviceOrder.append(id);
@@ -936,11 +954,7 @@ void DeviceLibraryManager::inspectMountPaths(const QStringList& paths)
         state.fileSystemType = QStringLiteral("test");
         state.ready = true;
         state.volumeReadOnly = !rootInfo.isWritable();
-        const bool legacy = hasFile(root, QStringLiteral("PIONEER/rekordbox/export.pdb"));
-        const bool plus = hasFile(root, QStringLiteral("PIONEER/rekordbox/exportLibrary.db"));
-        state.kind = plus ? rekordbox::DeviceLibraryKind::DeviceLibraryPlus
-                            : (legacy ? rekordbox::DeviceLibraryKind::LegacyPdb
-                                    : rekordbox::DeviceLibraryKind::GenericUsb);
+        state.kind = detectLibrary(root, state.hasEngine);
         m_devices.insert(id, state);
         present.insert(id);
         if (!m_deviceOrder.contains(id))
@@ -1232,6 +1246,7 @@ void DeviceLibraryManager::publishDevices()
         item.insert(QStringLiteral("ready"), state.ready);
         item.insert(QStringLiteral("mounted"), state.ready);
         item.insert(QStringLiteral("readOnly"), !m_usbWriteAllowed->load() || state.volumeReadOnly
+                    || state.kind == rekordbox::DeviceLibraryKind::EngineDj
                     || state.kind == rekordbox::DeviceLibraryKind::GenericUsb);
         item.insert(QStringLiteral("recoveryRequired"), !localRb && rekordbox::AnalysisWriter::hasPendingTransaction(state.mountPath));
         item.insert(QStringLiteral("readEnabled"), localRb || m_usbReadEnabled);
@@ -1245,7 +1260,9 @@ void DeviceLibraryManager::publishDevices()
         item.insert(QStringLiteral("actionLabel"), state.ready ? QStringLiteral("EJECT")
                                                                  : QStringLiteral("MOUNT"));
         const auto libraryKind = state.index ? state.index->kind : state.kind;
+        item.insert(QStringLiteral("hasEngine"), state.ready && state.hasEngine);
         item.insert(QStringLiteral("libraryType"),
+                    libraryKind == rekordbox::DeviceLibraryKind::EngineDj ? QStringLiteral("engineDj") :
                     localRb ? QStringLiteral("localRb") : libraryKind == rekordbox::DeviceLibraryKind::LegacyPdb
                         ? QStringLiteral("rekordboxLegacy")
                         : (libraryKind == rekordbox::DeviceLibraryKind::DeviceLibraryPlus
@@ -1256,6 +1273,7 @@ void DeviceLibraryManager::publishDevices()
                     state.kind == rekordbox::DeviceLibraryKind::GenericUsb
                         ? QStringLiteral("USB") : QStringLiteral("LIBRARY"));
         item.insert(QStringLiteral("trackCount"), state.index ? state.index->tracks.size() : 0);
+        item.insert(QStringLiteral("scanGeneration"), state.scanGeneration);
         item.insert(QStringLiteral("playlistCount"),
                     state.index ? state.index->playlists.size() : 0);
         item.insert(QStringLiteral("status"), state.status);
@@ -1278,6 +1296,7 @@ void DeviceLibraryManager::queueIndex(const QString& deviceId)
     found->status = QStringLiteral("Scanning library…");
     WorkerTask task;
     task.kind = WorkerTask::Kind::Index;
+    task.engineDj = found->kind == rekordbox::DeviceLibraryKind::EngineDj;
     task.generation = ++m_generation;
     found->scanGeneration = task.generation;
     task.deviceId = deviceId;
@@ -1590,7 +1609,8 @@ void DeviceLibraryManager::workerLoop(bool localBrowser)
         if (task.kind == WorkerTask::Kind::Index) {
             rekordbox::DeviceSource::Result result;
             if (m_usbReadAllowed.load())
-                result = rekordbox::DeviceSource{}.readIndexReadOnly(task.mountPath, task.deviceId, false);
+                result = task.engineDj ? brockdj::engineusb::read(task.mountPath, task.deviceId)
+                    : rekordbox::DeviceSource{}.readIndexReadOnly(task.mountPath, task.deviceId, false);
             else
                 result.error = QStringLiteral("USB library reading is disabled");
             QMetaObject::invokeMethod(this,
@@ -1618,6 +1638,10 @@ void DeviceLibraryManager::workerLoop(bool localBrowser)
                     else
                         result = rekordbox::AnalysisReader{}.readRelatedReadOnly(
                             track.analysisPath, QFileInfo(task.index->mountPath).absoluteDir().filePath("share"));
+                } else if (task.index->kind == rekordbox::DeviceLibraryKind::EngineDj) {
+                    track.audioPath = brockdj::library::resolveContainedMediaPath(
+                        task.index->mountPath, track.relativeAudioPath);
+                    result.ok = true;
                 } else {
                     rekordbox::DeviceSource::resolveTrackMedia(task.index->mountPath, track);
                     if (track.audioPathRecovered && task.index->conflictingFatAudioPaths.contains(track.audioPath)) {
@@ -1697,7 +1721,8 @@ void DeviceLibraryManager::applyIndexResult(QString deviceId, quint64 generation
     } else {
         found->index = std::make_shared<const rekordbox::DeviceIndex>(std::move(result.index));
         found->status = tr("%1 · %2 tracks · %3 playlists")
-                            .arg(found->index->kind == rekordbox::DeviceLibraryKind::DeviceLibraryPlus
+                            .arg(found->index->kind == rekordbox::DeviceLibraryKind::EngineDj ? tr("Engine DJ")
+                                 : found->index->kind == rekordbox::DeviceLibraryKind::DeviceLibraryPlus
                                  ? tr("OneLibrary") : tr("Device Library"))
                             .arg(found->index->tracks.size())
                             .arg(found->index->playlists.size());
@@ -1897,7 +1922,8 @@ QVariantMap DeviceLibraryManager::trackMap(const rekordbox::Track& track,
     QVariantMap row;
     const bool localRb = track.sourceAwareId.startsWith(QLatin1String("local-rb:"));
     row.insert(QStringLiteral("trackId"), track.sourceAwareId);
-    row.insert(QStringLiteral("sourceType"), localRb ? QStringLiteral("localRb") : QStringLiteral("rekordboxDevice"));
+    row.insert(QStringLiteral("sourceType"), track.sourceAwareId.startsWith(QLatin1String("engine:")) ? QStringLiteral("engineDj")
+        : localRb ? QStringLiteral("localRb") : QStringLiteral("rekordboxDevice"));
     row.insert(QStringLiteral("sourceId"), sourceId);
     row.insert(QStringLiteral("title"), track.title);
     row.insert(QStringLiteral("artist"), track.artist);
@@ -2088,8 +2114,14 @@ QVector<const rekordbox::Track*> DeviceLibraryManager::selectTrackRows(const Wor
 
 QVariantList DeviceLibraryManager::currentPlaylists() const
 {
+    return playlistsForDevice(m_selectedDeviceId);
+}
+
+QVariantList DeviceLibraryManager::playlistsForDevice(const QString& id) const
+{
     QVariantList result;
-    const auto index = selectedIndex();
+    const auto device = m_devices.constFind(id);
+    const auto index = device == m_devices.cend() ? nullptr : device->index;
     if (!index)
         return result;
     QHash<quint64, quint64> parents;
@@ -2304,7 +2336,8 @@ void DeviceLibraryManager::applyAnalysisResult(
                    editSession && !editSession->revision.isEmpty() ? editSession->token : QString{});
     request.insert(QStringLiteral("sourceId"), deviceId);
     request.insert(QStringLiteral("readOnlyExternal"), true);
-    request.insert(QStringLiteral("analysisOrigin"), localRb ? QStringLiteral("localRb") : QStringLiteral("rekordboxDevice"));
+    request.insert(QStringLiteral("analysisOrigin"), track.sourceAwareId.startsWith(QLatin1String("engine:")) ? QStringLiteral("engineDj")
+        : localRb ? QStringLiteral("localRb") : QStringLiteral("rekordboxDevice"));
     QVariantList beats;
     beats.reserve(result.analysis.beats.size());
     for (const auto& beat : result.analysis.beats) {

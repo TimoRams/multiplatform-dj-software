@@ -2,6 +2,7 @@
 #include "RekordboxUsbWriterInternal.h"
 
 #include <QDateTime>
+#include <QFile>
 
 #include <algorithm>
 #include <array>
@@ -105,20 +106,16 @@ Rows browseRows(const std::array<const char*, Size>& hex)
 Tables makeTables(const Library& library)
 {
     Tables tables;
+    std::copy(library.previousRows.begin(), library.previousRows.end(), tables.begin());
     for (const auto& track : library.tracks) {
         tables[0].append(trackRow(track, library.date));
-        QByteArray entry(12, '\0');
-        littleEndian(entry, 0, track.id); // order in the exported playlist
-        littleEndian(entry, 4, track.id);
-        littleEndian(entry, 8, quint32(1));
-        tables[8].append(entry);
     }
-    for (qsizetype index = 0; index < library.genres.size(); ++index) {
+    for (qsizetype index = library.previousRows[1].size(); index < library.genres.size(); ++index) {
         QByteArray row(4, '\0');
         littleEndian(row, 0, quint32(index + 1));
         tables[1].append(row + deviceString(library.genres[index].text));
     }
-    for (qsizetype index = 0; index < library.artists.size(); ++index) {
+    for (qsizetype index = library.previousRows[2].size(); index < library.artists.size(); ++index) {
         QByteArray row(10, '\0');
         littleEndian(row, 0, quint16(0x60));
         littleEndian(row, 4, quint32(index + 1));
@@ -127,7 +124,7 @@ Tables makeTables(const Library& library)
         row[9] = char(offset);
         tables[2].append(row);
     }
-    for (qsizetype index = 0; index < library.albums.size(); ++index) {
+    for (qsizetype index = library.previousRows[3].size(); index < library.albums.size(); ++index) {
         QByteArray row(22, '\0');
         littleEndian(row, 0, quint16(0x80));
         littleEndian(row, 8, library.albums[index].artist);
@@ -150,9 +147,20 @@ Tables makeTables(const Library& library)
         tables[6].append(row + deviceString(QString::fromLatin1(colors[index])));
     }
 
-    QByteArray playlist(20, '\0');
-    littleEndian(playlist, 12, quint32(1));
-    tables[7].append(playlist + deviceString(library.playlist));
+    for (const auto& list : library.playlists) {
+        QByteArray playlist(20, '\0');
+        littleEndian(playlist, 8, quint32(list.id - 1));
+        littleEndian(playlist, 12, quint32(list.id));
+        tables[7].append(playlist + deviceString(list.name));
+        quint32 order = 0;
+        for (auto id : list.trackIds) {
+            QByteArray entry(12, '\0');
+            littleEndian(entry, 0, ++order);
+            littleEndian(entry, 4, id);
+            littleEndian(entry, 8, quint32(list.id));
+            tables[8].append(entry);
+        }
+    }
     tables[16] = browseRows(columns);
     tables[17] = browseRows(categories);
     tables[18] = browseRows(sorts);
@@ -232,6 +240,57 @@ Rows paginate(quint32 type, const Rows& rows)
 }
 
 } // namespace
+
+// Preserve the original track and lookup rows verbatim. Only accept the
+// dense page layout produced by this writer, never compact foreign exports.
+QString loadLegacyRows(const QString& path, Library& library)
+{
+    const auto error = QStringLiteral("Unbekanntes Device-Library-Layout. Keine Änderungen geschrieben.");
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly) || file.size() % pageSize)
+        return error;
+    const auto header = file.read(pageSize);
+    const auto u32 = [](const QByteArray& data, int offset) {
+        return qFromLittleEndian<quint32>(data.constData() + offset);
+    };
+    if (header.size() != pageSize || u32(header, 4) != pageSize || u32(header, 8) != tableCount)
+        return error;
+    QSet<quint32> visited;
+    for (quint32 type = 0; type < 4; ++type) {
+        const auto first = u32(header, 36 + type * 16);
+        const auto last = u32(header, 40 + type * 16);
+        if (first != 1 + type * 2)
+            return error;
+        if (first == last)
+            continue;
+        auto pageId = first + 1;
+        for (;;) {
+            if (visited.contains(pageId) || !file.seek(qint64(pageId) * pageSize))
+                return error;
+            visited.insert(pageId);
+            const auto page = file.read(pageSize);
+            if (page.size() != pageSize || u32(page, 4) != pageId || u32(page, 8) != type || page[27] != 0x24)
+                return error;
+            const auto u16 = [&](int pos) { return qFromLittleEndian<quint16>(page.constData() + pos); };
+            const int count = u32(page, 24) & 0x1fff;
+            const int used = u16(30);
+            if (!count || pageHeader + used + ((count + 15) / 16) * groupSize > pageSize)
+                return error;
+            const auto offset = [&](int i) { return u16(pageSize - (i / 16) * groupSize - 6 - 2 * (i % 16)); };
+            for (int i = 0; i < count; ++i) {
+                const int start = offset(i);
+                const int end = i + 1 == count ? used : offset(i + 1);
+                if (end > used || end - start < 4 || !(u16(pageSize - (i / 16) * groupSize - 4) & (1 << (i % 16))))
+                    return error;
+                library.previousRows[type].append(page.mid(pageHeader + start, end - start));
+            }
+            if (pageId == last)
+                break;
+            pageId = u32(page, 12);
+        }
+    }
+    return {};
+}
 
 QString writeLegacyIndex(const QString& path, const Library& library)
 {

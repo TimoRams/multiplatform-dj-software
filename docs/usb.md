@@ -11,11 +11,47 @@ BrockDJ can browse USB libraries exported by rekordbox™ using legacy DeviceSQL
 and OneLibrary / Device Library Plus exports. This is an independent
 compatibility feature, not a manufacturer certification or endorsement.
 
+## Prepare → Drives
+
+The **Drives** button stays at the bottom of the source rail. Expand a drive
+and choose **Alle Tracks** or a playlist to browse it in the main table.
+Drag the right edge to resize the column. Its width is saved. Hold the
+eject control to disconnect.
+On mixed drives the browser prefers rekordbox and indicates that Engine DJ
+is also present. The USB reading setting applies to both formats.
+
+Engine DJ support is experimental. The browser reads local audio, track
+metadata and saved playlists in Engine Library/Database2/m.db. It follows
+playlist links and excludes inherited entries and references to other
+databases. An Engine playlist with children and its own tracks gets a
+same-name child for the direct tracks. Engine metadata browsing is read-only. Performance blobs, artwork, prepared waveforms and older Database1
+libraries are outside this reader's scope.
+
+On a blank drive, choose **Library erstellen** to initialize a library
+without a playlist. Alternatively, select a local playlist and choose **Playlist exportieren**
+or use the playlist or track context menu. Choose **rekordbox** for both
+OneLibrary and legacy exports or **Engine DJ** for schema 2.21.2. The Engine
+writer copies audio, metadata, explicit beat positions, hot cues and slotted
+loops. It does not prepare Engine waveform data. Check the drive on the
+target player before performing. Neither export formats the drive.
+
+On a compatible flat BrockDJ export, a new name adds a playlist. Exporting
+the same name again replaces its ordered track membership. Files with matching
+size and SHA-256 reuse the existing track and its device metadata. Removing
+a song from a playlist leaves its audio available in **Alle Tracks**.
+This is not a general merge tool for third-party or reorganized collections.
+
+Both writers stage new media and indexes on the target, read back the lists
+and check the original indexes for changes before publishing. Ejection is
+blocked during export. If publication fails, BrockDJ attempts to restore the
+original files. A power loss can interrupt a multi-file update. Keep a backup
+and inspect any remaining `.brockdj-rb-export-*` directory before retrying.
+
 ## Settings
 
 Open **Settings → USB**.
 
-- **Read USB libraries exported by rekordbox™** is enabled by default. Switch
+- **Read rekordbox™ and Engine DJ USB libraries** is enabled by default. Switch
   it off to stop export-library indexing and loading. Ordinary file browsing
   remains available, and an already loaded track can keep playing.
 - **Allow writing to USB libraries** is disabled by default.
@@ -37,7 +73,7 @@ The two formats remain on the stick and rekordbox synchronizes them.
 
 ## Import from RB USB
 
-Open the stick in **Library → USB** and select **RB USB importieren**. Choose
+Open the stick in **Library → Drives → Alle Tracks** and select **RB USB importieren**. Choose
 a destination outside the source stick. BrockDJ creates a new import folder,
 copies available audio into it and adds tracks and playlists to the local
 collection. Imported playlists appear under **RB USB**. The report lists
@@ -48,16 +84,15 @@ a separate copy.
 
 ## Export a playlist directly to a player USB
 
-Select a local playlist and choose **Sync → Playlist auf RB USB exportieren**.
+Select a local playlist and choose **Sync → Playlist auf USB exportieren**.
 For a single track, right-click it in the local library and choose **Track auf
-RB USB exportieren**. BrockDJ creates a playlist containing that track on the stick.
-Choose a writable stick without a device library. BrockDJ copies the songs and
+USB exportieren**. BrockDJ creates a playlist containing that track on the stick.
+Select rekordbox and choose a writable blank stick or compatible BrockDJ rekordbox export. BrockDJ copies the songs and
 builds the legacy and OneLibrary indexes, beat grids, cues, loops, and waveforms.
 Audio lives under `Contents/BrockDJ/`. Both indexes and the analysis sidecars
 reference the same paths relative to the stick.
 It reads both indexes back and checks the track paths and playlist order before
-publishing the device library. Export targets with existing device files are
-rejected. Filesystem and audio format support also depends on the player model.
+publishing the device library. Filesystem and audio format support also depends on the player model.
 
 The direct exporter is built into BrockDJ on platforms with SQLCipher support.
 

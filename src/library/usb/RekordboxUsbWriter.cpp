@@ -137,32 +137,42 @@ QList<usb::Cue> exportCues(const QList<brockdj::library::RekordboxXmlMark>& mark
 
 } // namespace
 
-QString writeUsbLibrary(const QString& stagingPath, const brockdj::library::RekordboxXmlLibrary& input)
+QString writeUsbLibrary(const QString& stagingPath, const brockdj::library::RekordboxXmlLibrary& input, const DeviceIndex* previous)
 {
-    if (input.playlists.size() != 1 || input.tracks.isEmpty()
-        || input.playlists.first().trackKeys.size() != input.tracks.size())
-        return QStringLiteral("Die Playlist enthält keine exportierbaren Titel.");
-
     const QDir root(stagingPath);
     if (!root.mkpath(QStringLiteral("PIONEER/rekordbox")) || !root.mkpath(QStringLiteral("Contents/BrockDJ")))
         return QStringLiteral("Die USB-Ordner konnten nicht angelegt werden.");
 
     usb::Library library;
-    library.playlist = input.playlists.first().name;
     library.date = QDate::currentDate().toString(Qt::ISODate);
     QHash<QString, quint32> artists, albums, genres;
     QSet<QString> analysisPaths;
-    QHash<QString, const brockdj::library::RekordboxXmlTrack*> tracks;
-    for (const auto& track : input.tracks)
-        tracks.insert(track.key, &track);
-
-    for (const auto& key : input.playlists.first().trackKeys) {
-        const auto* source = tracks.value(key);
-        if (!source)
-            return QStringLiteral("Ein Titel aus der Playlist fehlt.");
+    if (previous) {
+        library.updating = true;
+        const auto error = usb::loadLegacyRows(root.filePath("PIONEER/rekordbox/export.pdb"), library);
+        if (!error.isEmpty())
+            return error;
+        if (library.previousRows[0].size() != previous->tracks.size())
+            return QStringLiteral("Abweichende Tracklisten auf dem Stick.");
+        library.genres.resize(library.previousRows[1].size());
+        library.artists.resize(library.previousRows[2].size());
+        library.albums.resize(library.previousRows[3].size());
+        for (const auto& t : previous->tracks)
+            analysisPaths.insert(t.relativeAnalysisPath.toUpper());
+    }
+    for (const auto& node : input.playlists) {
+        Playlist list;
+        list.id = library.playlists.size() + 1;
+        list.name = node.name;
+        for (const auto& key : node.trackKeys)
+            list.trackIds.append(key.toUInt());
+        library.playlists.append(list);
+    }
+    for (const auto& item : input.tracks) {
+        const auto* source = &item;
         usb::Track track;
         track.source = source;
-        track.id = quint32(library.tracks.size() + 1);
+        track.id = quint32(library.previousRows[0].size() + library.tracks.size() + 1);
         track.artist = intern(library.artists, artists, source->artist);
         track.album = intern(library.albums, albums, source->album, track.artist);
         track.genre = intern(library.genres, genres, source->genre);

@@ -124,3 +124,16 @@ When updating Qt, ONNX Runtime, a submodule or the vcpkg baseline:
 Beat This!, LinkSeg and HTDemucs share the pinned runtime. The bundled Small and
 optional Full beat-tracking models are MIT-licensed. See
 [Beat This! model provenance and CPU scheduling](architecture/beat-this.md).
+
+## Engine DJ USB
+
+CMake fetches [libdjinterop](https://github.com/xsco/libdjinterop/tree/d61727c5a3369f79d11b70afba6c925ddeb7f54c)
+at a pinned revision. For offline builds or to relink a modified library, set
+`-DFETCHCONTENT_SOURCE_DIR_DJINTEROP=/absolute/path/to/libdjinterop` and rebuild
+BrockDJ. The static writer uses zlib and SQLite. Linux and macOS use the
+system SQLite development files. Windows builds use the bundled amalgamation.
+The reader uses Qt SQL in read-only mode on the device worker.
+
+Run `ctest --test-dir build-tests -R 'engine_usb|rekordbox_read_only'` after
+building both test executables. The rekordbox fixture generator links directly
+to SQLCipher and runs separately from the Engine writer to isolate SQLite symbols.

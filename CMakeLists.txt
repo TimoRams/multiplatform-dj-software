@@ -523,6 +523,14 @@ target_sources(${PROJECT_NAME} PRIVATE src/main.cpp)
 target_link_libraries(${PROJECT_NAME} PRIVATE brockdj_audio_formats)
 
 # Explicit production sources and resources, grouped by domain.
+include(cmake/EngineLibrary.cmake)
+add_library(brockdj_engine_usb STATIC
+    src/library/devices/EngineLibrary.cpp
+    src/library/usb/EngineUsbWriter.cpp)
+target_include_directories(brockdj_engine_usb PRIVATE src)
+target_link_libraries(brockdj_engine_usb PRIVATE DjInterop Qt6::Core Qt6::Sql ThirdParty::TagLib)
+target_compile_features(brockdj_engine_usb PRIVATE cxx_std_23)
+target_link_libraries(BrockDJ PRIVATE brockdj_engine_usb)
 add_subdirectory(src)
 
 # Pack QML files into the binary under URI "DJSoftware".
@@ -1238,7 +1246,11 @@ add_executable(BrockDJ_rekordbox_read_only_tests
     tests/library/rekordbox_write_tests.cpp
     tests/library/rekordbox_modern_tests.cpp
     src/library/RekordboxUsbImport.cpp
-    src/library/RekordboxXml.cpp
+    src/library/RekordboxXml.cpp)
+target_compile_definitions(BrockDJ_rekordbox_read_only_tests PRIVATE
+    SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+add_library(brockdj_test_devices STATIC
+    src/library/devices/EngineLibrary.cpp
     src/library/devices/DeviceLibraryManager.h
     src/library/devices/DeviceLibraryManager.cpp
     src/library/devices/rekordbox/RekordboxTypes.h
@@ -1249,25 +1261,29 @@ add_executable(BrockDJ_rekordbox_read_only_tests
     src/library/devices/rekordbox/LocalRbDatabase.cpp
     src/library/devices/rekordbox/RekordboxDeviceSource.h
     src/library/devices/rekordbox/RekordboxDeviceSource.cpp)
-target_compile_definitions(BrockDJ_rekordbox_read_only_tests PRIVATE
-    SOURCE_DIR="${CMAKE_SOURCE_DIR}")
-target_include_directories(BrockDJ_rekordbox_read_only_tests PRIVATE src)
-target_link_libraries(BrockDJ_rekordbox_read_only_tests PRIVATE Qt6::Core ThirdParty::SQLCipher ThirdParty::TagLib)
+target_include_directories(brockdj_test_devices PUBLIC src)
+target_link_libraries(brockdj_test_devices PUBLIC Qt6::Sql Qt6::Core ThirdParty::SQLCipher ThirdParty::TagLib)
 if(APPLE)
-    target_link_libraries(BrockDJ_rekordbox_read_only_tests PRIVATE "${BROCKDJ_DISK_ARBITRATION}" "${BROCKDJ_CORE_FOUNDATION}")
+    target_link_libraries(brockdj_test_devices PUBLIC "${BROCKDJ_DISK_ARBITRATION}" "${BROCKDJ_CORE_FOUNDATION}")
 elseif(WIN32)
-    target_link_libraries(BrockDJ_rekordbox_read_only_tests PRIVATE Qt6::Concurrent Setupapi Cfgmgr32)
+    target_link_libraries(brockdj_test_devices PUBLIC Qt6::Concurrent Setupapi Cfgmgr32)
 endif()
+if(UNIX AND NOT APPLE)
+    target_link_libraries(brockdj_test_devices PUBLIC Qt6::DBus)
+    target_compile_definitions(brockdj_test_devices PUBLIC
+        BROCKDJ_HAS_QT_DBUS=1)
+endif()
+target_compile_features(brockdj_test_devices PUBLIC cxx_std_23)
+target_link_libraries(BrockDJ_rekordbox_read_only_tests PRIVATE brockdj_test_devices)
 if(TARGET PkgConfig::SQLCIPHER)
     # The test fixtures call SQLCipher directly to create encrypted databases.
     target_link_libraries(BrockDJ_rekordbox_read_only_tests PRIVATE PkgConfig::SQLCIPHER)
 endif()
-if(UNIX AND NOT APPLE)
-    target_link_libraries(BrockDJ_rekordbox_read_only_tests PRIVATE Qt6::DBus)
-    target_compile_definitions(BrockDJ_rekordbox_read_only_tests PRIVATE
-        BROCKDJ_HAS_QT_DBUS=1)
-endif()
-target_compile_features(BrockDJ_rekordbox_read_only_tests PRIVATE cxx_std_23)
+# SQLCipher fixture code exports sqlite3 symbols. Keep it out of the
+# native Engine writer test, which uses the regular SQLite library.
+add_executable(BrockDJ_engine_usb_tests tests/library/engine_usb_tests.cpp)
+target_link_libraries(BrockDJ_engine_usb_tests PRIVATE brockdj_test_devices brockdj_engine_usb)
+add_test(NAME engine_usb COMMAND BrockDJ_engine_usb_tests)
 add_test(NAME rekordbox_read_only COMMAND BrockDJ_rekordbox_read_only_tests)
 
 add_executable(BrockDJ_dj_engine_api_contract_tests
@@ -1718,9 +1734,9 @@ foreach(_target IN LISTS _brockdj_executable_targets)
     target_link_libraries(${_target} PRIVATE Threads::Threads)
 endforeach()
 
-set_tests_properties(qml_component rekordbox_read_only stem_core PROPERTIES LABELS preflight)
+set_tests_properties(qml_component rekordbox_read_only engine_usb stem_core PROPERTIES LABELS preflight)
 set(_brockdj_preflight_targets
-    BrockDJ_qml_component_tests BrockDJ_rekordbox_read_only_tests BrockDJ_stem_core_tests)
+    BrockDJ_qml_component_tests BrockDJ_rekordbox_read_only_tests BrockDJ_engine_usb_tests BrockDJ_stem_core_tests)
 if(NOT BROCKDJ_TESTS_ONLY)
     set_tests_properties(ci_runtime_smoke startup_close_smoke startup_early_close_smoke
         PROPERTIES LABELS preflight)

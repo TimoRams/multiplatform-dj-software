@@ -12,7 +12,8 @@ enum class DeviceLibraryKind {
     GenericUsb = 0,
     LegacyPdb,
     DeviceLibraryPlus,
-    LocalRb
+    LocalRb,
+    EngineDj
 };
 
 struct Beat {
