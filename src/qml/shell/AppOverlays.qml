@@ -596,7 +596,9 @@ Item {
 
             Text {
                 width: parent.width
-                text: "Quit BrockDJ?"
+                text: window.linkExportActive
+                    ? qsTr("Quit BrockDJ? Stopping library sharing can interrupt player playback.")
+                    : qsTr("Quit BrockDJ?")
                 color: UiTheme.textPrimary
                 horizontalAlignment: Text.AlignHCenter
                 wrapMode: Text.WordWrap

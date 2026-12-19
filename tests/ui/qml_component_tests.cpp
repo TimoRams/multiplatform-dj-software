@@ -5193,6 +5193,12 @@ bool stemsSettingsRuntimeTests()
             function installBeatThisFull() { beatModelDownloading = true }
             function cancelBeatThisFullDownload() { beatModelDownloading = false }
             function removeBeatThisFull() { beatThisFullInstalled = false }
+            property var linkDisplay: ({})
+            function setLinkDisplayOption(key, index) {
+                const next = Object.assign({}, linkDisplay)
+                next[key] = index
+                linkDisplay = next
+            }
             property string startupWorkspace: "ask"
             function getUiState(key, fallback) { return key === "startupWorkspace" ? startupWorkspace : fallback }
             function setUiState(key, value) { if (key === "startupWorkspace") startupWorkspace = value }
@@ -5313,6 +5319,15 @@ bool stemsSettingsRuntimeTests()
     ok &= require(!settings->property("usbLibraryReadEnabled").toBool()
                       && !settings->property("usbLibraryWriteEnabled").toBool() && !usbWrite->isEnabled(),
                   "disabling USB reading also disables write access");
+    panel->setProperty("selectedCategory", 11);
+    QCoreApplication::processEvents();
+    for (const auto* field : {"overview", "color", "playhead", "key"}) {
+        auto* option = findVisualItem(root, QStringLiteral("linkDisplay_") + field);
+        ok &= require(option && option->isVisible() && option->property("currentIndex").toInt() == 0
+                          && QMetaObject::invokeMethod(option, "activated", Q_ARG(int, 1))
+                          && option->property("currentIndex").toInt() == 1,
+                      "external player display options follow settings and update independently");
+    }
     panel->setProperty("selectedCategory", 10);
     auto* ask = findVisualItem(root, "startupWorkspaceSetting_ask");
     auto* libraryMode = findVisualItem(root, "startupWorkspaceSetting_library");

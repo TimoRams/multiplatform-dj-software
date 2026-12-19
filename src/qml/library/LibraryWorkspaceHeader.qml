@@ -292,6 +292,16 @@ Rectangle {
                 onClicked: header.autoPlayRequested()
             }
             PrepButton {
+                id: djLinkButton
+                visible: header.width >= 1060
+                text: qsTr("DJ-Netzwerk")
+                emphasized: header.Window.window?.linkExportActive === true
+                quiet: !emphasized
+                Controls.ToolTip.visible: hovered
+                Controls.ToolTip.text: emphasized ? qsTr("Freigabe aktiv") : qsTr("Deck-Monitor und Bibliotheksfreigabe")
+                onClicked: header.Window.window.openDjNetwork()
+            }
+            PrepButton {
                 id: libraryActions
                 text: qsTr("Sammlung")
                 quiet: true
@@ -299,6 +309,13 @@ Rectangle {
 
                 UiMenu {
                     id: collectionMenu
+                    MenuEntry {
+                        visible: !djLinkButton.visible
+                        enabled: !djLinkButton.visible
+                        implicitHeight: enabled ? UiTheme.menuRowHeight : 0
+                        text: djLinkButton.text
+                        onTriggered: header.Window.window.openDjNetwork()
+                    }
                     y: libraryActions.height
                     MenuEntry {
                         text: qsTr("Neue Playlist…")

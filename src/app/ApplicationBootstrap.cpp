@@ -1695,6 +1695,19 @@ int runApplication(int argc, char *argv[])
                                 return false;
                             }
                             capture(QStringLiteral("library-preparation"));
+                            auto* networkPage = window->findChild<QObject*>(QStringLiteral("djNetworkPage"));
+                            if (!networkPage || !QMetaObject::invokeMethod(window, "openDjNetwork"))
+                                return false;
+                            capture(QStringLiteral("library-dj-link"));
+                            if (!networkPage->property("visible").toBool()
+                                || !QMetaObject::invokeMethod(window, "requestAppClose")
+                                || networkPage->property("visible").toBool()
+                                || !window->property("exitPromptVisible").toBool())
+                                return false;
+                            capture(QStringLiteral("exit-from-link"));
+                            if (!QMetaObject::invokeMethod(window, "cancelAppClosePrompt")
+                                || !networkPage->property("visible").toBool() || !QMetaObject::invokeMethod(networkPage, "close"))
+                                return false;
 
                             auto* workspaceDecks = window->findChild<QObject*>(QStringLiteral("libraryWorkspaceDecks"));
                             const auto requestLayout = [workspaceDecks](bool dual) {

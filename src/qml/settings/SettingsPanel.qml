@@ -243,6 +243,7 @@ Item {
         { page: 9, label: "Cues & Loops", icon: "sync" },
         { page: 6, label: "Recording", icon: "audio" },
         { page: 2, label: "Library", icon: "library" },
+        { page: 11, label: qsTr("DJ-Netzwerk"), icon: "controller" },
         { page: 10, label: "Workspace", icon: "library" },
         { page: 8, label: "Library Sources", icon: "library" },
         { page: 3, label: "Track Analysis", icon: "analysis" },
@@ -3068,6 +3069,77 @@ Item {
                                     settingsManager.setUiState("startupWorkspace", modelData.key)
                             }
                         }
+                    }
+                }
+            }
+
+            // Page 11: display preferences requested by external players
+            Flickable {
+                id: playerSettings
+                objectName: "networkPlayerSettings"
+                clip: true
+                contentWidth: width
+                contentHeight: playerForm.implicitHeight + 2 * settingsWindow.pageMargin
+                boundsBehavior: Flickable.StopAtBounds
+                ScrollBar.vertical: ScrollBar {}
+                readonly property var options: settingsManager && settingsManager.linkDisplay || ({})
+
+                ColumnLayout {
+                    id: playerForm
+                    x: settingsWindow.pageMargin
+                    y: x
+                    width: Math.min(600, parent.width - 2 * x)
+                    spacing: UiTheme.space4
+                    Label {
+                        text: qsTr("Anzeige am Player")
+                        font.pixelSize: 16
+                        font.weight: Font.DemiBold
+                        color: UiTheme.textPrimary
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        wrapMode: Text.WordWrap
+                        color: UiTheme.textSecondary
+                        text: qsTr("Für externe Player, die Musik aus der BrockDJ-Freigabe laden. Die Anzeige in BrockDJ bleibt unverändert.")
+                    }
+                    Repeater {
+                        model: [
+                            { key: "overview", label: qsTr("Waveform-Übersicht"), choices: [qsTr("Halb"), qsTr("Voll")] },
+                            { key: "color", label: qsTr("Waveform-Farbe"), choices: ["RGB", qsTr("3-Band"), qsTr("Blau")] },
+                            { key: "playhead", label: qsTr("Abspielposition"), choices: [qsTr("Mitte"), qsTr("Links")] },
+                            { key: "key", label: qsTr("Tonart"), choices: [qsTr("Klassisch"), qsTr("Alphanumerisch")] }
+                        ]
+                        GridLayout {
+                            id: optionRow
+                            required property var modelData
+                            Layout.fillWidth: true
+                            columns: width < 360 ? 1 : 2
+                            columnSpacing: UiTheme.space4
+                            rowSpacing: UiTheme.space2
+                            Label {
+                                Layout.fillWidth: true
+                                text: optionRow.modelData.label
+                                color: UiTheme.textPrimary
+                            }
+                            Kit.ComboBox {
+                                objectName: "linkDisplay_" + optionRow.modelData.key
+                                Accessible.name: optionRow.modelData.label
+                                Layout.preferredWidth: 180
+                                Layout.fillWidth: optionRow.columns === 1
+                                model: optionRow.modelData.choices
+                                currentIndex: playerSettings.options[optionRow.modelData.key] || 0
+                                onActivated: index => {
+                                    if (settingsManager)
+                                        settingsManager.setLinkDisplayOption(optionRow.modelData.key, index)
+                                }
+                            }
+                        }
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        wrapMode: Text.WordWrap
+                        color: UiTheme.textMuted
+                        text: qsTr("Die Einstellungen werden bei der nächsten Anfrage des Players übertragen. Bei Bedarf die Quelle am Player neu auswählen. Je nach Modell werden einzelne Optionen ignoriert.")
                     }
                 }
             }

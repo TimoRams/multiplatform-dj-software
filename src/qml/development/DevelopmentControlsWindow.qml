@@ -93,6 +93,17 @@ Window {
                             }
                         }
                         Button {
+                            height: 26
+                            variant: "ghost"
+                            visible: Qt.platform.os === "linux"
+                            text: qsTr("Emulator-TAP")
+                            onClicked: {
+                                root.appWindow.raise()
+                                root.appWindow.requestActivate()
+                                root.appWindow.openEmulatorSetup()
+                            }
+                        }
+                        Button {
                             objectName: "openComponentGallery"
                             height: 26
                             variant: "ghost"

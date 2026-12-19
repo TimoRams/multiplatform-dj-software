@@ -29,6 +29,7 @@ ApplicationWindow {
     }
     property string linkedDeckName: ""
     property bool exitPromptVisible: false
+    property bool restoreLinkAfterCancel: false
     property bool exitShutdownInProgress: false
     property bool exitManualBackupRequested: false
     property bool allowDirectClose: false
@@ -156,8 +157,12 @@ ApplicationWindow {
     }
 
     function requestAppClose() {
-        if (exitShutdownInProgress)
+        if (exitShutdownInProgress || exitPromptVisible)
             return
+        // Qt Quick popups stack above the in-scene exit overlay.
+        restoreLinkAfterCancel = networkPage.visible
+        if (restoreLinkAfterCancel)
+            networkPage.dismissForQuit()
         exitManualBackupRequested = false
         exitPromptVisible = true
     }
@@ -295,6 +300,10 @@ ApplicationWindow {
             return
         exitManualBackupRequested = false
         exitPromptVisible = false
+        if (restoreLinkAfterCancel) {
+            restoreLinkAfterCancel = false
+            networkPage.open()
+        }
     }
 
     function confirmAppClose() {
@@ -668,6 +677,10 @@ ApplicationWindow {
             ? window.waveformAvailableHeight
             : Math.min(window.waveformAvailableHeight, window.scaledWaveformHeight)))
     // MAIN LAYOUT – direct child, no async Loader wrapping
+    DjNetworkPage { id: networkPage; deck: window.workspaceDeck }
+    readonly property bool linkExportActive: networkPage.exporting
+    function openEmulatorSetup() { networkPage.openEmulatorSetup() }
+    function openDjNetwork() { networkPage.open() }
     DevelopmentControlsWindow {
         id: developmentControlsWindow
         appWindow: window
@@ -711,6 +724,14 @@ ApplicationWindow {
             Layout.fillWidth: true
             Layout.fillHeight: true
             appWindow: window
+        }
+
+        LinkDeckStrip {
+            Layout.fillWidth: true
+            visible: window.libraryWorkspaceActive && networkPage.exporting
+            network: networkPage.session
+            browser: performanceWorkspace.librarySection
+            onOpenRequested: networkPage.open()
         }
     }
 

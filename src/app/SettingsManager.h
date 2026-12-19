@@ -50,6 +50,7 @@ class SettingsManager : public QObject
     Q_PROPERTY(int crossfaderEffect READ crossfaderEffect WRITE setCrossfaderEffect NOTIFY crossfaderEffectChanged)
     Q_PROPERTY(double crossfaderEffectAmount READ crossfaderEffectAmount WRITE setCrossfaderEffectAmount NOTIFY crossfaderEffectChanged)
     Q_PROPERTY(QString timeStretchBackend READ timeStretchBackend WRITE setTimeStretchBackend NOTIFY timeStretchBackendChanged)
+    Q_PROPERTY(QVariantMap linkDisplay READ linkDisplay NOTIFY linkDisplayChanged)
     Q_PROPERTY(int waveformRenderStyle READ waveformRenderStyle WRITE setWaveformRenderStyle
                NOTIFY waveformRenderStyleChanged)
     Q_PROPERTY(double waveformPlayheadPosition READ waveformPlayheadPosition WRITE setWaveformPlayheadPosition
@@ -216,6 +217,8 @@ public:
     void setCrossfaderEffectAmount(double amount);
     QString timeStretchBackend() const;
     void setTimeStretchBackend(const QString& backend);
+    QVariantMap linkDisplay() const;
+    Q_INVOKABLE void setLinkDisplayOption(const QString& key, int index);
     int waveformRenderStyle() const;
     void setWaveformRenderStyle(int style);
     double waveformPlayheadPosition() const;
@@ -269,6 +272,7 @@ signals:
     void soundColorAdjustEnabledChanged();
     void crossfaderEffectChanged();
     void timeStretchBackendChanged();
+    void linkDisplayChanged();
     void waveformRenderStyleChanged();
     void waveformPlayheadPositionChanged();
     void crossfaderSettingsChanged();

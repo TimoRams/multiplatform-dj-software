@@ -28,6 +28,7 @@ sequencer and Pioneer DDJ-FLX10 support.
 - **Sampler and sequencer:** four sample banks and patterns of up to 64 steps.
 - **Library and live use:** playlists, advanced search, [USB library compatibility](docs/usb.md)
   with exports from rekordbox™, automix, set recording and Pioneer DDJ-FLX10 integration.
+- **[DJ Link](docs/dj-link.md):** network deck monitoring and experimental LINK Export for local tracks and playlists.
 - **M4A support:** import, preview, play and analyze unencrypted AAC and Apple Lossless files on Linux, Windows and macOS.
 
 Explore the [full feature overview](docs/features.md).

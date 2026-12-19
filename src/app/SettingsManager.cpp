@@ -910,6 +910,27 @@ void SettingsManager::setSoundColorAdjustEnabled(bool enabled)
     emit soundColorAdjustEnabledChanged();
 }
 
+QVariantMap SettingsManager::linkDisplay() const
+{
+    QVariantMap options;
+    for (const auto& key : {QStringLiteral("overview"), QStringLiteral("color"),
+                            QStringLiteral("playhead"), QStringLiteral("key")}) {
+        const int index = getUiState("linkDisplay/" + key, "0").toInt();
+        options.insert(key, index >= 0 && index <= (key == "color" ? 2 : 1) ? index : 0);
+    }
+    return options;
+}
+
+void SettingsManager::setLinkDisplayOption(const QString& key, int index)
+{
+    const auto options = linkDisplay();
+    if (!options.contains(key) || index < 0 || index > (key == "color" ? 2 : 1)
+        || options.value(key).toInt() == index)
+        return;
+    setUiState("linkDisplay/" + key, QString::number(index));
+    emit linkDisplayChanged();
+}
+
 int SettingsManager::waveformRenderStyle() const
 {
     // 0 is the compatible spectral RGB default.  Keep this UI preference out

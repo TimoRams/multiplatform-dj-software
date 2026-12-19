@@ -207,6 +207,16 @@ target_sources(${PROJECT_NAME} PRIVATE
     library/devices/rekordbox/LocalRbDatabase.cpp
 
     # Link and platform adapters
+    app/DjNetwork.h
+    link/DjNetwork.cpp
+    link/StageState.cpp
+    link/StageState.h
+    link/DjLinkProtocol.h
+    link/DjLinkProtocol.cpp
+    link/LinkSource.h
+    link/LinkSource.cpp
+    link/LinkCatalog.cpp
+    link/LinkCatalog.h
     link/LinkManager.h
     link/LinkManager.cpp
     platform/AudioThreadScheduling.h
@@ -292,6 +302,8 @@ set(BROCKDJ_QML_FILES
     src/qml/performance/SamplerEditor.qml
     src/qml/performance/EffectsPage.qml
     src/qml/library/Library.qml
+    src/qml/library/DjNetworkPage.qml
+    src/qml/library/LinkDeckStrip.qml
     src/qml/library/LibraryWorkspaceHeader.qml
     src/qml/library/LibraryWorkspaceDecks.qml
     src/qml/library/LibraryWorkspaceChooser.qml

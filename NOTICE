@@ -21,9 +21,11 @@ Project Source:
 ## Compatibility trademarks
 
 rekordbox is a trademark or registered trademark of AlphaTheta Corporation.
-USB library compatibility is an independent BrockDJ feature. BrockDJ is not
+USB library and DJ network compatibility are independent BrockDJ features.
+BrockDJ is not
 affiliated with or endorsed by AlphaTheta Corporation or Pioneer DJ.
-Manufacturer names identify compatible exports or hardware.
+Manufacturer and protocol names identify third-party formats, network
+protocols or hardware for interoperability.
 
 Reference: https://alphatheta.com/en/company/trademarks/
 
