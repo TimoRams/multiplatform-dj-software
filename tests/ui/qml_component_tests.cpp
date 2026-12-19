@@ -4,7 +4,7 @@
 #include <QMouseEvent>
 #include <QColor>
 #include <QDateTime>
-#include <QDragEnterEvent>
+#include "app/DragEnterPosition.h"
 #include <QDropEvent>
 #include <QLocale>
 #include <QMimeData>
@@ -1898,7 +1898,7 @@ bool playlistTrackDropTests(const std::string& library)
         if (!playlist.isEmpty())
             mime.setData("playlist-id", playlist);
         const auto actions = Qt::CopyAction | Qt::MoveAction;
-        QDragEnterEvent enter({80, 20}, actions, &mime, Qt::LeftButton, Qt::NoModifier);
+        QDragEnterEvent enter(dragEnterPosition({80, 20}), actions, &mime, Qt::LeftButton, Qt::NoModifier);
         QCoreApplication::sendEvent(&window, &enter);
         if (!enter.isAccepted())
             return Qt::IgnoreAction;

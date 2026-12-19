@@ -31,7 +31,7 @@
 #include <QQuickItem>
 #include <QSize>
 #include <QElapsedTimer>
-#include <QDragEnterEvent>
+#include "app/DragEnterPosition.h"
 #include <QDropEvent>
 #include <QEvent>
 #include <QEventLoop>
@@ -1176,7 +1176,7 @@ int runApplication(int argc, char *argv[])
                             const QString path = dropDirectory.filePath(QStringLiteral("Missing # drag fixture.mp3"));
                             QMimeData data;
                             data.setUrls({QUrl::fromLocalFile(path)});
-                            QDragEnterEvent entered(position, Qt::CopyAction, &data, Qt::LeftButton, Qt::NoModifier);
+                            QDragEnterEvent entered(dragEnterPosition(position), Qt::CopyAction, &data, Qt::LeftButton, Qt::NoModifier);
                             QCoreApplication::sendEvent(window, &entered);
                             if (!entered.isAccepted()) {
                                 std::fprintf(stderr, "[startup-smoke] Library drag enter rejected at %d,%d\n",
@@ -1575,7 +1575,7 @@ int runApplication(int argc, char *argv[])
                                 {secondDrop->width() / 2, secondDrop->height() / 2}).toPoint();
                             QMimeData secondData;
                             secondData.setUrls({QUrl::fromLocalFile(secondPath)});
-                            QDragEnterEvent enterB(secondPosition, Qt::CopyAction, &secondData, Qt::LeftButton, Qt::NoModifier);
+                            QDragEnterEvent enterB(dragEnterPosition(secondPosition), Qt::CopyAction, &secondData, Qt::LeftButton, Qt::NoModifier);
                             QCoreApplication::sendEvent(window, &enterB);
                             QDropEvent dropB(QPointF(secondPosition), Qt::CopyAction, &secondData, Qt::LeftButton, Qt::NoModifier);
                             QCoreApplication::sendEvent(window, &dropB);
