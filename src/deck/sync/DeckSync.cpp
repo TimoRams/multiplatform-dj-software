@@ -2,11 +2,17 @@
 
 #include <algorithm>
 #include <cmath>
+#include <chrono>
 
 namespace engine::sync {
 
 namespace {
 bool validPositive(double value) noexcept { return std::isfinite(value) && value > 0.0; }
+std::int64_t wallClockMs() noexcept
+{
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+}
 }
 
 DeckSyncController::DeckSyncController(const Configuration& configuration) noexcept
@@ -321,6 +327,8 @@ void SyncCoordinator::requestMaster(int deckIndex, bool requested) noexcept
     m_manualMaster = deckIndex;
     m_manualMasterTrack = input.trackGeneration;
     m_manualMasterPlayed = input.playing;
+    m_manualClaimMs = wallClockMs();
+    m_localClaimMs = m_manualClaimMs;
     ++m_stateGeneration;
     selectMaster();
     distributeCommands();
@@ -378,6 +386,14 @@ void SyncCoordinator::selectMaster() noexcept
         }
     }
 
+    // The network master (a deck on another computer) takes part like a
+    // fifth, virtual deck.
+    const bool externalUsable = m_external.present && m_external.input.hasTrack;
+    // A newer manual claim elsewhere replaces ours; there is one master in the network.
+    if (validDeckIndex(m_manualMaster) && externalUsable && m_external.manual
+        && m_external.claimMs > m_manualClaimMs)
+        m_manualMaster = -1;
+
     // Keep an equally suitable master across fader moves and short jog holds.
     const auto rank = [](const DeckSyncInputSnapshot& input) {
         if (!input.hasTrack)
@@ -385,36 +401,98 @@ void SyncCoordinator::selectMaster() noexcept
         return 1 + (input.playing ? 2 : 0) + (validPositive(input.effectiveBpm) ? 4 : 0);
     };
     int selected = m_manualMaster;
-    if (selected < 0) {
-        selected = validDeckIndex(m_masterDeckIndex) && m_slots[m_masterDeckIndex].controller
-            ? m_masterDeckIndex : -1;
-        int best = selected >= 0 ? rank(m_slots[selected].controller->inputSnapshot()) : -1;
+    bool selectedExternal = false;
+    if (selected < 0 && externalUsable && m_external.manual) {
+        selectedExternal = true; // someone's MASTER button beats every automatic choice
+    } else if (selected < 0) {
+        const bool currentLocal = validDeckIndex(m_masterDeckIndex) && m_slots[m_masterDeckIndex].controller;
+        const bool currentExternal = m_masterExternal && externalUsable;
+        selected = currentLocal ? m_masterDeckIndex : -1;
+        selectedExternal = currentExternal;
+        int best = currentLocal ? rank(m_slots[selected].controller->inputSnapshot())
+                 : currentExternal ? rank(m_external.input) : -1;
+        const bool haveCurrent = currentLocal || currentExternal;
         for (int index = 0; index < kMaximumDecks; ++index) {
             if (const auto* controller = m_slots[index].controller) {
                 const int candidate = rank(controller->inputSnapshot());
                 if (candidate > best) {
                     selected = index;
+                    selectedExternal = false;
                     best = candidate;
                 }
             }
         }
+        if (externalUsable) {
+            const int candidate = rank(m_external.input);
+            // Better than what we have, or equal while we have nothing yet
+            // (first come), or equal and older than our own automatic claim.
+            const bool equalButOlder = currentLocal && candidate == best && m_external.claimMs > 0
+                && m_external.claimMs < m_localClaimMs;
+            if (candidate > best || (candidate == best && !haveCurrent) || equalButOlder) {
+                selected = -1;
+                selectedExternal = true;
+                best = candidate;
+            }
+        }
     }
-    if (selected == m_masterDeckIndex)
+
+    if (selected == m_masterDeckIndex && selectedExternal == m_masterExternal) {
+        // Same master; a new track on the network master still restarts the followers.
+        if (selectedExternal && m_external.input.trackGeneration != m_externalTrackGeneration) {
+            m_externalTrackGeneration = m_external.input.trackGeneration;
+            ++m_masterGeneration;
+            ++m_stateGeneration;
+        }
         return;
+    }
     m_masterDeckIndex = selected;
-    m_masterTrackGeneration = selected >= 0
-        ? m_slots[selected].controller->inputSnapshot().trackGeneration : 0;
+    m_masterExternal = selectedExternal;
+    if (selectedExternal) {
+        m_externalTrackGeneration = m_external.input.trackGeneration;
+        m_masterTrackGeneration = 0;
+    } else {
+        m_masterTrackGeneration = selected >= 0
+            ? m_slots[selected].controller->inputSnapshot().trackGeneration : 0;
+        // A new local master is claimed now (a manual claim already set its time).
+        if (selected >= 0 && selected != m_manualMaster)
+            m_localClaimMs = wallClockMs();
+    }
     ++m_masterGeneration;
     ++m_stateGeneration;
+}
+
+void SyncCoordinator::setExternalMaster(const ExternalMasterInput& external) noexcept
+{
+    if (m_shuttingDown)
+        return;
+    const bool changedPresence = external.present != m_external.present
+        || (external.present && (external.manual != m_external.manual
+                                 || external.claimMs != m_external.claimMs));
+    m_external = external;
+    if (!external.present || !external.input.hasTrack) {
+        m_external.present = external.present;
+    }
+    if (changedPresence || m_masterExternal || external.present)
+        selectMaster();
+}
+
+LocalMasterClaim SyncCoordinator::localMasterClaim() const noexcept
+{
+    if (m_masterExternal || !validDeckIndex(m_masterDeckIndex) || !m_slots[m_masterDeckIndex].controller)
+        return {};
+    return {true, m_masterDeckIndex == m_manualMaster, m_masterDeckIndex, m_localClaimMs};
 }
 
 void SyncCoordinator::distributeCommands(int onlyDeckIndex) noexcept
 {
     DeckSyncInputSnapshot master;
-    const bool hasMaster = validDeckIndex(m_masterDeckIndex)
+    const bool localMaster = validDeckIndex(m_masterDeckIndex)
         && m_slots[m_masterDeckIndex].controller;
-    if (hasMaster)
+    const bool hasMaster = localMaster || (m_masterExternal && m_external.present);
+    if (localMaster)
         master = m_slots[m_masterDeckIndex].controller->inputSnapshot();
+    else if (hasMaster)
+        master = m_external.input;
 
     for (int index = 0; index < kMaximumDecks; ++index) {
         if (onlyDeckIndex >= 0 && index != onlyDeckIndex)
@@ -466,8 +544,10 @@ SyncCoordinatorSnapshot SyncCoordinator::snapshot() const noexcept
     DeckSyncInputSnapshot master;
     if (validDeckIndex(m_masterDeckIndex) && m_slots[m_masterDeckIndex].controller)
         master = m_slots[m_masterDeckIndex].controller->inputSnapshot();
+    else if (m_masterExternal && m_external.present)
+        master = m_external.input;
     return {m_masterDeckIndex, master.effectiveBpm, master.beatPhase, master.barPosition,
-            m_link.enabled, m_masterGeneration, m_stateGeneration};
+            m_link.enabled, m_masterGeneration, m_stateGeneration, m_masterExternal};
 }
 
 std::size_t SyncCoordinator::registeredDeckCount() const noexcept

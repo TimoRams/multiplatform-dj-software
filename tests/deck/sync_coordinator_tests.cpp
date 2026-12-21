@@ -249,10 +249,100 @@ void fourDeckStressAndPerformance()
 
 } // namespace
 
+std::int64_t wallMs()
+{
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+}
+
+ExternalMasterInput remote(double bpm, bool playing, bool manual, std::int64_t claimMs,
+                           std::uint64_t generation = 1)
+{
+    ExternalMasterInput external;
+    external.present = true;
+    external.manual = manual;
+    external.claimMs = claimMs;
+    external.input = input(generation, bpm, 0.25, playing);
+    external.input.trackIdentity = 0;
+    return external;
+}
+
+// One master in the whole network: it can live on another computer.
+void networkMasterTests()
+{
+    SyncCoordinator coordinator;
+    std::array<DeckSyncController, 4> decks {{
+        DeckSyncController({0}), DeckSyncController({1}),
+        DeckSyncController({2}), DeckSyncController({3})}};
+    for (int index = 0; index < 2; ++index) {
+        assert(coordinator.registerDeck(index, decks[index]));
+        coordinator.updateDeck(index, input(1, 126.0, 0.0, false));
+    }
+    // Nothing is playing here yet; the remote deck is: it becomes the network master.
+    coordinator.setDeckSyncEnabled(1, true);
+    coordinator.setExternalMaster(remote(128.0, true, false, wallMs() - 5000));
+    coordinator.update();
+    auto snap = coordinator.snapshot();
+    assert(snap.masterExternal && snap.masterDeckIndex == -1);
+    assert(!decks[0].snapshot().isMaster && !decks[1].snapshot().isMaster);
+    assert(!coordinator.localMasterClaim().active);
+    assert(decks[1].snapshot().targetBpm == 128.0); // the local deck follows the remote tempo
+
+    // A local deck starts playing: it is equally suitable, so the remote master stays.
+    coordinator.updateDeck(0, input(1, 126.0, 0.0, true));
+    coordinator.update();
+    assert(coordinator.snapshot().masterExternal);
+    assert(!coordinator.localMasterClaim().active);
+
+    // The remote master stops, the playing local deck takes over and claims.
+    coordinator.setExternalMaster(remote(128.0, false, false, wallMs() - 5000));
+    coordinator.update();
+    snap = coordinator.snapshot();
+    assert(!snap.masterExternal && snap.masterDeckIndex == 0);
+    auto claim = coordinator.localMasterClaim();
+    assert(claim.active && !claim.manual && claim.deckIndex == 0);
+
+    // A manual MASTER on the other computer beats our automatic one ...
+    coordinator.setExternalMaster(remote(130.0, true, true, wallMs() - 1000));
+    coordinator.update();
+    assert(coordinator.snapshot().masterExternal);
+    assert(!coordinator.localMasterClaim().active);
+
+    // ... and our own, newer manual claim beats theirs. Only one master at a time.
+    coordinator.requestMaster(1, true);
+    assert(!coordinator.snapshot().masterExternal && coordinator.snapshot().masterDeckIndex == 1);
+    coordinator.setExternalMaster(remote(130.0, true, true, wallMs() - 60000));
+    coordinator.update();
+    assert(coordinator.snapshot().masterDeckIndex == 1);
+    claim = coordinator.localMasterClaim();
+    assert(claim.active && claim.manual && claim.deckIndex == 1);
+    // Their claim is newer than ours again: they take it back.
+    coordinator.setExternalMaster(remote(130.0, true, true, wallMs() + 60000));
+    coordinator.update();
+    assert(coordinator.snapshot().masterExternal && !coordinator.localMasterClaim().active);
+
+    // The network master disappears: a local deck takes over.
+    ExternalMasterInput gone;
+    coordinator.setExternalMaster(gone);
+    coordinator.update();
+    snap = coordinator.snapshot();
+    assert(!snap.masterExternal && snap.masterDeckIndex >= 0);
+
+    // Two computers start automatically at the same time: the older claim wins on both.
+    coordinator.setExternalMaster(remote(126.0, true, false, wallMs() - 2000));
+    coordinator.update();
+    assert(coordinator.snapshot().masterExternal);          // theirs is older: we follow
+    coordinator.setExternalMaster(remote(126.0, true, false, wallMs() + 2000));
+    coordinator.update();
+    assert(coordinator.snapshot().masterExternal);          // we do not steal it back
+    coordinator.shutdown();
+}
+
 int main()
 {
     controllerTests();
     coordinatorTests();
+    networkMasterTests();
     fourDeckStressAndPerformance();
     std::cout << "Sync controller/coordinator tests passed\n";
     return 0;

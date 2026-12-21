@@ -111,6 +111,24 @@ struct LinkSyncSnapshot {
     std::uint64_t generation = 0;
 };
 
+// The tempo master of the whole BROCKDJ Link network may be a deck on another
+// computer. That computer's deck is mirrored here as a virtual master: local
+// decks with sync on follow it exactly like a local master.
+struct ExternalMasterInput {
+    bool present = false;
+    bool manual = false;            // chosen with the MASTER button (beats any automatic claim)
+    std::int64_t claimMs = 0;       // wall clock time it became master
+    DeckSyncInputSnapshot input;    // already extrapolated to now
+};
+
+// What this computer tells the network about its own master deck.
+struct LocalMasterClaim {
+    bool active = false;
+    bool manual = false;
+    int deckIndex = -1;
+    std::int64_t claimMs = 0;
+};
+
 struct SyncCoordinatorSnapshot {
     int masterDeckIndex = -1;
     double masterBpm = 0.0;
@@ -119,6 +137,7 @@ struct SyncCoordinatorSnapshot {
     bool linkActive = false;
     std::uint64_t masterGeneration = 0;
     std::uint64_t stateGeneration = 0;
+    bool masterExternal = false;    // the master is a deck on another computer
 };
 
 class DeckSyncController final {
@@ -176,6 +195,9 @@ public:
     void setTightDoubleSyncEnabled(bool enabled) noexcept;
     [[nodiscard]] bool tightDoubleSyncEnabled() const noexcept { return m_tightDoubleSync; }
     void setLinkSnapshot(const LinkSyncSnapshot& snapshot) noexcept;
+    // Network master: set every control tick; present=false when there is none.
+    void setExternalMaster(const ExternalMasterInput& external) noexcept;
+    [[nodiscard]] LocalMasterClaim localMasterClaim() const noexcept;
 
     [[nodiscard]] SyncCoordinatorSnapshot snapshot() const noexcept;
     [[nodiscard]] std::size_t registeredDeckCount() const noexcept;
@@ -196,6 +218,11 @@ private:
     std::uint64_t m_manualMasterTrack = 0;
     bool m_manualMasterPlayed = false;
     int m_masterDeckIndex = -1;
+    bool m_masterExternal = false;
+    ExternalMasterInput m_external;
+    std::uint64_t m_externalTrackGeneration = 0;
+    std::int64_t m_localClaimMs = 0;
+    std::int64_t m_manualClaimMs = 0;
     std::uint64_t m_masterTrackGeneration = 0;
     std::uint64_t m_masterGeneration = 0;
     std::uint64_t m_stateGeneration = 0;
