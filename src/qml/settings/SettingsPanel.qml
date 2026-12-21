@@ -243,7 +243,8 @@ Item {
         { page: 9, label: "Cues & Loops", icon: "sync" },
         { page: 6, label: "Recording", icon: "audio" },
         { page: 2, label: "Library", icon: "library" },
-        { page: 11, label: qsTr("DJ-Netzwerk"), icon: "controller" },
+        { page: 11, label: qsTr("DJ Network"), icon: "controller" },
+        { page: 12, label: qsTr("BROCKDJ Link"), icon: "sync" },
         { page: 10, label: "Workspace", icon: "library" },
         { page: 8, label: "Library Sources", icon: "library" },
         { page: 3, label: "Track Analysis", icon: "analysis" },
@@ -3139,7 +3140,350 @@ Item {
                         Layout.fillWidth: true
                         wrapMode: Text.WordWrap
                         color: UiTheme.textMuted
-                        text: qsTr("Die Einstellungen werden bei der nächsten Anfrage des Players übertragen. Bei Bedarf die Quelle am Player neu auswählen. Je nach Modell werden einzelne Optionen ignoriert.")
+                        text: qsTr("The settings are sent with the player's next request. Reselect the source on the player if needed. Depending on the model, some options are ignored.")
+                    }
+                }
+            }
+
+
+            // Page 12: BROCKDJ Link (finding other BROCKDJ players, roles, player slots)
+            Flickable {
+                id: brockLinkPage
+                objectName: "brockLinkPage"
+                clip: true
+                contentWidth: width
+                contentHeight: brockLinkForm.implicitHeight + 2 * settingsWindow.pageMargin
+                boundsBehavior: Flickable.StopAtBounds
+                ScrollBar.vertical: ScrollBar {}
+                readonly property var link: typeof brockLink !== "undefined" ? brockLink : null
+                readonly property int decks: link ? link.deckCount : 2
+
+                ColumnLayout {
+                    id: brockLinkForm
+                    x: settingsWindow.pageMargin
+                    y: x
+                    width: Math.min(640, parent.width - 2 * x)
+                    spacing: UiTheme.space4
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Label {
+                            text: qsTr("BROCKDJ Link")
+                            font.pixelSize: 16
+                            font.weight: Font.DemiBold
+                            color: UiTheme.textPrimary
+                            Layout.fillWidth: true
+                        }
+                        ClockSwitch {
+                            objectName: "brockLinkEnabled"
+                            checked: brockLinkPage.link ? brockLinkPage.link.enabled : false
+                            onToggled: if (brockLinkPage.link) brockLinkPage.link.enabled = checked
+                        }
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        wrapMode: Text.WordWrap
+                        color: UiTheme.textSecondary
+                        text: qsTr("Finds other BROCKDJ instances on the LAN or on this computer. All linked players appear in the beat strips, and tracks can be sent to them from the library.")
+                    }
+                    ClockStatus {
+                        objectName: "brockLinkStatus"
+                        text: !brockLinkPage.link || !brockLinkPage.link.enabled ? qsTr("Off")
+                            : qsTr("This instance: %1 \u00b7 %2").arg(brockLinkPage.link.role.toUpperCase())
+                                .arg(brockLinkPage.link.status)
+                    }
+
+                    Label {
+                        text: qsTr("Pairing")
+                        font.pixelSize: 14
+                        font.weight: Font.DemiBold
+                        color: UiTheme.textPrimary
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        wrapMode: Text.WordWrap
+                        color: UiTheme.textSecondary
+                        text: qsTr("Only computers with the same pairing code can see or control each other. Instances on this computer share the code automatically. For another computer, enter this code there once; it is remembered.")
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Label { text: qsTr("This group"); color: UiTheme.textSecondary }
+                        TextEdit {
+                            objectName: "brockLinkPairingCode"
+                            readOnly: true
+                            selectByMouse: true
+                            text: brockLinkPage.link ? brockLinkPage.link.pairingCode : ""
+                            color: UiTheme.textPrimary
+                            font.family: "monospace"
+                            font.pixelSize: 16
+                            font.weight: Font.DemiBold
+                        }
+                        Label {
+                            text: brockLinkPage.link ? "(" + brockLinkPage.link.groupFingerprint + ")" : ""
+                            color: UiTheme.textMuted
+                        }
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        TextField {
+                            id: joinCodeField
+                            objectName: "brockLinkJoinCode"
+                            Layout.preferredWidth: 260
+                            placeholderText: qsTr("Code from the other computer")
+                            font.family: "monospace"
+                            inputMethodHints: Qt.ImhUppercaseOnly | Qt.ImhNoPredictiveText
+                        }
+                        Button {
+                            objectName: "brockLinkJoin"
+                            text: qsTr("Join")
+                            enabled: joinCodeField.text.length > 0
+                            onClicked: {
+                                joinResult.ok = brockLinkPage.link && brockLinkPage.link.joinGroup(joinCodeField.text)
+                                joinResult.shown = true
+                                if (joinResult.ok)
+                                    joinCodeField.text = ""
+                            }
+                        }
+                        Button {
+                            objectName: "brockLinkNewGroup"
+                            text: qsTr("New group")
+                            onClicked: newGroupDialog.open()
+                        }
+                    }
+                    Label {
+                        id: joinResult
+                        property bool ok: false
+                        property bool shown: false
+                        visible: shown
+                        Layout.fillWidth: true
+                        wrapMode: Text.WordWrap
+                        color: ok ? UiTheme.play : UiTheme.error
+                        text: ok ? qsTr("Joined the group. Other computers with this code now appear below.")
+                                 : qsTr("That is not a valid pairing code (16 letters and digits).")
+                    }
+                    Label {
+                        visible: brockLinkPage.link && brockLinkPage.link.rejectedPackets > 0
+                        Layout.fillWidth: true
+                        wrapMode: Text.WordWrap
+                        color: UiTheme.warning
+                        text: qsTr("%1 message(s) from computers with a different pairing code were ignored. Enter the same code on both computers.")
+                            .arg(brockLinkPage.link ? brockLinkPage.link.rejectedPackets : 0)
+                    }
+                    Dialog {
+                        id: newGroupDialog
+                        title: qsTr("Create a new group?")
+                        modal: true
+                        anchors.centerIn: Overlay.overlay
+                        standardButtons: Dialog.Ok | Dialog.Cancel
+                        Label {
+                            width: 340
+                            wrapMode: Text.WordWrap
+                            text: qsTr("All other computers lose their connection until they join with the new code. Use this if the code became known to someone else.")
+                        }
+                        onAccepted: if (brockLinkPage.link) brockLinkPage.link.newGroup()
+                    }
+
+                    Label {
+                        text: qsTr("Setup")
+                        font.pixelSize: 14
+                        font.weight: Font.DemiBold
+                        color: UiTheme.textPrimary
+                    }
+                    ComboBox {
+                        id: linkModeCombo
+                        objectName: "brockLinkMode"
+                        Layout.preferredWidth: 380
+                        readonly property var values: ["independent", "main", "remote"]
+                        model: [qsTr("Independent: every computer plays its own audio"),
+                                qsTr("Main device: audio and MIDI run here"),
+                                qsTr("Remote: no audio on this computer")]
+                        enabled: brockLinkPage.link ? brockLinkPage.link.enabled : false
+                        currentIndex: brockLinkPage.link ? Math.max(0, values.indexOf(brockLinkPage.link.linkMode)) : 0
+                        onActivated: if (brockLinkPage.link) brockLinkPage.link.linkMode = values[index]
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        wrapMode: Text.WordWrap
+                        color: UiTheme.textMuted
+                        text: linkModeCombo.currentIndex === 1
+                            ? qsTr("Connect the controller (e.g. DDJ-FLX10) and the audio interface to this computer. All other linked computers automatically become remotes: they play no audio and use no MIDI of their own, but they can send tracks here and still show the beat strips.")
+                            : linkModeCombo.currentIndex === 2
+                              ? qsTr("This computer plays no audio. Its library sends tracks to the other computer, and a controller connected here drives that computer's decks.")
+                              : qsTr("Every computer plays through its own audio device and controller. Choose Main device on the computer that should do all the audio and MIDI; the others then follow automatically.")
+                    }
+                    Label {
+                        visible: brockLinkPage.link ? brockLinkPage.link.hubName.length > 0 : false
+                        Layout.fillWidth: true
+                        wrapMode: Text.WordWrap
+                        color: UiTheme.warning
+                        text: qsTr("Following main device \"%1\": nothing plays on this computer. Set the setup to Independent to leave.")
+                            .arg(brockLinkPage.link ? brockLinkPage.link.hubName : "")
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Label { text: qsTr("Sync offset (ms)"); color: UiTheme.textSecondary }
+                        SpinBox {
+                            objectName: "brockLinkSyncOffset"
+                            from: -2000; to: 2000; stepSize: 5
+                            // Shown in tenths of a millisecond.
+                            value: brockLinkPage.link ? Math.round(brockLinkPage.link.syncOffsetMs * 10) : 0
+                            textFromValue: function(v) { return (v / 10).toFixed(1) }
+                            valueFromText: function(t) { return Math.round(parseFloat(t) * 10) }
+                            onValueModified: if (brockLinkPage.link) brockLinkPage.link.syncOffsetMs = value / 10
+                        }
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        wrapMode: Text.WordWrap
+                        color: UiTheme.textMuted
+                        text: qsTr("Fine tuning when this computer syncs to a deck on another computer. The timing across the network is compensated automatically; what is left is the different delay of the audio hardware. If this computer sounds behind the master, raise the value (it then plays earlier).")
+                    }
+                    CheckBox {
+                        objectName: "brockLinkSyncSettings"
+                        text: qsTr("Sync settings with linked computers")
+                        enabled: brockLinkPage.link ? brockLinkPage.link.enabled : false
+                        checked: brockLinkPage.link ? brockLinkPage.link.settingsSync : false
+                        onToggled: if (brockLinkPage.link) brockLinkPage.link.settingsSync = checked
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        wrapMode: Text.WordWrap
+                        color: UiTheme.textMuted
+                        text: qsTr("Mirrors shared playback settings (auto cue, load lock, split cue, waveform look, ...) in both directions; the latest change wins. Switch it on on every computer that should take part. Audio devices, MIDI, folders, roles and slots always stay per computer and per window.")
+                    }
+
+                    Label {
+                        visible: linkModeCombo.currentIndex === 0
+                        text: qsTr("Role")
+                        font.pixelSize: 14
+                        font.weight: Font.DemiBold
+                        color: UiTheme.textPrimary
+                    }
+                    RowLayout {
+                        visible: linkModeCombo.currentIndex === 0
+                        Layout.fillWidth: true
+                        ComboBox {
+                            objectName: "brockLinkRole"
+                            Layout.preferredWidth: 260
+                            readonly property var values: ["auto", "master", "client"]
+                            model: [qsTr("Automatic"), qsTr("Master (MIDI & controllers)"), qsTr("Client")]
+                            enabled: brockLinkPage.link ? brockLinkPage.link.enabled : false
+                            currentIndex: brockLinkPage.link ? Math.max(0, values.indexOf(brockLinkPage.link.manualRole)) : 0
+                            onActivated: if (brockLinkPage.link) brockLinkPage.link.manualRole = values[index]
+                        }
+                    }
+                    Label {
+                        visible: linkModeCombo.currentIndex === 0
+                        Layout.fillWidth: true
+                        wrapMode: Text.WordWrap
+                        color: UiTheme.textMuted
+                        text: qsTr("Automatic: the oldest instance is master. The master manages MIDI and controllers; this is not the tempo master deck.")
+                    }
+
+                    Label {
+                        text: brockLinkPage.decks === 1 ? qsTr("Player deck") : qsTr("Player slots")
+                        font.pixelSize: 14
+                        font.weight: Font.DemiBold
+                        color: UiTheme.textPrimary
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        ComboBox {
+                            objectName: "brockLinkSlotBase"
+                            Layout.preferredWidth: 260
+                            enabled: brockLinkPage.decks < 4
+                            model: brockLinkPage.decks === 1 ? [qsTr("Automatic"), qsTr("Deck A"), qsTr("Deck B"), qsTr("Deck C"), qsTr("Deck D")]
+                                 : brockLinkPage.decks === 2 ? [qsTr("Automatic"), "A + C", "B + D"]
+                                 : [qsTr("Automatic")]
+                            currentIndex: {
+                                var base = brockLinkPage.link ? brockLinkPage.link.slotBase : -1
+                                if (base < 0 || brockLinkPage.decks > 2)
+                                    return 0
+                                return (brockLinkPage.decks === 2 ? base % 2 : base) + 1
+                            }
+                            onActivated: if (brockLinkPage.link)
+                                brockLinkPage.link.slotBase = index - 1
+                        }
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        wrapMode: Text.WordWrap
+                        color: UiTheme.textMuted
+                        text: brockLinkPage.decks === 1
+                            ? qsTr("Single player: choose which deck this instance is. Automatic takes the first free deck. The other decks stop playing.")
+                            : brockLinkPage.decks === 2
+                              ? qsTr("Alone, the two decks are A and B. When linked, one instance takes A + C and the next B + D; a single player next to a two-deck player gets the free deck.")
+                              : qsTr("Four-deck mode uses A to D.")
+                    }
+
+                    Label {
+                        visible: linkModeCombo.currentIndex === 0
+                        text: qsTr("Controllers")
+                        font.pixelSize: 14
+                        font.weight: Font.DemiBold
+                        color: UiTheme.textPrimary
+                    }
+                    ComboBox {
+                        visible: linkModeCombo.currentIndex === 0
+                        objectName: "brockLinkControlScope"
+                        Layout.preferredWidth: 320
+                        readonly property var values: ["local", "all"]
+                        model: [qsTr("Each player uses its own controls"), qsTr("This controller drives all linked players")]
+                        currentIndex: brockLinkPage.link ? Math.max(0, values.indexOf(brockLinkPage.link.controlScope)) : 0
+                        onActivated: if (brockLinkPage.link) brockLinkPage.link.controlScope = values[index]
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        wrapMode: Text.WordWrap
+                        color: UiTheme.textMuted
+                        text: qsTr("With \"drives all\", controller deck A-D means player A-D: controls for a deck owned by another player are sent to that player, and mixer, cue, pad and jog controls act there. Master mixer, crossfader, effects and special controller modes stay on this computer.")
+                    }
+                    CheckBox {
+                        objectName: "brockLinkAcceptControl"
+                        text: qsTr("Let other players control my decks")
+                        checked: brockLinkPage.link ? brockLinkPage.link.acceptRemoteControl : true
+                        onToggled: if (brockLinkPage.link) brockLinkPage.link.acceptRemoteControl = checked
+                    }
+
+                    Label {
+                        text: qsTr("Received tracks")
+                        font.pixelSize: 14
+                        font.weight: Font.DemiBold
+                        color: UiTheme.textPrimary
+                    }
+                    CheckBox {
+                        objectName: "brockLinkAcceptLoads"
+                        text: qsTr("Accept tracks sent by other players")
+                        checked: brockLinkPage.link ? brockLinkPage.link.acceptRemoteLoads : true
+                        onToggled: if (brockLinkPage.link) brockLinkPage.link.acceptRemoteLoads = checked
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        wrapMode: Text.WordWrap
+                        color: UiTheme.textMuted
+                        text: qsTr("A sent track loads from the same path if it exists here; otherwise the file is transferred over the network into the cache folder (kept for 7 days). It never loads on a deck that is playing.")
+                    }
+
+                    Label {
+                        text: qsTr("Players on the network")
+                        font.pixelSize: 14
+                        font.weight: Font.DemiBold
+                        color: UiTheme.textPrimary
+                    }
+                    Label {
+                        visible: !brockLinkPage.link || brockLinkPage.link.peers.length === 0
+                        color: UiTheme.textMuted
+                        text: brockLinkPage.link && brockLinkPage.link.enabled ? qsTr("No other BROCKDJ player found yet.")
+                                                                                 : qsTr("Turn on BROCKDJ Link to search.")
+                    }
+                    Repeater {
+                        model: brockLinkPage.link ? brockLinkPage.link.peers : []
+                        ClockStatus {
+                            required property var modelData
+                            text: "\u2022 " + modelData.name + " \u00b7 " + qsTr("players %1").arg(modelData.slots)
+                                  + (modelData.master ? " \u00b7 MASTER" : "")
+                        }
                     }
                 }
             }

@@ -461,6 +461,126 @@ ApplicationWindow {
             linkManager.enabledChanged.disconnect(window._handleLinkEnabledChanged)
     }
 
+    // BROCKDJ Link: a peer vanished (warning) and file transfers in flight.
+    Rectangle {
+        id: linkNotice
+        objectName: "brockLinkNotice"
+        readonly property var link: window.brockLinkRef
+        readonly property string warningText: link ? link.warning : ""
+        readonly property string transferText: link ? link.transferText : ""
+        visible: warningText !== "" || transferText !== ""
+        z: 900
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.top: parent.top
+        anchors.topMargin: window.topBarHeight + UiTheme.space2
+        width: Math.min(parent.width - 2 * UiTheme.space4, 640)
+        height: noticeColumn.implicitHeight + 2 * UiTheme.space2
+        radius: UiTheme.compactRadius
+        color: warningText !== "" ? Qt.rgba(0.35, 0.22, 0.02, 0.96) : UiTheme.surfaceRaised
+        border.width: 1
+        border.color: warningText !== "" ? UiTheme.warning : UiTheme.borderSubtle
+        Column {
+            id: noticeColumn
+            anchors.fill: parent
+            anchors.margins: UiTheme.space2
+            spacing: UiTheme.space1
+            RowLayout {
+                visible: linkNotice.warningText !== ""
+                width: parent.width
+                Text {
+                    Layout.fillWidth: true
+                    text: "\u26a0 " + linkNotice.warningText
+                    wrapMode: Text.WordWrap
+                    color: UiTheme.textPrimary
+                    font.family: UiTheme.uiFontFamily
+                    font.pixelSize: UiTheme.fontBody
+                }
+                Button {
+                    text: qsTr("Dismiss")
+                    onClicked: linkNotice.link.dismissWarning()
+                }
+            }
+            Text {
+                visible: linkNotice.transferText !== ""
+                width: parent.width
+                text: linkNotice.transferText + " \u00b7 " + Math.round((linkNotice.link ? linkNotice.link.transferProgress : 0) * 100) + "%"
+                color: UiTheme.textSecondary
+                font.family: UiTheme.uiFontFamily
+                font.pixelSize: UiTheme.fontLabel
+            }
+            Rectangle {
+                visible: linkNotice.transferText !== ""
+                width: parent.width
+                height: 3
+                color: UiTheme.borderSubtle
+                Rectangle {
+                    width: parent.width * (linkNotice.link ? linkNotice.link.transferProgress : 0)
+                    height: parent.height
+                    color: UiTheme.blue
+                }
+            }
+        }
+    }
+
+    // A linked player was lost: soft red frame that fades in and pulses until
+    // the player is back or the warning is dismissed.
+    Item {
+        id: linkAlarm
+        objectName: "brockLinkAlarm"
+        anchors.fill: parent
+        z: 880
+        readonly property bool active: linkNotice.warningText !== ""
+        property real fade: active ? 1 : 0
+        property real pulse: 1
+        readonly property real edge: Math.round(Math.min(width, height) * 0.09)
+        readonly property color strong: Qt.rgba(0.92, 0.12, 0.12, 0.48)
+        readonly property color none: Qt.rgba(0.92, 0.12, 0.12, 0)
+        Behavior on fade { NumberAnimation { duration: 600; easing.type: Easing.InOutSine } }
+        opacity: fade * pulse
+        visible: fade > 0.001
+        enabled: false
+        SequentialAnimation on pulse {
+            running: linkAlarm.visible
+            loops: Animation.Infinite
+            NumberAnimation { from: 1.0; to: 0.3; duration: 1000; easing.type: Easing.InOutSine }
+            NumberAnimation { from: 0.3; to: 1.0; duration: 1000; easing.type: Easing.InOutSine }
+        }
+        Rectangle {
+            anchors { left: parent.left; right: parent.right; top: parent.top }
+            height: linkAlarm.edge
+            gradient: Gradient {
+                GradientStop { position: 0.0; color: linkAlarm.strong }
+                GradientStop { position: 1.0; color: linkAlarm.none }
+            }
+        }
+        Rectangle {
+            anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
+            height: linkAlarm.edge
+            gradient: Gradient {
+                GradientStop { position: 0.0; color: linkAlarm.none }
+                GradientStop { position: 1.0; color: linkAlarm.strong }
+            }
+        }
+        Rectangle {
+            anchors { left: parent.left; top: parent.top; bottom: parent.bottom }
+            width: linkAlarm.edge
+            gradient: Gradient {
+                orientation: Gradient.Horizontal
+                GradientStop { position: 0.0; color: linkAlarm.strong }
+                GradientStop { position: 1.0; color: linkAlarm.none }
+            }
+        }
+        Rectangle {
+            anchors { right: parent.right; top: parent.top; bottom: parent.bottom }
+            width: linkAlarm.edge
+            gradient: Gradient {
+                orientation: Gradient.Horizontal
+                GradientStop { position: 0.0; color: linkAlarm.none }
+                GradientStop { position: 1.0; color: linkAlarm.strong }
+            }
+        }
+    }
+
     AppOverlays {
         id: appOverlays
         anchors.fill: parent
