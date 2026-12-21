@@ -63,6 +63,8 @@
 #include <QQuickImageProvider>
 #include "fx/FxManager.h"
 #include "link/LinkManager.h"
+#include "link/brock/BrockLinkManager.h"
+#include "link/brock/BrockLinkEngineState.h"
 #include "platform/SystemMonitor.h"
 #include "controllers/midi/ParameterStore.h"
 #include "MixerControl.h"
@@ -481,6 +483,7 @@ int runApplication(int argc, char *argv[])
                      });
     runtime.controlClock = std::make_unique<ControlClock>();
     runtime.linkManager = std::make_unique<LinkManager>(*runtime.controlClock);
+    runtime.brockLink = std::make_unique<BrockLinkManager>();
     runtime.sysMonitor = std::make_unique<SystemMonitor>(*runtime.controlClock);
     runtime.cursorControl = std::make_unique<CursorControl>();
     runtime.uiScaleController = std::make_unique<UiScaleController>(&settingsManager);
@@ -557,8 +560,36 @@ int runApplication(int argc, char *argv[])
     runtime.syncCoordinator = std::make_unique<engine::sync::SyncCoordinator>();
     ControlClock::Callbacks syncClockCallbacks;
     syncClockCallbacks.syncCoordinate = [&runtime](const ControlTickContext&) {
-        if (runtime.syncCoordinator)
-            runtime.syncCoordinator->update();
+        if (!runtime.syncCoordinator)
+            return;
+        // One tempo master for the whole BROCKDJ Link network: it may be a deck
+        // on another computer, which the local decks then follow.
+        engine::sync::ExternalMasterInput external;
+        if (runtime.brockLink && runtime.brockLink->enabled()) {
+            if (const auto remote = runtime.brockLink->remoteMaster()) {
+                external.present = true;
+                external.manual = remote->manual;
+                external.claimMs = remote->claimMs;
+                auto& in = external.input;
+                in.hasTrack = true;
+                in.playing = remote->playing;
+                in.trackBpm = remote->trackBpm;
+                in.effectiveBpm = remote->effectiveBpm;
+                in.playbackRate = remote->trackBpm > 0.0 ? remote->effectiveBpm / remote->trackBpm : 1.0;
+                in.audiblePositionSeconds = remote->positionSec;
+                in.beatPhase = remote->beatPhase;
+                in.barPosition = remote->barPosition;
+                in.beatPosition = remote->beatPhase;
+                in.beatLengthSeconds = remote->beatLengthSec;
+                in.keylockLatencySeconds = remote->keylockLatencySec;
+                in.beatgridValid = true;
+                in.downbeatValid = true;
+                in.trackGeneration = remote->trackGeneration;
+                in.transportGeneration = remote->trackGeneration;
+            }
+        }
+        runtime.syncCoordinator->setExternalMaster(external);
+        runtime.syncCoordinator->update();
     };
     runtime.syncClockRegistration = runtime.controlClock->registerCallbacks(
         std::move(syncClockCallbacks));
@@ -651,6 +682,8 @@ int runApplication(int argc, char *argv[])
         engine, QmlContextProperty::FxManager, runtime.fxManager.get());
     ApplicationLifecycle::setQmlContextProperty(
         engine, QmlContextProperty::LinkManager, runtime.linkManager.get());
+    ApplicationLifecycle::setQmlContextProperty(
+        engine, QmlContextProperty::BrockLink, runtime.brockLink.get());
     ApplicationLifecycle::setQmlContextProperty(
         engine, QmlContextProperty::SystemMonitor, runtime.sysMonitor.get());
     ApplicationLifecycle::setQmlContextProperty(
@@ -750,6 +783,85 @@ int runApplication(int argc, char *argv[])
             ApplicationLifecycle::setQmlContextProperty(
                 engine, QmlContextProperty::DeckD, runtime.deckD.get());
 
+            if (runtime.brockLink && runtime.settingsManager) {
+                auto* link = runtime.brockLink.get();
+                auto* settings = runtime.settingsManager;
+                link->setStateProvider([&runtime, decks = std::array<DjEngine*, 4>{
+                                            runtime.deckA.get(), runtime.deckB.get(),
+                                            runtime.deckC.get(), runtime.deckD.get()}](int index)
+                                           -> std::optional<brocklink::DeckState> {
+                    if (index < 0 || index >= 4)
+                        return std::nullopt;
+                    auto state = brocklink::sampleDeck(decks[static_cast<std::size_t>(index)]);
+                    // Tell the network whether this deck is the tempo master and since when.
+                    if (state && runtime.syncCoordinator) {
+                        const auto claim = runtime.syncCoordinator->localMasterClaim();
+                        if (claim.active && claim.deckIndex == index) {
+                            state->isMaster = true;
+                            state->masterManual = claim.manual;
+                            state->masterClaimMs = claim.claimMs;
+                        }
+                    }
+                    return state;
+                });
+                link->setManualRole(settings->getInstanceState("brockLinkRole", "auto"));
+                link->setSlotBase(settings->getInstanceState("brockLinkSlotBase", "-1").toInt());
+                const auto persist = [link, settings] {
+                    settings->setInstanceState("brockLinkEnabled", link->enabled() ? "1" : "0");
+                    settings->setInstanceState("brockLinkRole", link->manualRole());
+                    settings->setInstanceState("brockLinkSlotBase", QString::number(link->slotBase()));
+                    settings->setInstanceState("brockLinkControlScope", link->controlScope());
+                    settings->setInstanceState("brockLinkMode", link->linkMode());
+                    settings->setInstanceState("brockLinkAcceptControl", link->acceptRemoteControl() ? "1" : "0");
+                    settings->setInstanceState("brockLinkAcceptLoads", link->acceptRemoteLoads() ? "1" : "0");
+                };
+                // The pairing code lives in the shared config folder, so every instance on this
+                // computer pairs automatically; other computers join once with the code.
+                link->setKeyFile(settings->getConfigDirectoryPath() + QStringLiteral("/brocklink.key"));
+                link->setControlScope(settings->getInstanceState("brockLinkControlScope", "local"));
+                link->setLinkMode(settings->getInstanceState("brockLinkMode",
+                    settings->getUiState("brockLinkControllerOnly", "0") == "1" ? "remote" : "independent"));
+                QObject::connect(link, &BrockLinkManager::linkModeChanged, link, persist);
+                link->setAcceptRemoteControl(settings->getInstanceState("brockLinkAcceptControl", "1") == "1");
+                link->setAcceptRemoteLoads(settings->getInstanceState("brockLinkAcceptLoads", "1") == "1");
+                QObject::connect(link, &BrockLinkManager::controlSettingsChanged, link, persist);
+                QObject::connect(link, &BrockLinkManager::acceptRemoteLoadsChanged, link, persist);
+                QObject::connect(link, &BrockLinkManager::enabledChanged, link, persist);
+                QObject::connect(link, &BrockLinkManager::roleChanged, link, persist);
+                QObject::connect(link, &BrockLinkManager::slotsChanged, link, persist);
+                QObject::connect(link, &BrockLinkManager::slotBaseChanged, link, persist);
+                link->setSyncOffsetMs(settings->getInstanceState("brockLinkSyncOffsetMs", "0").toDouble());
+                QObject::connect(link, &BrockLinkManager::syncOffsetChanged, link, [settings, link]() {
+                    settings->setInstanceState("brockLinkSyncOffsetMs", QString::number(link->syncOffsetMs(), 'f', 1));
+                });
+                link->setSettingsSync(settings->getInstanceState("brockLinkSyncSettings", "0") == "1");
+                QObject::connect(link, &BrockLinkManager::settingsSyncChanged, link, [settings, link]() {
+                    settings->setInstanceState("brockLinkSyncSettings", link->settingsSync() ? "1" : "0");
+                });
+                QObject::connect(settings, &SettingsManager::syncableSettingChanged, link,
+                                 [link](const QString& key, const QString& value, qint64 stamp) {
+                                     link->publishSetting(key, value, stamp);
+                                 });
+                QObject::connect(link, &BrockLinkManager::remoteSetting, settings,
+                                 [settings](const QString& key, const QString& value, qint64 stamp) {
+                                     settings->applyRemoteSetting(key, value, stamp);
+                                 });
+                // A computer joined (or sync was switched on): share what we have, twice,
+                // since the newcomer may not know us yet when the first copy arrives.
+                const auto shareAll = [settings, link]() {
+                    for (const QVariant& entry : settings->syncableSnapshot()) {
+                        const auto map = entry.toMap();
+                        link->publishSetting(map.value("key").toString(), map.value("value").toString(),
+                                             map.value("stamp").toLongLong());
+                    }
+                };
+                QObject::connect(link, &BrockLinkManager::peerJoined, link, [shareAll]() {
+                    shareAll();
+                    QTimer::singleShot(1500, shareAll);
+                });
+                link->setEnabled(settings->getInstanceState("brockLinkEnabled", settings->getUiState("brockLinkEnabled", "0")) == "1");
+            }
+
             if (!startupCloseSmoke || startupFlx10Smoke) {
                 auto* midi = new MidiControllerManager(runtime.parameterStore.get(),
                                                        *runtime.controlClock, &app);
@@ -760,6 +872,24 @@ int runApplication(int argc, char *argv[])
                 runtime.midiManager->connectDecks(
                     runtime.deckA.get(), runtime.deckB.get(),
                     runtime.deckC.get(), runtime.deckD.get());
+                if (runtime.brockLink) {
+                    // BROCKDJ Link: a controller here can drive decks owned by
+                    // other instances, and receive parameters from theirs.
+                    QPointer<BrockLinkManager> link = runtime.brockLink.get();
+                    midi->setParameterRouter([link](const QString& id, float value, int method, bool jog)
+                                                 -> std::optional<QString> {
+                        if (!link)
+                            return id;
+                        const auto route = link->routeParameter(id, value, method, jog);
+                        if (route.forwarded)
+                            return std::nullopt;
+                        return route.localParamId;
+                    });
+                    QObject::connect(link.data(), &BrockLinkManager::remoteParameter, midi,
+                                     [midi](const QString& id, float value, int method, bool jog) {
+                                         midi->injectRemoteParameter(id, value, method, jog);
+                                     });
+                }
                 ApplicationLifecycle::setQmlContextProperty(
                     engine, QmlContextProperty::MidiManager, runtime.midiManager.data());
 

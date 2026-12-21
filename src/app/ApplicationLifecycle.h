@@ -24,6 +24,7 @@ class LibraryAnalysisManager;
 class DeviceLibraryManager;
 class FxManager;
 class LinkManager;
+class BrockLinkManager;
 class SystemMonitor;
 class CursorControl;
 class CoverArtProvider;
@@ -78,6 +79,7 @@ enum class QmlContextProperty : std::uint8_t {
     MidiClock,
     MixTracklist,
     Stems,
+    BrockLink,
     Count
 };
 
@@ -120,7 +122,8 @@ inline constexpr std::array<QmlContextPropertyContract,
         {"automix"},
         {"midiClock"},
         {"mixTracklist"},
-        {"stems"}
+        {"stems"},
+        {"brockLink"}
     }};
 
 // QML entry point for ordered app teardown before Qt.quit().
@@ -184,6 +187,7 @@ struct ApplicationRuntime {
 
     std::unique_ptr<FxManager> fxManager;
     std::unique_ptr<LinkManager> linkManager;
+    std::unique_ptr<BrockLinkManager> brockLink;
     std::unique_ptr<SystemMonitor> sysMonitor;
     std::unique_ptr<CursorControl> cursorControl;
     std::unique_ptr<UiScaleController> uiScaleController;

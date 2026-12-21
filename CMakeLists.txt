@@ -831,6 +831,13 @@ target_compile_features(BrockDJ_dj_link_tests PRIVATE cxx_std_23)
 add_test(NAME dj_link COMMAND BrockDJ_dj_link_tests)
 
 add_executable(BrockDJ_ui_scale_tests tests/ui/ui_scale_tests.cpp)
+add_executable(BrockDJ_brock_link_tests tests/link/brock_link_tests.cpp src/link/brock/BrockLinkManager.cpp src/link/brock/BrockLinkManager.h src/link/brock/BrockLinkRemoteDeck.h src/link/brock/BrockLinkTransfer.cpp src/link/brock/BrockLinkTransfer.h src/link/brock/BrockLinkCodec.h src/link/brock/BrockLinkSecurity.h src/link/brock/BrockLinkProtocol.h)
+target_include_directories(BrockDJ_brock_link_tests PRIVATE src)
+target_link_libraries(BrockDJ_brock_link_tests PRIVATE Qt6::Core Qt6::Network Qt6::Test)
+target_compile_features(BrockDJ_brock_link_tests PRIVATE cxx_std_23)
+add_test(NAME brock_link COMMAND BrockDJ_brock_link_tests)
+set_tests_properties(brock_link PROPERTIES TIMEOUT 60)
+
 target_include_directories(BrockDJ_ui_scale_tests PRIVATE src)
 target_link_libraries(BrockDJ_ui_scale_tests PRIVATE Qt6::Core)
 target_compile_features(BrockDJ_ui_scale_tests PRIVATE cxx_std_23)

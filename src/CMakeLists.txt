@@ -242,6 +242,17 @@ target_sources(${PROJECT_NAME} PRIVATE
     waveform/internal/WaveformEnvelopePass.cpp
     waveform/render/OverviewWaveformItem.h
     waveform/render/OverviewWaveformItem.cpp
+    link/brock/BrockLinkLogic.h
+    link/brock/BrockLinkProtocol.h
+    link/brock/BrockLinkCodec.h
+    link/brock/BrockLinkSecurity.h
+    link/brock/BrockLinkRemoteDeck.h
+    link/brock/BrockLinkManager.h
+    link/brock/BrockLinkTransfer.h
+    link/brock/BrockLinkTransfer.cpp
+    link/brock/BrockLinkManager.cpp
+    link/brock/BrockLinkEngineState.h
+    link/brock/BrockLinkEngineState.cpp
     waveform/render/ScrollingWaveformItem.h
     waveform/render/ScrollingWaveformItem.cpp
     waveform/render/StemWaveformAnimator.h

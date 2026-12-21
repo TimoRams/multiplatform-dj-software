@@ -19,6 +19,7 @@
 #include "library/LibraryTableModel.h"
 #include "library/devices/DeviceLibraryManager.h"
 #include "link/LinkManager.h"
+#include "link/brock/BrockLinkManager.h"
 #include "controllers/midi/MidiControllerManager.h"
 #include "controllers/midi/ParameterStore.h"
 #include "audio/device/AudioDeviceService.h"
@@ -156,6 +157,8 @@ void shutdownApplication(ApplicationRuntime& runtime)
 
     if (runtime.linkManager)
         runtime.linkManager->shutdown();
+    if (runtime.brockLink)
+        runtime.brockLink->shutdown();
 
     if (runtime.audioEngine) {
         if (runtime.audioDeviceService)
@@ -216,6 +219,7 @@ void shutdownApplication(ApplicationRuntime& runtime)
     }
 
     runtime.linkManager.reset();
+    runtime.brockLink.reset();
     runtime.audioDeviceService.reset();
     runtime.libraryDb.reset();
 

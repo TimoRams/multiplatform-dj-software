@@ -1,0 +1,1105 @@
+#include "BrockLinkManager.h"
+
+#include <QDateTime>
+#include <QCryptographicHash>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QStandardPaths>
+#include <QHostAddress>
+#include <QHostInfo>
+#include <QNetworkInterface>
+#include <QVariantMap>
+
+#include <algorithm>
+#include <cmath>
+
+
+namespace {
+QByteArray sha256File(const QString& path)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        return {};
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    if (!hash.addData(&file))
+        return {};
+    return hash.result();
+}
+
+constexpr int kStateIntervalMs = 33;
+constexpr int kHelloIntervalMs = 1000;
+constexpr int kPeerTimeoutMs = 3500;
+constexpr qint64 kIdleStateMs = 250;
+
+QString remoteKey(const QUuid& instance, int slot)
+{
+    return instance.toString(QUuid::WithoutBraces) + QLatin1Char('/') + QString::number(slot);
+}
+
+QString slotLetter(int slot) { return QString(QChar('A' + std::clamp(slot, 0, 25))); }
+}
+
+BrockLinkManager::BrockLinkManager(QObject* parent)
+    : QObject(parent)
+{
+    m_startMs = QDateTime::currentMSecsSinceEpoch();
+    m_sendCounter = static_cast<quint64>(m_startMs) << 16;
+    m_group = brocklink::GroupKey::generate(); // replaced by the stored group when a key file is set
+    m_clock.start();
+    m_name = QStringLiteral("%1 #%2").arg(QHostInfo::localHostName(),
+                                         m_instance.toString(QUuid::WithoutBraces).left(4));
+    m_stateTimer.setInterval(kStateIntervalMs);
+    m_stateTimer.setTimerType(Qt::PreciseTimer);
+    connect(&m_stateTimer, &QTimer::timeout, this, [this] { sendStates(); });
+    m_helloTimer.setInterval(kHelloIntervalMs);
+    connect(&m_helloTimer, &QTimer::timeout, this, [this] { prunePeers(); sendHello(); });
+    m_transfer = new BrockLinkTransfer(this);
+    connect(m_transfer, &BrockLinkTransfer::progress, this,
+            [this](bool sending, const QString& name, double fraction) {
+                setTransfer(sending ? tr("Sending %1").arg(name) : tr("Receiving %1").arg(name), fraction);
+            });
+    connect(m_transfer, &BrockLinkTransfer::downloadFinished, this,
+            [this](bool ok, const QString& path, const QString& error) { finishRemoteLoad(ok, path, error); });
+    recompute(); // a lone player has its slots before anything is linked
+}
+
+BrockLinkManager::~BrockLinkManager() { shutdown(); }
+
+void BrockLinkManager::shutdown()
+{
+    if (m_socket)
+        sendDatagram(brocklink::encodeGoodbye(m_instance));
+    if (m_transfer)
+        m_transfer->shutdown();
+    m_stateTimer.stop();
+    m_helloTimer.stop();
+    closeSocket();
+}
+
+QString BrockLinkManager::manualRole() const
+{
+    switch (m_manualRole) {
+    case brocklink::ManualRole::Master: return QStringLiteral("master");
+    case brocklink::ManualRole::Client: return QStringLiteral("client");
+    default: return QStringLiteral("auto");
+    }
+}
+
+void BrockLinkManager::setManualRole(const QString& role)
+{
+    const auto next = role == QLatin1String("master") ? brocklink::ManualRole::Master
+        : role == QLatin1String("client") ? brocklink::ManualRole::Client
+        : brocklink::ManualRole::Auto;
+    if (next == m_manualRole)
+        return;
+    m_manualRole = next;
+    recompute();
+    sendHello();
+    emit roleChanged();
+}
+
+void BrockLinkManager::setSlotBase(int base)
+{
+    base = std::clamp(base, -1, brocklink::kMaxSlots - 1);
+    if (base == m_slotBase)
+        return;
+    m_slotBase = base;
+    emit slotBaseChanged();
+    recompute();
+    sendHello();
+}
+
+void BrockLinkManager::setDeckCount(int count)
+{
+    count = count <= 1 ? 1 : count == 2 ? 2 : 4;
+    if (count == m_deckCount)
+        return;
+    // Keep the player in its column when the user switches between single and
+    // two-deck mode: what was single B becomes B+D, single A becomes A+C.
+    if (m_placementFollowsMode && !m_slots.isEmpty() && m_slots.first() >= 0
+        && ((m_deckCount == 1 && count == 2) || (m_deckCount == 2 && count == 1))) {
+        const int column = m_slots.first();
+        const int base = count == 2 ? column % 2 : column;
+        if (base != m_slotBase) {
+            m_slotBase = base;
+            emit slotBaseChanged();
+        }
+    }
+    m_deckCount = count;
+    recompute();
+    sendHello();
+}
+
+void BrockLinkManager::setEnabled(bool on)
+{
+    if (on == m_enabled)
+        return;
+    m_enabled = on;
+    if (on) {
+        // Received files are only kept for a week.
+        const QDir cache(cacheDirectory());
+        const auto old = cache.entryInfoList(QDir::Files | QDir::NoDotAndDotDot);
+        for (const auto& info : old)
+            if (info.lastModified().daysTo(QDateTime::currentDateTime()) > 7)
+                QFile::remove(info.absoluteFilePath());
+        if (openSocket()) {
+            m_stateTimer.start();
+            m_helloTimer.start();
+            recompute();
+            sendHello();
+            setStatus(tr("Searching for BROCKDJ players…"));
+        }
+    } else {
+        sendDatagram(brocklink::encodeGoodbye(m_instance));
+        m_transfer->shutdown();
+        m_lostPeers.clear();
+        m_remoteHeld.clear();
+        emit warningChanged();
+        m_stateTimer.stop();
+        m_helloTimer.stop();
+        closeSocket();
+        m_peers.clear();
+        qDeleteAll(m_remote);
+        m_remote.clear();
+        m_slots.clear();
+        m_master = {};
+        m_playsNoAudio = false;
+        recompute(); // a lone player still has its slots
+        updateRouteTable();
+        setStatus(QString());
+        emit peersChanged();
+        emit remoteDecksChanged();
+        emit slotsChanged();
+        emit roleChanged();
+    }
+    emit enabledChanged();
+}
+
+bool BrockLinkManager::openSocket()
+{
+    closeSocket();
+    auto* socket = new QUdpSocket(this);
+    if (!socket->bind(QHostAddress::AnyIPv4, brocklink::kPort,
+                      QUdpSocket::ShareAddress | QUdpSocket::ReuseAddressHint)) {
+        setStatus(tr("Link port unavailable: %1").arg(socket->errorString()));
+        delete socket;
+        m_enabled = false;
+        return false;
+    }
+    socket->setSocketOption(QAbstractSocket::MulticastLoopbackOption, 1);
+    socket->setSocketOption(QAbstractSocket::MulticastTtlOption, 1);
+    const QHostAddress group(QString::fromLatin1(brocklink::kGroup));
+    int joined = 0;
+    for (const auto& iface : QNetworkInterface::allInterfaces()) {
+        const auto flags = iface.flags();
+        if (!(flags & QNetworkInterface::IsUp) || !(flags & QNetworkInterface::IsRunning)
+            || !(flags & QNetworkInterface::CanMulticast))
+            continue;
+        if (socket->joinMulticastGroup(group, iface))
+            ++joined;
+    }
+    if (joined == 0) {
+        // Offline machine: two instances still find each other over loopback.
+        for (const auto& iface : QNetworkInterface::allInterfaces())
+            if ((iface.flags() & QNetworkInterface::IsLoopBack) && socket->joinMulticastGroup(group, iface))
+                ++joined;
+    }
+    if (joined == 0 && !socket->joinMulticastGroup(group)) {
+        setStatus(tr("No network interface for BROCKDJ Link"));
+        delete socket;
+        m_enabled = false;
+        return false;
+    }
+    connect(socket, &QUdpSocket::readyRead, this, [this] { readPending(); });
+    m_socket = socket;
+    return true;
+}
+
+void BrockLinkManager::closeSocket()
+{
+    if (!m_socket)
+        return;
+    m_socket->close();
+    m_socket->deleteLater();
+    m_socket = nullptr;
+}
+
+void BrockLinkManager::sendDatagram(const QByteArray& payload)
+{
+    if (!m_socket)
+        return;
+    const QByteArray data = brocklink::seal(m_group, m_instance, ++m_sendCounter, payload);
+    const QHostAddress group(QString::fromLatin1(brocklink::kGroup));
+    bool sent = false;
+    for (const auto& iface : QNetworkInterface::allInterfaces()) {
+        const auto flags = iface.flags();
+        if (!(flags & QNetworkInterface::IsUp) || !(flags & QNetworkInterface::CanMulticast))
+            continue;
+        m_socket->setMulticastInterface(iface);
+        sent |= m_socket->writeDatagram(data, group, brocklink::kPort) >= 0;
+    }
+    if (!sent) {
+        for (const auto& iface : QNetworkInterface::allInterfaces()) {
+            if (!(iface.flags() & QNetworkInterface::IsLoopBack))
+                continue;
+            m_socket->setMulticastInterface(iface);
+            m_socket->writeDatagram(data, group, brocklink::kPort);
+        }
+    }
+}
+
+brocklink::Member BrockLinkManager::selfMember() const
+{
+    brocklink::Member m;
+    m.instance = m_instance;
+    m.startMs = m_startMs;
+    m.manualRole = m_playsNoAudio ? brocklink::ManualRole::Client
+                 : wantsHub() ? brocklink::ManualRole::Master : m_manualRole;
+    m.audioHub = wantsHub();
+    m.manualSlotBase = m_slotBase;
+    m.deckSlots = m_slots;
+    return m;
+}
+
+std::vector<brocklink::Member> BrockLinkManager::peerMembers() const
+{
+    std::vector<brocklink::Member> out;
+    out.reserve(static_cast<std::size_t>(m_peers.size()));
+    for (const auto& peer : m_peers)
+        out.push_back(peer.member);
+    return out;
+}
+
+void BrockLinkManager::sendHello()
+{
+    if (!m_socket)
+        return;
+    brocklink::Hello hello;
+    hello.instance = m_instance;
+    hello.startMs = m_startMs;
+    hello.name = m_name;
+    hello.manualRole = selfMember().manualRole;
+    hello.audioHub = wantsHub();
+    hello.manualSlotBase = static_cast<qint8>(m_slotBase);
+    for (int slot : m_slots)
+        if (slot >= 0)
+            hello.deckSlots.push_back(static_cast<quint8>(slot));
+    sendDatagram(brocklink::encode(hello));
+}
+
+void BrockLinkManager::sendStates()
+{
+    if (!m_socket || !m_provider)
+        return;
+    const qint64 now = m_clock.elapsed();
+    for (int i = 0; i < effectiveDeckCount() && i < static_cast<int>(m_lastSentPos.size()) && i < m_slots.size(); ++i) {
+        const int slot = m_slots[i];
+        if (slot < 0)
+            continue;
+        auto sample = m_provider(i);
+        if (!sample)
+            continue;
+        const auto idx = static_cast<std::size_t>(i);
+        const bool moved = std::abs(sample->positionSec - m_lastSentPos[idx]) > 1e-4;
+        if (!sample->playing && !moved && now - m_lastSentMs[idx] < kIdleStateMs)
+            continue;
+        m_lastSentPos[idx] = sample->positionSec;
+        m_lastSentMs[idx] = now;
+        sample->instance = m_instance;
+        sample->slot = static_cast<quint8>(slot);
+        sample->sentAtUs = BrockLinkRemoteDeck::wallNowUs();
+        sendDatagram(brocklink::encode(*sample));
+    }
+}
+
+void BrockLinkManager::readPending()
+{
+    bool peersDirty = false;
+    while (m_socket && m_socket->hasPendingDatagrams()) {
+        QByteArray datagram(static_cast<qsizetype>(m_socket->pendingDatagramSize()), Qt::Uninitialized);
+        QHostAddress from;
+        m_socket->readDatagram(datagram.data(), datagram.size(), &from);
+        if (datagram.size() > 1500)
+            continue;
+        const auto opened = brocklink::open(m_group, datagram);
+        if (!opened) {
+            // Only count frames that look like BROCKDJ Link but are not ours (other group / forged).
+            if (datagram.size() >= 5 && static_cast<quint8>(datagram[0]) == 0x42
+                && static_cast<quint8>(datagram[1]) == 0x52 && ++m_rejected > 0)
+                emit rejectedChanged();
+            continue;
+        }
+        if (!m_windows[opened->sender].accept(opened->counter))
+            continue; // duplicate or replay
+        const QByteArray& data = opened->payload;
+        const auto type = brocklink::peekType(data);
+        if (!type)
+            continue;
+        if (*type == brocklink::MessageType::Hello) {
+            const auto hello = brocklink::decodeHello(data);
+            if (!hello || hello->instance == m_instance || hello->instance != opened->sender)
+                continue;
+            auto& peer = m_peers[hello->instance];
+            const bool isNewPeer = peer.member.instance.isNull();
+            brocklink::Member member;
+            member.instance = hello->instance;
+            member.startMs = hello->startMs;
+            member.manualRole = hello->manualRole;
+            member.manualSlotBase = hello->manualSlotBase;
+            member.audioHub = hello->audioHub;
+            for (quint8 slot : hello->deckSlots)
+                member.deckSlots.push_back(slot);
+            const bool changed = peer.member.instance.isNull() || peer.name != hello->name
+                || peer.member.deckSlots != member.deckSlots || peer.member.manualRole != member.manualRole
+                || peer.member.manualSlotBase != member.manualSlotBase || peer.member.audioHub != member.audioHub
+                || peer.member.startMs != member.startMs;
+            peer.member = member;
+            peer.name = hello->name;
+            peer.lastSeen.start();
+            {
+                bool v4 = false;
+                const quint32 raw = from.toIPv4Address(&v4);
+                peer.address = v4 ? QHostAddress(raw) : from;
+            }
+            if (m_lostPeers.remove(hello->instance) > 0)
+                emit warningChanged();
+            if (isNewPeer && m_settingsSync)
+                emit peerJoined();
+            peersDirty |= changed;
+        } else if (*type == brocklink::MessageType::Setting) {
+            const auto setting = brocklink::decodeSetting(data);
+            if (setting && m_settingsSync && setting->sender == opened->sender
+                && setting->sender != m_instance && m_peers.contains(setting->sender))
+                emit remoteSetting(setting->key, setting->value, setting->stampMs);
+        } else if (*type == brocklink::MessageType::Goodbye) {
+            const auto id = brocklink::decodeGoodbye(data);
+            if (id && *id == opened->sender && *id != m_instance && m_peers.contains(*id)) {
+                // A computer that leaves while its player was still playing is a
+                // problem for the show, however politely it said goodbye.
+                bool wasPlaying = false;
+                // ...and so is any computer leaving while this one is playing.
+                for (int i = 0; m_provider && i < effectiveDeckCount() && i < m_slots.size(); ++i) {
+                    const auto mine = m_provider(i);
+                    wasPlaying |= mine && mine->playing;
+                }
+                for (const auto* deck : std::as_const(m_remote))
+                    wasPlaying |= deck->instance() == *id && deck->playing();
+                removePeer(*id, wasPlaying);
+            }
+        } else if (*type == brocklink::MessageType::Control) {
+            const auto control = brocklink::decodeControl(data);
+            if (control && control->sender == opened->sender && control->sender != m_instance
+                && control->target == m_instance && m_peers.contains(control->sender)) {
+                auto& seen = m_seenCommands[control->sender];
+                if (!seen.contains(control->seq)) {
+                    seen.push_back(control->seq);
+                    if (seen.size() > 256)
+                        seen.removeFirst();
+                    handleControl(*control);
+                }
+            }
+        } else if (*type == brocklink::MessageType::Command) {
+            const auto command = brocklink::decodeCommand(data);
+            if (command && command->sender == opened->sender && command->sender != m_instance
+                && command->target == m_instance) {
+                auto& seen = m_seenCommands[command->sender];
+                if (!seen.contains(command->seq)) {
+                    seen.push_back(command->seq);
+                    if (seen.size() > 64)
+                        seen.removeFirst();
+                    handleCommand(*command);
+                }
+            }
+        } else if (*type == brocklink::MessageType::State) {
+            const auto state = brocklink::decodeState(data);
+            if (!state || state->instance == m_instance || state->instance != opened->sender
+                || !m_peers.contains(state->instance))
+                continue;
+            const QString key = remoteKey(state->instance, state->slot);
+            auto*& deck = m_remote[key];
+            if (!deck) {
+                deck = new BrockLinkRemoteDeck(state->instance, state->slot, this);
+                deck->apply(*state);
+                emit remoteDecksChanged();
+            } else {
+                deck->apply(*state);
+            }
+        }
+    }
+    if (peersDirty) {
+        recompute();
+        emit peersChanged();
+    }
+}
+
+void BrockLinkManager::prunePeers()
+{
+    QList<QUuid> expired;
+    for (auto it = m_peers.cbegin(); it != m_peers.cend(); ++it)
+        if (it->lastSeen.hasExpired(kPeerTimeoutMs))
+            expired.push_back(it.key());
+    for (const QUuid& id : expired)
+        removePeer(id, true);
+    // Drop mirrors of slots a peer no longer shares.
+    bool decksChanged = false;
+    for (auto it = m_remote.begin(); it != m_remote.end();) {
+        const auto peer = m_peers.constFind((*it)->instance());
+        const bool keep = peer != m_peers.constEnd() && peer->member.deckSlots.contains((*it)->slot());
+        if (keep) {
+            ++it;
+        } else {
+            delete *it;
+            it = m_remote.erase(it);
+            decksChanged = true;
+        }
+    }
+    if (decksChanged)
+        emit remoteDecksChanged();
+}
+
+// A peer is gone. `lost` means it just stopped answering (network drop or
+// crash) and the user is warned; a goodbye is an ordinary shutdown. Either
+// way this instance keeps its player slots and carries on.
+void BrockLinkManager::removePeer(const QUuid& id, bool lost)
+{
+    const auto it = m_peers.find(id);
+    if (it == m_peers.end())
+        return;
+    const QString name = it->name;
+    m_peers.erase(it);
+    releaseHeld(id);
+    m_seenCommands.remove(id);
+    for (auto remote = m_remote.begin(); remote != m_remote.end();) {
+        if ((*remote)->instance() == id) {
+            delete *remote;
+            remote = m_remote.erase(remote);
+        } else {
+            ++remote;
+        }
+    }
+    if (m_pendingLoad && m_pendingLoad->request.sender == id && m_transfer)
+        m_transfer->cancelDownload();
+    if (lost) {
+        m_lostPeers.insert(id, name);
+        emit warningChanged();
+    }
+    recompute(true);
+    emit peersChanged();
+    emit remoteDecksChanged();
+}
+
+// Buttons a vanished peer was holding on one of our decks must not stay down.
+void BrockLinkManager::releaseHeld(const QUuid& sender)
+{
+    const auto held = m_remoteHeld.take(sender);
+    for (const QString& paramId : held)
+        emit remoteParameter(paramId, 0.0f, 1, false);
+}
+
+QString BrockLinkManager::warning() const
+{
+    if (m_lostPeers.isEmpty())
+        return {};
+    QStringList names = m_lostPeers.values();
+    names.sort();
+    return tr("Connection to %1 lost. This player keeps running as player %2.")
+        .arg(names.join(QStringLiteral(", ")), localPlayerLabel());
+}
+
+QString BrockLinkManager::localPlayerLabel() const
+{
+    QStringList letters;
+    for (int slot : m_slots)
+        if (slot >= 0)
+            letters << slotLetter(slot);
+    return letters.isEmpty() ? QStringLiteral("-") : letters.join(QStringLiteral("/"));
+}
+
+void BrockLinkManager::dismissWarning()
+{
+    if (m_lostPeers.isEmpty())
+        return;
+    m_lostPeers.clear();
+    emit warningChanged();
+}
+
+void BrockLinkManager::recompute(bool keepSlots)
+{
+    if (!m_enabled) {
+        // Not linked: the player still has its slots (a lone player is alone in the group).
+        const auto alone = brocklink::assignSlots(selfMember(), {}, effectiveDeckCount());
+        if (alone != m_slots) {
+            m_slots = alone;
+            emit slotsChanged();
+        }
+        return;
+    }
+    const auto peers = peerMembers();
+    // Who is the main device? Everyone but that device plays no audio.
+    {
+        brocklink::Member probe = selfMember();
+        m_hub = brocklink::electHub(probe, peers);
+        const bool remote = m_mode == Mode::Remote || (!m_hub.isNull() && m_hub != m_instance);
+        if (remote != m_playsNoAudio) {
+            m_playsNoAudio = remote;
+            keepSlots = false; // decks appear or disappear: slots must be reassigned
+            emit controllerOnlyChanged();
+        }
+    }
+    const auto self = selfMember();
+    const auto newSlots = keepSlots && !m_slots.isEmpty() ? m_slots
+                                                          : brocklink::assignSlots(self, peers, effectiveDeckCount());
+    const auto master = brocklink::electMaster(self, peers);
+    const bool slotsDiffer = newSlots != m_slots;
+    const bool roleDiffers = master != m_master;
+    m_slots = newSlots;
+    m_master = master;
+    if (slotsDiffer) {
+        sendHello();
+        emit slotsChanged();
+    }
+    if (roleDiffers)
+        emit roleChanged();
+    updateRouteTable();
+    const QString hub = hubName();
+    setStatus(!hub.isEmpty() ? tr("Following main device %1: audio and MIDI run there", "").arg(hub)
+              : m_peers.isEmpty() ? tr("Searching for BROCKDJ players…")
+                                  : tr("%n peer(s) connected", "", static_cast<int>(m_peers.size())));
+}
+
+QString BrockLinkManager::hubName() const
+{
+    if (m_hub.isNull() || m_hub == m_instance)
+        return {};
+    const auto it = m_peers.constFind(m_hub);
+    return it != m_peers.constEnd() ? it->name : QString();
+}
+
+QString BrockLinkManager::linkMode() const
+{
+    switch (m_mode) {
+    case Mode::Main: return QStringLiteral("main");
+    case Mode::Remote: return QStringLiteral("remote");
+    default: return QStringLiteral("independent");
+    }
+}
+
+void BrockLinkManager::setLinkMode(const QString& mode)
+{
+    const Mode next = mode == QLatin1String("main") ? Mode::Main
+                    : mode == QLatin1String("remote") ? Mode::Remote : Mode::Independent;
+    if (next == m_mode)
+        return;
+    m_mode = next;
+    if (next == Mode::Main) {
+        // The main device is the one that takes remote controllers and tracks.
+        setAcceptRemoteControl(true);
+        setAcceptRemoteLoads(true);
+    }
+    recompute();
+    sendHello();
+    updateRouteTable();
+    emit linkModeChanged();
+    emit roleChanged();
+}
+
+void BrockLinkManager::setStatus(const QString& text)
+{
+    if (text == m_status)
+        return;
+    m_status = text;
+    emit statusChanged();
+}
+
+QString BrockLinkManager::role() const
+{
+    if (!m_enabled)
+        return QStringLiteral("off");
+    if (m_master.isNull())
+        return QStringLiteral("none");
+    return m_master == m_instance ? QStringLiteral("master") : QStringLiteral("client");
+}
+
+QVariantList BrockLinkManager::localSlots() const
+{
+    QVariantList out;
+    for (int slot : m_slots)
+        out.push_back(slot);
+    return out;
+}
+
+QVariantList BrockLinkManager::remoteDecks() const
+{
+    QList<BrockLinkRemoteDeck*> decks = m_remote.values();
+    std::sort(decks.begin(), decks.end(),
+              [](auto* a, auto* b) { return a->slot() < b->slot(); });
+    QVariantList out;
+    for (auto* deck : decks) {
+        QVariantMap entry;
+        entry.insert(QStringLiteral("slot"), deck->slot());
+        entry.insert(QStringLiteral("name"), slotLetter(deck->slot()));
+        entry.insert(QStringLiteral("instanceId"), deck->instanceId());
+        entry.insert(QStringLiteral("deck"), QVariant::fromValue<QObject*>(deck));
+        out.push_back(entry);
+    }
+    return out;
+}
+
+QVariantList BrockLinkManager::peers() const
+{
+    QVariantList out;
+    for (auto it = m_peers.cbegin(); it != m_peers.cend(); ++it) {
+        QVariantMap entry;
+        QStringList letters;
+        for (int slot : it->member.deckSlots)
+            letters << slotLetter(slot);
+        entry.insert(QStringLiteral("name"), it->name);
+        entry.insert(QStringLiteral("slots"), letters.join(QStringLiteral(" ")));
+        entry.insert(QStringLiteral("master"), it.key() == m_master);
+        out.push_back(entry);
+    }
+    return out;
+}
+
+void BrockLinkManager::setAcceptRemoteLoads(bool on)
+{
+    if (on == m_acceptLoads)
+        return;
+    m_acceptLoads = on;
+    emit acceptRemoteLoadsChanged();
+}
+
+void BrockLinkManager::setControlScope(const QString& scope)
+{
+    const bool all = scope == QLatin1String("all");
+    if (all == m_controlAll)
+        return;
+    m_controlAll = all;
+    updateRouteTable();
+    emit controlSettingsChanged();
+}
+
+void BrockLinkManager::setAcceptRemoteControl(bool on)
+{
+    if (on == m_acceptControl)
+        return;
+    m_acceptControl = on;
+    if (!on) {
+        for (auto it = m_remoteHeld.begin(); it != m_remoteHeld.end(); ++it)
+            for (const QString& paramId : std::as_const(it.value()))
+                emit remoteParameter(paramId, 0.0f, 1, false);
+        m_remoteHeld.clear();
+    }
+    emit controlSettingsChanged();
+}
+
+QString BrockLinkManager::cacheDirectory()
+{
+    return QStandardPaths::writableLocation(QStandardPaths::CacheLocation)
+        + QStringLiteral("/BrockLink/received");
+}
+
+void BrockLinkManager::setTransfer(const QString& text, double fraction)
+{
+    m_transferText = text;
+    m_transferProgress = std::clamp(fraction, 0.0, 1.0);
+    emit transferChanged();
+}
+
+int BrockLinkManager::localEngineForSlot(int slot) const
+{
+    for (int i = 0; i < m_slots.size(); ++i)
+        if (m_slots[i] == slot)
+            return i; // local engine i plays player slot m_slots[i] (single mode: engine 0)
+    return -1;
+}
+
+void BrockLinkManager::sendLoad(const QString& instanceId, int slot, const QString& path)
+{
+    sendLoadAnnounced(instanceId, slot, path, path);
+}
+
+void BrockLinkManager::sendLoadAnnounced(const QString& instanceId, int slot, const QString& path,
+                                         const QString& announced)
+{
+    const QUuid target(instanceId);
+    if (!m_socket || target.isNull() || !m_peers.contains(target) || slot < 0
+        || slot >= brocklink::kMaxSlots || path.isEmpty())
+        return;
+    if (announced.toUtf8().size() > brocklink::kMaxPathBytes) {
+        setStatus(tr("File path too long to send"));
+        return;
+    }
+    brocklink::Command command;
+    command.sender = m_instance;
+    command.target = target;
+    command.slot = static_cast<quint8>(slot);
+    command.kind = brocklink::CommandKind::LoadTrack;
+    command.text = announced;
+    command.seq = ++m_commandSeq;
+    // Offer the file over TCP so the peer does not need the same path.
+    quint16 port = 0; quint64 token = 0; qint64 size = 0;
+    if (m_transfer->offer(path, port, token, size)) {
+        command.port = port;
+        command.token = token;
+        command.fileSize = size;
+        command.sha256 = sha256File(path);
+    }
+    sendDatagram(brocklink::encode(command));
+    setStatus(tr("Sent track to %1").arg(m_peers.value(target).name));
+}
+
+void BrockLinkManager::replyLoad(const brocklink::Command& request, bool ok, const QString& reason)
+{
+    brocklink::Command reply;
+    reply.sender = m_instance;
+    reply.target = request.sender;
+    reply.slot = request.slot;
+    reply.kind = brocklink::CommandKind::LoadResult;
+    reply.ok = ok;
+    reply.text = reason;
+    reply.seq = ++m_commandSeq;
+    sendDatagram(brocklink::encode(reply));
+}
+
+namespace {
+bool isAudioFile(const QFileInfo& info)
+{
+    static const QStringList kAudio{QStringLiteral("mp3"), QStringLiteral("m4a"), QStringLiteral("flac"),
+                                    QStringLiteral("wav"), QStringLiteral("aif"), QStringLiteral("aiff"),
+                                    QStringLiteral("ogg"), QStringLiteral("opus"), QStringLiteral("aac")};
+    return kAudio.contains(info.suffix().toLower());
+}
+
+QString safeFileName(const QString& name)
+{
+    QString out;
+    for (const QChar c : name)
+        out += (c.isLetterOrNumber() || c == QLatin1Char('.') || c == QLatin1Char('-')
+                || c == QLatin1Char('_') || c == QLatin1Char(' ') || c == QLatin1Char('(')
+                || c == QLatin1Char(')')) ? c : QLatin1Char('_');
+    out = out.trimmed();
+    return out.isEmpty() || out.startsWith(QLatin1Char('.')) ? QStringLiteral("track") + out : out;
+}
+}
+
+void BrockLinkManager::handleCommand(const brocklink::Command& command)
+{
+    const QString peerName = m_peers.contains(command.sender) ? m_peers.value(command.sender).name
+                                                              : tr("peer");
+    if (command.kind == brocklink::CommandKind::LoadResult) {
+        const QString text = command.ok ? tr("Track loaded on %1").arg(peerName)
+                                        : tr("%1: %2").arg(peerName, command.text);
+        setStatus(text);
+        if (m_transferText.startsWith(tr("Sending")))
+            setTransfer(QString(), 0.0);
+        emit remoteLoadResult(command.ok, peerName, command.text);
+        return;
+    }
+    const int engineIndex = localEngineForSlot(command.slot);
+    if (engineIndex < 0) {
+        replyLoad(command, false, tr("no such player"));
+        return;
+    }
+    if (!m_acceptLoads) {
+        replyLoad(command, false, tr("remote loads are disabled"));
+        return;
+    }
+    const auto deckPlaying = [&] {
+        const auto sample = m_provider ? m_provider(engineIndex) : std::nullopt;
+        return sample && sample->playing;
+    };
+    // Never replace a deck that is playing out.
+    if (deckPlaying()) {
+        replyLoad(command, false, tr("deck is playing"));
+        return;
+    }
+    // The same file may already be here (same machine, shared storage).
+    const QFileInfo local(command.text);
+    if (local.isAbsolute() && local.isFile() && isAudioFile(local)
+        && (command.fileSize <= 0 || local.size() == command.fileSize)
+        && (command.sha256.isEmpty() || sha256File(local.absoluteFilePath()) == command.sha256)) {
+        emit loadRequested(engineIndex, local.absoluteFilePath(), peerName);
+        replyLoad(command, true, QString());
+        return;
+    }
+    // Otherwise fetch it from the sender.
+    const auto peer = m_peers.constFind(command.sender);
+    if (command.port == 0 || command.token == 0 || command.fileSize <= 0
+        || peer == m_peers.constEnd() || peer->address.isNull()) {
+        replyLoad(command, false, tr("file not available on this computer"));
+        return;
+    }
+    const QFileInfo remoteName(command.text);
+    if (!isAudioFile(remoteName)) {
+        replyLoad(command, false, tr("not an audio file"));
+        return;
+    }
+    if (m_transfer->downloading()) {
+        replyLoad(command, false, tr("busy with another transfer"));
+        return;
+    }
+    const QString dir = cacheDirectory() + QLatin1Char('/') + command.sender.toString(QUuid::WithoutBraces).left(8);
+    const QString destination = dir + QLatin1Char('/') + safeFileName(remoteName.fileName());
+    m_pendingLoad = PendingLoad{command, engineIndex, peerName};
+    const QFileInfo cached(destination);
+    if (cached.isFile() && cached.size() == command.fileSize
+        && (command.sha256.isEmpty() || sha256File(destination) == command.sha256)) {
+        finishRemoteLoad(true, destination, QString());
+        return;
+    }
+    setTransfer(tr("Receiving %1").arg(remoteName.fileName()), 0.0);
+    m_transfer->download(peer->address, command.port, command.token, command.fileSize, destination);
+}
+
+void BrockLinkManager::finishRemoteLoad(bool ok, const QString& path, const QString& reason)
+{
+    if (!m_pendingLoad)
+        return;
+    const PendingLoad pending = *m_pendingLoad;
+    m_pendingLoad.reset();
+    setTransfer(QString(), 0.0);
+    if (ok && !pending.request.sha256.isEmpty() && sha256File(path) != pending.request.sha256) {
+        QFile::remove(path);
+        replyLoad(pending.request, false, tr("received file is damaged"));
+        return;
+    }
+    if (!ok) {
+        replyLoad(pending.request, false, reason);
+        return;
+    }
+    // The deck may have started playing while the file was on its way.
+    const auto sample = m_provider ? m_provider(pending.engineIndex) : std::nullopt;
+    if (sample && sample->playing) {
+        replyLoad(pending.request, false, tr("deck is playing"));
+        return;
+    }
+    emit loadRequested(pending.engineIndex, path, pending.peerName);
+    replyLoad(pending.request, true, QString());
+}
+
+void BrockLinkManager::updateRouteTable()
+{
+    RouteTable table;
+    table.all = m_enabled && (m_controlAll || m_playsNoAudio);
+    table.controllerOnly = m_enabled && m_playsNoAudio;
+    for (int slot = 0; slot < brocklink::kMaxSlots; ++slot) {
+        table.localEngine[slot] = localEngineForSlot(slot);
+        if (table.localEngine[slot] >= 0)
+            continue;
+        for (auto it = m_peers.cbegin(); it != m_peers.cend(); ++it)
+            if (it->member.deckSlots.contains(slot)) {
+                table.remoteOwner[slot] = it.key();
+                break;
+            }
+    }
+    QMutexLocker lock(&m_routeMutex);
+    m_route = table;
+}
+
+void BrockLinkManager::sendControl(const brocklink::Control& control)
+{
+    if (m_socket)
+        sendDatagram(brocklink::encode(control));
+}
+
+BrockLinkManager::ControlRoute BrockLinkManager::routeParameter(const QString& paramId, float value,
+                                                               int method, bool jog)
+{
+    ControlRoute route;
+    route.localParamId = paramId;
+    if (paramId.size() < 7 || !paramId.startsWith(QLatin1String("deck"))
+        || paramId.at(5) != QLatin1Char('_'))
+        return route;
+    const int slot = paramId.at(4).toLatin1() - 'A';
+    if (slot < 0 || slot >= brocklink::kMaxSlots)
+        return route;
+    RouteTable table;
+    {
+        QMutexLocker lock(&m_routeMutex);
+        table = m_route;
+    }
+    if (!table.all)
+        return route;
+    const QString suffix = paramId.mid(6);
+    if (table.localEngine[slot] >= 0) {
+        route.localParamId = QStringLiteral("deck%1_%2").arg(QChar('A' + table.localEngine[slot])).arg(suffix);
+        return route;
+    }
+    if (table.remoteOwner[slot].isNull()) {
+        // A controller-only computer has no decks of its own: nothing to drive.
+        route.forwarded = table.controllerOnly;
+        return route;
+    }
+    brocklink::Control control;
+    control.sender = m_instance;
+    control.target = table.remoteOwner[slot];
+    control.slot = static_cast<quint8>(slot);
+    control.suffix = suffix;
+    control.value = value;
+    control.method = method ? 1 : 0;
+    control.jog = jog;
+    control.seq = m_controlSeq.fetch_add(1);
+    // The socket belongs to the GUI thread.
+    QMetaObject::invokeMethod(this, [this, control] { sendControl(control); }, Qt::QueuedConnection);
+    route.forwarded = true;
+    return route;
+}
+
+void BrockLinkManager::handleControl(const brocklink::Control& control)
+{
+    if (!m_acceptControl)
+        return;
+    const int engineIndex = localEngineForSlot(control.slot);
+    if (engineIndex < 0)
+        return;
+    const QString paramId = QStringLiteral("deck%1_%2").arg(QChar('A' + engineIndex)).arg(control.suffix);
+    if (control.method == 1) {
+        auto& held = m_remoteHeld[control.sender];
+        if (control.value > 0.0f)
+            held.insert(paramId);
+        else
+            held.remove(paramId);
+    }
+    emit remoteParameter(paramId, control.value, control.method, control.jog);
+}
+
+void BrockLinkManager::setKeyFile(const QString& path)
+{
+    m_keyFile = path;
+    loadOrCreateGroup();
+}
+
+void BrockLinkManager::loadOrCreateGroup()
+{
+    brocklink::GroupKey group;
+    if (!m_keyFile.isEmpty()) {
+        QFile file(m_keyFile);
+        if (file.open(QIODevice::ReadOnly | QIODevice::Text))
+            group = brocklink::GroupKey::fromCode(QString::fromUtf8(file.readLine()));
+    }
+    const bool stored = group.valid();
+    if (!stored)
+        group = brocklink::GroupKey::generate();
+    applyGroup(group, !stored);
+}
+
+void BrockLinkManager::applyGroup(const brocklink::GroupKey& group, bool store)
+{
+    const bool changed = group.id() != m_group.id();
+    m_group = group;
+    if (store && !m_keyFile.isEmpty()) {
+        QDir().mkpath(QFileInfo(m_keyFile).absolutePath());
+        QFile file(m_keyFile);
+        if (file.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) {
+            file.write(group.displayCode().toUtf8() + "\n");
+            file.close();
+            // Only the owner may read the pairing code.
+            QFile::setPermissions(m_keyFile, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+        }
+    }
+    if (changed) {
+        resetPeers();
+        emit groupChanged();
+    }
+}
+
+// New or changed group: everything learned from the old one is void.
+void BrockLinkManager::resetPeers()
+{
+    m_peers.clear();
+    m_windows.clear();
+    m_seenCommands.clear();
+    m_lostPeers.clear();
+    m_remoteHeld.clear();
+    qDeleteAll(m_remote);
+    m_remote.clear();
+    if (m_pendingLoad && m_transfer)
+        m_transfer->cancelDownload();
+    m_rejected = 0;
+    emit rejectedChanged();
+    emit warningChanged();
+    emit peersChanged();
+    emit remoteDecksChanged();
+    if (m_enabled) {
+        recompute();
+        sendHello();
+    }
+}
+
+bool BrockLinkManager::joinGroup(const QString& code)
+{
+    const auto group = brocklink::GroupKey::fromCode(code);
+    if (!group.valid())
+        return false;
+    applyGroup(group, true);
+    return true;
+}
+
+void BrockLinkManager::newGroup()
+{
+    applyGroup(brocklink::GroupKey::generate(), true);
+}
+
+void BrockLinkManager::setSettingsSync(bool on)
+{
+    if (on == m_settingsSync)
+        return;
+    m_settingsSync = on;
+    emit settingsSyncChanged();
+    if (on)
+        emit peerJoined(); // share what we have with everyone already here
+}
+
+void BrockLinkManager::publishSetting(const QString& key, const QString& value, qint64 stampMs)
+{
+    if (!m_enabled || !m_settingsSync || !m_socket || m_peers.isEmpty())
+        return;
+    brocklink::Setting setting;
+    setting.sender = m_instance;
+    setting.key = key;
+    setting.value = value;
+    setting.stampMs = stampMs;
+    sendDatagram(brocklink::encode(setting));
+}
+
+std::optional<BrockLinkManager::RemoteMaster> BrockLinkManager::remoteMaster() const
+{
+    const BrockLinkRemoteDeck* best = nullptr;
+    for (const auto* deck : std::as_const(m_remote)) {
+        if (!deck->isMaster() || !deck->hasTrack() || deck->ageSeconds() > 1.5 || !(deck->trackBpm() > 0.0))
+            continue;
+        if (!m_peers.contains(deck->instance()))
+            continue;
+        const bool better = !best
+            || (deck->masterManual() && !best->masterManual())
+            || (deck->masterManual() == best->masterManual()
+                && (deck->masterManual() ? deck->masterClaimMs() > best->masterClaimMs()
+                                         : deck->masterClaimMs() < best->masterClaimMs()));
+        if (better)
+            best = deck;
+    }
+    if (!best)
+        return std::nullopt;
+    RemoteMaster out;
+    out.instance = best->instance();
+    out.slot = best->slot();
+    out.manual = best->masterManual();
+    out.claimMs = best->masterClaimMs();
+    out.hasTrack = true;
+    out.playing = best->playing();
+    out.trackBpm = best->trackBpm();
+    out.positionSec = best->positionNow();
+    out.effectiveBpm = best->effectiveBpm();
+    // The tuning offset moves the master's grid, positive = we play earlier.
+    const double offsetSec = m_syncOffsetMs * 1e-3;
+    const auto wrap = [](double v) { return v - std::floor(v); };
+    out.beatPhase = wrap(best->beatPhaseNow() + offsetSec * out.effectiveBpm / 60.0);
+    out.barPosition = wrap(best->barPositionNow() + offsetSec * out.effectiveBpm / 240.0);
+    out.keylockLatencySec = best->keylockLatencySec();
+    out.beatLengthSec = out.effectiveBpm > 0.0 ? 60.0 / out.effectiveBpm : 0.0;
+    out.trackGeneration = (static_cast<quint64>(qHash(out.instance)) << 32)
+        ^ (static_cast<quint64>(out.slot) << 28) ^ best->trackGeneration();
+    return out;
+}
