@@ -64,12 +64,13 @@ public:
     [[nodiscard]] std::string acceleratorWarning() const;
     [[nodiscard]] bool inferenceLoaded() const noexcept { return m_inferenceLoaded.load(); }
     [[nodiscard]] std::filesystem::path cacheFileFor(const std::string& filePath) const;
-    // Analysis consumes the existing envelope in bounded chunks. Audio planes
-    // are streamed only to verify the existing cache checksum.
+    // PCM arrives in raw StoredStem/channel order, in consecutive chunks.
+    // Both callbacks are provisional until the final checksum passes.
     static bool readAnalysisEnvelope(const std::filesystem::path& directory,
                                      const StemTrackRequest& request,
                                      const std::function<bool()>& cooperate,
-                                     const std::function<void(std::span<const std::uint16_t>)>& consume);
+                                     const std::function<void(std::span<const std::uint16_t>)>& consume,
+                                     const std::function<void(std::span<const std::int16_t>)>& pcm = {});
     struct CacheInventory {
         std::vector<std::string> validFileNames;
         std::uintmax_t bytes = 0;

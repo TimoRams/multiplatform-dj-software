@@ -731,7 +731,8 @@ static bool matchingHeader(const CacheHeader& header, const StemTrackRequest& re
 bool StemSeparationService::readAnalysisEnvelope(
     const std::filesystem::path& directory, const StemTrackRequest& request,
     const std::function<bool()>& cooperate,
-    const std::function<void(std::span<const std::uint16_t>)>& consume)
+    const std::function<void(std::span<const std::uint16_t>)>& consume,
+    const std::function<void(std::span<const std::int16_t>)>& pcm)
 {
     if (directory.empty() || !validRequest(request)) return false;
     std::ifstream in(cachePath(directory, request.filePath), std::ios::binary);
@@ -750,6 +751,7 @@ bool StemSeparationService::readAnalysisEnvelope(
                 return false;
             checksum = fnv1a(buffer.data(), bytes, checksum);
             if (envelope) consume(std::span<const std::uint16_t>(buffer.data(), used));
+            else if (pcm) pcm({reinterpret_cast<const std::int16_t*>(buffer.data()), used});
             count -= used;
         }
         return true;

@@ -917,9 +917,12 @@ bool testPreanalysisCacheAndMetadata()
     const auto copyEnvelope = [&](std::span<const std::uint16_t> bins) {
         analysisEnvelope.insert(analysisEnvelope.end(), bins.begin(), bins.end());
     };
+    std::vector<std::int16_t> streamed;
     ok &= require(StemSeparationService::readAnalysisEnvelope(cache.parent_path(), request,
-                      [] { return true; }, copyEnvelope)
-                      && data && analysisEnvelope == data->rawEnvelope(),
+                      [] { return true; }, copyEnvelope, [&](auto pcm) {
+                          streamed.insert(streamed.end(), pcm.begin(), pcm.end());
+                      })
+                      && data && analysisEnvelope == data->rawEnvelope() && streamed == data->rawSamples(),
                   "structure analysis streams the same checked cache envelope the deck uses");
     ok &= require(!StemSeparationService::readAnalysisEnvelope(cache.parent_path(), request,
                       [] { return false; }, copyEnvelope),
