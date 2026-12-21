@@ -108,6 +108,19 @@ Item {
         }
         AioActionButton {
             owner: controls
+            objectName: "aioSync"
+            // One tap turns sync on, the next turns it off. Tempo and phase then
+            // follow the network's tempo master (on this or another computer).
+            actionText: "SYNC"
+            Accessible.name: "Sync"
+            Layout.minimumWidth: 44
+            accentColor: UiTheme.sync
+            checked: !!controls.engine && controls.engine.syncEnabled
+            emphasized: checked
+            onClicked: controls.engine.setSyncEnabled(!controls.engine.syncEnabled)
+        }
+        AioActionButton {
+            owner: controls
             objectName: "aioJumpBack"
             actionText: "-" + (controls.engine ? controls.engine.beatJumpBeats : 4)
             onClicked: controls.engine.beatJump(-controls.engine.beatJumpBeats)
