@@ -540,7 +540,7 @@ Item {
         onDropped: (drop)  => {
             deck.dropHovered = false
             const trackId = drop.getDataAsString("application/x-brockdj-track-id")
-            if (trackId.startsWith("local-rb:") && typeof deviceLibraryManager !== "undefined"
+            if ((trackId.startsWith("local-rb:") || trackId.startsWith("link:")) && typeof deviceLibraryManager !== "undefined"
                     && deviceLibraryManager) {
                 deviceLibraryManager.requestDeckLoad(trackId, deck.engineLetter)
                 drop.acceptProposedAction()

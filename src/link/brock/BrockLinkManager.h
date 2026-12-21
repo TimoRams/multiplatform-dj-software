@@ -74,6 +74,7 @@ class BrockLinkManager : public QObject
     Q_PROPERTY(QString transferText READ transferText NOTIFY transferChanged)
     Q_PROPERTY(double transferProgress READ transferProgress NOTIFY transferChanged)
     Q_PROPERTY(bool acceptRemoteLoads READ acceptRemoteLoads WRITE setAcceptRemoteLoads NOTIFY acceptRemoteLoadsChanged)
+    Q_PROPERTY(bool shareLibrary READ shareLibrary WRITE setShareLibrary NOTIFY shareLibraryChanged)
 
 public:
     explicit BrockLinkManager(QObject* parent = nullptr);
@@ -104,6 +105,15 @@ public:
     [[nodiscard]] QUuid instanceId() const { return m_instance; }
     [[nodiscard]] bool acceptRemoteLoads() const { return m_acceptLoads; }
     void setAcceptRemoteLoads(bool on);
+    [[nodiscard]] bool shareLibrary() const { return m_shareLibrary; }
+    void setShareLibrary(bool on);
+
+    // Rows (title, artist, bpm, key, ..., path) of this instance's library, offered to peers.
+    using CatalogProvider = std::function<QVariantList()>;
+    void setCatalogProvider(CatalogProvider provider) { m_catalogProvider = std::move(provider); }
+    // Asks a peer for its library list / for one of its files. Answers arrive as signals.
+    Q_INVOKABLE void requestCatalog(const QString& instanceId);
+    Q_INVOKABLE void requestTrackFile(const QString& instanceId, const QString& path);
 
     void setKeyFile(const QString& path);
     [[nodiscard]] QString pairingCode() const { return m_group.displayCode(); }
@@ -210,6 +220,13 @@ signals:
     // A peer asked to load `path` on local deck `engineIndex` (0..3).
     void loadRequested(int engineIndex, const QString& path, const QString& fromPeer);
     void remoteLoadResult(bool ok, const QString& peer, const QString& reason);
+    void shareLibraryChanged();
+    // The library of a peer that shares it (rows as listed by the peer).
+    void peerCatalogReady(const QString& instanceId, const QString& peerName, const QVariantList& rows);
+    void peerCatalogFailed(const QString& instanceId, const QString& reason);
+    // A file of a peer's library arrived (or could not be fetched).
+    void peerTrackFetched(const QString& instanceId, const QString& path, const QString& localPath);
+    void peerTrackFailed(const QString& instanceId, const QString& path, const QString& reason);
 
 private:
     struct Peer {
@@ -287,11 +304,25 @@ private:
     BrockLinkTransfer* m_transfer = nullptr;
     QString m_transferText;
     double m_transferProgress = 0.0;
+    enum class DownloadKind { Load, Catalog, Fetch };
     struct PendingLoad {
         brocklink::Command request;
         int engineIndex = -1;
         QString peerName;
+        DownloadKind kind = DownloadKind::Load;
+        QString remotePath;   // Fetch: the path as the peer lists it
     };
+    bool m_shareLibrary = true;
+    CatalogProvider m_catalogProvider;
+    QSet<QUuid> m_catalogRequested;   // peers whose catalog offer is expected
+    QSet<QString> m_fetchRequested;   // "<peer>|<path>" of expected file offers
+    QSet<QString> m_sharedPaths;   // paths of the catalog last offered: the only files served
+    void replyOffer(const brocklink::Command& request, brocklink::CommandKind kind, bool ok,
+                    const QString& text, const QString& offeredFile);
+    void startPeerDownload(const brocklink::Command& offer, DownloadKind kind, const QString& peerName);
+    void finishLibraryDownload(const PendingLoad& pending, bool ok, const QString& path, const QString& reason);
+    // Library browsing commands; returns true when `command` was one of them.
+    bool handleLibraryCommand(const brocklink::Command& command, const QString& peerName);
     std::optional<PendingLoad> m_pendingLoad;
 
     // Read by routeParameter() from any thread; written on the GUI thread.

@@ -97,6 +97,15 @@ public:
     void requestUsbEdits(const QString& sessionId, quint64 sequence, const QVariantMap& changes);
     Q_INVOKABLE void restoreAudioFilename(const QString& trackId, const QUrl& replacement);
     Q_INVOKABLE void recoverUsbEdits(const QString& deviceId);
+
+    // BROCKDJ Link: the track library of another BROCKDJ instance shows up as a
+    // read-only source. Rows are the ones the peer lists (title, artist, ..., path).
+    void setLinkLibrary(const QString& instanceId, const QString& name, const QVariantList& rows);
+    void setLinkLibraryStatus(const QString& instanceId, const QString& name, const QString& status);
+    void removeLinkLibrary(const QString& instanceId);
+    Q_INVOKABLE void refreshLinkLibrary(const QString& deviceId);
+    // Hands a track of a linked library to a player of a (possibly third) instance.
+    Q_INVOKABLE void requestLinkSend(const QString& trackId, const QString& targetInstance, int targetSlot);
 public slots:
     void rescanNow();
     void refreshExport(const QString& mountPath);
@@ -147,6 +156,11 @@ signals:
     void deviceEjectFinished(const QString& deviceId, bool success);
     void deckLoadReady(const QString& deckLetter, const QVariantMap& request);
     void deckLoadFailed(const QString& deckLetter, const QString& message);
+    // The user wants a track of a linked player's library on a deck: fetch the file first.
+    void linkTrackRequested(const QString& instanceId, const QString& remotePath, const QString& deckLetter);
+    void linkLibraryRefreshRequested(const QString& instanceId);
+    void linkSendRequested(const QString& ownerInstance, const QString& remotePath,
+                           const QString& targetInstance, int targetSlot);
 
 private:
     struct DeviceState;
@@ -226,6 +240,7 @@ private:
     std::function<std::optional<QString>(const QString&, const QString&)> m_ejectGuard;
     std::function<QString(const QString&)> m_testEjectBackend;
     QHash<QString, DeviceState> m_devices;
+    QHash<QString, QPair<QString, QString>> m_linkTracks; // track id -> (instance, remote path)
     QStringList m_deviceOrder;
     QVariantList m_devicesView;
     std::unique_ptr<TrackModel> m_trackModel;

@@ -468,6 +468,41 @@ QVariantMap LibraryDatabase::getTrackMeta(const QString& trackId) const
 }
 
 QVariantList LibraryDatabase::getAllTrackAnalysisItems(bool includeAnalyzed) const
+QVariantList LibraryDatabase::linkCatalog() const
+{
+    QVariantList result;
+    if (!m_db.isOpen())
+        return result;
+    QSqlQuery q(m_db);
+    if (!q.exec("SELECT t.id, COALESCE(t.title,''), COALESCE(t.artist,''), COALESCE(t.album,''), "
+                "       COALESCE(t.genre,''), COALESCE(t.key,''), COALESCE(t.comment,''), "
+                "       COALESCE(t.bpm,0), COALESCE(t.duration_sec,0), COALESCE(t.bitrate_kbps,0), "
+                "       COALESCE(t.rating,0), COALESCE(t.color,''), MIN(l.file_path) "
+                "FROM Tracks t JOIN Locations l ON t.id = l.track_id "
+                "WHERE COALESCE(l.file_path,'') <> '' GROUP BY t.id")) {
+        qWarning() << "[LibraryDatabase] linkCatalog:" << q.lastError().text();
+        return result;
+    }
+    while (q.next()) {
+        QVariantMap m;
+        m.insert("id", q.value(0).toString());
+        m.insert("title", q.value(1).toString());
+        m.insert("artist", q.value(2).toString());
+        m.insert("album", q.value(3).toString());
+        m.insert("genre", q.value(4).toString());
+        m.insert("key", q.value(5).toString());
+        m.insert("comment", q.value(6).toString());
+        m.insert("bpm", q.value(7).toDouble());
+        m.insert("durationSec", q.value(8).toDouble());
+        m.insert("bitrateKbps", q.value(9).toInt());
+        m.insert("rating", q.value(10).toInt());
+        m.insert("color", q.value(11).toString());
+        m.insert("path", q.value(12).toString());
+        result.push_back(m);
+    }
+    return result;
+}
+
 {
     QVariantList result;
     if (!m_db.isOpen())

@@ -800,7 +800,7 @@ Rectangle {
     }
 
     function isExternalTrack(trackId) {
-        return !!trackId && (trackId.startsWith("engine:") || trackId.startsWith("rekordbox:") || trackId.startsWith("local-rb:"))
+        return !!trackId && (trackId.startsWith("engine:") || trackId.startsWith("rekordbox:") || trackId.startsWith("local-rb:") || trackId.startsWith("link:"))
     }
 
     function autoPlayRows() {
@@ -861,6 +861,12 @@ Rectangle {
 
     function loadToTarget(target, filePath, trackId) {
         if (target.remote) {
+            // A track of another player's library is fetched here and handed on.
+            if (trackId && trackId.startsWith("link:") && typeof deviceLibraryManager !== "undefined" && deviceLibraryManager) {
+                closeAllSwipes()
+                deviceLibraryManager.requestLinkSend(trackId, target.remote.instanceId, target.remote.slot)
+                return
+            }
             // Only local files can be handed to another instance.
             if (!filePath || isExternalTrack(trackId) || typeof brockLink === "undefined" || !brockLink)
                 return
@@ -3634,8 +3640,8 @@ Rectangle {
                         anchors.fill: parent
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
-                        onClicked: libraryRoot.loadTrackToDeck(modelData, aioBar.sourcePath,
-                                                               aioBar.sourceTrackId)
+                        onClicked: libraryRoot.loadToTarget(modelData, aioBar.sourcePath,
+                                                            aioBar.sourceTrackId)
                     }
                 }
             }
@@ -4215,7 +4221,7 @@ Rectangle {
                         Accessible.name: modelData.remote ? qsTr("Send to linked Deck %1").arg(modelData.name)
                                                           : qsTr("Load on Deck %1").arg(modelData.name)
                         iconColor: Design.UiTheme.deckColor(modelData.name)
-                        enabled: tr.canQuickLoad && (!modelData.remote || tr.hasLocalSwipeActions)
+                        enabled: tr.canQuickLoad && (!modelData.remote || tr.hasLocalSwipeActions || (tr.rowTrackId || "").startsWith("link:"))
                         onClicked: libraryRoot.loadToTarget(modelData, tr.rowFilePath, tr.rowTrackId)
                     }
                 }
@@ -5377,7 +5383,8 @@ Rectangle {
                                     Text {
                                         id: formatLabel
                                         Layout.fillWidth: true
-                                        text: !driveRow.drive.ready ? qsTr("Nicht eingebunden")
+                                        text: !driveRow.drive.ready ? qsTr("Not mounted")
+                                            : driveRow.drive.libraryType === "brockLink" ? qsTr("BROCKDJ Link player")
                                             : driveRow.drive.libraryType === "engineDj" ? "Engine DJ"
                                             : driveRow.drive.hasEngine ? "rekordbox + Engine DJ"
                                             : driveRow.drive.libraryType === "rekordboxDeviceLibraryPlus" ? "rekordbox · OneLibrary"
@@ -9304,6 +9311,15 @@ Rectangle {
             id: analyzeContextTrack
             text: (libraryRoot.ctxTrackAnalyzed ? qsTr("Erneut analysieren · %1")
                                                 : qsTr("Analysieren mit %1")).arg(libraryRoot.selectedBeatEngineLabel)
+            // Players of other BROCKDJ instances on the network.
+            if ((libraryRoot.ctxFilePath && !usb) || libraryRoot.ctxTrackId.startsWith("link:")) {
+                const remotes = libraryRoot.loadTargets.filter(t => !!t.remote)
+                remotes.forEach(t => items.push({ label: qsTr("Send to linked Deck %1").arg(t.name), glyph: "sync",
+                    handler: () => libraryRoot.loadToTarget(t, libraryRoot.ctxFilePath, libraryRoot.ctxTrackId) }))
+            }
+            if (libraryRoot.ctxFilePath) {
+                items.push({ label: qsTr("Preview in headphones"), glyph: "audio", handler: () => previewContextTrack.triggered() })
+            }
             visible: !trackContextMenu.externalTrack
             contentItem: Text { text: parent.text; color: libraryRoot.textPrimary; font.pixelSize: window.sp(11); leftPadding: 12 }
             background: Rectangle { radius: Design.UiTheme.px(4); color: parent.highlighted ? Design.UiTheme.controlHover : "transparent" }
@@ -9404,6 +9420,16 @@ Rectangle {
                 libraryRoot.notesPanelTrackId = libraryRoot.ctxTrackId
                 libraryRoot.notesPanelTitle   = libraryRoot.ctxTitle
                 libraryRoot.notesPanelOpen    = true
+        Repeater {
+            model: trackContextMenu.externalTrack && !libraryRoot.ctxTrackId.startsWith("link:") ? [] : libraryRoot.loadTargets.filter(t => !!t.remote)
+            delegate: MenuItem {
+                required property var modelData
+                text: qsTr("Send to linked Deck %1").arg(modelData.name)
+                contentItem: Text { text: parent.text; color: libraryRoot.textPrimary; font.pixelSize: window.sp(11); leftPadding: 12 }
+                background: Rectangle { radius: Design.UiTheme.px(4); color: parent.highlighted ? Design.UiTheme.controlHover : "transparent" }
+                onTriggered: libraryRoot.loadToTarget(modelData, libraryRoot.ctxFilePath, libraryRoot.ctxTrackId)
+            }
+        }
             }
         }
         Design.UiMenuSeparator { contentItem: Rectangle { height: 1; color: libraryRoot.borderSub } }

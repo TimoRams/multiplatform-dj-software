@@ -859,6 +859,105 @@ int runApplication(int argc, char *argv[])
                     shareAll();
                     QTimer::singleShot(1500, shareAll);
                 });
+                // The track library of this instance can be browsed by linked players, and the
+                // libraries of linked players show up as sources in the library.
+                link->setShareLibrary(settings->getInstanceState("brockLinkShareLibrary", "1") == "1");
+                QObject::connect(link, &BrockLinkManager::shareLibraryChanged, link, [settings, link]() {
+                    settings->setInstanceState("brockLinkShareLibrary", link->shareLibrary() ? "1" : "0");
+                });
+                if (auto* db = runtime.libraryDb.get())
+                    link->setCatalogProvider([db] { return db->linkCatalog(); });
+                if (auto* devices = runtime.deviceLibraryManager.get()) {
+                    const auto nameOf = [link](const QString& id) {
+                        for (const QVariant& value : link->peers()) {
+                            const auto peer = value.toMap();
+                            if (peer.value("id").toString() == id)
+                                return peer.value("name").toString();
+                        }
+                        return QObject::tr("Linked player");
+                    };
+                    auto known = std::make_shared<QSet<QString>>();
+                    auto loaded = std::make_shared<QSet<QString>>();
+                    const auto syncPeers = [link, devices, known, loaded]() {
+                        QSet<QString> now;
+                        for (const QVariant& value : link->peers()) {
+                            const auto peer = value.toMap();
+                            if (!peer.value("sharesLibrary").toBool())
+                                continue;
+                            const QString id = peer.value("id").toString();
+                            now.insert(id);
+                            if (known->contains(id))
+                                continue;
+                            devices->setLinkLibraryStatus(id, peer.value("name").toString(), QObject::tr("Loading library…"));
+                            link->requestCatalog(id);
+                            // A datagram can get lost: ask once more if nothing arrived.
+                            QTimer::singleShot(2500, link, [link, loaded, id] {
+                                if (!loaded->contains(id))
+                                    link->requestCatalog(id);
+                            });
+                        }
+                        for (const QString& id : std::as_const(*known))
+                            if (!now.contains(id)) {
+                                devices->removeLinkLibrary(id);
+                                loaded->remove(id);
+                            }
+                        *known = now;
+                    };
+                    QObject::connect(link, &BrockLinkManager::peersChanged, devices, syncPeers);
+                    QObject::connect(link, &BrockLinkManager::peerCatalogReady, devices,
+                                     [devices, loaded](const QString& id, const QString& name, const QVariantList& rows) {
+                                         loaded->insert(id);
+                                         devices->setLinkLibrary(id, name, rows);
+                                     });
+                    QObject::connect(link, &BrockLinkManager::peerCatalogFailed, devices,
+                                     [devices, nameOf](const QString& id, const QString& reason) {
+                                         devices->setLinkLibraryStatus(id, nameOf(id), reason);
+                                     });
+                    QObject::connect(devices, &DeviceLibraryManager::linkLibraryRefreshRequested, link,
+                                     [link](const QString& id) { link->requestCatalog(id); });
+                    // A track of a linked library is fetched first, then loaded like a local file.
+                    auto waiting = std::make_shared<QHash<QString, QStringList>>();
+                    const auto deckForLetter = [&runtime](const QString& letter) -> DjEngine* {
+                        return letter == "A" ? runtime.deckA.get() : letter == "B" ? runtime.deckB.get()
+                             : letter == "C" ? runtime.deckC.get() : letter == "D" ? runtime.deckD.get() : nullptr;
+                    };
+                    QObject::connect(devices, &DeviceLibraryManager::linkTrackRequested, link,
+                                     [link, waiting](const QString& id, const QString& path, const QString& letter) {
+                                         (*waiting)[id + QLatin1Char('|') + path].append(letter);
+                                         link->requestTrackFile(id, path);
+                                     });
+                    // "send:<instance>:<slot>" entries hand the fetched file on to a player of a third
+                    // instance. If that instance owns the file it loads it from its own path.
+                    QObject::connect(devices, &DeviceLibraryManager::linkSendRequested, link,
+                                     [link, waiting](const QString& owner, const QString& path,
+                                                     const QString& target, int slot) {
+                                         if (owner == target) {
+                                             link->sendLoad(target, slot, path);
+                                             return;
+                                         }
+                                         (*waiting)[owner + QLatin1Char('|') + path]
+                                             .append(QStringLiteral("send:%1:%2").arg(target).arg(slot));
+                                         link->requestTrackFile(owner, path);
+                                     });
+                    QObject::connect(link, &BrockLinkManager::peerTrackFetched, devices,
+                                     [link, waiting, deckForLetter](const QString& id, const QString& path, const QString& local) {
+                                         for (const QString& letter : waiting->take(id + QLatin1Char('|') + path)) {
+                                             if (letter.startsWith(QLatin1String("send:"))) {
+                                                 const QStringList part = letter.split(u':');
+                                                 if (part.size() == 3)
+                                                     link->sendLoadAnnounced(part[1], part[2].toInt(), local, path);
+                                             } else if (auto* deck = deckForLetter(letter)) {
+                                                 deck->loadTrack(local);
+                                             }
+                                         }
+                                     });
+                    QObject::connect(link, &BrockLinkManager::peerTrackFailed, devices,
+                                     [waiting, deckForLetter](const QString& id, const QString& path, const QString& reason) {
+                                         for (const QString& letter : waiting->take(id + QLatin1Char('|') + path))
+                                             if (auto* deck = deckForLetter(letter))
+                                                 deck->reportTrackLoadError(reason);
+                                     });
+                }
                 link->setEnabled(settings->getInstanceState("brockLinkEnabled", settings->getUiState("brockLinkEnabled", "0")) == "1");
             }
 

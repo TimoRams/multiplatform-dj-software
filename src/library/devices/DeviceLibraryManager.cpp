@@ -351,6 +351,8 @@ struct DeviceLibraryManager::DeviceState {
     QString fileSystemType;
     QString systemObjectPath;
     QString driveObjectPath;
+    bool link = false;            // library of another BROCKDJ instance (BROCKDJ Link)
+    QString linkInstance;
     bool ready = false;
     bool localRbLocked = false;
     bool volumeReadOnly = false;
@@ -893,7 +895,7 @@ void DeviceLibraryManager::inspectStorageVolumes(const QList<QStorageInfo>& volu
     }
     QStringList removed;
     for (const QString& id : std::as_const(m_deviceOrder)) {
-        if (!present.contains(id) && id != QStringLiteral("local-rb"))
+        if (!present.contains(id) && id != QStringLiteral("local-rb") && !id.startsWith(QLatin1String("link:")))
             removed.append(id);
     }
     for (const QString& id : removed) {
@@ -963,7 +965,7 @@ void DeviceLibraryManager::inspectMountPaths(const QStringList& paths)
 
     QStringList removed;
     for (const QString& id : std::as_const(m_deviceOrder)) {
-        if (!present.contains(id) && id != QStringLiteral("local-rb"))
+        if (!present.contains(id) && id != QStringLiteral("local-rb") && !id.startsWith(QLatin1String("link:")))
             removed.append(id);
     }
     for (const QString& id : removed) {
@@ -1261,7 +1263,10 @@ void DeviceLibraryManager::publishDevices()
                                                                  : QStringLiteral("MOUNT"));
         const auto libraryKind = state.index ? state.index->kind : state.kind;
         item.insert(QStringLiteral("hasEngine"), state.ready && state.hasEngine);
+        item.insert(QStringLiteral("link"), state.link);
+        item.insert(QStringLiteral("linkInstance"), state.linkInstance);
         item.insert(QStringLiteral("libraryType"),
+                    state.link ? QStringLiteral("brockLink") :
                     libraryKind == rekordbox::DeviceLibraryKind::EngineDj ? QStringLiteral("engineDj") :
                     localRb ? QStringLiteral("localRb") : libraryKind == rekordbox::DeviceLibraryKind::LegacyPdb
                         ? QStringLiteral("rekordboxLegacy")
@@ -1270,6 +1275,7 @@ void DeviceLibraryManager::publishDevices()
                                : QStringLiteral("genericUsb")));
         item.insert(QStringLiteral("libraryAvailable"), static_cast<bool>(state.index));
         item.insert(QStringLiteral("badge"),
+                    state.link ? QStringLiteral("LINK") :
                     state.kind == rekordbox::DeviceLibraryKind::GenericUsb
                         ? QStringLiteral("USB") : QStringLiteral("LIBRARY"));
         item.insert(QStringLiteral("trackCount"), state.index ? state.index->tracks.size() : 0);
@@ -2221,6 +2227,18 @@ void DeviceLibraryManager::requestDeckLoad(const QString& sourceAwareTrackId,
             previous({}, {});
         }, Qt::QueuedConnection);
     }
+    if (sourceAwareTrackId.startsWith(QLatin1String("link:"))) {
+        const auto linked = m_linkTracks.constFind(sourceAwareTrackId);
+        if (linked == m_linkTracks.cend()) {
+            fail(tr("The selected track is no longer in the linked library"));
+            return;
+        }
+        if (completion)
+            completion({}, tr("Tracks of linked players load through the deck"));
+        setStatusMessage(tr("Fetching %1…").arg(QFileInfo(linked->second).fileName()));
+        emit linkTrackRequested(linked->first, linked->second, deckLetter);
+        return;
+    }
     const bool localRb = sourceAwareTrackId.startsWith(QLatin1String("local-rb:"));
     const QString deviceId = localRb ? QStringLiteral("local-rb")
         : completion ? sourceAwareTrackId.section(u':', 1, -2) : m_selectedDeviceId;
@@ -2391,6 +2409,132 @@ void DeviceLibraryManager::applyAnalysisResult(
         completion(request, {});
     else
         emit deckLoadReady(deckLetter, request);
+}
+
+void DeviceLibraryManager::setLinkLibrary(const QString& instanceId, const QString& name,
+                                          const QVariantList& rows)
+{
+    const QString deviceId = QStringLiteral("link:") + instanceId;
+    // Forget the track ids of the previous copy of this library.
+    for (auto it = m_linkTracks.begin(); it != m_linkTracks.end();)
+        it = it.value().first == instanceId ? m_linkTracks.erase(it) : std::next(it);
+    auto index = std::make_shared<rekordbox::DeviceIndex>();
+    index->deviceId = deviceId;
+    index->kind = rekordbox::DeviceLibraryKind::GenericUsb;
+    index->tracks.reserve(rows.size());
+    quint32 next = 1;
+    for (const QVariant& value : rows) {
+        const QVariantMap row = value.toMap();
+        const QString path = row.value(QStringLiteral("path")).toString();
+        if (path.isEmpty())
+            continue;
+        rekordbox::Track track;
+        track.id = next++;
+        track.sourceAwareId = deviceId + u':' + QString::number(track.id);
+        track.title = row.value(QStringLiteral("title")).toString();
+        track.artist = row.value(QStringLiteral("artist")).toString();
+        track.album = row.value(QStringLiteral("album")).toString();
+        track.genre = row.value(QStringLiteral("genre")).toString();
+        track.key = row.value(QStringLiteral("key")).toString();
+        track.comment = row.value(QStringLiteral("comment")).toString();
+        track.color = row.value(QStringLiteral("color")).toString();
+        track.bpm = row.value(QStringLiteral("bpm")).toDouble();
+        track.durationSec = row.value(QStringLiteral("durationSec")).toDouble();
+        track.bitrateKbps = row.value(QStringLiteral("bitrateKbps")).toInt();
+        track.rating = row.value(QStringLiteral("rating")).toInt();
+        track.relativeAudioPath = path;
+        if (track.title.isEmpty())
+            track.title = QFileInfo(path).completeBaseName();
+        m_linkTracks.insert(track.sourceAwareId, {instanceId, path});
+        index->trackById.insert(track.id, index->tracks.size());
+        index->trackBySourceAwareId.insert(track.sourceAwareId, index->tracks.size());
+        index->tracks.append(std::move(track));
+    }
+    DeviceState state = m_devices.value(deviceId);
+    state.id = deviceId;
+    state.name = name;
+    state.volumeLabel = name;
+    state.link = true;
+    state.linkInstance = instanceId;
+    state.ready = true;
+    state.systemManaged = false;
+    state.volumeReadOnly = true;
+    state.scanning = false;
+    state.kind = rekordbox::DeviceLibraryKind::GenericUsb;
+    state.index = index;
+    state.status = tr("%1 tracks").arg(index->tracks.size());
+    m_devices.insert(deviceId, state);
+    if (!m_deviceOrder.contains(deviceId))
+        m_deviceOrder.append(deviceId);
+    publishDevices();
+    if (m_selectedDeviceId == deviceId) {
+        emit selectedDeviceChanged();
+        refreshSelectedView(m_devices.value(deviceId), true);
+    }
+}
+
+void DeviceLibraryManager::setLinkLibraryStatus(const QString& instanceId, const QString& name, const QString& status)
+{
+    const QString deviceId = QStringLiteral("link:") + instanceId;
+    DeviceState state = m_devices.value(deviceId);
+    state.id = deviceId;
+    state.name = name;
+    state.volumeLabel = name;
+    state.link = true;
+    state.linkInstance = instanceId;
+    state.ready = true;
+    state.systemManaged = false;
+    state.volumeReadOnly = true;
+    state.status = status;
+    m_devices.insert(deviceId, state);
+    if (!m_deviceOrder.contains(deviceId))
+        m_deviceOrder.append(deviceId);
+    publishDevices();
+    if (m_selectedDeviceId == deviceId)
+        setStatusMessage(status);
+}
+
+void DeviceLibraryManager::removeLinkLibrary(const QString& instanceId)
+{
+    const QString deviceId = QStringLiteral("link:") + instanceId;
+    if (!m_devices.contains(deviceId))
+        return;
+    for (auto it = m_linkTracks.begin(); it != m_linkTracks.end();)
+        it = it.value().first == instanceId ? m_linkTracks.erase(it) : std::next(it);
+    const bool selected = m_selectedDeviceId == deviceId;
+    m_devices.remove(deviceId);
+    m_deviceOrder.removeAll(deviceId);
+    publishDevices();
+    emit deviceRemoved(deviceId);
+    if (selected) {
+        m_selectedDeviceId.clear();
+        m_selectedView = View::Device;
+        m_viewTrackIds.clear();
+        clearTrackRows();
+        m_selectedViewName = QStringLiteral("Devices");
+        setStatusMessage(tr("The linked player left the network"));
+        emit selectedDeviceChanged();
+        emit currentNavigationChanged();
+        emit currentTracksChanged();
+    }
+}
+
+void DeviceLibraryManager::requestLinkSend(const QString& trackId, const QString& targetInstance, int targetSlot)
+{
+    const auto linked = m_linkTracks.constFind(trackId);
+    if (linked == m_linkTracks.cend()) {
+        setStatusMessage(tr("The selected track is no longer in the linked library"));
+        return;
+    }
+    setStatusMessage(tr("Fetching %1…").arg(QFileInfo(linked->second).fileName()));
+    emit linkSendRequested(linked->first, linked->second, targetInstance, targetSlot);
+}
+
+void DeviceLibraryManager::refreshLinkLibrary(const QString& deviceId)
+{
+    const auto found = m_devices.constFind(deviceId);
+    if (found != m_devices.cend() && found->link)
+        emit linkLibraryRefreshRequested(found->linkInstance);
 }
 
 void DeviceLibraryManager::setBusy(bool value)

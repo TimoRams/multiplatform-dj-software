@@ -23,7 +23,13 @@ inline constexpr int kMaxPathBytes = 1000;
 
 enum class MessageType : quint8 { Hello = 1, State = 2, Command = 3, Goodbye = 4, Control = 5, Setting = 6 };
 enum class ManualRole : quint8 { Auto = 0, Master = 1, Client = 2 };
-enum class CommandKind : quint8 { LoadTrack = 1, LoadResult = 2 };
+// LoadTrack/LoadResult: push a track to a player of the peer.
+// CatalogRequest/CatalogOffer: ask a peer for the list of tracks in its library; the
+// answer is a JSON file offered over the TCP transfer. FetchRequest/FetchOffer: ask a
+// peer for one file of that catalog (text = the path as listed in the catalog).
+enum class CommandKind : quint8 {
+    LoadTrack = 1, LoadResult = 2, CatalogRequest = 3, CatalogOffer = 4, FetchRequest = 5, FetchOffer = 6
+};
 
 struct Hello {
     QUuid instance;
@@ -33,6 +39,7 @@ struct Hello {
     qint8 manualSlotBase = -1; // -1: automatic
     QList<quint8> deckSlots;   // link slots of the decks this instance shares
     bool audioHub = false;     // main device: all audio and MIDI run here
+    bool sharesLibrary = false; // other players may browse this instance's library
 };
 
 struct DeckState {
@@ -101,7 +108,7 @@ inline QByteArray encode(const Hello& h)
         .u8(static_cast<quint8>(std::min<qsizetype>(h.deckSlots.size(), 8)));
     for (qsizetype i = 0; i < h.deckSlots.size() && i < 8; ++i)
         w.u8(h.deckSlots[i]);
-    w.u8(h.audioHub ? 1 : 0); // flags
+    w.u8(static_cast<quint8>((h.audioHub ? 1 : 0) | (h.sharesLibrary ? 2 : 0))); // flags
     return w.take();
 }
 
@@ -207,6 +214,7 @@ inline std::optional<Hello> decodeHello(const QByteArray& data)
     if (!r.ok() || !r.atEnd() || h.instance.isNull())
         return std::nullopt;
     h.audioHub = flags & 1;
+    h.sharesLibrary = flags & 2;
     return h;
 }
 
@@ -262,7 +270,7 @@ inline std::optional<Command> decodeCommand(const QByteArray& data)
     c.token = r.u64();
     c.sha256 = r.take(32);
     c.text = r.string();
-    if (!r.ok() || !r.atEnd() || c.slot >= kMaxSlots || kind < 1 || kind > 2 || c.sender.isNull())
+    if (!r.ok() || !r.atEnd() || c.slot >= kMaxSlots || kind < 1 || kind > 6 || c.sender.isNull())
         return std::nullopt;
     if (c.sha256 == QByteArray(32, '\0'))
         c.sha256.clear();

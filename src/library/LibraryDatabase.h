@@ -180,6 +180,9 @@ public:
     Q_INVOKABLE QVariantList getPlaylistTracks(const QString& playlistId) const;
     Q_INVOKABLE QVariantList getAllTrackAnalysisItems(bool includeAnalyzed = false) const;
     Q_INVOKABLE QVariantList getPlaylistAnalysisItems(const QString& playlistId,
+    // One row per track (title, artist, album, genre, key, comment, bpm, durationSec,
+    // bitrateKbps, rating, color, path) for BROCKDJ Link library sharing.
+    [[nodiscard]] QVariantList linkCatalog() const;
                                                       bool includeAnalyzed = false) const;
     Q_INVOKABLE bool isTrackInPlaylist(const QString& playlistId, const QString& trackId) const;
     Q_INVOKABLE int getPlaylistTrackCount(const QString& playlistId) const;

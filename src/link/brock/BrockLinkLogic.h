@@ -19,6 +19,7 @@ struct Member {
     int manualSlotBase = -1;
     QList<int> deckSlots;
     bool audioHub = false; // announces: all audio and MIDI of the group run here
+    bool sharesLibrary = false; // announces: its track library can be browsed
 };
 
 // Lower rank wins: manual placement beats automatic, then the older instance.

@@ -3492,3 +3492,15 @@ Item {
         }
     }
 }
+                    CheckBox {
+                        objectName: "brockLinkShareLibrary"
+                        text: qsTr("Let other players browse my library")
+                        checked: brockLinkPage.link ? brockLinkPage.link.shareLibrary : true
+                        onToggled: if (brockLinkPage.link) brockLinkPage.link.shareLibrary = checked
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        wrapMode: Text.WordWrap
+                        color: UiTheme.textMuted
+                        text: qsTr("Linked players then list this library as a source and can fetch single tracks from it. Only tracks of your library are served, and only to paired players.")
+                    }

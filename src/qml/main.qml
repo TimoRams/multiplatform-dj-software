@@ -468,7 +468,9 @@ ApplicationWindow {
         readonly property var link: window.brockLinkRef
         readonly property string warningText: link ? link.warning : ""
         readonly property string transferText: link ? link.transferText : ""
-        visible: warningText !== "" || transferText !== ""
+        property string resultText: ""
+        property bool resultOk: true
+        visible: warningText !== "" || transferText !== "" || resultText !== ""
         z: 900
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.top: parent.top
@@ -499,6 +501,15 @@ ApplicationWindow {
                     text: qsTr("Dismiss")
                     onClicked: linkNotice.link.dismissWarning()
                 }
+            }
+            Text {
+                visible: linkNotice.resultText !== ""
+                width: parent.width
+                text: (linkNotice.resultOk ? "\u2713 " : "\u2715 ") + linkNotice.resultText
+                wrapMode: Text.WordWrap
+                color: linkNotice.resultOk ? UiTheme.textPrimary : UiTheme.warning
+                font.family: UiTheme.uiFontFamily
+                font.pixelSize: UiTheme.fontBody
             }
             Text {
                 visible: linkNotice.transferText !== ""
@@ -898,9 +909,20 @@ ApplicationWindow {
     onSinglePlayerActiveChanged: _silenceOtherDecks()
     onSinglePlayerIndexChanged: _silenceOtherDecks()
 
+    Timer {
+        id: linkResultTimer
+        interval: 4500
+        onTriggered: linkNotice.resultText = ""
+    }
     // Tracks sent by a linked BROCKDJ player.
     Connections {
         target: window.brockLinkRef
+        function onRemoteLoadResult(ok, peerName, reason) {
+            linkNotice.resultOk = ok
+            linkNotice.resultText = ok ? qsTr("Track loaded on %1").arg(peerName)
+                                       : qsTr("%1 could not load the track: %2").arg(peerName).arg(reason)
+            linkResultTimer.restart()
+        }
         function onLoadRequested(engineIndex, path, fromPeer) {
             var engine = [deckA, deckB, deckC, deckD][engineIndex]
             if (engine && !engine.isPlaying)

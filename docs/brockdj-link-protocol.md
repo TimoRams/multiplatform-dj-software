@@ -53,7 +53,7 @@ The first payload byte is the message type.
 u8 type=1 | [16] instance | i64 startMs | string name (max 64 bytes)
 | u8 manualRole (0 auto, 1 master, 2 client) | i8 manualSlotBase (-1 auto, 0..3)
 | u8 slotCount (<=8) | u8 slot[slotCount]    link slots 0..3 (A..D) of the decks this instance shares
-| u8 flags (bit0 audioHub)
+| u8 flags (bit0 audioHub, bit1 sharesLibrary)
 ```
 
 `audioHub` announces a **main device**: all audio and MIDI of the group run there. Among instances announcing it the oldest (`startMs`, then UUID) is the hub. Every other instance plays no audio and shares no decks (`slotCount` 0), sends controller input and tracks to the hub, and returns to normal when no hub is announced any more.
@@ -82,11 +82,13 @@ u8 type=2 | [16] instance | u8 slot | u8 flags (bit0 hasTrack, bit1 playing, bit
 ### 3 Command
 
 ```
-u8 type=3 | [16] sender | [16] target | u8 slot | u8 kind (1 LoadTrack, 2 LoadResult)
+u8 type=3 | [16] sender | [16] target | u8 slot | u8 kind (1 LoadTrack, 2 LoadResult, 3 CatalogRequest, 4 CatalogOffer, 5 FetchRequest, 6 FetchOffer)
 | u8 ok | u32 seq | i64 fileSize | u16 tcpPort | u64 token | [32] sha256 | string text (max 1000 bytes)
 ```
 
 `LoadTrack`: ask `target` to load `text` (a path it can reach) on `slot`. If the target cannot reach the file it connects to `tcpPort` of the sender (see below). `sha256` is the digest of the file, all zero if unknown; a receiver must verify it after a transfer and refuse a mismatch. `LoadResult` answers with `ok` and a human readable reason in `text`. Duplicates are filtered by the envelope counter; `seq` correlates request and result.
+
+**Library browsing.** A peer with `sharesLibrary` set can be asked for its track list. `CatalogRequest` is answered with `CatalogOffer`: `ok`, and when ok a one-shot TCP offer (`tcpPort`, `token`, `fileSize`, `sha256`) of a UTF-8 JSON array with one object per audio file (`id`, `title`, `artist`, `album`, `genre`, `key`, `comment`, `bpm`, `durationSec`, `bitrateKbps`, `rating`, `color`, `path`). `FetchRequest` carries one `path` from that list in `text`; the answer `FetchOffer` repeats the path in `text` and offers the file the same way, or has `ok` false. A sender must serve only paths it has listed in its latest catalog and must refuse everything else; a receiver must ignore offers it did not ask for and must verify `sha256`.
 
 ### 4 Goodbye
 

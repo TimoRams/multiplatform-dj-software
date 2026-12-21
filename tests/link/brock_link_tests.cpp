@@ -224,6 +224,62 @@ private slots:
         QCOMPARE(loads.count(), 1);
     }
 
+    void libraryOfAPeerCanBeBrowsedAndFetched()
+    {
+        QStandardPaths::setTestModeEnabled(true);
+        QTemporaryDir dir;
+        QFile file(dir.filePath("browse-me.mp3"));
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        const QByteArray payload(200000, 'q');
+        file.write(payload); file.close();
+
+        BrockLinkManager a;
+        a.setEnabled(true);
+        if (!a.enabled())
+            QSKIP("multicast unavailable in this environment");
+        a.setCatalogProvider([&] {
+            QVariantMap row{{"id", "1"}, {"title", "Browse me"}, {"artist", "Tester"}, {"bpm", 128.0},
+                            {"path", file.fileName()}};
+            QVariantMap noFile{{"id", "2"}, {"title", "No audio"}, {"path", dir.filePath("notes.txt")}};
+            return QVariantList{row, noFile};
+        });
+        QTest::qWait(30);
+        BrockLinkManager b;
+        b.joinGroup(a.pairingCode());
+        b.setEnabled(true);
+        QTRY_VERIFY_WITH_TIMEOUT(a.peerCount() == 1 && b.peerCount() == 1, 4000);
+        // a advertises that its library can be browsed.
+        QTRY_VERIFY_WITH_TIMEOUT(b.peers().value(0).toMap().value("sharesLibrary").toBool(), 3000);
+
+        const QString aId = a.instanceId().toString(QUuid::WithoutBraces);
+        QSignalSpy catalog(&b, &BrockLinkManager::peerCatalogReady);
+        b.requestCatalog(aId);
+        QTRY_COMPARE_WITH_TIMEOUT(catalog.count(), 1, 6000);
+        const auto rows = catalog.first().at(2).toList();
+        QCOMPARE(rows.size(), 1); // only audio files are listed
+        QCOMPARE(rows.first().toMap().value("title").toString(), QString("Browse me"));
+
+        QSignalSpy fetched(&b, &BrockLinkManager::peerTrackFetched);
+        QSignalSpy failed(&b, &BrockLinkManager::peerTrackFailed);
+        b.requestTrackFile(aId, file.fileName());
+        QTRY_COMPARE_WITH_TIMEOUT(fetched.count(), 1, 8000);
+        QFile got(fetched.first().at(2).toString());
+        QVERIFY(got.open(QIODevice::ReadOnly));
+        QCOMPARE(got.readAll(), payload);
+        got.close();
+        QFile::remove(got.fileName());
+
+        // Only files of the library are served: a path outside the catalog is refused.
+        b.requestTrackFile(aId, "/etc/hostname");
+        QTRY_COMPARE_WITH_TIMEOUT(failed.count(), 1, 4000);
+
+        // Switching sharing off refuses further requests.
+        a.setShareLibrary(false);
+        QSignalSpy refused(&b, &BrockLinkManager::peerCatalogFailed);
+        b.requestCatalog(aId);
+        QTRY_COMPARE_WITH_TIMEOUT(refused.count(), 1, 4000);
+    }
+
     void controlAndGoodbyeRoundTrip()
     {
         Control c;
