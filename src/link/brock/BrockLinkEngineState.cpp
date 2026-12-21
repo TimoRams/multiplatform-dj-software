@@ -4,7 +4,6 @@
 
 #include "TrackData.h"
 #include "deck/DjEngine.h"
-#include "deck/PhraseCounter.h"
 
 namespace brocklink {
 
@@ -45,7 +44,7 @@ std::optional<DeckState> sampleDeck(DjEngine* engine)
         --it;
         if (it->isDownbeat || it->beatInBar == 1) {
             state.downbeatSec = it->positionSec;
-            state.downbeatBar = brockdj::phrase::displayBar(it->barNumber);
+            state.downbeatBar = it->barNumber;
             break;
         }
     }

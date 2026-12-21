@@ -1438,12 +1438,6 @@ bool testSoundColorAdjust(QString& error)
     return true;
 }
 
-bool testUsbSettingsPersistence(QString& error)
-{
-    QTemporaryDir directory;
-    auto& settings = SettingsManager::getInstance();
-    auto& properties = settings.getAppProperties();
-    juce::PropertiesFile::Options options;
 bool testSharedSettingsMerge(QString& error)
 {
     // Two running instances write one settings file: neither may lose the
@@ -1486,6 +1480,12 @@ bool testSharedSettingsMerge(QString& error)
     return true;
 }
 
+bool testUsbSettingsPersistence(QString& error)
+{
+    QTemporaryDir directory;
+    auto& settings = SettingsManager::getInstance();
+    auto& properties = settings.getAppProperties();
+    juce::PropertiesFile::Options options;
     options.applicationName = "usb-access-test";
     options.filenameSuffix = ".xml";
     options.folderName = directory.path().toStdString();
@@ -2217,6 +2217,8 @@ int runCiSmokeTest(int argc, char* argv[], bool includeStartupTests)
         return fail(fxManagerError);
     if (!testSoundColorAdjust(fxManagerError))
         return fail(fxManagerError);
+    if (!testSharedSettingsMerge(fxManagerError))
+        return fail(fxManagerError);
     if (!testUsbSettingsPersistence(fxManagerError))
         return fail(fxManagerError);
     if (!testAnalysisSettingsAndPersistence(fxManagerError))
@@ -2259,8 +2261,6 @@ int runCiSmokeTest(int argc, char* argv[], bool includeStartupTests)
         if (!query.exec(QStringLiteral(
                 "CREATE TABLE smoke_check (id INTEGER PRIMARY KEY, value TEXT NOT NULL)")))
             return fail(QStringLiteral("temporary SQLite initialization failed: %1")
-    if (!testSharedSettingsMerge(fxManagerError))
-        return fail(fxManagerError);
                             .arg(query.lastError().text()));
         database.close();
     }

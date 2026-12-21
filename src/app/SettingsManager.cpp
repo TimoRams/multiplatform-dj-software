@@ -372,13 +372,13 @@ analysis::AnalysisOptions SettingsManager::analysisOptions() const
 
 void SettingsManager::shutdown()
 {
+    if (m_syncTimer)
+        m_syncTimer->stop();
     cancelBeatThisFullDownload();
     flushToDisk();
     appProperties.closeFiles();
 }
 
-    if (m_syncTimer)
-        m_syncTimer->stop();
 QString SettingsManager::previousRunWarningMessage() const
 {
     return m_previousRunUnclean

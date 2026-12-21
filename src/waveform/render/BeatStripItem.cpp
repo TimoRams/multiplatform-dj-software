@@ -11,7 +11,6 @@
 #include <vector>
 
 #include "TrackData.h"
-#include "deck/PhraseCounter.h"
 
 BeatStripItem::BeatStripItem(QQuickItem* parent)
     : QQuickPaintedItem(parent)
@@ -107,7 +106,7 @@ void BeatStripItem::paint(QPainter* painter)
                 [](const TrackData::BeatMarker& m, double s) { return m.positionSec < s; });
             for (; it != grid.cend() && it->positionSec <= rightSec + 1.0; ++it)
                 ticks.push_back({it->positionSec, it->isDownbeat || it->beatInBar == 1,
-                                 brockdj::phrase::displayBar(it->barNumber)});
+                                 it->barNumber});
         }
 
         const double h = bounds.height();

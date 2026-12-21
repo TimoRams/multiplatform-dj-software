@@ -170,19 +170,6 @@ Item {
         }
 
         Item {
-            id: waveformViewport
-            Layout.fillWidth: true
-            Layout.minimumHeight: window.waveformsShown && !window.allInOnePanelActive && !window.sourcePageActive ? window.waveformMinimumHeight : 0
-            Layout.preferredHeight: window.waveformsShown && !window.allInOnePanelActive && !window.sourcePageActive ? window.adaptiveWaveformHeight : 0
-            Layout.maximumHeight: window.waveformsShown && !window.allInOnePanelActive && !window.sourcePageActive ? window.adaptiveWaveformHeight : 0
-            visible: window.waveformsShown && !window.allInOnePanelActive && !window.sourcePageActive
-            clip: true
-
-            Item {
-                id: waveformCanvas
-                anchors.fill: parent
-
-        Item {
             id: beatStripArea
             objectName: "beatStripArea"
             visible: window.beatStripsVisible
@@ -246,6 +233,19 @@ Item {
             }
         }
 
+        Item {
+            id: waveformViewport
+            Layout.fillWidth: true
+            Layout.minimumHeight: window.waveformsShown && !window.allInOnePanelActive && !window.sourcePageActive ? window.waveformMinimumHeight : 0
+            Layout.preferredHeight: window.waveformsShown && !window.allInOnePanelActive && !window.sourcePageActive ? window.adaptiveWaveformHeight : 0
+            Layout.maximumHeight: window.waveformsShown && !window.allInOnePanelActive && !window.sourcePageActive ? window.adaptiveWaveformHeight : 0
+            visible: window.waveformsShown && !window.allInOnePanelActive && !window.sourcePageActive
+            clip: true
+
+            Item {
+                id: waveformCanvas
+                anchors.fill: parent
+
                 Item {
                     id: waveformSection
                     anchors.fill: parent
@@ -259,6 +259,10 @@ Item {
                         active: !window.fourDeckMode
                         sourceComponent: Component {
                             PerformanceWaveformScreen {
+                                // Engines stay A and B; the letters shown are the player slots.
+                                singleDeck: window.singlePlayerActive ? "A" : ""
+                                letterA: window.localLetters[0]
+                                letterB: window.localLetters[1]
                                 deckAEngine: deckA
                                 deckBEngine: deckB
                                 fx: fxManager
@@ -272,14 +276,10 @@ Item {
                         anchors.fill: parent
                         active: window.fourDeckMode
                         sourceComponent: Component {
-                                // Engines stay A and B; the letters shown are the player slots.
                             Item {
                                 EnlargedWaveform {
                                     x: 0
                                     y: 0
-                                singleDeck: window.singlePlayerActive ? "A" : ""
-                                letterA: window.localLetters[0]
-                                letterB: window.localLetters[1]
                                     width: parent.width
                                     height: waveformSection.physicalRowHeight
                                     deckName: "C"
@@ -637,12 +637,14 @@ Item {
                     accent: UiTheme.deckColor(window.localLetters[0])
                 }
                 Rectangle {
+                    visible: !window.singlePlayerActive
                     Layout.fillHeight: true
                     Layout.preferredWidth: 1
                     color: UiTheme.divider
                 }
                 AioDeckControls {
                     objectName: "aioDeck2Controls"
+                    visible: !window.singlePlayerActive
                     Layout.fillWidth: true
                     Layout.preferredWidth: 1
                     engine: deckB
@@ -650,8 +652,6 @@ Item {
                     accent: UiTheme.deckColor(window.localLetters[1])
                 }
             }
-                    visible: !window.singlePlayerActive
         }
     }
 }
-                    visible: !window.singlePlayerActive

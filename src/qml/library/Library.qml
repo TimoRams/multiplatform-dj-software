@@ -5006,6 +5006,8 @@ Rectangle {
             id: quickLoadHint
             objectName: "trackSwipeQuickLoadHint"
             readonly property bool towardDeckTwo: tr.swipeOverdrag > 0
+            readonly property string shown: libraryRoot.singleLoadLetter !== "" ? libraryRoot.singleLoadLetter
+                : libraryRoot.shownLetters[towardDeckTwo ? 1 : 0]
             readonly property bool armed: Math.abs(tr.swipeOverdrag) >= tr.swipeLoadDistance
             readonly property color accent: towardDeckTwo ? Design.UiTheme.deckB : Design.UiTheme.deckA
             active: tr.swipeActive && tr.swipeOverdrag !== 0
@@ -5073,8 +5075,6 @@ Rectangle {
             anchors.left: parent.left; anchors.top: parent.top; anchors.bottom: parent.bottom
             width: 2; color: Design.UiTheme.browserSelectionAccent
             visible: navBtn.isCursor
-            readonly property string shown: libraryRoot.singleLoadLetter !== "" ? libraryRoot.singleLoadLetter
-                : libraryRoot.shownLetters[towardDeckTwo ? 1 : 0]
         }
 
         Row {
