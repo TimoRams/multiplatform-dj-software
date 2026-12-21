@@ -1,4 +1,6 @@
 #include "SettingsManager.h"
+#include <QSettings>
+#include <QDateTime>
 #include "audio/AudioEngine.h"
 #include "UiPreferences.h"
 #include "audio/device/AudioDeviceService.h"
@@ -101,7 +103,8 @@ bool writeSetting(SettingsManager& manager, const char* key, const Value& value)
         return false;
 
     settings->setValue(key, value);
-    settings->saveIfNeeded();
+    manager.persistSettings();
+    manager.noteSettingWritten(QString::fromLatin1(key));
     return true;
 }
 
@@ -129,6 +132,7 @@ void SettingsManager::init(const QString& configDirectory)
     options.commonToAllUsers     = false;
     options.ignoreCaseOfKeyNames = true;
     options.storageFormat        = juce::PropertiesFile::storeAsXML;
+    options.millisecondsBeforeSaving = -1; // saving goes through persistSettings()
 
     // On Linux, PropertiesFile resolves paths as ~/folderName/ (not ~/.config/folderName/).
     // To land in the XDG-compliant ~/.config directory we must prepend ".config/".
@@ -151,6 +155,11 @@ void SettingsManager::init(const QString& configDirectory)
 
     // Ensure the target directory exists before writing.
     userSettings->getFile().getParentDirectory().createDirectory();
+
+    m_syncedSnapshot = userSettings->getAllProperties();
+    m_syncedFileTime = userSettings->getFile().getLastModificationTime();
+    claimInstance();
+    seedInstanceLocalSettings();
 
     m_previousRunUnclean = !userSettings->getBoolValue("App/CleanShutdown", true);
     if (m_previousRunUnclean)
@@ -176,9 +185,11 @@ void SettingsManager::init(const QString& configDirectory)
                 << normalizedMasterFirstChannel << "-" << normalizedMasterFirstChannel + 1;
     }
 
-    // save() forces an immediate write; saveIfNeeded() skips if the file already
-    // exists and is up to date, which can silently swallow the first write.
-    userSettings->save();
+    persistSettings();
+    m_syncTimer = new QTimer(this);
+    m_syncTimer->setInterval(1500);
+    connect(m_syncTimer, &QTimer::timeout, this, &SettingsManager::syncSharedSettings);
+    m_syncTimer->start();
 
     ensureMappingsDirectoryExists();
 
@@ -366,6 +377,8 @@ void SettingsManager::shutdown()
     appProperties.closeFiles();
 }
 
+    if (m_syncTimer)
+        m_syncTimer->stop();
 QString SettingsManager::previousRunWarningMessage() const
 {
     return m_previousRunUnclean
@@ -378,7 +391,7 @@ void SettingsManager::markCleanShutdown()
     if (auto* settings = userSettings(*this); settings != nullptr) {
         settings->setValue("App/CleanShutdown", true);
         settings->setValue("App/LastCleanShutdown", juce::Time::getCurrentTime().toString(true, true));
-        settings->save();
+        persistSettings();
     }
 }
 
@@ -660,7 +673,7 @@ void SettingsManager::setAudioConfiguration(const QString& deviceType,
     settings->setValue("Audio/Booth/FirstChannel", clampChannel(boothFirstChannel));
     settings->setValue("Audio/SampleRate", std::clamp(sampleRate, 8000, 384000));
     settings->setValue("Audio/BufferSize", std::clamp(bufferSize, 64, 4096));
-    settings->save();
+    persistSettings();
     emit audioSettingsChanged();
 }
 
@@ -695,7 +708,7 @@ void SettingsManager::persistActiveAudioConfiguration(const QString& deviceType,
     settings->setValue("Audio/Master/OutputDevice", output);
     settings->setValue("Audio/SampleRate", normalizedRate);
     settings->setValue("Audio/BufferSize", normalizedBuffer);
-    settings->save();
+    persistSettings();
     emit audioSettingsChanged();
 }
 
@@ -997,7 +1010,8 @@ void SettingsManager::setUiState(const QString& key, const QString& value)
         return;
 
     settings->setValue(storageKey, juce::String(value.toUtf8().constData()));
-    settings->saveIfNeeded();
+    persistSettings();
+    noteSettingWritten(QStringLiteral("UI/") + key);
     if (key == "localRbEnabled" || key == "localRbAutoRefresh" || key == "localRbPath"
         || key == "localRbFrom" || key == "localRbTo")
         emit localRbSettingsChanged();
@@ -1009,7 +1023,7 @@ void SettingsManager::flushToDisk()
     if (userSettings == nullptr)
         return;
 
-    userSettings->save();
+    persistSettings();
 }
 
 double SettingsManager::getCrossfaderPosition() const
@@ -1376,4 +1390,229 @@ void SettingsManager::setUsbLibraryWriteEnabled(bool enabled)
     if (usbLibraryWriteEnabled() == enabled) return;
     setUiState("usbLibraryWriteEnabled", enabled ? "1" : "0");
     emit usbSettingsChanged();
+}
+
+// ---- Per-instance state -------------------------------------------------
+
+void SettingsManager::claimInstance()
+{
+    const QString dir = getConfigDirectoryPath();
+    if (dir.isEmpty())
+        return;
+    // The lowest free number; a lock left by a crashed process is detected as stale.
+    for (int index = 1; index <= 16; ++index) {
+        auto lock = std::make_unique<QLockFile>(dir + QStringLiteral("/instance-%1.lock").arg(index));
+        lock->setStaleLockTime(0);
+        if (lock->tryLock(0)) {
+            m_instanceLock = std::move(lock);
+            m_instanceIndex = index;
+            m_instanceFile = dir + QStringLiteral("/instance-%1.ini").arg(index);
+            return;
+        }
+    }
+    m_instanceIndex = 17; // absurd number of windows: keep state in memory only
+}
+
+QString SettingsManager::getInstanceState(const QString& key, const QString& fallback) const
+{
+    if (!m_instanceFile.isEmpty()) {
+        QSettings file(m_instanceFile, QSettings::IniFormat);
+        if (file.contains(key))
+            return file.value(key).toString();
+    }
+    // The first window inherits what was saved before windows had their own
+    // state; later windows start from the defaults so they never copy a role.
+    return m_instanceIndex == 1 ? getUiState(key, fallback) : fallback;
+}
+
+void SettingsManager::setInstanceState(const QString& key, const QString& value)
+{
+    if (m_instanceFile.isEmpty())
+        return;
+    QSettings file(m_instanceFile, QSettings::IniFormat);
+    if (file.contains(key) && file.value(key).toString() == value)
+        return;
+    file.setValue(key, value);
+    file.sync();
+}
+
+// ---- Shared settings file with several running instances ---------------
+
+namespace {
+bool isInstanceLocalSetting(const juce::String& key)
+{
+    return key.startsWithIgnoreCase("Audio/") || key.startsWithIgnoreCase("Midi/")
+        || key.startsWithIgnoreCase("Controllers/") || key.startsWithIgnoreCase("App/");
+}
+}
+
+// The second and later windows keep audio/MIDI/controller choices and the
+// clean-shutdown flag to themselves; the first window owns the shared copy.
+void SettingsManager::seedInstanceLocalSettings()
+{
+    auto* settings = getUserSettingsOrNull();
+    if (settings == nullptr || m_instanceIndex <= 1 || m_instanceFile.isEmpty())
+        return;
+    const auto keys = settings->getAllProperties().getAllKeys();
+    for (const auto& key : keys)
+        if (key.startsWithIgnoreCase("App/"))
+            settings->removeValue(key);
+    QSettings file(m_instanceFile, QSettings::IniFormat);
+    file.beginGroup(QStringLiteral("settings"));
+    for (const QString& key : file.allKeys())
+        settings->setValue(juce::String(key.toUtf8().constData()),
+                           juce::String(file.value(key).toString().toUtf8().constData()));
+}
+
+void SettingsManager::persistSettings()
+{
+    auto* settings = getUserSettingsOrNull();
+    if (settings == nullptr)
+        return;
+    const juce::File file = settings->getFile();
+    const bool localOnly = m_instanceIndex > 1;
+
+    juce::PropertiesFile::Options diskOptions;
+    diskOptions.storageFormat = juce::PropertiesFile::storeAsXML;
+    diskOptions.ignoreCaseOfKeyNames = true;
+    diskOptions.millisecondsBeforeSaving = -1;
+    juce::PropertiesFile disk(file, diskOptions);
+
+    const juce::StringPairArray mine = settings->getAllProperties();
+    // Our own edits: keys that differ from what we last read from or wrote to the file.
+    const auto changedByUs = [&](const juce::String& key) {
+        return !m_syncedSnapshot.containsKey(key) || m_syncedSnapshot[key] != mine[key];
+    };
+
+    // 1. The file as a whole: start from what is on disk, lay our edits over it.
+    for (const auto& key : mine.getAllKeys()) {
+        if (localOnly && isInstanceLocalSetting(key))
+            continue;
+        if (changedByUs(key))
+            disk.setValue(key, mine[key]);
+    }
+    for (const auto& key : m_syncedSnapshot.getAllKeys())
+        if (!mine.containsKey(key) && !(localOnly && isInstanceLocalSetting(key)))
+            disk.removeValue(key);
+    disk.save();
+
+    // 2. Changes other instances made (and we did not) come into memory.
+    bool tookOutsideChange = false;
+    for (const auto& key : disk.getAllProperties().getAllKeys()) {
+        if (localOnly && isInstanceLocalSetting(key))
+            continue;
+        if (!changedByUs(key) && mine[key] != disk.getValue(key)) {
+            settings->setValue(key, disk.getValue(key));
+            tookOutsideChange = true;
+        }
+        else if (!mine.containsKey(key))
+            settings->setValue(key, disk.getValue(key));
+    }
+
+    // 3. This instance's own audio/MIDI/controller choices live next to it.
+    if (localOnly && !m_instanceFile.isEmpty()) {
+        QSettings local(m_instanceFile, QSettings::IniFormat);
+        local.beginGroup(QStringLiteral("settings"));
+        local.remove(QString());
+        for (const auto& key : settings->getAllProperties().getAllKeys())
+            if (isInstanceLocalSetting(key))
+                local.setValue(QString::fromUtf8(key.toRawUTF8()),
+                               QString::fromUtf8(settings->getValue(key).toRawUTF8()));
+        local.endGroup();
+        local.sync();
+    }
+
+    if (tookOutsideChange)
+        emit liveSettingsChanged();
+    m_syncedSnapshot = settings->getAllProperties();
+    m_syncedFileTime = file.getLastModificationTime();
+    settings->setNeedsToBeSaved(false); // never let JUCE write its raw copy over the merged file
+}
+
+// Picks up other instances' changes while nothing of ours is pending.
+void SettingsManager::syncSharedSettings()
+{
+    auto* settings = getUserSettingsOrNull();
+    if (settings == nullptr)
+        return;
+    if (settings->getFile().getLastModificationTime() != m_syncedFileTime)
+        persistSettings();
+}
+
+// ---- Settings mirrored between linked computers -------------------------
+
+bool SettingsManager::isSyncableSetting(const QString& key)
+{
+    static const QStringList allowed{
+        QStringLiteral("UI/autoCueEnabled"), QStringLiteral("UI/autoCueThresholdDb"),
+        QStringLiteral("UI/endWarningSeconds"), QStringLiteral("UI/loadLock"),
+        QStringLiteral("UI/masterMono"), QStringLiteral("UI/smartCue"), QStringLiteral("UI/splitCue"),
+        QStringLiteral("Waveform/RenderStyle"), QStringLiteral("Waveform/PlayheadPosition")};
+    return allowed.contains(key, Qt::CaseInsensitive);
+}
+
+void SettingsManager::noteSettingWritten(const QString& key)
+{
+    if (m_applyingRemote || !isSyncableSetting(key))
+        return;
+    auto* settings = getUserSettingsOrNull();
+    if (settings == nullptr)
+        return;
+    const qint64 stamp = QDateTime::currentMSecsSinceEpoch();
+    settings->setValue(juce::String("Sync/Stamp/") + juce::String(key.toUtf8().constData()),
+                       juce::String(QString::number(stamp).toUtf8().constData()));
+    persistSettings();
+    emit syncableSettingChanged(key, QString::fromUtf8(settings->getValue(juce::String(key.toUtf8().constData())).toRawUTF8()),
+                                stamp);
+}
+
+QVariantList SettingsManager::syncableSnapshot() const
+{
+    QVariantList out;
+    const auto* settings = userSettings(*this);
+    if (settings == nullptr)
+        return out;
+    const juce::StringArray keys = const_cast<juce::PropertiesFile*>(settings)->getAllProperties().getAllKeys();
+    for (const auto& key : keys) {
+        const QString qkey = QString::fromUtf8(key.toRawUTF8());
+        if (!isSyncableSetting(qkey))
+            continue;
+        const qint64 stamp = QString::fromUtf8(settings->getValue(juce::String("Sync/Stamp/") + key).toRawUTF8()).toLongLong();
+        if (stamp <= 0)
+            continue; // never changed on any computer: nothing to share
+        out.push_back(QVariantMap{{QStringLiteral("key"), qkey},
+                                  {QStringLiteral("value"), QString::fromUtf8(settings->getValue(key).toRawUTF8())},
+                                  {QStringLiteral("stamp"), stamp}});
+    }
+    return out;
+}
+
+void SettingsManager::applyRemoteSetting(const QString& key, const QString& value, qint64 stampMs)
+{
+    // Whatever a peer sends, only the known harmless settings may change.
+    if (!isSyncableSetting(key) || value.size() > 200)
+        return;
+    auto* settings = getUserSettingsOrNull();
+    if (settings == nullptr)
+        return;
+    const juce::String jkey(key.toUtf8().constData());
+    const qint64 mine = QString::fromUtf8(settings->getValue("Sync/Stamp/" + jkey).toRawUTF8()).toLongLong();
+    const juce::String jvalue(value.toUtf8().constData());
+    if (stampMs <= mine || settings->getValue(jkey) == jvalue) {
+        if (stampMs > mine) // same value, newer stamp: adopt it so we stop re-sending ours
+            settings->setValue("Sync/Stamp/" + jkey, juce::String(QString::number(stampMs).toUtf8().constData()));
+        if (stampMs > mine)
+            persistSettings();
+        return;
+    }
+    m_applyingRemote = true;
+    settings->setValue(jkey, jvalue);
+    settings->setValue("Sync/Stamp/" + jkey, juce::String(QString::number(stampMs).toUtf8().constData()));
+    persistSettings();
+    m_applyingRemote = false;
+    emit liveSettingsChanged();
+    if (key.compare(QLatin1String("Waveform/RenderStyle"), Qt::CaseInsensitive) == 0)
+        emit waveformRenderStyleChanged();
+    else if (key.compare(QLatin1String("Waveform/PlayheadPosition"), Qt::CaseInsensitive) == 0)
+        emit waveformPlayheadPositionChanged();
 }

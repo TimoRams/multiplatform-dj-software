@@ -6,6 +6,9 @@
 #include <QString>
 #include <QStringList>
 #include <QPointer>
+#include <QLockFile>
+#include <QTimer>
+#include <memory>
 #include <QVariantMap>
 #include "analysis/AnalysisOptions.h"
 
@@ -229,6 +232,28 @@ public:
     Q_INVOKABLE QString getUiState(const QString& key, const QString& fallback = QString()) const;
     Q_INVOKABLE void setUiState(const QString& key, const QString& value);
 
+    // Several BrockDJ windows can run on one computer. Everything is shared
+    // between them except the state that defines what *this* window is (link
+    // role, player slot, single/4-deck mode). That lives in a small file per
+    // running instance: the first process is instance 1 (which also inherits
+    // the values saved before this existed), the next free number follows.
+    [[nodiscard]] int instanceIndex() const { return m_instanceIndex; }
+    // Writes this instance's changes into the shared settings file without
+    // losing changes other running instances made to it, and picks those up.
+    // Audio, MIDI and controller choices stay per instance (second window onward).
+    void persistSettings();
+
+    // Settings that may be mirrored between linked computers (storage keys).
+    // Audio, MIDI, paths, window layout and link roles are never in this set.
+    [[nodiscard]] static bool isSyncableSetting(const QString& storageKey);
+    // [{key, value, stamp}] for every syncable setting that has been set.
+    [[nodiscard]] QVariantList syncableSnapshot() const;
+    // A linked computer changed a syncable setting; newer (by stamp) wins.
+    void applyRemoteSetting(const QString& storageKey, const QString& value, qint64 stampMs);
+    void noteSettingWritten(const QString& storageKey);
+    Q_INVOKABLE QString getInstanceState(const QString& key, const QString& fallback = QString()) const;
+    Q_INVOKABLE void setInstanceState(const QString& key, const QString& value);
+
     bool previousRunUnclean() const { return m_previousRunUnclean; }
     QString previousRunWarningMessage() const;
     void markCleanShutdown();
@@ -276,8 +301,19 @@ signals:
     void waveformRenderStyleChanged();
     void waveformPlayheadPositionChanged();
     void crossfaderSettingsChanged();
+    void syncableSettingChanged(const QString& storageKey, const QString& value, qint64 stampMs);
 
 private:
+    void claimInstance();
+    void seedInstanceLocalSettings();
+    void syncSharedSettings();
+    juce::StringPairArray m_syncedSnapshot; // settings as of the last load/write of the shared file
+    juce::Time m_syncedFileTime;
+    QTimer* m_syncTimer = nullptr;
+    bool m_applyingRemote = false;
+    std::unique_ptr<QLockFile> m_instanceLock;
+    int m_instanceIndex = 1;
+    QString m_instanceFile;
     ~SettingsManager() = default;
     SettingsManager(const SettingsManager&) = delete;
     SettingsManager& operator=(const SettingsManager&) = delete;

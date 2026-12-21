@@ -1444,6 +1444,48 @@ bool testUsbSettingsPersistence(QString& error)
     auto& settings = SettingsManager::getInstance();
     auto& properties = settings.getAppProperties();
     juce::PropertiesFile::Options options;
+bool testSharedSettingsMerge(QString& error)
+{
+    // Two running instances write one settings file: neither may lose the
+    // other's changes.
+    QTemporaryDir directory;
+    auto& settings = SettingsManager::getInstance();
+    auto& properties = settings.getAppProperties();
+    juce::PropertiesFile::Options options;
+    options.applicationName = "shared-settings-test";
+    options.filenameSuffix = ".xml";
+    options.folderName = directory.path().toStdString();
+    options.osxLibrarySubFolder = "Application Support";
+    options.millisecondsBeforeSaving = -1;
+    properties.setStorageParameters(options);
+    const juce::File file = properties.getUserSettings()->getFile();
+
+    settings.setUiState("mergeA", "1");
+    {
+        // Another instance changes the file behind our back.
+        juce::PropertiesFile other(file, options);
+        other.setValue("UI/mergeB", "2");
+        other.setValue("UI/mergeA", "other-wrote-this-too");
+        other.save();
+    }
+    settings.setUiState("mergeC", "3"); // our write must keep B, and not resurrect an old A
+    {
+        juce::PropertiesFile check(file, options);
+        if (check.getValue("UI/mergeB") != "2" || check.getValue("UI/mergeC") != "3") {
+            error = QStringLiteral("a settings write lost another instance's change");
+            properties.closeFiles();
+            return false;
+        }
+    }
+    if (settings.getUiState("mergeB") != QLatin1String("2")) {
+        error = QStringLiteral("a change from another instance was not picked up");
+        properties.closeFiles();
+        return false;
+    }
+    properties.closeFiles();
+    return true;
+}
+
     options.applicationName = "usb-access-test";
     options.filenameSuffix = ".xml";
     options.folderName = directory.path().toStdString();
@@ -2217,6 +2259,8 @@ int runCiSmokeTest(int argc, char* argv[], bool includeStartupTests)
         if (!query.exec(QStringLiteral(
                 "CREATE TABLE smoke_check (id INTEGER PRIMARY KEY, value TEXT NOT NULL)")))
             return fail(QStringLiteral("temporary SQLite initialization failed: %1")
+    if (!testSharedSettingsMerge(fxManagerError))
+        return fail(fxManagerError);
                             .arg(query.lastError().text()));
         database.close();
     }
