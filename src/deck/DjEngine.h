@@ -375,6 +375,7 @@ public:
     [[nodiscard]] QString trackDuration() const { return m_trackDuration; }
     [[nodiscard]] double  trackDurationSec() const;
     [[nodiscard]] bool    hasTrack()      const { return m_hasTrack; }
+    [[nodiscard]] QString localTrackId() const { return m_currentTrackId; }
     [[nodiscard]] QString trackFilePath() const { return m_trackFilePath; }
     [[nodiscard]] quint64 trackLoadGeneration() const { return m_trackLoader.currentGeneration(); }
     [[nodiscard]] QString externalTrackIdentity() const
@@ -402,9 +403,9 @@ public:
     [[nodiscard]] double  getTempoPercent() const { return m_tempoPercent; }
     [[nodiscard]] double  tempoRangePercent() const { return m_tempoRangePercent; }
     // Beat phase: 0.0 = on the beat, 0.5 = halfway between beats, approaches 1.0 just before the next beat.
-    [[nodiscard]] Q_INVOKABLE double getBeatPhase() const;
     // What sync sees of this deck right now (audible position, beat/bar phase, latency).
     [[nodiscard]] engine::sync::DeckSyncInputSnapshot sampleSyncInput() const { return buildSyncInputSnapshot(); }
+    [[nodiscard]] Q_INVOKABLE double getBeatPhase() const;
     [[nodiscard]] Q_INVOKABLE double visualBeatPhase() const;
     // Bar phase: 0.0 = on the downbeat ("the 1"), 0.25/0.5/0.75 = beats 2/3/4 of
     // the bar. Anchored to downbeat markers so sync can arrange grids bar-aligned.

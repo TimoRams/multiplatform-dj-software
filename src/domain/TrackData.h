@@ -8,6 +8,7 @@
 #include <QElapsedTimer>
 #include <QColor>
 #include <QString>
+#include <QVariantMap>
 #include <atomic>
 #include <vector>
 #include <memory>
@@ -27,6 +28,7 @@ class TrackData : public QObject
     Q_PROPERTY(bool   isBpmAnalyzed READ isBpmAnalyzed    NOTIFY bpmAnalyzed)
     Q_PROPERTY(qint64 firstBeatSample READ getFirstBeatSample NOTIFY bpmAnalyzed)
     Q_PROPERTY(double sampleRate READ getSampleRate NOTIFY bpmAnalyzed)
+    Q_PROPERTY(QVariantMap keyEvidence READ keyEvidence NOTIFY keyAnalyzed)
     Q_PROPERTY(QString detectedKey  READ getDetectedKey   NOTIFY keyAnalyzed)
     Q_PROPERTY(bool   isKeyAnalyzed READ isKeyAnalyzed    NOTIFY keyAnalyzed)
     Q_PROPERTY(double analysisProgress READ analysisProgress NOTIFY analysisProgressChanged)
@@ -247,7 +249,11 @@ public:
         return m_isBpmAnalyzed;
     }
 
-    void setKeyData(const QString& camelotKey);
+    void setKeyData(const QString& camelotKey, QVariantMap evidence = {});
+    QVariantMap keyEvidence() const {
+        QMutexLocker lock(&m_mutex);
+        return m_keyEvidence;
+    }
 
     QString getDetectedKey() const {
         QMutexLocker locker(&m_mutex);
@@ -453,6 +459,7 @@ private:
     SegmentOrigin m_segmentOrigin = SegmentOrigin::Local;
 
     QString m_detectedKey;
+    QVariantMap m_keyEvidence;
     QString m_beatFingerprint, m_keyFingerprint;
     std::uint32_t m_beatAnalysisVersion = 3, m_keyAnalysisVersion = 1;
     std::uint32_t m_phraseAnalysisVersion = 1;

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "audio/formats/AnalysisRead.h"
 #include <QtGlobal>
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <algorithm>
@@ -7,6 +8,7 @@
 #include <functional>
 #include <numbers>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 namespace analysis {
@@ -57,8 +59,11 @@ public:
                 channels[channel].resize(sourceCount);
                 pointers[channel] = channels[channel].data();
             }
-            if (!reader.read(pointers.data(), static_cast<int>(pointers.size()), sourceStart, sourceCount))
-                throw std::runtime_error("Cannot decode analysis audio");
+            if (!brockdj::audio::readAnalysisBlock(reader, sourceStart, sourceCount, [&](int count) {
+                    return reader.read(pointers.data(), static_cast<int>(pointers.size()), sourceStart, count);
+                }))
+                throw std::runtime_error("Cannot decode analysis audio at sample "
+                                         + std::to_string(sourceStart));
             auto& mono = channels.front();
             if (channels.size() > 1) {
                 for (int i = 0; i < sourceCount; ++i) {

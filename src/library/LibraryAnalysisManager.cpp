@@ -172,7 +172,7 @@ void LibraryAnalysisManager::enqueue(const QVariantList& items, bool reanalyze, 
     m_currentTitle.clear();
     m_running = m_total > 0;
     if (!m_running)
-        m_lastResult = tr("Keine Tracks für diese Analyse gefunden");
+        m_lastResult = tr("No tracks found for this analysis");
     emit stateChanged();
     emit progressChanged();
 
@@ -187,7 +187,7 @@ void LibraryAnalysisManager::startNext()
 
     if (m_queue.empty()) {
         if (m_batch)
-            m_lastResult = tr("%1 analysiert · %2 übersprungen · %3 fehlgeschlagen")
+            m_lastResult = tr("%1 analyzed · %2 skipped · %3 failed")
                 .arg(m_completed - m_skipped - m_failed).arg(m_skipped).arg(m_failed);
         m_running = false;
         m_currentTitle.clear();
@@ -217,7 +217,7 @@ void LibraryAnalysisManager::startNext()
     if (m_current.filePath.isEmpty()) {
         ++m_skipped;
         ++m_completed;
-        m_lastResult = tr("Übersprungen · keine lesbare Audiodatei · %1").arg(m_currentTitle);
+        m_lastResult = tr("Skipped · no readable audio file · %1").arg(m_currentTitle);
         emit progressChanged();
         // Yield between skipped files so an offline drive doesn't freeze the UI.
         QTimer::singleShot(0, this, [this, generation = m_jobGeneration] {
@@ -226,7 +226,7 @@ void LibraryAnalysisManager::startNext()
         });
         return;
     }
-    m_status = {tr("Analyse vorbereiten"), {}};
+    m_status = {tr("Preparing analysis"), {}};
     emit progressChanged();
 
     m_trackData = std::make_unique<TrackData>();
@@ -306,11 +306,11 @@ void LibraryAnalysisManager::drainAnalysisMailbox()
         const QFileInfo file(completion->filePath);
         if (!file.isFile() || !file.isReadable() || file.size() <= 0) {
             ++m_skipped;
-            finishCurrent(true, tr("Übersprungen · Datei nicht mehr verfügbar"));
+            finishCurrent(true, tr("Skipped · file no longer available"));
             return;
         }
         if (completion->completed && result && m_hadAutomaticGrid && result->beats.empty()) {
-            finishCurrent(false, tr("Kein neues Beatgrid erkannt · bisherige Analyse beibehalten"));
+            finishCurrent(false, tr("No new beatgrid detected · previous analysis kept"));
             return;
         }
         const bool queued = completion->completed && result && m_db && file.isFile()
@@ -319,12 +319,12 @@ void LibraryAnalysisManager::drainAnalysisMailbox()
             && m_db->requestAnalysisPersistence(m_current.trackId, *result,
                                                 LibraryDatabase::AnalysisWriter::Library, &m_pendingWrite);
         if (!queued) {
-            finishCurrent(false, completion->completed ? tr("Ergebnis konnte nicht gespeichert werden")
-                                                       : tr("Audiodatei konnte nicht vollständig analysiert werden"));
+            finishCurrent(false, completion->completed ? tr("The result could not be saved")
+                                                       : tr("The audio file could not be fully analyzed"));
             return;
         }
         m_submittedBeatFingerprint = result->beatFingerprint;
-        m_status.stage = tr("Analyse in der Library speichern");
+        m_status.stage = tr("Save analysis to library");
         m_currentProgress = 0.99;
         emit progressChanged();
         return;
@@ -345,16 +345,16 @@ void LibraryAnalysisManager::persistenceFinished(quint64 requestId, bool success
         LibraryDatabase::AnalysisSnapshot stored;
         if (!m_db->tryGetAnalysisData(m_current.trackId, &stored)) {
             success = false;
-            failure = tr("Track-Ergebnis ist nicht mehr in der Library vorhanden");
+            failure = tr("The track is no longer in the library");
         } else if (stored.beatGridInfo.protectedFromAnalysis()) {
-            m_status.beatResult = tr("Geschütztes Beatgrid beibehalten");
+            m_status.beatResult = tr("Protected beatgrid kept");
         } else if (stored.beatFingerprint != m_submittedBeatFingerprint) {
             success = false;
-            failure = tr("Beatgrid-Herkunft konnte nicht bestätigt werden");
+            failure = tr("The beatgrid origin could not be confirmed");
         }
     }
     m_submittedBeatFingerprint.clear();
-    finishCurrent(success, success ? QString{} : tr("Speichern fehlgeschlagen · %1").arg(failure));
+    finishCurrent(success, success ? QString{} : tr("Saving failed · %1").arg(failure));
 }
 
 void LibraryAnalysisManager::finishCurrent(bool completed, const QString& error)
@@ -368,9 +368,9 @@ void LibraryAnalysisManager::finishCurrent(bool completed, const QString& error)
     }
 
     const auto result = completed && !error.isEmpty() ? error : completed
-        ? (m_status.beatResult.isEmpty() ? tr("Analyse gespeichert")
-            : tr("%1 · Analyse gespeichert").arg(m_status.beatResult))
-        : (error.isEmpty() ? tr("Analyse fehlgeschlagen") : error);
+        ? (m_status.beatResult.isEmpty() ? tr("Analysis saved")
+            : tr("%1 · Analysis saved").arg(m_status.beatResult))
+        : (error.isEmpty() ? tr("Analysis failed") : error);
     m_lastResult = QStringLiteral("%1 · %2").arg(result, m_currentTitle);
     m_currentProgress = 1.0;
     ++m_completed;

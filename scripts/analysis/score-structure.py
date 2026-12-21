@@ -4,6 +4,8 @@
 import argparse
 import json
 import math
+import re
+import statistics
 from pathlib import Path
 
 
@@ -35,7 +37,13 @@ def match_times(reference, predicted, tolerance):
             else:
                 i += 1
             run = 0
+    absolute = sorted(abs(x)*1000 for x in errors)
     return {
+        "extra": len(predicted)-len(errors),
+        "missing": len(reference)-len(errors),
+        "medianMs": statistics.median(absolute) if errors else None,
+        "p95Ms": absolute[math.ceil(.95*len(errors))-1] if errors else None,
+        "matchedDriftMs": (errors[-1]-errors[0])*1000 if len(errors)>1 else None,
         **ratios(len(errors), len(predicted), len(reference)),
         "rmsMs": 1000 * math.sqrt(sum(x * x for x in errors) / len(errors)) if errors else None,
         "longestContinuousCoverage": longest / len(reference) if reference else None,
@@ -84,13 +92,119 @@ def boundaries(sections):
     return [start for start, _, _ in intervals(sections)[1:]]
 
 
+def parse_key(value):
+    """Camelot or a note name and mode as used by the GiantSteps key annotations."""
+    token = value.strip().lower().replace("♭", "b").replace("♯", "#")
+    if token in ("", "unknown", "none", "n"):
+        return None
+    wheel = re.fullmatch(r"(1[0-2]|[1-9])([ab])", token)
+    if wheel:
+        minor = wheel[2] == "a"
+        return ((8 if minor else 11) + (int(wheel[1])-1)*7) % 12, minor
+    match = re.fullmatch(r"([a-g])([b#]?)[ :]*(m|minor|min|major|maj)?", token)
+    if not match:
+        raise ValueError(f"Unknown key notation {value!r}")
+    pitch = dict(zip("cdefgab", (0, 2, 4, 5, 7, 9, 11)))[match[1]]
+    return (pitch + {"": 0, "#": 1, "b": -1}[match[2]]) % 12, match[3] in ("m","minor","min")
+
+
+def score_key(reference, predicted):
+    return key_relation(parse_key(reference), parse_key(predicted))
+
+
+def key_relation(actual, estimate):
+    relation, weight = "other", 0.
+    if actual == estimate:
+        relation, weight = "exact", 1.
+    elif actual is None or estimate is None:
+        relation = "unknown"
+    elif actual[1] == estimate[1] and (estimate[0] - actual[0]) % 12 == 7:
+        relation, weight = "fifth", .5
+    elif actual[1] != estimate[1]:
+        if (estimate[0] - actual[0]) % 12 == (3 if actual[1] else 9):
+            relation, weight = "relative", .3
+        elif actual[0] == estimate[0]:
+            relation, weight = "parallel", .2
+    return {"relation": relation, "exact": actual == estimate, "weighted": weight}
+
+
+def key_intervals(rows, *, model):
+    result = []
+    for row in sorted(rows, key=lambda x: x["start"]):
+        start, end = row["start"], row["end"]
+        if not (math.isfinite(start) and math.isfinite(end) and 0 <= start < end):
+            raise ValueError("Invalid key interval")
+        if result and result[-1][1] > start:
+            raise ValueError("Overlapping key intervals")
+        if model:
+            if type(row["root"]) is not int or not 0 <= row["root"] < 12 or type(row["minor"]) is not bool:
+                raise ValueError("Expected root 0..11 and a boolean minor field")
+            key = row["root"], row["minor"]
+        else:
+            key = parse_key(row["key"])
+        result.append((start, end, key))
+    return result
+
+
+def score_key_regions(reference, predicted):
+    """Duration-weighted scores on annotated intervals only. Gaps are abstentions."""
+    truth = key_intervals(reference, model=False)
+    found = key_intervals(predicted, model=True)
+    total = known = exact = weighted = covered = unknown_correct = 0.
+    changes, guesses = [], []
+    cursor = 0
+    for i, (start, end, key) in enumerate(truth):
+        total += end - start
+        if key is not None:
+            known += end - start
+        if (i and truth[i-1][1] == start and key is not None and
+                truth[i-1][2] is not None and key != truth[i-1][2]):
+            changes.append(start)
+        pos = start
+        while cursor < len(found) and found[cursor][1] <= start:
+            cursor += 1
+        j = cursor
+        while j < len(found) and found[j][0] < end:
+            left, right, estimate = found[j]
+            if (j and start <= left and found[j-1][1] == left and estimate != found[j-1][2]
+                    and (left > start or (i and truth[i-1][1] == start))):
+                guesses.append(left)
+            seconds = min(end, right) - max(left, start)
+            if key is None:
+                unknown_correct += max(0., left - pos)
+            else:
+                result = key_relation(key, estimate)
+                covered += seconds
+                exact += seconds * result["exact"]
+                weighted += seconds * result["weighted"]
+            pos = min(end, right)
+            j += 1
+        if key is None:
+            unknown_correct += end - pos
+    return {
+        "annotatedSeconds": total,
+        "knownSeconds": known,
+        "knownCoverage": covered / known if known else None,
+        "exact": exact / known if known else None,
+        "weighted": weighted / known if known else None,
+        "unknownAccuracy": unknown_correct / (total - known) if total > known else None,
+        "directChanges": {str(t): match_times(changes, guesses, t) for t in (1., 4.)},
+    }
+
+
 def score(reference, predicted):
     result = {}
-    for key, tolerances in (("beats", (.020, .070)), ("downbeats", (.070,))):
+    if "keyRegions" in reference:
+        result["keyRegions"] = score_key_regions(reference["keyRegions"],
+                                                  predicted.get("keyEvidence", {}).get("regions", []))
+    if "key" in reference:
+        result["key"] = score_key(reference["key"], predicted["key"])
+    for key, tolerances in (("beats", (.005, .020, .070)), ("downbeats", (.070,))):
         if key in reference:
             result[key] = {str(t): match_times(reference[key], predicted[key], t) for t in tolerances}
     if reference.get("bpm", 0) > 0:
         bpm_ratio = predicted["bpm"] / reference["bpm"]
+        result["relativeTempoError"] = abs(1 - bpm_ratio)
         result["bpmError"] = predicted["bpm"] - reference["bpm"]
         result["tempoOctaveError"] = min(abs(bpm_ratio / octave - 1) for octave in (.5, 2)) <= .04
     if "sections" in reference:
@@ -132,11 +246,18 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("reference", type=Path)
     parser.add_argument("predictions", type=Path, nargs="+")
+    parser.add_argument("--giantsteps", choices=("key", "tempo"),
+                        help="Reference is a single GiantSteps .key or .bpm annotation")
     parser.add_argument("--jamendo-vocals", action="store_true",
                         help="Use Jamendo sing/nosing interval annotations in the reference .lab file")
     arguments = parser.parse_args()
     annotation = arguments.reference.read_text(encoding="utf-8")
-    if arguments.jamendo_vocals:
+    if arguments.giantsteps:
+        if arguments.jamendo_vocals:
+            parser.error("Select one annotation format")
+        reference = ({"key": annotation.strip()} if arguments.giantsteps == "key"
+                     else {"bpm": float(annotation.strip())})
+    elif arguments.jamendo_vocals:
         labels = (line.split() for line in annotation.splitlines() if line.strip())
         reference = [{"start": float(a), "end": float(b), "label": label} for a, b, label in labels]
     else:

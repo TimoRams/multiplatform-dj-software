@@ -1,6 +1,6 @@
 # Electronic track analysis
 
-The default analysis profile is **Electronic**, with a configurable 48–255 BPM
+The default analysis profile is **Electronic**, with a configurable 65–190 BPM
 search range. Settings → Analyse also offers **Legacy** (the existing rhythm
 pipeline and libKeyFinder, initially 60–200 BPM). Each profile retains its own
 range. Queued jobs capture these options; later settings changes do not alter
@@ -36,8 +36,11 @@ No structural evidence means the bar phase remains an assumption.
 
 Key detection uses the entire track, 4096-point FFTs, interpolated spectral
 peaks in approximately 25–3500 Hz, local spectral whitening, harmonic folding,
-36-bin chroma with tuning correction, and EDMA major/minor profiles. Close
-parallel major/minor matches prefer minor. Results use Camelot notation;
+36-bin chroma with tuning correction, and EDMA major/minor profiles. All 24 correlations are ranked
+without a minor preference. Four-second chroma blocks share the FFT pass.
+Two or more successive blocks must agree with their pooled profile to
+publish a region. The score margin is raw evidence and has no probability
+interpretation. Results use Camelot notation for library compatibility and
 insufficient tonal evidence returns unknown. Existing keys survive an unknown
 replacement result. Legacy retains its existing first-90-second KeyFinder path.
 
@@ -48,7 +51,7 @@ worker, under its background-work gate and cooperative cancellation/pause
 checks. No processing is added to the audio callback or `RenderModeRouter`.
 
 An analysis request carries a typed options snapshot and fingerprint such as
-`electronic-v1:48:255`. Beat and key results retain separate fingerprints
+`electronic-v1:65:190`. Beat and key results retain separate fingerprints
 and algorithm versions (Electronic: beat 4/key 2; Legacy: beat 3/key 1). Schema
 18 adds these provenance columns without removing old results. The aggregate
 compatibility version is deliberately unchanged: choosing a new profile does
@@ -222,7 +225,7 @@ particularly its [analysis overview](https://github.com/chrisle/rbxport/blob/mai
 [key notes](https://github.com/chrisle/rbxport/blob/main/crates/rbl-analysis/docs/algorithms/key.md),
 [beat notes](https://github.com/chrisle/rbxport/blob/main/crates/rbl-analysis/docs/algorithms/beat.md)
 and [downbeat notes](https://github.com/chrisle/rbxport/blob/main/crates/rbl-analysis/docs/algorithms/downbeat.md).
-The EDMA profile values and parallel-minor heuristic were consulted in its
+The original EDMA profile values were consulted in its
 [key implementation](https://github.com/chrisle/rbxport/blob/main/crates/rbl-analysis/src/key.rs).
 rbxport is GPL-2.0-or-later; this repository is AGPL-3.0. This implementation
 does not embed its Rust crate, invoke a sidecar, or add an Essentia dependency.

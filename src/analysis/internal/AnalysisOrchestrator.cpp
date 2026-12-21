@@ -16,6 +16,7 @@
 #include <QDebug>
 #include <algorithm>
 #include <cmath>
+#include <optional>
 #include <vector>
 
 namespace analysis_internal {
@@ -47,10 +48,31 @@ bool runAnalysisOrchestrator(const AnalysisOrchestratorInput& input)
         return QCoreApplication::translate("TrackAnalysis", message);
     };
     if (protectedGrid && input.analyzeBeatGrid)
-        m_trackData->reportBeatResult(text("Geschütztes Beatgrid beibehalten"));
+        m_trackData->reportBeatResult(text("Protected beatgrid kept"));
     const auto selectedEngine = analysis::beatEngineName(input.options.beatEngine);
+    std::optional<analysis::StemHarmony> harmony;
+    const analysis::StemHarmony::Blocks* harmonicBlocks = nullptr;
+#if BROCKDJ_HAS_LINKSEG
+    std::optional<analysis::vocal::Timeline> stemTimeline;
+    const auto readStems = [&]() -> const analysis::vocal::Timeline& {
+        if (!stemTimeline) {
+            std::function<void(std::span<const std::int16_t>)> consume;
+            if (input.analyzeKey && input.options.profile == analysis::AnalysisProfile::Electronic
+                && input.options.beatEngine != analysis::BeatEngine::Classic) {
+                m_trackData->reportStage(text("Checking vocals and key from existing stems"));
+                harmony.emplace(sampleRate, totalSamples);
+                consume = [&](auto pcm) { harmony->append(pcm); };
+            }
+            stemTimeline = analysis::vocal::readTimeline(input.vocalStems, sampleRate,
+                                                         totalSamples, cooperateWithAudio, consume);
+            if (stemTimeline->completePcm && harmony) harmonicBlocks = harmony->completeBlocks();
+            if (input.vocalDiagnostics) input.vocalDiagnostics(*stemTimeline);
+        }
+        return *stemTimeline;
+    };
+#endif
     const auto analyzeStructure = [&](const analysis::AnalysisFeatures& features) {
-        m_trackData->reportStage(text("Musikalische Phrasen analysieren"));
+        m_trackData->reportStage(text("Analyzing musical phrases"));
         const auto grid = m_trackData->getBeatGrid();
         std::vector<double> phraseStarts;
         auto dsp = PhraseAnalyzer{}.analyze(features, grid, duration, &phraseStarts);
@@ -72,23 +94,25 @@ bool runAnalysisOrchestrator(const AnalysisOrchestratorInput& input)
             const auto neural = analysis::linkseg::analyze(reader, beats, duration,
                 cooperateWithAudio, threadShouldExit, [&](bool inference, double) {
                     m_trackData->reportStage(inference
-                        ? text("LinkSeg · Songabschnitte erkennen")
-                        : text("LinkSeg · Schlagfenster vorbereiten"));
+                        ? text("LinkSeg · Detecting song sections")
+                        : text("LinkSeg · Preparing beat windows"));
                 });
             if (threadShouldExit()) return;
             if (!neural.sections.empty()) {
-                m_trackData->reportStage(text("Songabschnitte und Vocal-Aktivität zusammenführen"));
-                const auto vocals = analysis::vocal::readTimeline(input.vocalStems, sampleRate,
-                                                                  totalSamples, cooperateWithAudio);
+                m_trackData->reportStage(text("Merging song sections and vocal activity"));
+                const auto& vocals = readStems();
                 if (threadShouldExit()) return;
-                if (input.vocalDiagnostics) input.vocalDiagnostics(vocals);
                 auto sections = analysis::fuseStructure(neural, features, dsp, vocals);
-                for (auto& section : sections) attachPhrases(section);
+                for (auto& section : sections) {
+                    if (!cooperateWithAudio()) return;
+                    attachPhrases(section);
+                    analysis::addVocalPhrases(section, grid, vocals);
+                }
                 m_trackData->setSegmentsData(std::move(sections));
                 return;
             }
             if (!neural.error.isEmpty()) qWarning() << "[LinkSeg]" << neural.error;
-            m_trackData->reportStage(text("Phrasenanalyse · DSP-Fallback"));
+            m_trackData->reportStage(text("Phrase analysis · DSP fallback"));
         }
 #endif
         for (auto& segment : dsp) {
@@ -99,15 +123,16 @@ bool runAnalysisOrchestrator(const AnalysisOrchestratorInput& input)
     };
     QString neuralFailure;
     const auto reportClassic = [&](bool fitted) {
-        auto result = fitted ? text("Classic DSP · Beatgrid erstellt")
-            : m_trackData->hasBeatGrid() ? text("Bestehendes Beatgrid beibehalten")
-                                         : text("Kein gültiges Beatgrid erkannt");
+        auto result = fitted ? text("Classic DSP · Beatgrid created")
+            : m_trackData->hasBeatGrid() ? text("Existing beatgrid kept")
+                                         : text("No valid beatgrid detected");
         if (!neuralFailure.isEmpty())
             result += QStringLiteral(" · ") + neuralFailure;
         m_trackData->reportBeatResult(std::move(result));
     };
     auto classicOptions = input.options;
     classicOptions.beatEngine = analysis::BeatEngine::Classic;
+    std::optional<analysis::BeatGridFitResult> dspGrid;
     const auto tryNeuralGrid = [&](const analysis::AnalysisFeatures& features, double start, double span,
                                    const analysis::ElectronicFeatures* electronic = nullptr) {
 #if BROCKDJ_HAS_BEAT_THIS
@@ -119,12 +144,12 @@ bool runAnalysisOrchestrator(const AnalysisOrchestratorInput& input)
             threadShouldExit, [&](WindowStage stage, int current, int total) {
                 QString step;
                 switch (stage) {
-                case WindowStage::Features: step = text("Log-Mel-Merkmale berechnen"); break;
+                case WindowStage::Features: step = text("Computing log-mel features"); break;
                 case WindowStage::Waiting: step = text("Auf Inferenzplatz warten"); break;
-                case WindowStage::Model: step = text("Modell prüfen und laden"); break;
-                case WindowStage::Inference: step = text("Beats und Downbeats erkennen"); break;
+                case WindowStage::Model: step = text("Verifying and loading model"); break;
+                case WindowStage::Inference: step = text("Detecting beats and downbeats"); break;
                 }
-                m_trackData->reportStage(text("%1 · %2 · Fenster %3/%4")
+                m_trackData->reportStage(text("%1 · %2 · Window %3/%4")
                     .arg(selectedEngine, step).arg(current).arg(total));
             });
         if (threadShouldExit()) return false;
@@ -141,10 +166,21 @@ bool runAnalysisOrchestrator(const AnalysisOrchestratorInput& input)
             {QStringLiteral("inferenceSeconds"), prediction.inferenceSeconds}
         };
         if (prediction.error.isEmpty()) {
-            m_trackData->reportStage(text("%1 · Beat- und Downbeat-Kandidaten auswerten").arg(selectedEngine));
+            m_trackData->reportStage(text("%1 · Evaluating beat and downbeat candidates").arg(selectedEngine));
             const auto peaks = decode(prediction);
-            m_trackData->reportStage(text("%1 · Beatgrid anpassen und prüfen").arg(selectedEngine));
-            auto fitted = fitGrid(peaks, features, input.options, duration, electronic);
+            m_trackData->reportStage(text("%1 · Fitting and verifying beatgrid").arg(selectedEngine));
+            if (electronic) dspGrid = analysis::fitElectronicGrid(*electronic, classicOptions, cooperateWithAudio);
+            if (!cooperateWithAudio()) return false;
+            FitEvidence evidence;
+            auto fitted = fitGrid(peaks, features, input.options, duration, electronic,
+                                  dspGrid ? &*dspGrid : nullptr, &evidence);
+            diagnostics.insert("dspBpm", evidence.dspBpm);
+            diagnostics.insert("rawMedianBpm", evidence.neuralBpm);
+            diagnostics.insert("pulseFactor", evidence.subdivision == -2 ? .5 : double(evidence.subdivision));
+            diagnostics.insert("removedPeaks", evidence.removed);
+            diagnostics.insert("attackPhaseRefined", evidence.acousticPhase);
+            if (fitted.grid.type == TrackData::BeatGridType::ConstantTempo)
+                diagnostics.insert("medianResidualMs", evidence.residualMs);
             diagnostics.insert(QStringLiteral("provider"), QStringLiteral("CPU"));
             diagnostics.insert(QStringLiteral("beatCount"), static_cast<int>(peaks.beats.size()));
             diagnostics.insert(QStringLiteral("downbeatCount"), static_cast<int>(peaks.downbeats.size()));
@@ -160,7 +196,9 @@ bool runAnalysisOrchestrator(const AnalysisOrchestratorInput& input)
                 publishDiagnostics(std::move(diagnostics));
                 const auto firstSample = static_cast<qint64>(std::llround(fitted.beats.front().positionSec * sampleRate));
                 analysis::ConfidenceInfo confidence;
-                confidence.bpmConfidence = confidence.beatConfidence = confidence.gridConfidence = fitted.confidence;
+                confidence.bpmConfidence = evidence.tempoSupport;
+                confidence.beatConfidence = evidence.timingSupport;
+                confidence.gridConfidence = fitted.confidence;
                 confidence.downbeatConfidence = fitted.downbeatConfidence;
                 qInfo() << "[Beat This]" << input.options.fingerprint() << "CPU windows=" << prediction.windows
                         << "beats=" << peaks.beats.size() << "downbeats=" << peaks.downbeats.size()
@@ -173,7 +211,7 @@ bool runAnalysisOrchestrator(const AnalysisOrchestratorInput& input)
                 m_trackData->setBpmData(fitted.bpm, firstSample, sampleRate, std::move(fitted.beats),
                                         confidence, std::move(fitted.grid));
                 m_trackData->markBeatAnalysis(input.options);
-                m_trackData->reportBeatResult(text("%1 · Beatgrid erstellt · %2 Fenster")
+                m_trackData->reportBeatResult(text("%1 · Beatgrid created · %2 windows")
                     .arg(selectedEngine).arg(prediction.windows));
                 return true;
             }
@@ -186,11 +224,11 @@ bool runAnalysisOrchestrator(const AnalysisOrchestratorInput& input)
             ? QStringLiteral("Existing grid") : QStringLiteral("Classic DSP"));
         publishDiagnostics(std::move(diagnostics));
         neuralFailure = prediction.error.isEmpty()
-            ? text("%1 · Vorhersagen haben die Grid-Prüfung nicht bestanden").arg(selectedEngine)
+            ? text("%1 · Predictions failed the grid check").arg(selectedEngine)
             : text("%1 · %2").arg(selectedEngine, reason);
         m_trackData->reportBeatResult(preservePrevious
-            ? text("Bestehendes Beatgrid beibehalten · %1").arg(neuralFailure)
-            : text("Wechsel zu Classic DSP · %1").arg(neuralFailure));
+            ? text("Existing beatgrid kept · %1").arg(neuralFailure)
+            : text("Switching to Classic DSP · %1").arg(neuralFailure));
         qWarning() << "[Beat This]" << input.options.fingerprint() << reason
                    << "duration=" << duration
                    << (preservePrevious ? "retaining existing grid" : "using Classic DSP");
@@ -203,9 +241,9 @@ bool runAnalysisOrchestrator(const AnalysisOrchestratorInput& input)
         Q_UNUSED(span);
         Q_UNUSED(electronic);
         if (analyzeGrid && input.options.beatEngine != analysis::BeatEngine::Classic) {
-            neuralFailure = text("%1 ist in diesem Build nicht verfügbar").arg(selectedEngine);
+            neuralFailure = text("%1 is not available in this build").arg(selectedEngine);
             if (m_trackData->hasAnalyzedBeatGrid()) {
-                m_trackData->reportBeatResult(text("Bestehendes Beatgrid beibehalten · %1").arg(neuralFailure));
+                m_trackData->reportBeatResult(text("Existing beatgrid kept · %1").arg(neuralFailure));
                 m_trackData->markHybridFallback(input.options);
                 return true;
             }
@@ -223,14 +261,14 @@ bool runAnalysisOrchestrator(const AnalysisOrchestratorInput& input)
     };
 
     if (input.options.profile == analysis::AnalysisProfile::Electronic) {
-        m_trackData->reportStage(text("Rhythmus- und Klangmerkmale berechnen"));
+        m_trackData->reportStage(text("Computing rhythm and timbre features"));
         const auto features = analysis::extractElectronicFeatures(reader, cooperateWithAudio, featureProgress);
         if (!cooperateWithAudio()) return false;
         const bool neuralHandled = tryNeuralGrid(features.rhythm, featureEnd, .93 - featureEnd, &features);
         if (!cooperateWithAudio()) return false;
         if (analyzeGrid && !neuralHandled) {
-            m_trackData->reportStage(text("Classic DSP · Tempo und Beatgrid berechnen"));
-            auto fitted = analysis::fitElectronicGrid(features, classicOptions, cooperateWithAudio);
+            m_trackData->reportStage(text("Classic DSP · Calculating tempo and beatgrid"));
+            auto fitted = dspGrid ? std::move(*dspGrid) : analysis::fitElectronicGrid(features, classicOptions, cooperateWithAudio);
             if (!cooperateWithAudio()) return false;
             const bool validGrid = fitted.bpm > 0.0 && !fitted.beats.empty();
             if (validGrid) {
@@ -250,10 +288,19 @@ bool runAnalysisOrchestrator(const AnalysisOrchestratorInput& input)
         }
         m_trackData->reportAnalysisProgress(.94, true);
         if (input.analyzeKey) {
-            m_trackData->reportStage(text("Tonart bestimmen"));
-            const auto key = analysis::detectElectronicKey(features);
+#if BROCKDJ_HAS_LINKSEG
+            if (input.options.beatEngine != analysis::BeatEngine::Classic
+                && (input.vocalStems.live || !input.vocalStems.cacheDirectory.empty()))
+                readStems();
+            if (!cooperateWithAudio()) return false;
+#endif
+            m_trackData->reportStage(text("Detecting key"));
+            auto key = analysis::detectElectronicKey(features, harmonicBlocks);
+#if BROCKDJ_HAS_LINKSEG
+            if (harmonicBlocks) key.evidence.insert("stemSource", QString::fromLatin1(stemTimeline->source));
+#endif
             if (!key.camelot.isEmpty()) {
-                m_trackData->setKeyData(key.camelot);
+                m_trackData->setKeyData(key.camelot, key.evidence);
                 m_trackData->markKeyAnalysis(input.options);
             }
         }
@@ -265,7 +312,7 @@ bool runAnalysisOrchestrator(const AnalysisOrchestratorInput& input)
         return false;
 
     if (input.analyzeBeatGrid || input.analyzePhrases) {
-        m_trackData->reportStage(text("Rhythmus- und Klangmerkmale berechnen"));
+        m_trackData->reportStage(text("Computing rhythm and timbre features"));
         analysis::AnalysisFeatureExtractor::Options featOpts;
         featOpts.frameSize = 2048;
         // 512 samples gives the grid a roughly 12 ms temporal resolution at
@@ -289,7 +336,7 @@ bool runAnalysisOrchestrator(const AnalysisOrchestratorInput& input)
         const bool neuralHandled = tryNeuralGrid(features, featureEnd, .88 - featureEnd);
         if (!cooperateWithAudio()) return false;
         if (analyzeGrid && !neuralHandled) {
-            m_trackData->reportStage(text("Classic DSP · Tempo und Beatgrid berechnen"));
+            m_trackData->reportStage(text("Classic DSP · Calculating tempo and beatgrid"));
             const auto tempo = tempoEstimator.estimate(features);
 
             struct CandidateGrid final {
@@ -470,7 +517,7 @@ bool runAnalysisOrchestrator(const AnalysisOrchestratorInput& input)
     // returned key_t enum to Camelot Wheel notation.
     // -------------------------------------------------------------------------
     if (input.analyzeKey) {
-        m_trackData->reportStage(text("Tonart bestimmen"));
+        m_trackData->reportStage(text("Detecting key"));
         // Limit to the first 90 seconds to keep analysis fast.
         const double maxKeySeconds = 90.0;
         const juce::int64 keySamples = std::min(

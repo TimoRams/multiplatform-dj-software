@@ -119,15 +119,27 @@ Summary Timeline::summarize(double start, double end) const
 }
 
 Timeline readTimeline(const StemSource& source, double rate, std::int64_t samples,
-                      const std::function<bool()>& cooperate)
+                      const std::function<bool()>& cooperate,
+                      const std::function<void(std::span<const std::int16_t>)>& pcm)
 {
     if (!(rate >= 1000 && rate <= 768000) || samples <= 0 || samples / rate > 86400) return {};
-    const auto binsPerFrame = static_cast<std::int64_t>(std::llround(rate * .05 / kEnvelopeBinSamples));
+    const auto binsPerFrame = std::max<std::int64_t>(1, std::llround(rate * .05 / kEnvelopeBinSamples));
     const auto frameSamples = binsPerFrame * kEnvelopeBinSamples;
     const auto live = source.live ? source.live() : nullptr;
     const bool liveMatches = live && live->length() == samples && std::abs(live->sampleRate() - rate) <= .5;
     Timeline result;
-    if (!liveMatches || !live->envelopeComplete() || !live->complete()) {
+    if (liveMatches && live->envelopeComplete() && live->complete()) {
+        if (pcm) {
+            auto remaining = std::span<const std::int16_t>(live->rawSamples());
+            while (!remaining.empty()) {
+                if (!cooperate()) return {};
+                const auto part = remaining.first(std::min<std::size_t>(remaining.size(), 32768));
+                pcm(part);
+                remaining = remaining.subspan(part.size());
+            }
+            result.completePcm = true;
+        }
+    } else {
         std::array<float, kStemCount> sum {};
         std::int64_t sample = 0, first = 0;
         const auto consume = [&](std::span<const std::uint16_t> bins) {
@@ -146,7 +158,8 @@ Timeline readTimeline(const StemSource& source, double rate, std::int64_t sample
             }
         };
         if (StemSeparationService::readAnalysisEnvelope(source.cacheDirectory,
-                {pathToUtf8(source.file), 0, rate, samples}, cooperate, consume)) {
+                {pathToUtf8(source.file), 0, rate, samples}, cooperate, consume, pcm)) {
+            result.completePcm = bool(pcm);
             result.source = "stem-cache";
         } else {
             result.frames.clear();

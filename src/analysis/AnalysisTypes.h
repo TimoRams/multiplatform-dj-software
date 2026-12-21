@@ -213,6 +213,7 @@ struct AnalysisResult {
     std::vector<BeatMarker> beats;
     std::vector<TrackSegment> phrases;
     QString detectedKey;
+    QVariantMap keyEvidence;
     std::optional<std::uint64_t> beatGridEditRevision;
     QString beatFingerprint;
     QString keyFingerprint;

@@ -193,7 +193,7 @@ void SettingsManager::init(const QString& configDirectory)
 
     ensureMappingsDirectoryExists();
 
-    qDebug() << "Settings-Datei erfolgreich erstellt/geladen unter:"
+    qDebug() << "Settings file created/loaded successfully at:"
              << QString::fromUtf8(userSettings->getFile().getFullPathName().toRawUTF8());
 }
 
@@ -252,7 +252,7 @@ void SettingsManager::installBeatThisFull()
     const auto path = installedFullPath();
     auto file = std::make_shared<QSaveFile>(path);
     if (!QDir().mkpath(QFileInfo(path).absolutePath()) || !file->open(QIODevice::WriteOnly)) {
-        m_beatModelError = tr("Das Modellverzeichnis ist nicht beschreibbar.");
+        m_beatModelError = tr("The model directory is not writable.");
         emit beatModelChanged();
         return;
     }
@@ -260,20 +260,23 @@ void SettingsManager::installBeatThisFull()
     auto* network = new QNetworkAccessManager(this);
     QNetworkRequest request{QUrl(QString::fromLatin1(fullUrl()))};
     request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
-    request.setTransferTimeout(60'000);
+    request.setTransferTimeout(120'000);
+    request.setRawHeader("Accept-Encoding", "identity");
+    request.setRawHeader("User-Agent", "BrockDJ/BeatThis");
     auto* reply = network->get(request);
-    reply->setReadBufferSize(256 * 1024);
+    reply->setReadBufferSize(1024 * 1024);
     m_beatModelReply = reply;
+    // QSaveFile may buffer its writes. Count received payload independently.
     const auto consume = [this, reply, file, hash] {
         const auto bytes = reply->readAll();
         if (bytes.isEmpty()) return;
-        if (file->size() + bytes.size() > fullBytes || file->write(bytes) != bytes.size()) {
-            m_beatModelError = tr("Das Modell konnte nicht gespeichert werden.");
+        if (file->pos() + bytes.size() > fullBytes || file->write(bytes) != bytes.size()) {
+            m_beatModelError = tr("The model could not be saved.");
             reply->abort();
             return;
         }
         hash->addData(bytes);
-        const auto progress = static_cast<double>(file->size()) / fullBytes;
+        const auto progress = static_cast<double>(file->pos()) / fullBytes;
         if (progress - m_beatModelProgress >= 0.01) {
             m_beatModelProgress = progress;
             emit beatModelChanged();
@@ -286,12 +289,14 @@ void SettingsManager::installBeatThisFull()
             if (reply->error() != QNetworkReply::NoError) {
                 if (reply->error() != QNetworkReply::OperationCanceledError)
                     m_beatModelError = reply->errorString();
-            } else if (file->size() != fullBytes || hash->result().toHex() != fullHash()) {
-                m_beatModelError = tr("Die Modellgröße oder Prüfsumme stimmt nicht.");
+            } else if (file->pos() != fullBytes || hash->result().toHex() != fullHash()) {
+                m_beatModelError = tr("The model size or checksum does not match.");
             } else if (!file->commit()) {
                 m_beatModelError = file->errorString();
             }
         }
+        if (m_beatModelError.isEmpty() && reply->error() == QNetworkReply::NoError)
+            setBeatAnalysisEngine(QStringLiteral("full"));
         m_beatModelReply.clear();
         m_beatModelProgress = 0.0;
         network->deleteLater();
@@ -313,7 +318,7 @@ void SettingsManager::removeBeatThisFull()
     const auto path = analysis::beat_this::installedFullPath();
     m_beatModelError.clear();
     if (QFileInfo::exists(path) && !QFile::remove(path)) {
-        m_beatModelError = tr("Das Modell konnte nicht entfernt werden.");
+        m_beatModelError = tr("The model could not be removed.");
     } else if (beatAnalysisEngine() == QLatin1String("full")) {
         setBeatAnalysisEngine(beatThisAvailable() ? QStringLiteral("small") : QStringLiteral("classic"));
     }
@@ -335,14 +340,14 @@ void SettingsManager::setAnalysisProfile(const QString& value)
 }
 int SettingsManager::analysisMinBpm() const
 {
-    const int fallback = analysisProfile() == QLatin1String("legacy") ? 60 : 48;
+    const int fallback = analysisProfile() == QLatin1String("legacy") ? 60 : 65;
     bool valid = false;
     const int value = getUiState(analysisProfile() + QStringLiteral("/minBpm"), QString::number(fallback)).toInt(&valid);
     return std::clamp(valid ? value : fallback, 30, 299);
 }
 int SettingsManager::analysisMaxBpm() const
 {
-    const int fallback = analysisProfile() == QLatin1String("legacy") ? 200 : 255;
+    const int fallback = analysisProfile() == QLatin1String("legacy") ? 200 : 190;
     bool valid = false;
     const int value = getUiState(analysisProfile() + QStringLiteral("/maxBpm"), QString::number(fallback)).toInt(&valid);
     return std::clamp(valid ? value : fallback, analysisMinBpm() + 1, 300);
@@ -425,7 +430,7 @@ void SettingsManager::ensureMappingsDirectoryExists() const
 
     QDir dir(mappingsDir);
     if (!dir.exists() && !dir.mkpath(".")) {
-        qWarning() << "SettingsManager: Konnte mappings-Ordner nicht erstellen:" << mappingsDir;
+        qWarning() << "SettingsManager: Could not create mappings folder:" << mappingsDir;
     }
 }
 

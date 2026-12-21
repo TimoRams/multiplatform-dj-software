@@ -53,6 +53,7 @@ public:
         m_beatGrid = value.beats;
         m_segments = value.phrases;
         m_detectedKey = value.detectedKey;
+        m_keyEvidence = value.keyEvidence;
         m_sections = value.sections;
         m_beatGridEditRevision = value.beatGridEditRevision;
         m_beatFingerprint = value.beatFingerprint;
@@ -87,6 +88,7 @@ public:
         out.beats = std::move(m_beatGrid);
         out.phrases = std::move(m_segments);
         out.detectedKey = std::move(m_detectedKey);
+        out.keyEvidence = std::move(m_keyEvidence);
         out.complete = true;
         return out;
     }
@@ -103,6 +105,8 @@ public:
     void markKeyAnalysis(const AnalysisOptions& options) {
         m_sections.key = options.profile == AnalysisProfile::Electronic ? 2 : 1;
         m_keyFingerprint = options.dspFingerprint();
+        if (options.profile == AnalysisProfile::Electronic) m_keyFingerprint += m_keyEvidence.contains("stemWindows")
+            ? ":edma-regions-v2-stems" : ":edma-regions-v1";
     }
     int getTotalExpected() const { return m_totalExpected; }
     void setGlobalMaxPeak(float v) { m_globalMaxPeak = v; }
@@ -292,7 +296,10 @@ public:
         if (hasBeatGrid()) m_sections.phrase = AnalysisSectionVersions::current().phrase;
     }
     std::vector<TrackSegment> getSegments() const { return m_segments; }
-    void setKeyData(const QString& value) { m_detectedKey = value; }
+    void setKeyData(const QString& value, QVariantMap evidence = {}) {
+        m_detectedKey = value;
+        m_keyEvidence = std::move(evidence);
+    }
 
 private:
     ProgressCallback m_progress;
@@ -325,6 +332,7 @@ private:
     AnalysisSectionVersions m_sections;
     std::optional<std::uint64_t> m_beatGridEditRevision;
     QString m_beatFingerprint, m_keyFingerprint;
+    QVariantMap m_keyEvidence;
 };
 
 } // namespace analysis

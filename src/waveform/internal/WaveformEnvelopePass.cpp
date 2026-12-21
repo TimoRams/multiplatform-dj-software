@@ -1,3 +1,4 @@
+#include "audio/formats/AnalysisRead.h"
 #include "waveform/WaveformFilters.h"
 #include "WaveformEnvelopePass.h"
 #include "waveform/WaveformAnalyzer.h"
@@ -65,7 +66,7 @@ public:
             // with useReaderRightChan = false makes JUCE duplicate the left
             // channel, which hid right-panned material from the waveform and
             // made the filter bank run twice over identical samples.
-            if (!m_reader.read(&m_buffer, 0, toRead, start, true, true))
+            if (!brockdj::audio::readAnalysisBuffer(m_reader, m_buffer, start, toRead))
                 return -1;
             m_start = start;
             m_length = toRead;

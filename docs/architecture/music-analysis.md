@@ -1,4 +1,4 @@
-# Music Analysis 2.0
+# Music analysis
 
 BrockDJ runs rhythm and structure analysis in the existing track worker.
 The Classic engine keeps its DSP beat analysis. With Hybrid Small or
@@ -6,6 +6,92 @@ Full selected, Beat This! proposes beats and downbeats, and the same
 worker fits the persistent beatgrid. Hybrid then uses LinkSeg for
 functional sections on that grid. Classic structure analysis remains
 available when the neural backend is disabled or cannot analyze a track.
+
+## Adaptive analysis changes
+
+For a mixed library start with Electronic, Allround (65–190 BPM) and
+Hybrid AI Small. Settings → Analyse provides independent tempo presets,
+manual bounds and a Standard button. Existing saved profile ranges take
+precedence. Use the wider 48–255 preset when appropriate. A narrow
+preset can exclude the correct tempo. Jobs capture options at enqueue time.
+
+The analysis worker computes the Electronic DSP hypothesis once and reuses
+it for fallback. The selected Beat This! model supplies independent peaks.
+A four-pass robust fit downweights displaced beats beyond 10 ms. The fitter
+compares octave alternatives when the independent tempo estimate
+and repeated downbeat spacing support the change. A second lattice seeded
+from repeated bar intervals can recover from cumulative indexing errors
+caused by extra peaks in an intro. It must cover at least 90% of both the
+detected and expected beats within 45 ms. This recovery requires four-pulse
+bars. Stable transient offsets can adjust the entire lattice at sub-frame
+resolution. Dynamic fitting checks sustained drift across groups of local
+intervals.
+
+Developer diagnostics include the DSP and median neural BPM, subdivision,
+removed peaks, phase refinement and fit information. These agreement
+measures have no calibrated probability interpretation. See the
+[display origin rules](phrase-counter.md) and [key analysis](electronic-analysis.md).
+The phrase detector also compares recurring bar patterns at several scales.
+The LinkSeg class map and reference decoder are unchanged.
+
+Schema 20 adds an optional JSON column Tracks.key_evidence. Earlier rows
+read as empty maps. The edma-regions-v1 payload stores major then minor
+correlations (C through B), alternatives, margins and stable regions in
+source seconds. Manual grid writes leave the key and its evidence alone.
+The hybrid beat fingerprint advances to v3. No batch rewrite runs during
+migration. Explicit reanalysis is appropriate for older failed imports.
+
+For JUCE floating-point MP3 readers a partially decoded final block can
+report failure after zero-filling its tail. The shared analysis reader
+checks the prefix up to the final two MPEG frames. Earlier read errors
+remain failures. This applies to the waveform, feature and neural readers.
+The playback driver and audio callback are unchanged.
+
+## Measurements and limitations
+
+Local Linux x86-64, Core Ultra 5 125H, RelWithDebInfo, Qt 6.12.1,
+ONNX Runtime 1.31.1 CPU, small0, one run per revision. The five-minute
+120 BPM synthetic fixture had 600 beats and 150 downbeats on both
+revisions. Beat F1 at 20 ms and downbeat F1 at 70 ms stayed at 1.
+The initial refit reduced matched beat RMS from 0.530 ms to 0 ms on this
+exact lattice. The 24 synthetic major/minor triads already passed before
+the changes. No real-world accuracy improvement can be inferred.
+
+| Synthetic benchmark | Before | Initial refit |
+|---|---:|---:|
+| BPM | 120.000244 | 120.000000 |
+| Cold neural pass + fit, s | 19.31 | 19.23 |
+| Warm neural pass + fit, s | 18.00 | 17.44 |
+| Separate DSP pass, s | 11.46 | 11.84 |
+| Whole benchmark, s | 49.02 | 48.93 |
+| Peak RSS, KiB | 836108 | 838904 |
+
+The benchmark runs DSP once and the neural path twice. These are elapsed
+measurements subject to machine load. For a separate local 208 s MP3
+regression the original neural read aborted and the DSP fallback returned
+213.74 BPM. After tail handling and bar recovery Small returned 87.0003
+BPM in 19.97 s and Full returned 86.9964 BPM in 27.06 s. Process peak
+RSS was 837604 and 956812 KiB respectively. Both produced 512 preview
+bins. This file has no independent ground truth and is excluded from
+accuracy metrics. No audio or predictions for that file are distributed.
+
+Run the following on an isolated test profile. The optional smoke input is
+copied into a temporary directory. Use a metrical file expected to produce
+a Small grid. The scoring tool also accepts a single GiantSteps annotation
+with --giantsteps key or --giantsteps tempo.
+
+    BrockDJ --beat-this-benchmark --synthetic
+    BrockDJ --structure-analysis "$audio" --check-overview > result.json
+    BROCKDJ_TEST_ANALYSIS_AUDIO="$audio" BrockDJ --ci-runtime-smoke-test
+    python3 scripts/analysis/score-structure.py reference.json result.json
+
+This revision adds no model weights or runtime dependencies. [Key-CNN](https://github.com/hendriks73/key-cnn)
+remains a candidate pending ONNX and accuracy validation. [InceptionKeyNet](https://github.com/stefan-baumann/inceptionkeynet)
+has no verified artifact approval here. [S-KEY](https://github.com/deezer/skey)
+has research-only weight restrictions. No neural key model was bundled.
+Variable meter, stem-conditioned keys, calibrated confidence, a native
+Raveform frontend, loudness, chords, automatic cue suggestions and similarity
+search remain open. No cross-platform or live audio stress results are implied.
 
 ## Rhythm
 
@@ -237,3 +323,88 @@ python scripts/analysis/export-raveform.py all-in-one.tar.gz raveform-fold3-mrkb
 - [Pinned All-In-One sources](https://github.com/mir-aidj/all-in-one/tree/18e78903c0365147a2c5d4e5e57ebf88cb7d800e)
 - [Pinned Raveform checkpoint](https://huggingface.co/taejunkim/allinone/tree/379e5fd010b3fdd0ee8381ff8cbcfa51d70b5c19)
 - [Raveform research and annotation formats](https://mir-aidj.github.io/raveform/)
+
+## Local regression run
+
+All 78 registered CTest cases passed in groups on Linux. The runtime
+smoke test included a temporary copy of the MP3 and checked the stored
+Small fingerprint, current library status and nonempty render-cache
+overview. The graphics test required a display. The separate real-model
+test required BROCKDJ_STEM_MODEL pointing at the HTDemucs weights with
+the checksum from scripts/ci/fetch-stem-model.sh. Both passed on rerun.
+The QML tests use a mock settings object. The Qt download method was
+also exercised separately with a temporary output file and the real Full
+artifact. This does not establish a successful download through every
+packaged application's UI.
+
+## Cached stem evidence and Prepare
+
+Select **Electronic** and either hybrid model. Reanalyze a local track
+with a complete stem cache. In Prepare, select the key beside the BPM
+control. The map shows the library key, the estimated global key and
+alternative in note notation, the regional timeline and source time
+intervals. A highlighted row follows the playhead. Uncolored gaps mean
+there was insufficient sustained evidence. Existing global keys and
+metadata remain readable. A loaded deck with a pending library update
+needs reloading to hydrate its new key data.
+
+The LinkSeg-enabled analysis worker reads the vocal envelope and harmonic
+evidence in one pass. StemSeparationService streams the existing planar
+PCM through an optional observer during cache checksum verification.
+Results are provisional until track identity, sample rate, length, cache
+version, size and checksum checks pass. An already complete live stem
+buffer can supply the same planes. Partial live coverage can still inform
+vocal activity in ready ranges. It cannot provide harmonic evidence. This
+path never starts separation or saves PCM in the library.
+
+Stored planes are Vocals, Bass, Drums, Melody, each left then right.
+StemHarmony skips drums and samples a 4096-point Hann window twice per
+second per remaining channel at the source sample rate (16–192 kHz).
+It keeps four-second summaries using the existing 36-bin profiles.
+Independent channel magnitudes preserve antiphase material. Melody must
+agree with vocals on key or bass on root. Parts below one percent of
+the strongest part's window energy cannot be the supporting vote.
+The full mix remains authoritative for the global key. A regional runner-up
+can replace a single weaker disputed window only when supported by stems
+and two matching original windows on each side. The pooled region must
+still agree. The rules are conservative heuristics, with no calibrated
+accuracy claim. The edma-regions-v2-stems diagnostics retain the individual
+votes, source and repair count within schema 20. No migration is needed.
+
+Within a LinkSeg section, a sustained change between instrumental and
+continuous vocal activity can mark a phrase on a supported downbeat.
+Two bars on each side must fit within the section. The adjacent sung beat
+must have sufficient observed and active coverage. Existing close DSP
+boundaries take precedence. The section label and timestamps stay intact.
+The diagnostics record accepted entries and exits in vocalPhraseChanges.
+This reuses the saved phraseStarts field and the existing display counter.
+
+For a matched comparison, run the following twice with the same audio and
+already completed stem cache, once per revision.
+
+    BrockDJ --structure-analysis "$audio" --stem-cache "$cache" --vocal-timeline --check-overview
+
+For the local 208 s regression track, the Small analysis took 20.72 s
+before and 20.96 s after the stem extension, with peak process RSS 837480
+and 837024 KiB. 14 of 52 windows had corroborating stem votes. No
+regional change was warranted. The nine regions, global key, 87.0003 BPM
+grid, downbeats, section phrases and overview size remained stable. These
+are single-run observations. Synthetic tests exercise a corrected conflict,
+unchanged real modulation, suppressed leakage, arbitrary chunk splits,
+vocal chops, off-grid boundaries and a sustained vocal entrance.
+
+For time-local evaluation, add an optional `keyRegions` array to an
+independent reference JSON, for example
+`{"keyRegions":[{"start":0,"end":16,"key":"C major"},{"start":16,"end":32,"key":"G"},{"start":32,"end":36,"key":"N"}]}`.
+Use non-overlapping intervals in source seconds. Omit unannotated ranges.
+Use N for an explicitly annotated absence of tonality.
+
+    python3 scripts/analysis/score-structure.py reference.json before.json after.json
+    python3 tests/analysis/test_score_structure.py
+
+Known-key coverage, exact accuracy and weighted key agreement use the
+duration of all annotated tonal intervals as denominator. Missing predictions
+on those intervals earn no credit. Unknown accuracy measures abstention
+on N intervals. Direct modulation scores compare adjacent key changes
+at one and four seconds of tolerance. The local regression track has no
+independent key annotations and is excluded from accuracy claims.

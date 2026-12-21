@@ -1529,38 +1529,19 @@ QVariantMap DjEngine::beatDisplayInfo() const
     const auto grid = m_trackData->getBeatGridSnapshot();
     const double position = getPlayheadPositionAtomic();
     const double bpm = m_trackData->getBpm();
-    const bool elastic = grid->size() >= 2;
-    if (!elastic && (!std::isfinite(bpm) || bpm <= 0.0))
-        return {{QStringLiteral("valid"), false}};
-
-    const double rate = m_trackData->getSampleRate();
-    const double anchor = rate > 0.0 ? m_trackData->getFirstBeatSample() / rate : 0.0;
+    const auto counter = brockdj::phrase::counterAt(*grid, position, m_trackData->getSampleRate());
+    if (!counter.beat)
+        return {{QStringLiteral("valid"), false}, {QStringLiteral("beatInBar"), 0},
+                {QStringLiteral("barNumber"), 0}, {QStringLiteral("barInPhrase"), 0}};
     const auto beatAt = [&](double seconds) {
-        return elastic ? beatgrid::beatPosition(*grid, seconds, bpm) : (seconds - anchor) * bpm / 60.0;
+        return beatgrid::beatPosition(*grid, seconds, bpm);
     };
-
-    int beatInBar = 1;
-    int barNumber = 1;
-    if (elastic) {
-        const auto interval = beatgrid::intervalAt(*grid, position, bpm);
-        const auto& marker = (*grid)[interval.index];
-        const int extra = static_cast<int>(std::floor((position - interval.start) / interval.duration));
-        const int beat = marker.beatInBar - 1 + extra;
-        beatInBar = (beat % 4 + 4) % 4 + 1;
-        barNumber = marker.barNumber + static_cast<int>(std::floor(static_cast<double>(beat) / 4.0));
-    } else {
-        const int beat = static_cast<int>(std::floor(beatAt(position)));
-        beatInBar = (beat % 4 + 4) % 4 + 1;
-        barNumber = static_cast<int>(std::floor(beat / 4.0)) + 1;
-    }
-
-    const auto phrase = brockdj::phrase::fromBar(barNumber);
     QVariantMap info {{QStringLiteral("valid"), true},
-                      {QStringLiteral("beatInBar"), beatInBar},
-                      {QStringLiteral("barNumber"), barNumber},
-                      {QStringLiteral("barInPhrase"), phrase.barInPhrase},
-                      {QStringLiteral("phraseNumber"), phrase.phraseNumber},
-                      {QStringLiteral("barsPerPhrase"), brockdj::phrase::kBarsPerPhrase}};
+                      {QStringLiteral("beatInBar"), counter.beat},
+                      {QStringLiteral("barNumber"), counter.bar},
+                      {QStringLiteral("barInPhrase"), 0},
+                      {QStringLiteral("phraseNumber"), 0},
+                      {QStringLiteral("barsPerPhrase"), 0}};
 
     // Phrase analysis segments (intro/build/drop …): current label and bars to the next one.
     std::vector<brockdj::phrase::SegmentStart> spans;
@@ -1578,17 +1559,22 @@ QVariantMap DjEngine::beatDisplayInfo() const
     if (location.current >= 0) {
         const auto starts = m_currentSegments.at(location.current).toMap()
             .value(QStringLiteral("phraseStarts")).toList();
-        if (!starts.isEmpty()) {
+        if (counter.bar > 0 && !starts.isEmpty()) {
             std::vector<double> boundaries;
             boundaries.reserve(static_cast<std::size_t>(starts.size()));
             for (const auto& boundary : starts) boundaries.push_back(boundary.toDouble());
             const auto bounds = brockdj::phrase::locatePhrase(
                 spans[static_cast<std::size_t>(location.current)], boundaries, position);
-            const double phraseStart = beatAt(bounds.startSeconds);
-            const double phraseEnd = beatAt(bounds.endSeconds);
-            if (phraseEnd > phraseStart) {
-                const double progress = (beatAt(position) - phraseStart) / (phraseEnd - phraseStart);
-                info.insert(QStringLiteral("analysisPhraseProgress"), std::clamp(progress, 0.0, 1.0));
+            const auto local = brockdj::phrase::withinPhrase(beatAt(std::max(bounds.startSeconds, counter.originSeconds)),
+                beatAt(bounds.endSeconds), beatAt(position));
+            if (local.length) {
+                info.insert(QStringLiteral("analysisPhraseProgress"), local.progress);
+                info.insert(QStringLiteral("barInPhrase"), local.bar);
+                info.insert(QStringLiteral("barsPerPhrase"), local.length);
+                int number = 1;
+                for (const auto& start : boundaries)
+                    if (start <= position) ++number;
+                info.insert(QStringLiteral("phraseNumber"), number); // within this section
             }
         }
     }

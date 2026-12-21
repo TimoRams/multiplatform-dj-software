@@ -1,5 +1,6 @@
 #include "ElectronicAnalysis.h"
 #include "PitchClassProfile.h"
+#include "stems/StemTrackData.h"
 #include <juce_dsp/juce_dsp.h>
 #include <algorithm>
 #include <cmath>
@@ -106,11 +107,12 @@ void normalize(std::vector<float>& values)
     for (float& x : values) x = std::clamp(x / scale, 0.0f, 1.0f);
 }
 
-void addChroma(const std::vector<float>& magnitudes, std::array<double, 36>& chroma)
+void addChroma(const std::vector<float>& magnitudes, std::array<double, 36>& chroma,
+               double rate = sr)
 {
     struct Peak { double hz, amplitude; };
     std::vector<Peak> peaks;
-    const double binHz = sr / 4096;
+    const double binHz = rate / 4096;
     for (int bin = 3; bin * binHz <= 3500.0; ++bin) {
         const double a = magnitudes[bin - 1], b = magnitudes[bin], c = magnitudes[bin + 1];
         if (b <= 0.0001 || b < a || b <= c) continue;
@@ -378,13 +380,20 @@ ElectronicFeatures extractElectronicFeatures(juce::AudioFormatReader& reader,
             }
             if ((frame + 1) % 4096 == 0) {
                 spectrum(4096, keyFft);
-                addChroma(magnitude, out.chroma);
+                // Accumulate each FFT once. Keep only four-second summaries
+                // for regional tonal analysis, never a second PCM buffer.
+                const auto blockIndex = std::size_t((frame + 1 - 2048) / (4 * sr));
+                if (blockIndex >= out.localChroma.size()) out.localChroma.resize(blockIndex+1);
+                addChroma(magnitude, out.localChroma[blockIndex]);
                 features.harmony.push_back({(frame + 1 - 2048) / sr,
                     detail::pitchClassProfile(magnitude, sr / 4096)});
             }
         }
         if (progress) progress(static_cast<double>(frame) / length);
     }
+    for (const auto& block : out.localChroma)
+        for (std::size_t i=0; i<block.size(); ++i)
+            out.chroma[i] += block[i];
     normalize(features.onsetStrength); normalize(features.lowSpectralFlux);
     normalize(features.lowEnergy); normalize(features.midEnergy); normalize(features.highEnergy);
     features.spectralFlux = features.onsetStrength;
@@ -395,20 +404,28 @@ ElectronicFeatures extractElectronicFeatures(juce::AudioFormatReader& reader,
     return out;
 }
 
-ElectronicKey detectElectronicKey(const ElectronicFeatures& features)
+namespace {
+struct KeyScores {
+    std::array<double,24> correlation{};
+    int winner = -1;
+    int second = -1;
+    double margin = 0;
+};
+
+// Pitch classes start at C. Index 12..23 denotes minor.
+KeyScores scoreKey(const std::array<double,36>& profile36)
 {
-    // EDMA reference profiles and parallel-minor preference: rbxport key.rs.
-    // See docs/architecture/electronic-analysis.md for provenance and limits.
+    // EDMA reference profiles. A mode must win on evidence alone.
     constexpr std::array<double, 12> major {1,.29,.50,.40,.60,.56,.32,.80,.31,.45,.42,.39};
     constexpr std::array<double, 12> minor {1,.31,.44,.58,.33,.49,.29,.78,.43,.29,.53,.32};
     std::array<double, 3> tuning{};
-    for (int i = 0; i < 36; ++i) tuning[i % 3] += features.chroma[i];
+    for (int i = 0; i < 36; ++i) tuning[i % 3] += profile36[i];
     const int offset = static_cast<int>(std::max_element(tuning.begin(), tuning.end()) - tuning.begin());
     const int shift = offset == 2 ? -1 : offset;
     std::array<double, 12> chroma{};
     for (int note = 0; note < 12; ++note) {
         const int centre = (note * 3 + shift + 36) % 36;
-        chroma[note] = features.chroma[centre] + .25 * (features.chroma[(centre + 35) % 36] + features.chroma[(centre + 1) % 36]);
+        chroma[note] = profile36[centre] + .25 * (profile36[(centre + 35) % 36] + profile36[(centre + 1) % 36]);
     }
     const double peak = *std::max_element(chroma.begin(), chroma.end());
     if (peak <= 1.0e-9) return {};
@@ -425,22 +442,206 @@ ElectronicKey detectElectronicKey(const ElectronicFeatures& features)
         }
         return xx * yy > 1.0e-15 ? xy / std::sqrt(xx * yy) : 0.0;
     };
-    int selectedRoot = 0;
-    bool selectedMinor = false;
-    double best = -1, runnerUp = -1;
-    for (int root = 0; root < 12; ++root) {
-        for (const bool isMinor : {false, true}) {
-            const double score = correlate(isMinor ? minor : major, root);
-            if (score > best) { runnerUp = best; best = score; selectedRoot = root; selectedMinor = isMinor; }
-            else runnerUp = std::max(runnerUp, score);
+    KeyScores result;
+    for (int i=0; i<24; ++i) {
+        const double score = correlate(i >= 12 ? minor : major, i%12);
+        result.correlation[i] = score;
+        if (result.winner < 0 || score > result.correlation[result.winner]) {
+            result.second = result.winner;
+            result.winner = i;
+        } else if (result.second < 0 || score > result.correlation[result.second]) {
+            result.second = i;
         }
     }
-    if (best < 0.45) return {};
-    if (!selectedMinor && best - correlate(minor, selectedRoot) < 0.1) selectedMinor = true;
-    const int anchor = selectedMinor ? 8 : 11;
-    const int number = (((selectedRoot - anchor + 12) % 12) * 7) % 12 + 1;
-    return {QString::number(number) + (selectedMinor ? QLatin1String("A") : QLatin1String("B")),
-            static_cast<float>(std::clamp((best - runnerUp) / .25, 0.0, 1.0))};
+    result.margin = result.correlation[result.winner] - result.correlation[result.second];
+    if (result.correlation[result.winner] < .45 || result.margin <= 1e-6)
+        result.winner = -1;
+    return result;
+}
+
+QVariantMap keyDescription(int index)
+{
+    if (index < 0) return {};
+    return {{"root", index%12}, {"minor", index>=12}};
+}
+}
+
+struct StemHarmony::Reader {
+    static constexpr int size = 4096;
+    double rate;
+    std::int64_t length;
+    std::int64_t consumed = 0;
+    std::int64_t next = 0;
+    int filled = 0;
+    juce::dsp::FFT fft{12};
+    juce::dsp::WindowingFunction<float> window{size, juce::dsp::WindowingFunction<float>::hann, false};
+    std::vector<float> signal = std::vector<float>(2 * size);
+    Blocks blocks;
+
+    void project(int part)
+    {
+        const auto block = static_cast<std::size_t>((next + size/2) / (4 * rate));
+        auto& series = blocks[part];
+        if (series.size() <= block) series.resize(block + 1);
+        auto& target = series[block];
+        double power = 0;
+        for (int i = 0; i < size; ++i) power += signal[i] * signal[i];
+        target.energy += power;
+        if (power < size * 1e-8) return;
+        window.multiplyWithWindowingTable(signal.data(), size);
+        fft.performFrequencyOnlyForwardTransform(signal.data(), true);
+        addChroma(signal, target.chroma, rate);
+    }
+};
+
+StemHarmony::StemHarmony(double sampleRate, std::int64_t length)
+{
+    if (sampleRate >= 16000 && sampleRate <= 192000 && length >= Reader::size
+        && length / sampleRate <= 86400) {
+        reader = std::make_unique<Reader>();
+        reader->rate = sampleRate;
+        reader->length = length;
+    }
+}
+StemHarmony::~StemHarmony() = default;
+
+void StemHarmony::append(std::span<const std::int16_t> pcm)
+{
+    using namespace brockdj::stems;
+    if (!reader) return;
+    auto& r = *reader;
+    // The checksum reader can split anywhere, including across channels.
+    // Sample one window every half second, accumulating channel magnitudes
+    // independently to retain antiphase content. Never mix in drum PCM.
+    while (!pcm.empty()) {
+        const auto offset = r.consumed % r.length;
+        const auto plane = r.consumed / r.length;
+        if (plane >= kStoredStemCount * kStemChannels) {
+            reader.reset();
+            return;
+        }
+        const auto stem = static_cast<StoredStem>(plane / kStemChannels);
+        const int part = stem == StoredStem::Melody ? 0 : stem == StoredStem::Bass ? 1 : 2;
+        if (!offset) {
+            r.next = 0;
+            r.filled = 0;
+        }
+        auto take = std::min<std::int64_t>(r.length - offset, pcm.size());
+        if (stem != StoredStem::Drums) {
+            if (offset < r.next) {
+                take = std::min(take, r.next - offset);
+            } else {
+                take = std::min<std::int64_t>(take, Reader::size - r.filled);
+                for (std::int64_t i = 0; i < take; ++i)
+                    r.signal[r.filled++] = pcm[i] / kStorageScale;
+                if (r.filled == Reader::size) {
+                    r.project(part);
+                    r.filled = 0;
+                    r.next += std::llround(.5 * r.rate);
+                }
+            }
+        }
+        r.consumed += take;
+        pcm = pcm.subspan(take);
+    }
+}
+
+const StemHarmony::Blocks* StemHarmony::completeBlocks() const
+{
+    using namespace brockdj::stems;
+    return reader && reader->consumed == reader->length * kStoredStemCount * kStemChannels
+        ? &reader->blocks : nullptr;
+}
+
+ElectronicKey detectElectronicKey(const ElectronicFeatures& features, const StemHarmony::Blocks* stems)
+{
+    ElectronicKey result;
+    const auto global = scoreKey(features.chroma);
+    QVariantList scores;
+    for (double score : global.correlation) scores.append(score);
+    result.evidence = {{"source","edma-regions-v1"}, {"scores",scores},
+                       {"winner",keyDescription(global.winner)}, {"alternative",keyDescription(global.second)},
+                       {"margin",global.margin}};
+    if (global.winner >= 0) {
+        const bool minor = global.winner >= 12;
+        const int number = (((global.winner%12 - (minor ? 8 : 11) + 12) % 12) * 7) % 12 + 1;
+        result.camelot = QString::number(number) + (minor ? QLatin1String("A") : QLatin1String("B"));
+        result.confidence = static_cast<float>(global.margin);
+    }
+    std::vector<KeyScores> windows;
+    for (const auto& block : features.localChroma) windows.push_back(scoreKey(block));
+    // Independent stem rankings are only tie evidence. A bass note by
+    // itself cannot establish mode. Require melody plus a second active
+    // part, ignoring low-level leakage relative to the strongest part.
+    if (stems) {
+        QVariantList support;
+        std::vector<int> agreed(windows.size(), -1);
+        for (std::size_t i = 0; i < windows.size(); ++i) {
+            std::array<int,3> keys{-1,-1,-1};
+            double peak = 0;
+            for (const auto& part : *stems)
+                if (i < part.size()) peak = std::max(peak, part[i].energy);
+            for (std::size_t part = 0; part < keys.size(); ++part) {
+                const auto& blocks = (*stems)[part];
+                if (i >= blocks.size() || blocks[i].energy <= .01 * peak) continue;
+                keys[part] = scoreKey(blocks[i].chroma).winner;
+            }
+            if (keys[0] >= 0 && (keys[0] == keys[2] || (keys[1] >= 0 && keys[0]%12 == keys[1]%12)))
+                agreed[i] = keys[0];
+            support.append(QVariantMap{{"start", 4.*i}, {"melody", keyDescription(keys[0])},
+                {"bass", keyDescription(keys[1])}, {"vocals", keyDescription(keys[2])},
+                {"agreement", keyDescription(agreed[i])}});
+        }
+        const auto original = windows;
+        int repaired = 0;
+        // Correct one disputed block only between two independently stable
+        // regions. Never fill a silent/unknown block or change a sustained key.
+        for (std::size_t i = 2; i + 2 < windows.size(); ++i) {
+            auto& w = windows[i];
+            const int candidate = agreed[i];
+            if (w.winner < 0 || candidate < 0 || w.second != candidate
+                || original[i-2].winner != candidate || original[i-1].winner != candidate
+                || original[i+1].winner != candidate || original[i+2].winner != candidate)
+                continue;
+            const auto context = std::min(windows[i-1].margin, windows[i+1].margin);
+            if (w.margin >= context) continue;
+            w.winner = candidate;
+            ++repaired;
+        }
+        result.evidence.insert("source", "edma-regions-v2-stems");
+        result.evidence.insert("stemWindows", support);
+        result.evidence.insert("stemBackedRepairs", repaired);
+    }
+    // Require temporal agreement across at least two blocks. Suppress
+    // isolated chord changes; leave unsupported or silent intervals unknown.
+    QVariantList regions;
+    std::size_t stable = 0, same = 0;
+    for (std::size_t first=0; first<windows.size();) {
+        auto end = first + 1;
+        const int key = windows[first].winner;
+        while (end < windows.size() && windows[end].winner == key) ++end;
+        if (key >= 0 && end-first >= 2) {
+            std::array<double,36> sum{};
+            for (auto block=first; block<end; ++block)
+                for (std::size_t i=0; i<sum.size(); ++i)
+                    sum[i] += features.localChroma[block][i];
+            const auto pooled = scoreKey(sum);
+            if (pooled.winner == key) {
+                auto region = keyDescription(key);
+                region.insert("start",first*4.);
+                region.insert("end",std::min(features.rhythm.durationSec,end*4.));
+                region.insert("alternative",keyDescription(pooled.second));
+                region.insert("margin",pooled.margin);
+                regions.append(region);
+                stable += end-first;
+                if (global.winner == key) same += end-first;
+            }
+        }
+        first = end;
+    }
+    if (stable) result.evidence.insert("agreement", double(same)/stable);
+    result.evidence.insert("regions",regions);
+    return result;
 }
 
 ElectronicBarPhase scoreElectronicBarPhase(const ElectronicFeatures& features,
@@ -665,6 +866,8 @@ BeatGridFitResult fitElectronicGrid(const ElectronicFeatures& features, Analysis
         beat.isDownbeat = beat.beatInBar == 1;
         beat.barNumber = static_cast<int>(std::floor((static_cast<double>(i) - downbeat) / 4)) + 1;
     }
+    for (auto& beat : result.beats) beat.barIndex = beat.barNumber - 1;
+    result.downbeatConfidence = barPhase.confidence;
     result.bpm = 60 / selected.period;
     result.firstBeatSample = static_cast<qint64>(std::llround(result.beats.front().positionSec * features.rhythm.sampleRate));
     result.confidence = static_cast<float>(std::clamp(selected.quality, 0.0, 1.0));

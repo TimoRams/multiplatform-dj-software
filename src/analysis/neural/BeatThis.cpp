@@ -106,15 +106,15 @@ struct Session {
             return std::runtime_error(QCoreApplication::translate("TrackAnalysis", reason).toStdString());
         };
         if (!info.isFile())
-            throw modelError(full ? "Full-Modell fehlt. Installation unter Einstellungen → Track Analysis."
+            throw modelError(full ? "The Full model is missing. Install it under Settings → Track Analysis."
                                   : "Small-Modell fehlt im Anwendungspaket.");
         QFile file(modelFile);
         if (!file.open(QIODevice::ReadOnly))
-            throw modelError("Modelldatei konnte nicht geöffnet werden.");
+            throw modelError("The model file could not be opened.");
         QCryptographicHash hash(QCryptographicHash::Sha256);
         if (info.size() != (full ? fullBytes : 10555642) || !hash.addData(&file)
             || hash.result().toHex() != (full ? fullHash() : smallHash))
-            throw modelError("Größe oder Prüfsumme der Modelldatei stimmt nicht.");
+            throw modelError("The model file size or checksum does not match.");
         file.close();
 
         Ort::SessionOptions options;

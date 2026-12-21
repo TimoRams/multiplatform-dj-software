@@ -1,3 +1,4 @@
+#include "audio/formats/AnalysisRead.h"
 #include "FeatureAnalysis.h"
 #include "PitchClassProfile.h"
 #include "analysis/SongParts.h"
@@ -77,7 +78,7 @@ public:
                 kCapacitySamples,
                 std::max<juce::int64>(length, m_totalSamples - start)));
             m_buffer.clear();
-            if (!m_reader.read(&m_buffer, 0, toRead, start, true, true))
+            if (!brockdj::audio::readAnalysisBuffer(m_reader, m_buffer, start, toRead))
                 return nullptr;
             const float invChannels = 1.0f / static_cast<float>(m_channels);
             for (int s = 0; s < toRead; ++s) {
@@ -497,6 +498,32 @@ std::vector<PhraseAnalyzer::PhraseBlock> PhraseAnalyzer::groupBlocks(
             between = std::min(between, sequenceDistance(i - context, i, rotation));
         harmonicNovelty[i] = std::max(harmonicNovelty[i], between - variation);
     }
+    // A longer repeating progression can look like isolated chord changes
+    // through the four-bar window. Compare two repeats on each side and
+    // require the change to exceed the variation within both patterns.
+    if (blocksPerGroup != 1) {
+        for (const size_t period : {2, 8, 16, 32}) {
+            if (bars.size() < 4*period) break;
+            for (size_t i=2*period; i+2*period<=bars.size(); ++i) {
+                const auto distance = [&](size_t a, size_t b, size_t shift) {
+                    float sum = 0.f;
+                    for (size_t j=0; j<period; ++j) {
+                        const auto x = a+j, y = b+(j+shift)%period;
+                        if (!voiced[x] || !voiced[y]) return 1.f;
+                        sum += pitchDistance(normalizedHarmony[x], normalizedHarmony[y]);
+                    }
+                    return sum/period;
+                };
+                const auto drift = std::max(distance(i-2*period,i-period,0), distance(i,i+period,0));
+                if (drift > .22f) continue;
+                auto separation = distance(i-period,i,0);
+                for (size_t shift=1; shift<period && separation-drift >= .35f; ++shift)
+                    separation = std::min(separation, distance(i-period,i,shift));
+                if (separation-drift >= .35f)
+                    harmonicNovelty[i] = std::max(harmonicNovelty[i],separation-drift);
+            }
+        }
+    }
     std::vector<bool> harmonicBoundary(bars.size(), false);
     for (size_t first = 2; first + 1 < bars.size();) {
         if (harmonicNovelty[first] < 0.35f) {
@@ -630,7 +657,7 @@ void PhraseAnalyzer::extractFeatures(juce::AudioFormatReader& reader,
 
         const int sampleCount = static_cast<int>(std::min<juce::int64>(sampleCount64, reader.lengthInSamples - startSample));
         juce::AudioBuffer<float> readBuf(channels, sampleCount);
-        if (!reader.read(&readBuf, 0, sampleCount, startSample, true, true))
+        if (!brockdj::audio::readAnalysisBuffer(reader, readBuf, startSample, sampleCount))
             continue;
 
         std::vector<float> mono(static_cast<size_t>(sampleCount), 0.0f);

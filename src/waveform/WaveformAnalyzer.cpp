@@ -408,7 +408,7 @@ void WaveformAnalyzer::run()
     }, [status, runGeneration](const analysis::AnalysisStatus& update) {
         if (status) status(update, runGeneration);
     });
-    working.reportStage(QCoreApplication::translate("TrackAnalysis", "Waveform-Cache prüfen"));
+    working.reportStage(QCoreApplication::translate("TrackAnalysis", "Checking waveform cache"));
     auto seed = m_seed;
     if (!seed.preparedWaveformLines && (!seed.spectralWaveform || seed.spectralWaveform->isEmpty())) {
         WaveformCache::Payload cached;
@@ -426,7 +426,7 @@ void WaveformAnalyzer::run()
 
     if (threadShouldExit())
         return;
-    working.reportStage(QCoreApplication::translate("TrackAnalysis", "Audiodatei öffnen"));
+    working.reportStage(QCoreApplication::translate("TrackAnalysis", "Opening audio file"));
     const juce::File file(runFilePath.toStdString());
     if (!file.existsAsFile()) return;
 
@@ -461,7 +461,7 @@ void WaveformAnalyzer::run()
             && existingRgb >= static_cast<int>(spectralPoints * 0.95));
 
     if (!haveFullWaveform) {
-        working.reportStage(QCoreApplication::translate("TrackAnalysis", "Waveform berechnen"));
+        working.reportStage(QCoreApplication::translate("TrackAnalysis", "Calculating waveform"));
         // Instant full-track preview so the deck overview never starts blank.
         if (working.getOverviewWaveformData().isEmpty()) {
             auto preview = buildInstantOverview(reader.get(), TrackData::kOverviewBins);
@@ -554,7 +554,7 @@ void WaveformAnalyzer::run()
     // the background gate yet. Cached visual readiness remains immediate;
     // only BPM/key/phrase work below waits for capacity.
     if (!backgroundSlot) {
-        working.reportStage(QCoreApplication::translate("TrackAnalysis", "Auf Analyseplatz warten"));
+        working.reportStage(QCoreApplication::translate("TrackAnalysis", "Waiting for an analysis slot"));
         backgroundSlot = std::make_unique<AnalysisSlot>(*this);
         if (!backgroundSlot->acquired())
             return;
@@ -587,7 +587,7 @@ void WaveformAnalyzer::run()
     }
 
     if (!threadShouldExit()) {
-        working.reportStage(QCoreApplication::translate("TrackAnalysis", "Ergebnisse prüfen"));
+        working.reportStage(QCoreApplication::translate("TrackAnalysis", "Verifying results"));
         auto completedResult = std::move(working).finish(std::move(identity));
         if (!completedResult.preparedWaveformLines
             && completedResult.spectralWaveform

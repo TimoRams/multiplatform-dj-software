@@ -68,6 +68,40 @@ QString arrangement(const Section& section, std::span<const TrackSegment> dsp)
 
 } // namespace
 
+void addVocalPhrases(TrackSegment& section, std::span<const BeatMarker> grid,
+                     const vocal::Timeline& vocals)
+{
+    if (vocals.frames.empty() || section.label == QLatin1String("Silence")) return;
+    const auto first = std::ranges::lower_bound(grid, section.startTime, {}, &BeatMarker::positionSec);
+    const auto last = std::ranges::upper_bound(first, grid.end(), section.endTime, {}, &BeatMarker::positionSec);
+    if (last - first < 17) return;
+    QVariantList decisions;
+    auto& starts = section.phraseStarts;
+    for (auto it = first + 8; it + 8 < last; ++it) {
+        if (!it->isBeat || !it->isDownbeat || !it[-8].isDownbeat || !it[8].isDownbeat) continue;
+        const double left = it[-8].positionSec, at = it->positionSec, right = it[8].positionSec;
+        const auto next = std::lower_bound(starts.begin(), starts.end(), at);
+        if ((next != starts.end() && *next < right)
+            || (next != starts.begin() && *std::prev(next) > left)) continue;
+        const auto before = vocals.summarize(left, at);
+        const auto after = vocals.summarize(at, right);
+        using vocal::State;
+        const bool entry = before.state == State::Instrumental && after.state == State::Continuous;
+        const bool exit = before.state == State::Continuous && after.state == State::Instrumental;
+        if (!entry && !exit) continue;
+        // A singer starting midway through the next bar should not move an
+        // earlier boundary. Check the beat on each side of the proposed cut.
+        const auto nearVoice = entry ? vocals.summarize(at, it[1].positionSec)
+                                     : vocals.summarize(it[-1].positionSec, at);
+        if (nearVoice.observedCoverage < .95 || nearVoice.vocalCoverage < .5) continue;
+        starts.insert(next, at);
+        decisions.append(QVariantMap{{"time", at}, {"event", entry ? "entry" : "exit"},
+            {"before", before.vocalCoverage}, {"after", after.vocalCoverage}});
+    }
+    if (!decisions.empty())
+        section.structureEvidence.insert("vocalPhraseChanges", decisions);
+}
+
 QVariantMap vocalEvidence(const vocal::Summary& evidence)
 {
     return {
@@ -179,7 +213,7 @@ std::vector<TrackSegment> fuseStructure(const linkseg::Result& network,
         section.endTime = static_cast<float>(original.end);
         section.label = name(final);
         section.colorHex = QString::fromLatin1(colors[final]);
-        section.analysisSource = QString::fromLatin1(modelId) + QStringLiteral("+vocal2");
+        section.analysisSource = QString::fromLatin1(modelId) + QStringLiteral("+vocal2+phrase-vocal1");
         section.boundaryActivation = original.boundaryActivation;
         section.structureEvidence = {
             {QStringLiteral("arrangementFunction"), arrangement(original, dsp)},

@@ -509,11 +509,20 @@ void DjEngine::setLibraryCoverService(LibraryCoverService* service)
 
 void DjEngine::setLibraryDatabase(LibraryDatabase* db)
 {
-    if (m_libraryDb)
+    if (m_libraryDb) {
         disconnect(m_libraryDb, &LibraryDatabase::libraryAnalysisStored, this, &DjEngine::onLibraryAnalysisStored);
+        disconnect(m_libraryDb, &LibraryDatabase::playerCuesStored, this, nullptr);
+    }
     m_libraryDb = db;
-    if (db)
+    if (db) {
         connect(db, &LibraryDatabase::libraryAnalysisStored, this, &DjEngine::onLibraryAnalysisStored);
+        connect(db, &LibraryDatabase::playerCuesStored, this, [this](const QString& id) {
+            if (m_hasTrack && !m_readOnlyExternalTrack && id == m_currentTrackId) {
+                loadHotCuesForCurrentTrack();
+                loadPerformanceExtras();
+            }
+        });
+    }
     loadHotCuesForCurrentTrack();
     loadSavedLoopsForCurrentTrack();
     loadMainCueForCurrentTrack();
@@ -1061,7 +1070,7 @@ bool DjEngine::hydrateLibraryStateForTrack(const QString& rawPath, double durati
         const QString cachedKey = cachedAnalysis.key.trimmed();
         if (!cachedKey.isEmpty()) {
             m_trackKey = cachedKey;
-            m_trackData->setKeyData(cachedKey);
+            m_trackData->setKeyData(cachedKey, cachedAnalysis.keyEvidence);
         }
 
         std::vector<TrackSegment> cachedSegments;

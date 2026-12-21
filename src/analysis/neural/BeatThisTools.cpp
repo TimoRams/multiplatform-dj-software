@@ -164,6 +164,73 @@ void testFit()
             && std::abs(fit.beats[13].positionSec - missing) < 1e-6
             && fit.beats[12].isDownbeat && fit.beats[16].isDownbeat,
             "Repairing a missing beat in a dynamic grid shifted its bar phase");
+    peaks = {};
+    for (int i=0; i<96; ++i) {
+        const double t = 2. + .5*i;
+        peaks.beats.push_back(t);
+        if (i%4 == 0) peaks.downbeats.push_back(t);
+        if (i==32) peaks.beats.push_back(t+.2);
+    }
+    AnalysisFeatures silentIntro;
+    silentIntro.sampleRate = 1000;
+    silentIntro.hopSize = 10;
+    silentIntro.rms.resize(200, 0.f);
+    silentIntro.rms.resize(5000, 1.f);
+    fit = fitGrid(peaks, silentIntro, {}, 50);
+    require(fit.beats.size()==96 && fit.beats.front().isDownbeat
+            && std::abs(fit.beats.front().positionSec-2.) < 1e-8 && fit.beats[36].barNumber == 10,
+            "Silence or an extra prediction moved the counter origin");
+    silentIntro.rms.front() = 1.f;
+    fit = fitGrid(peaks, silentIntro, {}, 50);
+    require(fit.beats.size()==100 && fit.beats.front().isDownbeat && fit.beats[4].barNumber == 2,
+            "Late confident prediction discarded the audible first bar");
+    peaks = {};
+    for (int i=0; i<640; ++i)
+        peaks.beats.push_back(std::round((.13+i*60./127.35)*50)/50.);
+    peaks.beats[222] += .11;
+    fit = fitGrid(peaks, {}, {}, 303.);
+    require(std::abs(fit.bpm-127.35) < .002, "Fractional lattice drifted after one displaced onset");
+    peaks = {};
+    for (int i=0; i<320; ++i)
+        peaks.beats.push_back(.5*i + .000015*i*i);
+    fit = fitGrid(peaks, {}, {}, 163.);
+    require(fit.grid.type == BeatGridType::DynamicTempo, "A sustained sub-3.5 percent tempo ramp was rejected");
+    peaks = {};
+    for (int i=0; i<32; ++i) {
+        peaks.beats.push_back(i);
+        if (i%2 == 0) peaks.downbeats.push_back(i);
+    }
+    BeatGridFitResult independent;
+    independent.bpm = 120;
+    independent.grid.type = BeatGridType::ConstantTempo;
+    independent.confidence = .9f;
+    fit = fitGrid(peaks, {}, {}, 32., nullptr, &independent);
+    require(std::abs(fit.bpm-120.) < 1e-6 && fit.beats[4].isDownbeat,
+            "Independent bar spacing and DSP tempo did not resolve half time");
+    peaks = {};
+    for (int i=0; i<600; ++i)
+        peaks.beats.push_back(i*.5 + (i%83==0 ? .020 : 0.));
+    fit = fitGrid(peaks, {}, {}, 300.);
+    require(fit.beats.size() == 600 && fit.beats.front().positionSec == 0.
+            && fit.beats.back().positionSec == 299.5, "Outliers created an extra terminal beat");
+    ElectronicFeatures accents;
+    accents.rhythm.sampleRate = 100;
+    accents.rhythm.hopSize = 1;
+    accents.bands.resize(30000);
+    for (int i=0; i<600; ++i) accents.bands[i*50][1] = i%4 == 2 ? 2.f : 1.f;
+    fit = fitGrid(peaks, accents.rhythm, {}, 300., &accents);
+    require(fit.beats.size()==600 && fit.beats[2].isDownbeat && !fit.beats[0].isDownbeat,
+            "Repeated unequal accents did not establish the bar phase");
+    peaks = {};
+    for (int i = 0; i < 300; ++i) {
+        const double t = std::round((.26 + i * 60. / 87) * 50) / 50.;
+        if (i % 4 == 0) peaks.downbeats.push_back(t);
+        if (i != 130 && i != 185) peaks.beats.push_back(t);
+        if (i < 25 && i % 3 == 0) peaks.beats.push_back(t + .28);
+    }
+    fit = fitGrid(peaks, {}, {}, 207.);
+    require(std::abs(fit.bpm-87.) < .01 && fit.beats.front().isDownbeat,
+            "Extra intro onsets displaced the four-pulse lattice");
     require(fitGrid({}, {}, {}, 1).beats.empty(), "An empty prediction generated a grid");
 }
 
@@ -185,8 +252,8 @@ void testPublication(BeatEngine engine)
     require(analysis_internal::runAnalysisOrchestrator(input), "Analysis orchestration was cancelled");
     require(std::ranges::any_of(stages, [&](const AnalysisStatus& status) {
         return status.stage.contains(beatEngineName(engine))
-            && status.stage.contains(QStringLiteral("Beats und Downbeats erkennen"))
-            && status.stage.contains(QStringLiteral("Fenster 1/1"));
+            && status.stage.contains(QStringLiteral("Detecting beats and downbeats"))
+            && status.stage.contains(QStringLiteral("Window 1/1"));
     }), "The analysis worker did not report the actual model window");
     require(!stages.empty() && stages.back().beatResult.contains(beatEngineName(engine)),
             "The completed analysis did not identify the model that produced the grid");
@@ -327,10 +394,12 @@ Annotation readAnnotations(const QString& path)
 QJsonObject metrics(const std::vector<double>& truth, const std::vector<double>& predicted, double tolerance)
 {
     std::size_t i = 0, j = 0, matches = 0, run = 0, longest = 0;
+    std::vector<double> errors;
     double squaredError = 0.0;
     while (i < truth.size() && j < predicted.size()) {
         const double delta = predicted[j] - truth[i];
         if (std::abs(delta) <= tolerance) {
+            errors.push_back(delta*1000);
             squaredError += delta * delta;
             ++i;
             ++j;
@@ -343,7 +412,15 @@ QJsonObject metrics(const std::vector<double>& truth, const std::vector<double>&
         }
     }
     const double count = static_cast<double>(truth.size() + predicted.size());
-    return {{QStringLiteral("f1"), count > 0.0 ? 2.0 * matches / count : 1.0},
+    const auto drift = matches >= 2 ? QJsonValue(errors.back()-errors.front()) : QJsonValue();
+    for (auto& error : errors) error = std::abs(error);
+    std::sort(errors.begin(), errors.end());
+    return {{QStringLiteral("medianAbsoluteMs"), matches ? QJsonValue(errors[matches/2]) : QJsonValue()},
+            {QStringLiteral("p95AbsoluteMs"), matches ? QJsonValue(errors[(95*matches-1)/100]) : QJsonValue()},
+            {QStringLiteral("matchedDriftMs"), drift},
+            {QStringLiteral("missing"), int(truth.size()-matches)},
+            {QStringLiteral("extra"), int(predicted.size()-matches)},
+            {QStringLiteral("f1"), count > 0.0 ? 2.0 * matches / count : 1.0},
             {QStringLiteral("continuousCoverage"), truth.empty() ? 0.0 : double(longest) / truth.size()},
             {QStringLiteral("matchedRmsMs"), matches ? QJsonValue(1000 * std::sqrt(squaredError / matches)) : QJsonValue()}};
 }
@@ -450,7 +527,7 @@ int benchmark(const QStringList& arguments, BeatEngine engine)
         const auto prediction = analyze(*reader, engine, [] { return true; });
         if (!prediction.error.isEmpty()) throw std::runtime_error(prediction.error.toStdString());
         const auto peaks = decode(prediction);
-        const auto fit = fitGrid(peaks, features.rhythm, {}, duration, &features);
+        const auto fit = fitGrid(peaks, features.rhythm, {}, duration, &features, &classic);
         auto raw = measure(peaks, 0, truth);
         raw.remove(QStringLiteral("bpm"));
         raw.remove(QStringLiteral("bpmError"));
@@ -494,7 +571,7 @@ int analyzeStructure(const QStringList& arguments, BeatEngine engine)
     AnalysisWorkingData working;
     analysis_internal::AnalysisOrchestratorInput input {
         *reader, &working, worker, 600, reader->lengthInSamples, reader->sampleRate, duration,
-        true, {}, options, true, false, true
+        true, {}, options, true, true, true
     };
     input.vocalStems.file = brockdj::stems::pathFromUtf8(path.toStdString());
     const int cache = arguments.indexOf(QStringLiteral("--stem-cache"));
@@ -558,8 +635,15 @@ int analyzeStructure(const QStringList& arguments, BeatEngine engine)
         {QStringLiteral("durationSeconds"), duration}, {QStringLiteral("seconds"), seconds},
         {QStringLiteral("bpm"), result.bpm}, {QStringLiteral("beatEngine"), result.beatFingerprint},
         {QStringLiteral("beats"), beats}, {QStringLiteral("downbeats"), downbeats},
+        {QStringLiteral("key"), result.detectedKey},
+        {QStringLiteral("keyEvidence"), QJsonObject::fromVariantMap(result.keyEvidence)},
         {QStringLiteral("sections"), sections}
     };
+    if (arguments.contains(QStringLiteral("--check-overview"))) {
+        const auto overview = WaveformAnalyzer::buildInstantOverview(reader.get(), 512);
+        require(!overview.empty(), "Waveform overview was not generated");
+        report.insert(QStringLiteral("overviewBins"), overview.size());
+    }
 #if BROCKDJ_HAS_LINKSEG
     if (exportTimeline) {
         QJsonArray frames;

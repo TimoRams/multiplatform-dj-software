@@ -1,32 +1,33 @@
-# Beat & Phrase Counter
+# Beat and phrase counters
 
-Each deck's track info panel shows, next to the TIME/REMAIN label:
+A grid can begin after silence or with a pickup. The first stored beat,
+the first downbeat and sample zero can therefore differ. A BPM tag alone
+cannot establish a musical position.
 
-- eight small blocks for the bars of the current 8-bar phrase (past bars dimmed,
-  the current bar lit in the deck accent colour, pulsing off the downbeat);
-- either the next analysed section with a bar countdown (e.g. `DROP 4`, orange
-  when two bars or fewer remain) or, without segments, the phrase number (`PH 12`).
+DjEngine::beatDisplayInfo reads the audible playhead and a shared immutable
+marker snapshot. PhraseCounter.h performs a binary search with half a sample
+of boundary tolerance. A seek, loop wrap, cue jump or reversal re-evaluates
+the same timeline. No previous deck counter is carried forward.
 
-While track analysis is running, its percentage and progress bar temporarily
-replace the phrase counter, including when a provisional BPM tag is available.
-The counter returns when analysis ends. A thin orange bar above this area shows
-the current deck's stem-separation progress; a pulsing dash indicates that the
-job is queued. Hovering over the bar shows its status and percentage.
+Storage still uses contiguous bar numbers, with zero preceding bar one.
+The old UI treated zero as the last bar of an eight-bar phrase. The waveform
+also hid non-positive bars. The shared display conversion now shows
+**−2, −1, 1, 2**. A pickup in stored bar zero belongs to display bar −1.
+Positive imported numbers survive unchanged. The conversions never affect
+Sync, cue times, loops, database values or export.
 
-## Data flow
+Explicit pre-roll beats are authoritative. For a grid starting with bar one
+within one beat of audio start, the renderer and counter can extend the first
+interval into negative transport time. These are display-only count-in marks.
+Unmarked silence in the file before the first beat stays neutral.
 
-`DjEngine::beatDisplayInfo()` (`src/deck/DjEngineTransport.cpp`) computes the beat
-position from the elastic beat grid (or anchor + BPM), and uses the pure helpers in
-`src/deck/PhraseCounter.h`:
+The deck shows four beat indicators when the current section lacks phrase
+annotations. With annotations, the eight blocks represent progress through
+the detected span, which can have any length. Local bars reset at its
+boundary, independently of global numbering. The current representation
+supports four beats per bar. Estimated bar alignment does not create trusted
+downbeat flags in the stored grid. A section countdown rounds remaining beats
+up to whole bars. During analysis the progress display takes precedence.
 
-- `fromBar()` maps a bar number to phrase number / bar-in-phrase (handles pre-roll bars);
-- `locateSegment()` finds current and next track segment (order independent);
-- `barsUntil()` rounds the beat distance to the next segment up to whole bars.
-
-Returned fields: `valid`, `beatInBar`, `barNumber`, `barInPhrase`, `phraseNumber`,
-`barsPerPhrase`, `segmentLabel`, `nextSegmentLabel`, `barsToNextSegment` (-1 = none).
-
-Phrases are counted from the grid anchor in fixed 4/4, 8-bar units; tracks whose
-first downbeat is not a phrase start will show offset phrases.
-
-Tests: `tests/deck/phrase_counter_tests.cpp` (ctest `phrase_counter`).
+Run the phrase_counter, qml_component, deck_transport and ci_runtime_smoke
+tests to exercise marker boundaries, settings, USB reloads and publication.

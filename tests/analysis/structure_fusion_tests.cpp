@@ -76,7 +76,38 @@ void checkLiveTimeline()
     stem->markAllFinal();
     vocal::StemSource source;
     source.live = [stem] { return stem; };
-    const auto timeline = vocal::readTimeline(source, rate, length, [] { return true; });
+    std::size_t received = 0;
+    const auto timeline = vocal::readTimeline(source, rate, length, [] { return true; },
+        [&](auto samples) { received += samples.size(); });
+    expect(timeline.completePcm && received == stem->rawSamples().size(), "all live PCM reached the consumer");
+    expect(!vocal::readTimeline(source, rate, length, [] { return false; }, [](auto) {}).completePcm,
+           "cancelled live PCM must be discarded");
+    std::vector<BeatMarker> grid;
+    for (int i = 0; i <= 16; ++i) {
+        BeatMarker beat;
+        beat.positionSec = i * .5;
+        beat.isDownbeat = i%4 == 0;
+        beat.beatInBar = i%4+1;
+        grid.push_back(beat);
+    }
+    TrackSegment part;
+    part.label = "Chorus";
+    part.endTime = 8;
+    addVocalPhrases(part, grid, timeline);
+    expect(part.phraseStarts == QVector<double>{4.} && part.label == "Chorus",
+           "isolated vocal entry marks an interior phrase while preserving function");
+    part.phraseStarts = {3.8};
+    addVocalPhrases(part, grid, timeline);
+    expect(part.phraseStarts == QVector<double>{3.8}, "preserve a nearby off-grid phrase");
+    part.phraseStarts.clear();
+    auto chopped = timeline;
+    for (std::size_t i = 0; i < chopped.frames.size(); ++i)
+        chopped.frames[i].active = i%6 == 0 && chopped.frames[i].start >= 4;
+    addVocalPhrases(part, grid, chopped);
+    expect(part.phraseStarts.empty(), "vocal chops should not cut phrases");
+    grid[8].isDownbeat = false;
+    addVocalPhrases(part, grid, timeline);
+    expect(part.phraseStarts.empty(), "unsupported bar phase cannot create a vocal phrase");
     expect(timeline.summarize(0, 3.9).state == vocal::State::Instrumental,
            "vocal stem stays aligned before the entry");
     const auto beat = timeline.summarize(4.5, 5);

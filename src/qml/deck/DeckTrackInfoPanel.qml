@@ -440,9 +440,13 @@ Item {
                     anchors.left: parent.left
                     anchors.bottom: parent.bottom
                     anchors.bottomMargin: root.valuePx(4, 3)
-                    text: (root.engine && root.engine.trackKey ? root.engine.trackKey : "—")
-                          + (root.engine && root.engine.quantizeEnabled ? " · QNT" : "")
-                    color: root.engine && root.engine.quantizeEnabled ? root.functionOrange : root.secondaryText
+                    textFormat: Text.StyledText
+                    text: (root.engine && root.engine.trackKey
+                              ? "<font color='" + UiTheme.camelotColor(root.engine.trackKey) + "'>" + root.engine.trackKey + "</font>"
+                              : "—")
+                          + (root.engine && root.engine.quantizeEnabled
+                              ? " · <font color='" + root.functionOrange + "'>QNT</font>" : "")
+                    color: root.secondaryText
                     font.pixelSize: root.valuePx(11, 9)
                     font.weight: Font.DemiBold
                     font.letterSpacing: 0.5
@@ -471,9 +475,15 @@ Item {
                 // Analysed phrase progress together with the next section countdown.
                 Row {
                     id: phraseCounter
+                    property int gridRevision: 0
+                    Connections {
+                        target: root.engine ? root.engine.trackData : null
+                        function onBeatgridChanged() { phraseCounter.gridRevision++ }
+                    }
                     objectName: "deckPhraseCounter"
                     readonly property var info: {
                         var _position = root.displayedPlaybackSeconds
+                        var _revision = gridRevision
                         var _segments = root.engine ? root.engine.currentSegments : null
                         return root.hasTrack && root.engine && root.engine.beatDisplayInfo
                             ? root.engine.beatDisplayInfo() : ({ valid: false })
@@ -494,6 +504,7 @@ Item {
                         objectName: "deckPhraseLabel"
                         anchors.verticalCenter: parent.verticalCenter
                         text: !phraseCounter.info.valid ? ""
+                            : phraseCounter.info.barNumber < 0 ? qsTr("BAR %1").arg(phraseCounter.info.barNumber)
                             : phraseCounter.hasNext
                                 ? String(phraseCounter.info.nextSegmentLabel).toUpperCase() + " " + phraseCounter.info.barsToNextSegment
                                 : phraseCounter.info.segmentLabel
@@ -509,12 +520,12 @@ Item {
                         anchors.verticalCenter: parent.verticalCenter
                         spacing: 2
                         Repeater {
-                            model: 8
+                            model: phraseCounter.analysedPhrase ? 8 : 4
                             Rectangle {
                                 required property int index
                                 readonly property int bar: phraseCounter.analysedPhrase
                                     ? Math.min(8, 1 + Math.floor(8 * phraseCounter.info.analysisPhraseProgress))
-                                    : phraseCounter.info.valid ? phraseCounter.info.barInPhrase : 0
+                                    : phraseCounter.info.valid ? phraseCounter.info.beatInBar : 0
                                 width: root.valuePx(7, 4)
                                 height: root.valuePx(10, 6)
                                 color: index + 1 < bar ? Qt.darker(root.deckAccent, 1.8)

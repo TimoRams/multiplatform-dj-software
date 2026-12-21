@@ -4,26 +4,88 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <span>
 #include <vector>
 
 namespace brockdj::phrase {
 
 inline constexpr int kBeatsPerBar = 4;
-inline constexpr int kBarsPerPhrase = 8;
+// Storage uses contiguous numbers for timing arithmetic. The DJ-facing
+// count-in has no bar zero. Never feed these numbers back into transport.
+inline constexpr int displayBar(int number) noexcept
+{
+    return number > 0 || number == std::numeric_limits<int>::min() ? number : number - 1;
+}
 
-struct PhrasePosition {
-    int phraseNumber = 1; // 1-based; pre-roll gives 0, -1, …
-    int barInPhrase = 1;  // 1..kBarsPerPhrase
+// Analysed grids often omit the physical pre-roll. Count back from a
+// supported first bar only when it is close to audio start. Never write these
+// display-only beats into the stored grid, Sync, or an exported track.
+template<class Grid>
+double countInPeriod(const Grid& grid) noexcept
+{
+    if (grid.size() < 2 || grid.front().barNumber != 1 || grid.front().beatInBar != 1
+        || grid.front().positionSec < 0 || grid[1].beatInBar != 2)
+        return 0;
+    const auto period = grid[1].positionSec - grid.front().positionSec;
+    return period >= .1 && period <= 3 && grid.front().positionSec < period ? period : 0;
+}
+
+struct Counter {
+    int beat = 0;
+    int bar = 0;
+    double originSeconds = 0;
 };
 
-// barNumber is 1-based from the anchor downbeat (bar 0, -1 … during pre-roll).
-inline PhrasePosition fromBar(int barNumber) noexcept
+template<class Grid>
+Counter counterAt(const Grid& grid, double position, double sampleRate) noexcept
 {
-    const int zeroBased = barNumber - 1;
-    const int phrase = zeroBased >= 0 ? zeroBased / kBarsPerPhrase
-                                      : -((-zeroBased + kBarsPerPhrase - 1) / kBarsPerPhrase);
-    return {phrase + 1, zeroBased - phrase * kBarsPerPhrase + 1};
+    if (!std::isfinite(position) || grid.size() < 2)
+        return {};
+    const double epsilon = sampleRate >= 8000 ? 0.5 / sampleRate : 1e-8;
+    if (position < 0) {
+        const double period = countInPeriod(grid);
+        if (period > 0) {
+            const double index = std::floor((position - grid.front().positionSec + epsilon) / period);
+            if (index < -10000) return {};
+            const int pulse = std::min(-1, int(index));
+            const int bar = int(std::floor(double(pulse) / kBeatsPerBar));
+            return {1 + pulse - bar * kBeatsPerBar, bar, grid.front().positionSec};
+        }
+    }
+    const auto after = std::upper_bound(grid.begin(), grid.end(), position + epsilon,
+        [](double t, const auto& b) { return t < b.positionSec; });
+    // Do not generate imaginary markers in a silent intro. A real pickup or
+    // explicit pre-roll marker, however, counts towards the first downbeat.
+    if (after == grid.begin()) return {};
+    const auto& marker = *(after - 1);
+    if (marker.beatInBar < 1 || marker.beatInBar > kBeatsPerBar)
+        return {};
+    const double period = grid.back().positionSec - grid[grid.size()-2].positionSec;
+    if (after == grid.end() && position + epsilon >= marker.positionSec + period)
+        return {};
+    const auto first = std::lower_bound(grid.begin(), grid.end(), 0.0,
+        [](const auto& b, double t) { return b.positionSec < t; });
+    auto origin = first;
+    while (origin != grid.end() && origin - first < kBeatsPerBar && origin->beatInBar != 1)
+        ++origin;
+    if (origin == grid.end() || origin->beatInBar != 1) return {};
+    return {marker.beatInBar, displayBar(marker.barNumber), origin->positionSec};
+}
+
+struct PhrasePosition {
+    int bar = 0;
+    int length = 0;
+    double progress = 0;
+};
+
+inline PhrasePosition withinPhrase(double beginBeat, double endBeat, double beat) noexcept
+{
+    if (!(beginBeat <= beat && beat < endBeat) || !std::isfinite(endBeat - beginBeat))
+        return {};
+    return {1 + int(std::floor((beat - beginBeat) / kBeatsPerBar + 1e-8)),
+            std::max(1, int(std::ceil((endBeat - beginBeat) / kBeatsPerBar - 1e-6))),
+            (beat - beginBeat) / (endBeat - beginBeat)};
 }
 
 struct SegmentStart {

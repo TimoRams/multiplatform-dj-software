@@ -2,6 +2,8 @@
 #include "analysis/internal/FeatureAnalysis.h"
 #include "analysis/internal/BeatAnalysis.h"
 #include <juce_dsp/juce_dsp.h>
+#include "audio/formats/AnalysisRead.h"
+#include "stems/StemTrackData.h"
 #include <iostream>
 #include <cmath>
 #include <numbers>
@@ -108,6 +110,30 @@ bool timelineMatches(const analysis::BeatGridFitResult& grid, const std::vector<
 int main()
 {
     bool ok = true;
+    {
+        struct ShortMp3 : juce::AudioFormatReader {
+            ShortMp3() : AudioFormatReader(nullptr, "MP3 file") {
+                usesFloatingPointData = true;
+                numChannels = 1;
+                lengthInSamples = sampleRate = 44100;
+            }
+            int missing = 800;
+            bool readSamples(int* const* dest, int, int offset, juce::int64 start, int count) override {
+                auto* samples = reinterpret_cast<float*>(dest[0]) + offset;
+                for (int i = 0; i < count; ++i)
+                    samples[i] = start+i < lengthInSamples-missing ? .3f : 0.f;
+                return start+count <= lengthInSamples-missing;
+            }
+        } reader;
+        juce::AudioBuffer<float> audio(2, 4100);
+        ok &= expect(brockdj::audio::readAnalysisBuffer(reader, audio, 40000, 4100)
+                     && audio.getSample(1, 3299)==.3f && audio.getSample(1, 3300)==0.f,
+                     "MP3 tail lost valid samples or mono channel duplication");
+        reader.missing = 3000;
+        ok &= expect(!brockdj::audio::readAnalysisBuffer(reader, audio, 40000, 4100),
+                     "A long decode failure was accepted as padding");
+    }
+
     {
         std::mt19937_64 random(0xb10cULL);
         std::uniform_real_distribution<double> time(0.0, 3600.0);
@@ -464,6 +490,84 @@ int main()
                      && rhythm.rms[treble] > 0.7f * rhythm.rms[bass]
                      && rhythm.lowEnergy[treble] < 0.1f * rhythm.lowEnergy[bass],
                      "broadband loudness remains audible in a bassless passage");
+    }
+    {
+        using namespace brockdj::stems;
+        for (const int rate : {22050, 44100, 48000}) {
+            const int length = rate * 5 + 13;
+            StemTrackData stem(17, rate, length);
+            for (int i = 0; i < length; ++i) {
+                const double t = i / double(rate);
+                const auto tone = [t](double hz) { return .13f * float(std::sin(2 * std::numbers::pi * hz * t)); };
+                const auto chord = tone(261.626) + tone(329.628) + tone(391.995);
+                stem.write(StoredStem::Melody, 0, i, chord);
+                stem.write(StoredStem::Melody, 1, i, -chord);
+                stem.write(StoredStem::Drums, 0, i, tone(277.183));
+            }
+            analysis::StemHarmony read(rate, length);
+            auto raw = std::span<const std::int16_t>(stem.rawSamples());
+            while (!raw.empty()) {
+                const auto chunk = raw.first(std::min<std::size_t>(raw.size(), 1507));
+                ok &= expect(!read.completeBlocks(), "incomplete planar source cannot provide key evidence");
+                read.append(chunk);
+                raw = raw.subspan(chunk.size());
+            }
+            const auto* blocks = read.completeBlocks();
+            ok &= expect(blocks && (*blocks)[0].size() == 2 && (*blocks)[0][0].energy > 0
+                         && (*blocks)[1][0].energy == 0 && (*blocks)[2][0].energy == 0,
+                         "stem ordering, chunk boundaries, drum exclusion and phase independence");
+            if (!blocks) continue;
+            analysis::ElectronicFeatures f;
+            f.chroma = (*blocks)[0][0].chroma;
+            ok &= expect(analysis::detectElectronicKey(f).camelot == "8B", "melody chroma preserves C major");
+        }
+    }
+    {
+        // A single weak parallel-minor reading between two stable C major
+        // passages is only bridged with independent supporting evidence.
+        analysis::ElectronicFeatures f;
+        f.rhythm.durationSec = 20;
+        std::array<double,36> major{};
+        major[0] = 1; major[12] = .8; major[21] = .85;
+        f.chroma = major;
+        f.localChroma.assign(5, major);
+        f.localChroma[2][9] = .8;
+        f.localChroma[2][12] = .55;
+        analysis::StemHarmony::Blocks support;
+        support[0].assign(5, {major, 1});
+        support[2].assign(5, {major, 1});
+        const auto plain = analysis::detectElectronicKey(f);
+        const auto fused = analysis::detectElectronicKey(f, &support);
+        ok &= expect(plain.evidence.value("regions").toList().size() == 2
+                     && fused.evidence.value("regions").toList().size() == 1
+                     && fused.evidence.value("stemBackedRepairs").toInt() == 1,
+                     "sustained stem evidence resolves an isolated ambiguous key");
+        support[2][2].energy = .00001;
+        ok &= expect(analysis::detectElectronicKey(f, &support).evidence.value("regions").toList().size() == 2,
+                     "weak vocal leakage cannot override a disputed block");
+        f.localChroma[2] = {};
+        support[2][2].energy = 1;
+        ok &= expect(analysis::detectElectronicKey(f, &support).evidence.value("regions").toList().size() == 2,
+                     "silent regions stay unknown");
+    }
+    {
+        GeneratedReader modulation(44100, 32, [](double t, int channel) {
+            double sample = 0;
+            const int root = t < 16 ? 0 : 7;
+            for (int note : {0, 4, 7}) {
+                const double hz = 130.81278265 * std::pow(2., (root + note) / 12.);
+                sample += .18 * std::sin(2 * std::numbers::pi * hz * t)
+                        + .03 * std::sin(4 * std::numbers::pi * hz * t);
+            }
+            return static_cast<float>(channel ? -sample : sample);
+        });
+        const auto key = analysis::detectElectronicKey(analysis::extractElectronicFeatures(modulation));
+        const auto regions = key.evidence.value("regions").toList();
+        ok &= expect(key.evidence.value("scores").toList().size() == 24 && regions.size() == 2
+            && regions.front().toMap().value("root").toInt() == 0
+            && regions.back().toMap().value("root").toInt() == 7
+            && regions.back().toMap().value("start").toDouble() == 16.,
+            "sustained antiphase C to G modulation preserves the regional keys");
     }
     for (int root = 0; root < 12; ++root)
     for (bool minor : {false, true}) {

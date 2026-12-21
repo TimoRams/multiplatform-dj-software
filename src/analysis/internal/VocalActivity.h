@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <span>
 #include <vector>
 
 namespace brockdj::stems { class StemTrackData; }
@@ -43,6 +44,7 @@ struct Summary {
 struct Timeline {
     std::vector<Frame> frames;
     const char* source = "unavailable";
+    bool completePcm = false;
     [[nodiscard]] Summary summarize(double start, double end) const;
 };
 
@@ -50,7 +52,8 @@ struct Timeline {
 // source-timeline intervals, including beats, bars and structural sections.
 void classifyFrames(std::vector<Frame>& frames);
 Timeline readTimeline(const StemSource& source, double rate, std::int64_t samples,
-                      const std::function<bool()>& cooperate);
+                      const std::function<bool()>& cooperate,
+                      const std::function<void(std::span<const std::int16_t>)>& pcm = {});
 const char* stateName(State state);
 
 } // namespace analysis::vocal

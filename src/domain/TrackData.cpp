@@ -92,6 +92,7 @@ analysis::AnalysisResult TrackData::createAnalysisSeed() const
     seed.beats = m_beatGrid;
     seed.phrases = m_segments;
     seed.detectedKey = m_detectedKey;
+    seed.keyEvidence = m_keyEvidence;
     seed.sections.beatGrid = m_beatAnalysisVersion;
     seed.sections.key = m_keyAnalysisVersion;
     seed.sections.phrase = m_phraseAnalysisVersion;
@@ -162,6 +163,7 @@ bool TrackData::applyAnalysisResult(const analysis::AnalysisResult& result, bool
         }
         if (!waveformOnly && !result.detectedKey.isEmpty()) {
             m_detectedKey = result.detectedKey;
+            m_keyEvidence = result.keyEvidence;
             m_keyAnalysisVersion = result.sections.key;
             m_keyFingerprint = result.keyFingerprint;
         }
@@ -648,12 +650,13 @@ void TrackData::setBpm(double bpm)
         emit beatgridChanged();
 }
 
-void TrackData::setKeyData(const QString& camelotKey)
+void TrackData::setKeyData(const QString& camelotKey, QVariantMap evidence)
 {
     assertOwnerThread();
     {
         QMutexLocker locker(&m_mutex);
         m_detectedKey  = camelotKey;
+        m_keyEvidence = std::move(evidence);
         m_isKeyAnalyzed = !camelotKey.isEmpty();
     }
     emit keyAnalyzed();
@@ -784,6 +787,7 @@ void TrackData::clear()
         m_confidence = {};
         m_beatGridInfo = {};
         m_detectedKey.clear();
+        m_keyEvidence.clear();
         m_beatFingerprint.clear(); m_keyFingerprint.clear();
         m_beatAnalysisVersion = 3; m_keyAnalysisVersion = 1; m_phraseAnalysisVersion = 1;
         m_isKeyAnalyzed = false;
