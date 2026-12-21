@@ -32,6 +32,8 @@ public:
         const auto b = material->texture->comparisonKey();
         if (a != b)
             return a < b ? -1 : 1;
+        if (nearest != material->nearest)
+            return nearest < material->nearest ? -1 : 1;
         for (int i = 0; i < 4; ++i) {
             if (gains[i] != material->gains[i])
                 return gains[i] < material->gains[i] ? -1 : 1;
@@ -44,6 +46,7 @@ public:
     QSGTexture* texture = nullptr;
     QVector4D gains {1, 1, 1, 1};
     QVector4D background;
+    float nearest = 0.0f;
 };
 
 class StemShader final : public QSGMaterialShader {
@@ -68,6 +71,7 @@ public:
         // Reuse the std140 padding before gains (offset 80).
         const float width = static_cast<float>(material->texture->textureSize().width());
         std::memcpy(bytes->data() + 68, &width, sizeof(width));
+        std::memcpy(bytes->data() + 72, &material->nearest, sizeof(float));
         std::memcpy(bytes->data() + 80, &material->gains, 16);
         std::memcpy(bytes->data() + 96, &material->background, 16);
         return true;
@@ -147,6 +151,14 @@ void StemWaveformTextureNode::setFiltering(QSGTexture::Filtering filtering)
         m_texture->setFiltering(filtering);
     if (m_plainNode)
         m_plainNode->setFiltering(filtering);
+    if (m_shaderNode) {
+        auto* material = static_cast<StemMaterial*>(m_shaderNode->material());
+        const float nearest = filtering == QSGTexture::Nearest ? 1.0f : 0.0f;
+        if (material->nearest != nearest) {
+            material->nearest = nearest;
+            m_shaderNode->markDirty(QSGNode::DirtyMaterial);
+        }
+    }
 }
 
 void StemWaveformTextureNode::setSourceRect(const QRectF& rect)

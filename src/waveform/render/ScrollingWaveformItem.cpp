@@ -1,5 +1,9 @@
 #include "ScrollingWaveformItem.h"
+#include <QFile>
+#include <QTextStream>
 #include "CueBadge.h"
+#include "deck/PhraseCounter.h"
+#include "domain/DomainTypes.h"
 
 #include "stems/StemWaveformOverlay.h"
 #include "StemWaveformAnimator.h"
@@ -910,11 +914,12 @@ void positionWaveformTile(waveform_render::StemWaveformTextureNode* node,
     const double left = (std::round(lineBegin * displayScale) - originPhysical) / dpr;
     const double right = (std::round(lineEnd * displayScale) - originPhysical) / dpr;
     node->setRect(QRectF(left, 0.0, std::max(0.0, right - left), height));
-    // Linear filtering is intentional even at the natural scale. Integer
-    // phases still sample texel centres exactly; fractional phases distribute
-    // a feature between its two neighbouring physical pixels without changing
-    // its total coverage or apparent width.
-    node->setFiltering(QSGTexture::Linear);
+    // A texture column that covers a whole number of physical pixels is drawn
+    // with nearest sampling: the bars stay crisp and move in whole pixels.
+    // Any other ratio (ladder cut while zooming) is interpolated.
+    const double ratio = displayScale / rasterScale;
+    const bool wholeMultiple = ratio >= 1.999 && std::abs(ratio - std::round(ratio)) < 1.0e-3;
+    node->setFiltering(wholeMultiple ? QSGTexture::Nearest : QSGTexture::Linear);
 }
 
 struct TextureUpload final {
@@ -1041,8 +1046,28 @@ std::vector<TrackData::BeatMarker> visibleBeatGrid(const TrackData& trackData,
             [](double second, const TrackData::BeatMarker& marker) {
                 return second < marker.positionSec;
             });
-        return {includeAdjacent && first != grid.cbegin() ? std::prev(first) : first,
-                includeAdjacent && last != grid.cend() ? std::next(last) : last};
+        std::vector<TrackData::BeatMarker> visible;
+        if (leftSec < 0 && first == grid.cbegin()) {
+            const double period = brockdj::phrase::countInPeriod(grid);
+            if (period > 0) {
+                const double start = std::max(leftSec, -TransportLimits::kPreRollSeconds);
+                const double origin = grid.front().positionSec;
+                const int firstBar = int(std::floor((start - origin) / (4 * period)));
+                for (int bar = firstBar; bar < 0; ++bar) {
+                    const double time = origin + bar * 4 * period;
+                    if (time < start || time > rightSec) continue;
+                    TrackData::BeatMarker marker;
+                    marker.positionSec = time;
+                    marker.isDownbeat = true;
+                    marker.barIndex = bar;
+                    marker.barNumber = bar + 1;
+                    visible.push_back(marker);
+                }
+            }
+        }
+        visible.insert(visible.end(), includeAdjacent && first != grid.cbegin() ? std::prev(first) : first,
+                       includeAdjacent && last != grid.cend() ? std::next(last) : last);
+        return visible;
     }
 
     std::vector<TrackData::BeatMarker> fallback;
@@ -1538,6 +1563,7 @@ void ScrollingWaveformItem::onTimelineScaleChanged()
 
 QSGNode* ScrollingWaveformItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData*)
 {
+    const auto traceFrameStart = std::chrono::steady_clock::now();
     QElapsedTimer paintNodeTimer;
     paintNodeTimer.start();
     // Records the worst whole-sync cost on scope exit, including every early
@@ -1608,6 +1634,7 @@ QSGNode* ScrollingWaveformItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNod
     const double pixelsPerLine = pixelsPerSecond
         / static_cast<double>(snapshot->linesPerSecond);
     double playheadSec = currentPlayheadSeconds();
+    const double rawPlayheadSec = playheadSec;
     double playbackRate = 0;
     double refreshHz = 0;
     const auto* clock = engine->displayPresentationClock();
@@ -1631,11 +1658,15 @@ QSGNode* ScrollingWaveformItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNod
     // physical pixel and nothing is resampled. Only while the scale is
     // actually moving do they fall back to the ladder grid, where a tempo
     // sweep repositions textures instead of discarding them.
+    // One texture column covers several physical pixels (about one logical
+    // pixel), so the waveform is built from sturdy bars that move cleanly.
+    const int columnPixels = waveform_render::waveformColumnPhysicalPixels(
+        dpr, pixelsPerLine * dpr);
+    const double columnScale = pixelsPerLine * dpr / columnPixels;
     const double rasterScale = waveform_render::selectRasterScale(
-        scene->rasterScaleTracker, pixelsPerLine * dpr);
+        scene->rasterScaleTracker, columnScale);
     m_lastRasterScale.store(rasterScale, std::memory_order_relaxed);
-    m_lastRasterDisplayScale.store(pixelsPerLine * dpr,
-                                   std::memory_order_relaxed);
+    m_lastRasterDisplayScale.store(columnScale, std::memory_order_relaxed);
 
     m_lastPlayheadSec.store(playheadSec, std::memory_order_relaxed);
     m_lastPixelsPerSecond.store(
@@ -2174,7 +2205,8 @@ QSGNode* ScrollingWaveformItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNod
                 markers.push_back({line, color, inset, topEnd, width});
                 if (bottomStart > topEnd)
                     markers.push_back({line, QColor(255, 255, 255, color.alpha() * 2 / 5),
-                                       topEnd, bottomStart, 1.0f});
+                                       topEnd, bottomStart,
+                                       waveform_render::markerPhysicalWidth(1.0, dpr)});
                 markers.push_back({line, color, bottomStart, gridHeight - inset, width});
             };
             const qreal labelBottom = waveform_render::physicalPixelSnap(
@@ -2199,7 +2231,7 @@ QSGNode* ScrollingWaveformItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNod
                                 QColor(200, 210, 223, halfBeat ? 135 : quarterBeat ? 90 : 65),
                                 verticalLayout.regularTickLength
                                     * (halfBeat ? 0.7f : quarterBeat ? 0.45f : 0.30f),
-                                halfBeat ? 2.0f : 1.0f);
+                                waveform_render::markerPhysicalWidth(halfBeat ? 1.5 : 1.0, dpr));
                         }
                     }
                 }
@@ -2217,11 +2249,11 @@ QSGNode* ScrollingWaveformItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNod
                 const QColor color = isDownbeat
                     ? QColor(242, 62, 72, 245)
                     : QColor(235, 240, 245, 132);
-                const float markerWidth = isDownbeat ? 4.0f : 3.0f;
+                const float markerWidth = waveform_render::markerPhysicalWidth(isDownbeat ? 2.5 : 1.5, dpr);
                 auto& markers = isDownbeat ? downbeats : regularBeats;
                 const double linePosition = beat.positionSec * snapshot->linesPerSecond;
                 appendTicks(markers, beat.positionSec, color, tickLength, markerWidth);
-                if (!isDownbeat || beat.barNumber < 1 || beat.positionSec < 0.0
+                if (!isDownbeat
                     || !labelSpacing.accept(x, labelGap))
                     continue;
                 // Bar identifiers may repeat in a sparse or imported grid.
@@ -2238,7 +2270,7 @@ QSGNode* ScrollingWaveformItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNod
                     continue;
                 usedLabelSlots[slot] = true;
                 updateTimelineBadge(
-                    scene->downbeatLabels[slot], {linePosition, Qt::white, QString::number(beat.barNumber)},
+                    scene->downbeatLabels[slot], {linePosition, Qt::white, QString::number(brockdj::phrase::displayBar(beat.barNumber))},
                     window(), scene->timeline, scene->loopEdges, scene->renderOriginLine,
                     pixelsPerLine, dpr, labelBottom, scene->downbeatLabelTexts[slot],
                     scene->downbeatLabelColors[slot], scene->downbeatLabelRects[slot],
@@ -2420,13 +2452,41 @@ QSGNode* ScrollingWaveformItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNod
         scene->loopAppearance = loopAppearance;
     }
 
-    // The visual clock is continuous. Keeping its translation continuous as
-    // well avoids the 1-pixel stop/start cadence that made dense waveforms and
-    // beat ticks shimmer during playback. Feathered line edges provide stable
-    // coverage while the shared timeline moves between physical pixels.
-    const double timelineTranslation = waveform_render::smoothTimelineTranslation(
+    // Snap the shared timeline to whole physical pixels. A fractional shift
+    // makes linear texture filtering blend neighbouring columns, so the
+    // waveform and grid ticks pulse between crisp/bright and soft/dim while
+    // scrolling. On the pixel grid every frame has identical contrast.
+    const double timelineTranslation = waveform_render::pixelSnappedTimelineTranslation(
         bounds.width(), playheadLine, scene->renderOriginLine, pixelsPerLine, dpr,
         playheadPosition());
+    // Opt-in frame trace for diagnosing scrolling jitter on real hardware:
+    // BROCKDJ_WAVEFORM_TRACE=/path/file.csv, one row per rendered frame.
+    if (static const QByteArray tracePath = qgetenv("BROCKDJ_WAVEFORM_TRACE"); !tracePath.isEmpty()) {
+        static QFile traceFile;
+        static QTextStream trace;
+        if (!traceFile.isOpen()) {
+            traceFile.setFileName(QString::fromLocal8Bit(tracePath));
+            if (traceFile.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) {
+                trace.setDevice(&traceFile);
+                trace << "t,item,refreshHz,rawSec,shownSec,rate,rasterScale,displayScale,transSmooth,transSnapped,"
+                         "rebuild,outsideGuard,rasterChanged,tilesReady,tempo,dpr,width,updateMs\n";
+            }
+        }
+        if (traceFile.isOpen()) {
+            const double t = std::chrono::duration<double>(
+                std::chrono::steady_clock::now().time_since_epoch()).count();
+            trace.setRealNumberPrecision(9);
+            trace << t << ',' << quintptr(this) << ',' << refreshHz << ',' << rawPlayheadSec << ','
+                  << playheadSec << ',' << playbackRate << ',' << rasterScale << ',' << pixelsPerLine * dpr << ','
+                  << waveform_render::smoothTimelineTranslation(bounds.width(), playheadLine,
+                         scene->renderOriginLine, pixelsPerLine, dpr, playheadPosition())
+                  << ',' << timelineTranslation << ',' << int(rebuild) << ',' << int(outsideGuard) << ','
+                  << int(rasterScaleChanged) << ',' << int(tilesReady) << ',' << tempoRatio() << ','
+                  << dpr << ',' << bounds.width() << ','
+                  << std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - traceFrameStart).count() << '\n';
+            trace.flush();
+        }
+    }
     if (loopVisible && loopTabHeight >= 14.0f) {
         const double left = std::max(-timelineTranslation,
             waveform_render::snappedTimelineX(loopInLine, scene->renderOriginLine, pixelsPerLine, dpr));
@@ -2473,8 +2533,10 @@ QSGNode* ScrollingWaveformItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNod
     scene->timeline->setMatrix(transform);
     scene->timeline->markDirty(QSGNode::DirtyMatrix);
     m_transformUpdateCount.fetch_add(1, std::memory_order_relaxed);
+    // The tracker works in column units (one column may span several physical
+    // pixels), so compare against the same unit it was fed.
     if (waveform_render::rasterScaleSettlePending(scene->rasterScaleTracker,
-                                                  pixelsPerLine * dpr)) {
+                                                  columnScale)) {
         scheduleTileUpdate();
     }
     const auto hasVisibleTile = [](const auto& nodes) {
@@ -2520,8 +2582,6 @@ QVariantList ScrollingWaveformItem::beatLabels() const
             + (beat.positionSec - playheadSec) * pixelsPerSecond;
         if (x < 0.0 || x > width)
             continue;
-        if (beat.positionSec < 0.0 || (isDownbeat && beat.barNumber < 1))
-            continue;
         if (isDownbeat
                 ? !downbeatSpacing.accept(x, kDownbeatTickGap)
                     || !labelSpacing.accept(x, labelGap)
@@ -2530,7 +2590,7 @@ QVariantList ScrollingWaveformItem::beatLabels() const
         QVariantMap marker;
         marker.insert(QStringLiteral("x"), x);
         marker.insert(QStringLiteral("text"),
-                      QString::number(isDownbeat ? beat.barNumber : beat.beatInBar));
+                      QString::number(isDownbeat ? brockdj::phrase::displayBar(beat.barNumber) : beat.beatInBar));
         marker.insert(QStringLiteral("isDownbeat"), isDownbeat);
         result.push_back(marker);
     }

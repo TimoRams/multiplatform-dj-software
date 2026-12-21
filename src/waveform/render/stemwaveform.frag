@@ -6,6 +6,7 @@ layout(std140, binding = 0) uniform buf {
     mat4 qt_Matrix;
     float qt_Opacity;
     float textureWidth;
+    float nearest;
     vec4 gains;
     vec4 background;
 };
@@ -36,9 +37,17 @@ void main()
     float ratio = total > 0.000001
         ? clamp(sqrt(dot(stemEnergy, gains * gains) / total), 0.0, 1.0) : 1.0;
     vec4 bg = vec4(background.rgb * background.a, background.a);
-    float pixel = uv.x * textureWidth - 0.5;
-    float left = floor(pixel) + 0.5;
-    float t = fract(pixel);
+    float left;
+    float t;
+    if (nearest > 0.5) {
+        // Each texture column covers whole physical pixels: no interpolation.
+        left = floor(uv.x * textureWidth) + 0.5;
+        t = 0.0;
+    } else {
+        float pixel = uv.x * textureWidth - 0.5;
+        left = floor(pixel) + 0.5;
+        t = fract(pixel);
+    }
     vec4 a = column(left / textureWidth, ratio, bg);
     vec4 b = column((left + 1.0) / textureWidth, ratio, bg);
     vec4 result = mix(a, b, t);

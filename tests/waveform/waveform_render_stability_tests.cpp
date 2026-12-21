@@ -252,6 +252,23 @@ int main()
                       "timeline transform must preserve subpixel phases");
     }
 
+    // The item scrolls on whole physical pixels so columns and ticks keep a
+    // constant contrast; every frame must land exactly on the pixel grid and
+    // never differ from the smooth clock by more than half a pixel.
+    for (const double dpr : {1.0, 1.25, 1.5, 2.0}) {
+        for (int frame = 0; frame < 240; ++frame) {
+            const double smooth = waveform_render::smoothTimelineTranslation(
+                638.75, static_cast<double>(frame), 0.0, 0.2875, dpr);
+            const double snapped = waveform_render::pixelSnappedTimelineTranslation(
+                638.75, static_cast<double>(frame), 0.0, 0.2875, dpr);
+            const double physical = snapped * dpr;
+            ok &= require(std::abs(physical - std::round(physical)) < 1e-9,
+                          "snapped timeline translation lies on a physical pixel");
+            ok &= require(std::abs(snapped - smooth) * dpr <= 0.5 + 1e-9,
+                          "snapped translation stays within half a pixel of the clock");
+        }
+    }
+
     // Every available physical pixel gets one audio aggregate. Zoom and DPR may
     // change which source frames a column folds, but never insert an artificial
     // alternating gap or change density across adjacent render chunks.

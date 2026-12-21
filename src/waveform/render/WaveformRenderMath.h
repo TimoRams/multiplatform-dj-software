@@ -258,6 +258,48 @@ inline double smoothTimelineTranslation(double width,
         - (playheadLine - originLine) * pixelsPerLine;
 }
 
+// Width of one waveform column in physical pixels. A column of a single
+// physical pixel is only half a logical pixel wide on a 2x display; such hair
+// lines shimmer while they move. Use roughly one logical pixel per column
+// (2 physical pixels at 2x), and fall back to one column per physical pixel
+// once the view is zoomed in so far that a single line already is that wide.
+inline int waveformColumnPhysicalPixels(double devicePixelRatio,
+                                        double physicalPixelsPerLine) noexcept
+{
+    const int columns = std::max(1, static_cast<int>(std::lround(std::max(1.0, devicePixelRatio))));
+    return physicalPixelsPerLine >= 2.0 * columns ? 1 : columns;
+}
+
+// Physical width of a vertical marker for a width given in logical pixels.
+// The width is always odd: a marker is centred on a pixel centre, so an even
+// width would end on pixel boundaries and blur both edges.
+inline float markerPhysicalWidth(double logicalWidth, double devicePixelRatio) noexcept
+{
+    int width = std::max(1, static_cast<int>(std::lround(
+        logicalWidth * std::max(1.0, devicePixelRatio))));
+    if (width % 2 == 0)
+        ++width;
+    return static_cast<float>(width);
+}
+
+// Translation snapped to whole physical pixels. Waveform columns and beat ticks
+// then always land exactly on the pixel grid, so linear texture filtering never
+// blends neighbouring columns and the picture keeps constant contrast and
+// brightness while it scrolls. The fractional variant above makes every feature
+// pulse between crisp and blurred as it sweeps across pixel boundaries.
+inline double pixelSnappedTimelineTranslation(double width,
+                                              double playheadLine,
+                                              double originLine,
+                                              double pixelsPerLine,
+                                              double devicePixelRatio,
+                                              double playheadPosition = 0.5) noexcept
+{
+    const double dpr = std::max(1.0, devicePixelRatio);
+    return std::round(smoothTimelineTranslation(width, playheadLine, originLine,
+                                                pixelsPerLine, dpr, playheadPosition) * dpr)
+        / dpr;
+}
+
 // A rigid vertical marker line (a beat/downbeat tick) has no waveform-style
 // envelope to hide sub-pixel phase in: centring its feathered core on a
 // physical-pixel centre is what keeps it a constant, fully-opaque width every
