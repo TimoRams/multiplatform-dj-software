@@ -33,6 +33,7 @@ public:
         analysis::AnalysisSectionVersions sectionVersions;
         bool hasSectionVersions = false;
         QString beatFingerprint, keyFingerprint;
+        QVariantMap keyEvidence;
         TrackData::ConfidenceInfo confidence;
         TrackData::BeatGridInfo beatGridInfo;
         std::vector<TrackData::BeatMarker> beatGrid;
@@ -179,10 +180,10 @@ public:
     // bitrateKbps, isAnalyzed, filePath, genre, album, rating, energy, color, notes, playCount} ordered by position.
     Q_INVOKABLE QVariantList getPlaylistTracks(const QString& playlistId) const;
     Q_INVOKABLE QVariantList getAllTrackAnalysisItems(bool includeAnalyzed = false) const;
-    Q_INVOKABLE QVariantList getPlaylistAnalysisItems(const QString& playlistId,
     // One row per track (title, artist, album, genre, key, comment, bpm, durationSec,
     // bitrateKbps, rating, color, path) for BROCKDJ Link library sharing.
     [[nodiscard]] QVariantList linkCatalog() const;
+    Q_INVOKABLE QVariantList getPlaylistAnalysisItems(const QString& playlistId,
                                                       bool includeAnalyzed = false) const;
     Q_INVOKABLE bool isTrackInPlaylist(const QString& playlistId, const QString& trackId) const;
     Q_INVOKABLE int getPlaylistTrackCount(const QString& playlistId) const;
@@ -263,12 +264,24 @@ public:
 
     // Wire up the table model so it auto-refreshes after mutations.
     void setTableModel(LibraryTableModel* model);
+    Q_INVOKABLE void playerEditStored(const QString& trackId, bool grid)
+    {
+        scheduleBackupSync();
+        if (grid) {
+            emit libraryAnalysisStored(trackId);
+            emit analysisUpdated(trackId);
+        } else {
+            emit playerCuesStored(trackId);
+            emit trackCuesChanged(trackId);
+        }
+    }
 
 signals:
     void trackAdded(const QString& trackId);
     void libraryAnalysisStored(const QString& trackId);
     void libraryAnalysisPersistenceFinished(quint64 requestId, bool success, const QString& error);
     void analysisUpdated(const QString& trackId);
+    void playerCuesStored(const QString& trackId);
     void trackCuesChanged(const QString& trackId);
     void mirroredDatabaseStatusChanged();
     void recoveryWarningNeededChanged();
@@ -341,5 +354,5 @@ private:
     bool m_sessionDirty = false;
     bool m_recoveryWarningNeeded = false;
 
-    static constexpr int kSchemaVersion = 19;
+    static constexpr int kSchemaVersion = 20;
 };

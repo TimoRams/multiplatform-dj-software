@@ -96,7 +96,7 @@ ParsedRbUsb stageRbUsbImport(const QString& mountPath, const QString& destinatio
         || !QFileInfo(target).isDir()
         || (!QDir::isAbsolutePath(relativeTarget) && relativeTarget != ".."
             && !relativeTarget.startsWith("../"))) {
-        result.error = QStringLiteral("Wähle einen Zielordner außerhalb des Quell-Sticks.");
+        result.error = QStringLiteral("Choose a target folder outside the source drive.");
         return result;
     }
     const auto pendingWrite = [&source] {
@@ -106,7 +106,7 @@ ParsedRbUsb stageRbUsbImport(const QString& mountPath, const QString& destinatio
             || QFileInfo(modern + QStringLiteral("-journal")).size() > 0;
     };
     if (pendingWrite()) {
-        result.error = QStringLiteral("Auf dem RB-USB-Stick ist eine laufende oder unterbrochene Änderung offen.");
+        result.error = QStringLiteral("The RB USB drive has a running or interrupted change.");
         return result;
     }
 
@@ -153,7 +153,7 @@ ParsedRbUsb stageRbUsbImport(const QString& mountPath, const QString& destinatio
         const QString copy = result.audioDirectory->filePath(QString::number(track.id) + u'.' + suffix);
         QFile input(audio);
         if (!input.copy(copy) || QFileInfo(copy).size() != size || QFileInfo(audio).size() != size) {
-            result.error = QStringLiteral("Audiodatei konnte nicht vollständig kopiert werden: %1").arg(track.title);
+            result.error = QStringLiteral("The audio file could not be fully copied: %1").arg(track.title);
             return result;
         }
 
@@ -181,11 +181,11 @@ ParsedRbUsb stageRbUsbImport(const QString& mountPath, const QString& destinatio
         result.library.tracks.append(std::move(local));
     }
     if (result.library.tracks.isEmpty()) {
-        result.error = QStringLiteral("Auf dem RB-USB-Stick wurden keine kopierbaren Tracks gefunden.");
+        result.error = QStringLiteral("No copyable tracks were found on the RB USB drive.");
         return result;
     }
     if (revision != indexRevision() || pendingWrite()) {
-        result.error = QStringLiteral("Die RB-USB-Library wurde während des Imports geändert. Starte den Import erneut, sobald der Sync abgeschlossen ist.");
+        result.error = QStringLiteral("The RB USB library changed during the import. Start the import again once the sync has finished.");
         return result;
     }
     result.library.playlists = usbPlaylistTree(parsed.index);

@@ -281,7 +281,7 @@ bool readPlaylistFile(const QString& path, QList<PlaylistFileEntry>& entries, QS
     case PlaylistFileFormat::Unknown:
         break;
     }
-    setError(error, QStringLiteral("Unbekanntes Playlist-Format"));
+    setError(error, QStringLiteral("Unknown playlist format"));
     return false;
 }
 

@@ -62,10 +62,10 @@ ImportedMetadata readMetadata(const PlaylistFileEntry& entry)
 QString LibraryDatabase::exportPlaylistToFile(const QString& playlistId, const QString& fileUrlOrPath)
 {
     if (!m_db.isOpen() || playlistId.isEmpty())
-        return QStringLiteral("Bibliothek nicht verfügbar");
+        return QStringLiteral("Library unavailable");
     QString path = localPathFromUrlOrPath(fileUrlOrPath);
     if (path.isEmpty())
-        return QStringLiteral("Kein Dateiname");
+        return QStringLiteral("No file name");
     if (QFileInfo(path).suffix().isEmpty())
         path += QStringLiteral(".m3u8");
 
@@ -85,7 +85,7 @@ QString LibraryDatabase::exportPlaylistToFile(const QString& playlistId, const Q
     QString error;
     if (!writePlaylistFile(path, entries, &error)) {
         qWarning() << "[LibraryDatabase] exportPlaylistToFile:" << path << error;
-        return error.isEmpty() ? QStringLiteral("Schreiben fehlgeschlagen") : error;
+        return error.isEmpty() ? QStringLiteral("Writing failed") : error;
     }
     return {};
 }
@@ -98,7 +98,7 @@ QVariantMap LibraryDatabase::importPlaylistFile(const QString& fileUrlOrPath, co
         return result;
     };
     if (!m_db.isOpen())
-        return fail(QStringLiteral("Bibliothek nicht verfügbar"));
+        return fail(QStringLiteral("Library unavailable"));
 
     const QString path = localPathFromUrlOrPath(fileUrlOrPath);
     QList<PlaylistFileEntry> entries;
@@ -109,7 +109,7 @@ QVariantMap LibraryDatabase::importPlaylistFile(const QString& fileUrlOrPath, co
     const QString name = QFileInfo(path).completeBaseName();
     const QString playlistId = createPlaylist(name.isEmpty() ? QStringLiteral("Import") : name, parentId);
     if (playlistId.isEmpty())
-        return fail(QStringLiteral("Playlist konnte nicht angelegt werden"));
+        return fail(QStringLiteral("The playlist could not be created"));
 
     int imported = 0;
     int added = 0;

@@ -286,9 +286,9 @@ bool LibraryDatabase::relinkTrackFile(const QString& trackId, const QString& old
         watcher->deleteLater();
         QString error;
         if (replacement.isEmpty() || !QFileInfo(replacement).isFile()) {
-            error = tr("Die ausgewählte Audiodatei kann nicht gelesen werden.");
+            error = tr("The selected audio file cannot be read.");
         } else if (!m_db.transaction()) {
-            error = tr("Die Library-Datenbank ist gerade nicht verfügbar.");
+            error = tr("The library database is not available right now.");
         } else {
             QSqlQuery query(m_db);
             query.prepare(QStringLiteral(
@@ -304,7 +304,7 @@ bool LibraryDatabase::relinkTrackFile(const QString& trackId, const QString& old
             }
             if (!updated || !query.exec() || !m_db.commit()) {
                 m_db.rollback();
-                error = tr("Der Library-Eintrag wurde geändert oder die Datei ist bereits mit einem anderen Track verknüpft.");
+                error = tr("The library entry was changed or the file is already linked to another track.");
             }
         }
         if (error.isEmpty())

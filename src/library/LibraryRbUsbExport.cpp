@@ -32,21 +32,21 @@ QString validateTarget(const QDir& root, const QStorageInfo& volume, const QStri
     if (path.isEmpty() || !volume.isReady() || volume.isReadOnly()
         || path != QFileInfo(volume.rootPath()).canonicalFilePath()
         || path == QFileInfo(QStorageInfo::root().rootPath()).canonicalFilePath())
-        return QStringLiteral("Wähle einen beschreibbaren USB-Stick.");
+        return QStringLiteral("Choose a writable USB drive.");
 
     const auto format = volume.fileSystemType().toLower();
     if (format != "fat32" && format != "fat" && format != "vfat" && format != "msdos"
         && format != "exfat" && format != "hfs" && format != "hfsplus")
-        return QStringLiteral("Dieses Dateisystem ist für den Player-Export nicht freigegeben.");
+        return QStringLiteral("This file system is not approved for player export.");
 
     for (const auto& entry : root.entryList(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot)) {
         if (entry == ownStage)
             continue;
         if (entry.startsWith(QStringLiteral(".brockdj-rb-export-"), Qt::CaseInsensitive))
-            return QStringLiteral("Unvollständiger Export auf dem Stick. Bitte zuerst die Sicherung prüfen.");
+            return QStringLiteral("Incomplete export on the drive. Check the backup first.");
     }
     if (rekordbox::AnalysisWriter::hasPendingTransaction(root.path()))
-        return QStringLiteral("Offene USB-Änderungen. Bitte zuerst wiederherstellen.");
+        return QStringLiteral("Pending USB changes. Please restore them first.");
     return {};
 }
 
@@ -89,8 +89,8 @@ QString stageAndPublishUsb(const QString& mountPath, const RekordboxXmlLibrary& 
     const auto pdb = QStringLiteral("PIONEER/rekordbox/export.pdb");
     const auto modern = QStringLiteral("PIONEER/rekordbox/exportLibrary.db");
     const QStringList indexes = engine ? QStringList{engineusb::databasePath} : QStringList{pdb, modern};
-    const auto unsafe = QStringLiteral("Nur passende, von BrockDJ erstellte Player-Libraries können ergänzt werden.");
-    const auto changed = QStringLiteral("Die Library wurde während des Exports geändert. Bitte erneut versuchen.");
+    const auto unsafe = QStringLiteral("Only matching player libraries created by BrockDJ can be extended.");
+    const auto changed = QStringLiteral("The library changed during the export. Please try again.");
     if (selection.playlists.size() > 1 || (update && selection.playlists.isEmpty()))
         return unsafe;
     if (auto error = checkMount({}); !error.isEmpty())
@@ -169,7 +169,7 @@ QString stageAndPublishUsb(const QString& mountPath, const RekordboxXmlLibrary& 
             if (!sameSize.isEmpty()) {
                 const auto hash = digest(song.path);
                 if (hash.isEmpty())
-                    return QStringLiteral("Quelldatei nicht lesbar: %1").arg(song.title);
+                    return QStringLiteral("Source file not readable: %1").arg(song.title);
                 for (auto candidate : sameSize) {
                     if (!hashes.contains(candidate))
                         hashes[candidate] = digest(previous.tracks.at(previous.trackById.value(candidate)).audioPath);
@@ -204,21 +204,21 @@ QString stageAndPublishUsb(const QString& mountPath, const RekordboxXmlLibrary& 
     if (engine && !update) {
         QFile marker(stage.filePath(engineMarker));
         if (!marker.open(QIODevice::NewOnly | QIODevice::WriteOnly) || marker.write("BrockDJ", 7) != 7 || !marker.flush())
-            return QStringLiteral("Engine-Library konnte nicht gekennzeichnet werden.");
+            return QStringLiteral("The Engine library could not be marked.");
     }
     const auto check = engine ? engineusb::read(stage.path(), "export")
                               : rekordbox::DeviceSource{}.readIndexReadOnly(stage.path(), "export", false);
     const auto total = previous.tracks.size() + plan.tracks.size();
     if (!check.ok || check.index.tracks.size() != total || !matches(check.index.playlists, plan))
-        return QStringLiteral("Die exportierten Tracks oder Playlists konnten nicht bestätigt werden.");
+        return QStringLiteral("The exported tracks or playlists could not be verified.");
     for (const auto& t : check.index.tracks)
         if (t.id > previous.tracks.size() && (t.audioPath.isEmpty() || (!engine && t.analysisPath.isEmpty())))
-            return QStringLiteral("Der exportierte Titel ist unvollständig.");
+            return QStringLiteral("The exported track is incomplete.");
     if (!engine) {
         const auto legacy = rekordbox::PdbReader{}.readReadOnly(stage.filePath(pdb));
         if (!legacy.ok || legacy.tracks.size() != total || !matches(legacy.playlists, plan)
             || check.index.kind != rekordbox::DeviceLibraryKind::DeviceLibraryPlus)
-            return QStringLiteral("Die beiden rekordbox-Datenbanken stimmen nicht überein.");
+            return QStringLiteral("The two rekordbox databases do not match.");
     }
     if (const auto message = checkMount(QFileInfo(stage.path()).fileName()); !message.isEmpty())
         return message;
@@ -267,9 +267,9 @@ QString stageAndPublishUsb(const QString& mountPath, const RekordboxXmlLibrary& 
             restored &= QDir().rename(i->second, i->first);
         if (!restored) {
             stage.setAutoRemove(false);
-            return QStringLiteral("Wiederherstellung unvollständig. Sicherung aufbewahren: %1").arg(stage.path());
+            return QStringLiteral("Restore incomplete. Keep the backup: %1").arg(stage.path());
         }
-        return QStringLiteral("Export abgebrochen. Bereits vorhandene Dateien bleiben erhalten.");
+        return QStringLiteral("Export cancelled. Files that already exist are kept.");
     }
     return {};
 }
@@ -341,9 +341,9 @@ bool LibraryDatabase::exportRbUsbSelection(const QString& playlistId, const QStr
         const auto check = [&](const QString& stage) -> QString {
             const QStorageInfo current(root.absolutePath());
             if (current.device() != volume.device())
-                return QStringLiteral("Das Ziel-Laufwerk wurde gewechselt.");
+                return QStringLiteral("The target drive was changed.");
             if (!update && (root.exists("Engine Library") || root.exists("PIONEER") || root.exists("Contents")))
-                return QStringLiteral("Auf dem Ziel befinden sich bereits Library-Dateien.");
+                return QStringLiteral("The target already contains library files.");
             return validateTarget(root, current, stage);
         };
         const auto message = brockdj::library::stageAndPublishUsb(mountPath, library, engine, update, check);

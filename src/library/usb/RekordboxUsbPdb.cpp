@@ -245,7 +245,7 @@ Rows paginate(quint32 type, const Rows& rows)
 // dense page layout produced by this writer, never compact foreign exports.
 QString loadLegacyRows(const QString& path, Library& library)
 {
-    const auto error = QStringLiteral("Unbekanntes Device-Library-Layout. Keine Änderungen geschrieben.");
+    const auto error = QStringLiteral("Unknown device library layout. No changes were written.");
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly) || file.size() % pageSize)
         return error;
@@ -305,7 +305,7 @@ QString writeLegacyIndex(const QString& path, const Library& library)
         const quint32 first = 1 + 2 * type;
         auto data = paginate(type, tables[type]);
         if (data.isEmpty() && !tables[type].isEmpty())
-            return QStringLiteral("Ein Eintrag ist zu groß für die ältere Player-Library.");
+            return QStringLiteral("An entry is too large for the older player library.");
         pages[first] = indexPage(type, first, !data.isEmpty());
         lastUsedPage = std::max(lastUsedPage, qsizetype(first));
         quint32 current = first;

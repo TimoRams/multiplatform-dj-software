@@ -141,7 +141,7 @@ QString writeUsbLibrary(const QString& stagingPath, const brockdj::library::Reko
 {
     const QDir root(stagingPath);
     if (!root.mkpath(QStringLiteral("PIONEER/rekordbox")) || !root.mkpath(QStringLiteral("Contents/BrockDJ")))
-        return QStringLiteral("Die USB-Ordner konnten nicht angelegt werden.");
+        return QStringLiteral("The USB folders could not be created.");
 
     usb::Library library;
     library.date = QDate::currentDate().toString(Qt::ISODate);
@@ -153,7 +153,7 @@ QString writeUsbLibrary(const QString& stagingPath, const brockdj::library::Reko
         if (!error.isEmpty())
             return error;
         if (library.previousRows[0].size() != previous->tracks.size())
-            return QStringLiteral("Abweichende Tracklisten auf dem Stick.");
+            return QStringLiteral("Track lists on the drive do not match.");
         library.genres.resize(library.previousRows[1].size());
         library.artists.resize(library.previousRows[2].size());
         library.albums.resize(library.previousRows[3].size());
@@ -189,7 +189,7 @@ QString writeUsbLibrary(const QString& stagingPath, const brockdj::library::Reko
         track.fileType = fileType(suffix);
         if (!track.fileType || !original.isFile() || original.size() <= 0
             || original.size() > std::numeric_limits<quint32>::max())
-            return QStringLiteral("Die Audiodatei kann nicht auf den Player-Stick exportiert werden: %1")
+            return QStringLiteral("The audio file cannot be exported to the player drive: %1")
                 .arg(original.fileName());
         track.fileSize = quint32(original.size());
         const auto stem = QStringLiteral("%1").arg(track.id, 6, 10, QLatin1Char('0'));
@@ -198,7 +198,7 @@ QString writeUsbLibrary(const QString& stagingPath, const brockdj::library::Reko
         track.analysisPath = analysisPath(track.audioPath);
         for (int attempt = 1; analysisPaths.contains(track.analysisPath); ++attempt) {
             if (attempt > 1024)
-                return QStringLiteral("Für diesen Titel konnte kein eindeutiger Analysepfad erzeugt werden.");
+                return QStringLiteral("No unique analysis path could be created for this track.");
             track.fileName = stem + QLatin1Char('-') + QString::number(attempt) + QLatin1Char('.') + suffix;
             track.audioPath = QStringLiteral("/Contents/BrockDJ/") + track.fileName;
             track.analysisPath = analysisPath(track.audioPath);

@@ -1440,7 +1440,7 @@ void DeviceLibraryManager::workerLoop(bool localBrowser)
         }
         if (task.kind == WorkerTask::Kind::RestoreAudio) {
             const auto result = rekordbox::AnalysisWriter::hasPendingTransaction(task.mountPath)
-                ? rekordbox::ReadResult{false, tr("Stelle zuerst den unterbrochenen USB-Schreibvorgang in den Einstellungen wieder her.")}
+                ? rekordbox::ReadResult{false, tr("First restore the interrupted USB write in Settings.")}
                 : rekordbox::DeviceSource{}.restoreAudioFilename(
                     task.mountPath, task.deviceId, task.trackId,
                     [this] { return m_usbWriteAllowed->load(); }, task.replacementAudioPath);
@@ -1977,7 +1977,7 @@ QVariantMap DeviceLibraryManager::trackMap(const rekordbox::Track& track,
         exportedPath.replace(QLatin1Char('\\'), QLatin1Char('/'));
         const bool fatShortName = track.audioPath.endsWith(QLatin1String(".mp0"), Qt::CaseInsensitive);
         row.insert(QStringLiteral("usbPathRecovery"), tr("%1\nExport: %2\nDatei: %3").arg(
-            fatShortName ? tr("FAT-Kurzname") : tr("Zuordnung über Dateinamen"),
+            fatShortName ? tr("FAT short name") : tr("Matched by file name"),
             exportedPath.section(QLatin1Char('/'), -1),
             QFileInfo(track.audioPath).fileName()));
     }
@@ -2563,7 +2563,7 @@ void DeviceLibraryManager::setUsbLibraryAccess(bool readEnabled, bool writeEnabl
         for (const auto& session : std::as_const(m_usbEditSessions)) session->attached.store(false);
         m_usbEditSessions.clear();
         for (auto it = m_devices.begin(); it != m_devices.end(); ++it) {
-            if (it->kind == rekordbox::DeviceLibraryKind::LocalRb) continue;
+            if (it->kind == rekordbox::DeviceLibraryKind::LocalRb || it->link) continue;
             it->index.reset();
             it->scanGeneration = ++m_generation;
             it->scanning = false;
@@ -2828,7 +2828,7 @@ void DeviceLibraryManager::requestUsbEdits(const QString& sessionId, quint64 seq
 void DeviceLibraryManager::restoreAudioFilename(const QString& trackId, const QUrl& replacement)
 {
     if (!replacement.isEmpty() && !replacement.isLocalFile()) {
-        emit audioRestoreFinished(trackId, false, tr("Wähle eine lokal verfügbare Originaldatei."));
+        emit audioRestoreFinished(trackId, false, tr("Choose an original file that is available locally."));
         return;
     }
     auto device = m_devices.find(m_selectedDeviceId);
@@ -2836,17 +2836,17 @@ void DeviceLibraryManager::restoreAudioFilename(const QString& trackId, const QU
         && (device->volumeReadOnly
             || !rekordbox::DeviceSource::isAudioRepairVolumeWritable(device->mountPath))) {
         emit audioRestoreFinished(trackId, false,
-            tr("Der USB-Stick ist nur lesbar eingehängt. Am Stick kann erst wieder geschrieben werden, wenn das Betriebssystem ihn beschreibbar einhängt."));
+            tr("The USB drive is mounted read-only. It can only be written to once the operating system mounts it as writable."));
         return;
     }
     if (!m_usbWriteAllowed->load()) {
-        emit audioRestoreFinished(trackId, false, tr("Aktiviere zuerst den USB-Schreibzugriff in den Einstellungen."));
+        emit audioRestoreFinished(trackId, false, tr("First enable USB write access in Settings."));
         return;
     }
     if (device == m_devices.end() || !device->index || !device->ready
         || device->operationPending || device->scanning
         || device->pendingAnalysisReads || !device->index->trackBySourceAwareId.contains(trackId)) {
-        emit audioRestoreFinished(trackId, false, tr("Wähle den betroffenen Track auf einem verfügbaren, beschreibbaren USB-Stick."));
+        emit audioRestoreFinished(trackId, false, tr("Choose the affected track on an available, writable USB drive."));
         return;
     }
 
@@ -2863,7 +2863,7 @@ void DeviceLibraryManager::restoreAudioFilename(const QString& trackId, const QU
     ++m_pendingUsbWrites;
     ++device->pendingAnalysisReads;
     m_workerCondition.notify_one();
-    setStatusMessage(tr("USB-Dateiname wird wiederhergestellt…"));
+    setStatusMessage(tr("Restoring USB file name…"));
     publishDevices();
 }
 

@@ -202,10 +202,10 @@ QString writeAnalysis(const QDir& root, Track& track)
         juce::File(juce::String::fromUTF8(path.toUtf8().constData()))));
     if (!reader || !std::isfinite(reader->sampleRate) || reader->sampleRate < 1
         || reader->lengthInSamples <= 0 || reader->numChannels == 0)
-        return QStringLiteral("Die Audiodatei konnte nicht analysiert werden.");
+        return QStringLiteral("The audio file could not be analyzed.");
     const auto durationMs = 1000.0 * reader->lengthInSamples / reader->sampleRate;
     if (durationMs > 65535000)
-        return QStringLiteral("Die Audiodatei ist für die Player-Library zu lang.");
+        return QStringLiteral("The audio file is too long for the player library.");
 
     track.durationMs = quint32(std::llround(durationMs));
     track.sampleRate = quint32(reader->sampleRate);
@@ -214,7 +214,7 @@ QString writeAnalysis(const QDir& root, Track& track)
         : quint32(std::min(double(std::numeric_limits<quint32>::max()), track.fileSize * 8.0 / durationMs));
     const auto frames = readWaveform(*reader);
     if (frames.isEmpty())
-        return QStringLiteral("Die Waveform konnte nicht gelesen werden.");
+        return QStringLiteral("The waveform could not be read.");
 
     const auto beats = beatsFor(track);
     const auto waves = encodeWaveforms(frames);
@@ -238,7 +238,7 @@ QString writeAnalysis(const QDir& root, Track& track)
 
     const auto analysisPath = root.filePath(track.analysisPath.mid(1));
     if (!QDir().mkpath(QFileInfo(analysisPath).absolutePath()))
-        return QStringLiteral("Der Analyseordner konnte nicht angelegt werden.");
+        return QStringLiteral("The analysis folder could not be created.");
     const auto stem = analysisPath.chopped(3);
     for (const auto& entry : {std::pair{"DAT", &dat}, std::pair{"EXT", &ext}, std::pair{"2EX", &bands}}) {
         if (const auto error = writeFile(stem + QString::fromLatin1(entry.first), analysisFile(*entry.second));

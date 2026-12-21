@@ -208,7 +208,7 @@ bool LibraryDatabase::tryGetAnalysisData(const QString& trackId, AnalysisSnapsho
         "       COALESCE(beatgrid_user_modified, 0), "
         "       COALESCE(beatgrid_locked_by_user, 0), "
         "       COALESCE(analysis_section_versions, ''), "
-        "       COALESCE(beat_analysis_fingerprint, ''), COALESCE(key_analysis_fingerprint, '') "
+        "       COALESCE(beat_analysis_fingerprint, ''), COALESCE(key_analysis_fingerprint, ''), key_evidence "
         "FROM Tracks WHERE id = :id LIMIT 1");
     q.bindValue(":id", trackId);
 
@@ -239,6 +239,7 @@ bool LibraryDatabase::tryGetAnalysisData(const QString& trackId, AnalysisSnapsho
     snapshot.sectionVersions = analysis::AnalysisSectionVersions::fromStorageString(sectionStorage);
     snapshot.beatFingerprint = q.value(14).toString();
     snapshot.keyFingerprint = q.value(15).toString();
+    snapshot.keyEvidence = QJsonDocument::fromJson(q.value(16).toByteArray()).object().toVariantMap();
 
     QSqlQuery beatsQuery(m_db);
     beatsQuery.prepare(
@@ -467,7 +468,6 @@ QVariantMap LibraryDatabase::getTrackMeta(const QString& trackId) const
     return m;
 }
 
-QVariantList LibraryDatabase::getAllTrackAnalysisItems(bool includeAnalyzed) const
 QVariantList LibraryDatabase::linkCatalog() const
 {
     QVariantList result;
@@ -503,6 +503,7 @@ QVariantList LibraryDatabase::linkCatalog() const
     return result;
 }
 
+QVariantList LibraryDatabase::getAllTrackAnalysisItems(bool includeAnalyzed) const
 {
     QVariantList result;
     if (!m_db.isOpen())
@@ -1844,10 +1845,17 @@ QVariantList LibraryDatabase::evaluateSmartCollection(const QString& rulesJson) 
 
     QStringList whereClauses;
     QVariantList bindValues;
+    // An optional {"match":"any"} entry switches the rules from AND to OR.
+    // Older builds ignore it (no field), so saved lists stay readable.
+    bool matchAny = false;
 
     for (const QJsonValue& rv : doc.array()) {
         if (!rv.isObject()) continue;
         const QJsonObject rule = rv.toObject();
+        if (rule[QStringLiteral("match")].toString() == QStringLiteral("any")) {
+            matchAny = true;
+            continue;
+        }
         const QString field = rule[QStringLiteral("field")].toString();
         const QString op    = rule[QStringLiteral("op")].toString();
         const QJsonValue  val = rule[QStringLiteral("value")];
@@ -1879,6 +1887,11 @@ QVariantList LibraryDatabase::evaluateSmartCollection(const QString& rulesJson) 
         } else if (op == QStringLiteral("not_contains")) {
             whereClauses << QStringLiteral("%1 NOT LIKE ?").arg(col);
             bindValues << (QStringLiteral("%") + val.toString() + QStringLiteral("%"));
+        } else if (op == QStringLiteral("within_days")) {
+            // Dates are stored as epoch seconds.
+            const qint64 days = val.toVariant().toLongLong();
+            whereClauses << QStringLiteral("%1 >= ?").arg(col);
+            bindValues << (QDateTime::currentSecsSinceEpoch() - days * 86400);
         } else if (op == QStringLiteral("is_empty")) {
             whereClauses << QStringLiteral("(COALESCE(%1,'') = '')").arg(col);
         } else if (op == QStringLiteral("is_not_empty")) {
@@ -1896,7 +1909,7 @@ QVariantList LibraryDatabase::evaluateSmartCollection(const QString& rulesJson) 
         " FROM Tracks t"
         " LEFT JOIN Locations l ON t.id = l.track_id";
     if (!whereClauses.isEmpty())
-        sql += QStringLiteral(" WHERE ") + whereClauses.join(QStringLiteral(" AND "));
+        sql += QStringLiteral(" WHERE ") + QStringLiteral("(") + whereClauses.join(matchAny ? QStringLiteral(" OR ") : QStringLiteral(" AND ")) + QStringLiteral(")");
     sql += QStringLiteral(" ORDER BY t.title COLLATE NOCASE ASC");
 
     QSqlQuery q(m_db);

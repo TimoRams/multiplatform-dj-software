@@ -14,10 +14,10 @@ namespace brockdj::engineusb {
 QString writeStaged(const QString& root, const library::RekordboxXmlLibrary& library, int existingCount)
 {
     if (library.playlists.isEmpty() && !library.tracks.isEmpty())
-        return QStringLiteral("Eine befüllte Playlist auswählen.");
+        return QStringLiteral("Select a playlist that contains tracks.");
     QDir stage(root);
     if (!stage.mkdir(QStringLiteral("Contents")))
-        return QStringLiteral("Musikordner konnte nicht angelegt werden.");
+        return QStringLiteral("The music folder could not be created.");
     try {
         const auto folder = stage.filePath(QStringLiteral("Engine Library"));
         auto db = existingCount >= 0
@@ -34,7 +34,7 @@ QString writeStaged(const QString& root, const library::RekordboxXmlLibrary& lib
             const auto relative = QStringLiteral("Contents/%1-%2.%3").arg(++number).arg(base, ext);
             const auto copy = stage.filePath(relative);
             if (!QFile::copy(source.path, copy) || QFileInfo(copy).size() != file.size())
-                return QStringLiteral("Kopieren fehlgeschlagen: %1").arg(file.fileName());
+                return QStringLiteral("Copy failed: %1").arg(file.fileName());
 #ifdef Q_OS_WIN
             TagLib::FileRef audio(reinterpret_cast<const wchar_t*>(copy.utf16()));
 #else
@@ -65,7 +65,7 @@ QString writeStaged(const QString& root, const library::RekordboxXmlLibrary& lib
                     const auto sample = beat.positionSec * *track.sample_rate;
                     if (!std::isfinite(sample) || (!track.beatgrid.empty()
                         && sample <= track.beatgrid.back().sample_offset))
-                        return QStringLiteral("Ungültiges Beatgrid: %1").arg(file.fileName());
+                        return QStringLiteral("Invalid beatgrid: %1").arg(file.fileName());
                     track.beatgrid.push_back({index++, sample});
                 }
             }
@@ -100,7 +100,7 @@ QString writeStaged(const QString& root, const library::RekordboxXmlLibrary& lib
             for (const auto& key : ids) {
                 auto entry = db.track_by_id(key.toLongLong());
                 if (!entry)
-                    return QStringLiteral("Engine DJ: Ungültige Track-ID.");
+                    return QStringLiteral("Engine DJ: Invalid track ID.");
                 playlist->add_track_back(*entry);
             }
         }
@@ -111,16 +111,16 @@ QString writeStaged(const QString& root, const library::RekordboxXmlLibrary& lib
     if (!check.ok)
         return check.error;
     if (check.index.tracks.size() != std::max(0, existingCount) + library.tracks.size())
-        return QStringLiteral("Engine DJ: Trackliste konnte nicht verifiziert werden.");
+        return QStringLiteral("Engine DJ: The track list could not be verified.");
     if (!library.playlists.isEmpty()) {
         const auto& list = library.playlists.last();
         const auto found = std::ranges::find(check.index.playlists, list.name, &rekordbox::Playlist::name);
         if (found == check.index.playlists.end() || found->trackIds.size() !=
             (list.trackKeys.isEmpty() ? library.tracks.size() : list.trackKeys.size()))
-            return QStringLiteral("Engine DJ: Playlist konnte nicht verifiziert werden.");
+            return QStringLiteral("Engine DJ: The playlist could not be verified.");
         for (qsizetype i = 0; i < found->trackIds.size(); ++i)
             if (found->trackIds[i] != (list.trackKeys.isEmpty() ? i + 1 : list.trackKeys[i].toUInt()))
-                return QStringLiteral("Engine DJ: Titelreihenfolge ungültig.");
+                return QStringLiteral("Engine DJ: Invalid track order.");
     }
     return {};
 }

@@ -1,4 +1,6 @@
 #include "LibraryDatabase.h"
+#include <QJsonDocument>
+#include <QJsonObject>
 #include "LibraryTableModel.h"
 #include "app/SettingsManager.h"
 
@@ -175,12 +177,12 @@ QString LibraryDatabase::mirroredDatabaseStatus() const
         if (degraded)
             return QStringLiteral("degraded");
 
-        return isHealthyDatabaseFile(path) ? QStringLiteral("gut") : QStringLiteral("beschädigt");
+        return isHealthyDatabaseFile(path) ? QStringLiteral("good") : QStringLiteral("damaged");
     };
 
     const QString activeLabel = (m_activeDbPath == m_backupDbPath) ? QStringLiteral("B") : QStringLiteral("A");
 
-    return QStringLiteral("DB A: %1 | DB B: %2 | Aktiv: %3 | Recovery: %4")
+    return QStringLiteral("DB A: %1 | DB B: %2 | Active: %3 | Recovery: %4")
         .arg(describe(m_dbPath, m_primaryMirrorDegraded),
              describe(m_backupDbPath, m_backupMirrorDegraded),
              activeLabel,
@@ -411,14 +413,15 @@ bool LibraryDatabase::requestAnalysisPersistence(const QString& trackId,
         : QStringLiteral("(COALESCE(beatgrid_locked_by_user,0)=0 AND COALESCE(beatgrid_user_modified,0)=0)");
     command.statements.push_back({
         QStringLiteral("UPDATE Tracks SET bpm=CASE WHEN %1 THEN :bpm ELSE bpm END,"
-                       "key=CASE WHEN length(trim(:key))>0 THEN :key ELSE key END,"
+                       "key=CASE WHEN NOT :gridOnly AND length(trim(:key))>0 THEN :key ELSE key END,"
                        "beat_analysis_fingerprint=CASE WHEN %1 THEN :beatFingerprint ELSE beat_analysis_fingerprint END,"
-                       "key_analysis_fingerprint=CASE WHEN length(trim(:key))>0 THEN :keyFingerprint ELSE key_analysis_fingerprint END,"
+                       "key_evidence=CASE WHEN NOT :gridOnly AND length(trim(:key))>0 THEN :keyEvidence ELSE key_evidence END,"
+                       "key_analysis_fingerprint=CASE WHEN NOT :gridOnly AND length(trim(:key))>0 THEN :keyFingerprint ELSE key_analysis_fingerprint END,"
                        "is_analyzed=1,first_beat_sample=CASE WHEN %1 THEN :first ELSE first_beat_sample END,"
                        "analysis_sample_rate=CASE WHEN %1 THEN :rate ELSE analysis_sample_rate END,analysis_version=:version,"
                        "analysis_section_versions=CASE WHEN :gridOnly THEN analysis_section_versions "
                        "WHEN %1 OR (%3 AND :hasPhrases AND COALESCE(analysis_section_versions,'')='') THEN :sections "
-                       "ELSE replace(CASE WHEN length(trim(:key))>0 THEN replace(replace(analysis_section_versions,';k=1;',';k=%2;'),';k=2;',';k=%2;') "
+                       "ELSE replace(CASE WHEN NOT :gridOnly AND length(trim(:key))>0 THEN replace(replace(analysis_section_versions,';k=1;',';k=%2;'),';k=2;',';k=%2;') "
                        "ELSE analysis_section_versions END,"
                        "substr(analysis_section_versions,instr(analysis_section_versions,';p='),"
                        "instr(analysis_section_versions,';r=')-instr(analysis_section_versions,';p=')+1),"
@@ -441,6 +444,8 @@ bool LibraryDatabase::requestAnalysisPersistence(const QString& trackId,
          {QStringLiteral(":gridOnly"), writer == AnalysisWriter::ManualGrid},
          {QStringLiteral(":beatFingerprint"), result.beatFingerprint},
          {QStringLiteral(":keyFingerprint"), result.keyFingerprint},
+         {QStringLiteral(":keyEvidence"), QString::fromUtf8(
+             QJsonDocument(QJsonObject::fromVariantMap(result.keyEvidence)).toJson(QJsonDocument::Compact))},
          {QStringLiteral(":bc"), result.confidence.bpmConfidence},
          {QStringLiteral(":bec"), result.confidence.beatConfidence},
          {QStringLiteral(":dc"), result.confidence.downbeatConfidence},
@@ -1018,6 +1023,9 @@ bool LibraryDatabase::createSchema()
             return false;
         }
     }
+    if (currentVersion < 20 && !tableHasColumn(m_db, "Tracks", "key_evidence")
+        && !q.exec("ALTER TABLE Tracks ADD COLUMN key_evidence TEXT DEFAULT ''"))
+        return false;
     // ── Stamp current version ────────────────────────────────────────────
     q.prepare("INSERT OR REPLACE INTO Meta (key, value) VALUES ('schema_version', :v)");
     q.bindValue(":v", kSchemaVersion);

@@ -823,32 +823,32 @@ ReadResult DeviceSource::restoreAudioFilename(const QString& mountPath,
         return allowed() && sameVolume(volume) && !volume.isReadOnly();
     };
     if (initialVolume.isReadOnly())
-        return fail("Das Betriebssystem hat den USB-Stick nur lesbar eingehängt. Die Reparatur braucht einen beschreibbaren Stick.");
+        return fail("The operating system mounted the USB drive read-only. The repair needs a writable drive.");
     if (!writable())
-        return fail("Der USB-Stick ist nicht mehr verfügbar oder der Schreibzugriff wurde deaktiviert.");
+        return fail("The USB drive is no longer available or write access was disabled.");
 
     const auto fresh = readIndexReadOnly(mountPath, deviceId);
     if (!fresh.ok)
         return {false, fresh.error};
     const auto row = fresh.index.trackBySourceAwareId.constFind(trackId);
     if (row == fresh.index.trackBySourceAwareId.cend())
-        return fail("Der Track ist auf diesem USB-Stick nicht mehr eingetragen.");
+        return fail("The track is no longer listed on this USB drive.");
     const auto& track = fresh.index.tracks.at(*row);
     const auto relative = repairAudioRelativePath(fresh.index.mountPath, track.relativeAudioPath);
     if (relative.isEmpty())
-        return fail("Der gespeicherte Audiopfad lässt sich nicht sicher wiederherstellen.");
+        return fail("The stored audio path cannot be restored safely.");
     const auto format = audioFormatForPath(relative);
     if (format == AudioFormat::Unknown)
-        return fail("Das Dateiformat dieses USB-Eintrags wird bei der Audioreparatur nicht unterstützt.");
+        return fail("The file format of this USB entry is not supported by audio repair.");
 
     const QString target = QDir(fresh.index.mountPath).filePath(relative);
     const QFileInfo targetInfo(target);
     const QString directory = targetInfo.absolutePath();
     if (targetInfo.exists() || targetInfo.isSymLink())
-        return fail("Am Zielpfad liegt bereits eine Datei. Prüfe diese Datei oder exportiere den Track erneut.");
+        return fail("A file already exists at the target path. Check that file or export the track again.");
 
     if (track.exportedAudioSize <= 0)
-        return fail("Der Rekordbox-Eintrag enthält keine Dateigröße zur sicheren Prüfung. Exportiere den Track erneut.");
+        return fail("The rekordbox entry has no file size for a safe check. Export the track again.");
 
     const auto expectedName = mediaNameKey(QFileInfo(relative).completeBaseName());
     const auto allowsUntagged = [&](const QString& path) {
@@ -863,7 +863,7 @@ ReadResult DeviceSource::restoreAudioFilename(const QString& mountPath,
     if (!replacementPath.isEmpty()) {
         candidate = QFileInfo(replacementPath).canonicalFilePath();
         if (!matches(candidate))
-            return fail("Die gewählte Datei passt nicht zum USB-Eintrag. Geprüft werden Audioformat, Dateigröße und Tags oder Spieldauer.");
+            return fail("The selected file does not match the USB entry. Audio format, file size and tags or duration are checked.");
     } else if (track.audioPathRecovered && matches(track.audioPath)) {
         // The index already checked that this path is unambiguous.
         candidate = track.audioPath;
@@ -872,7 +872,7 @@ ReadResult DeviceSource::restoreAudioFilename(const QString& mountPath,
                            QDirIterator::Subdirectories);
         while (files.hasNext()) {
             if (!allowed())
-                return fail("Der USB-Schreibzugriff wurde während der Suche deaktiviert.");
+                return fail("USB write access was disabled during the search.");
             const auto path = files.next();
             if (files.fileInfo().size() != track.exportedAudioSize)
                 continue;
@@ -881,18 +881,18 @@ ReadResult DeviceSource::restoreAudioFilename(const QString& mountPath,
             if (!matches(verified))
                 continue;
             if (!candidate.isEmpty() || fresh.index.conflictingFatAudioPaths.contains(verified))
-                return fail("Mehrere Zuordnungen sind möglich. Wähle die Originaldatei manuell aus.");
+                return fail("Several matches are possible. Choose the original file manually.");
             candidate = verified;
         }
     }
     if (candidate.isEmpty())
-        return fail("Auf dem USB-Stick wurde keine passende Audiodatei gefunden. Wähle die Originaldatei manuell aus.");
+        return fail("No matching audio file was found on the USB drive. Choose the original file manually.");
 
     QFile source(candidate);
     if (!source.open(QIODevice::ReadOnly) || source.size() != track.exportedAudioSize)
-        return fail("Die gefundene Audiodatei hat sich geändert oder lässt sich nicht lesen.");
+        return fail("The audio file found has changed or cannot be read.");
     if (initialVolume.bytesAvailable() >= 0 && initialVolume.bytesAvailable() < source.size())
-        return fail("Auf dem USB-Stick ist zu wenig freier Speicher für die Kopie.");
+        return fail("The USB drive does not have enough free space for the copy.");
 
     // Validate each component before a copy. The export may point into a
     // missing artist/album hierarchy when FAT directory names were damaged.
@@ -914,19 +914,19 @@ ReadResult DeviceSource::restoreAudioFilename(const QString& mountPath,
         const QString next = QDir(parent).filePath(subfolders.at(i));
         QFileInfo folder(next);
         if (folder.isSymLink())
-            return fail("Ein Ordner im erwarteten USB-Pfad ist eine Verknüpfung. Die Reparatur wurde abgebrochen.");
+            return fail("A folder in the expected USB path is a link. The repair was cancelled.");
         if (!folder.exists()) {
             if (!canCreateBelowContents || i == 0 || !writable() || !QDir(parent).mkdir(subfolders.at(i)))
-                return fail("Der fehlende Zielordner konnte im USB-Export nicht angelegt werden.");
+                return fail("The missing target folder could not be created in the USB export.");
             created.append(next);
             folder.refresh();
         }
         if (!folder.isDir() || folder.canonicalFilePath() != next)
-            return fail("Der erwartete Zielpfad enthält einen ungültigen oder umgeleiteten Ordner.");
+            return fail("The expected target path contains an invalid or redirected folder.");
         parent = next;
     }
     if (parent != directory || !sameVolume(storageForRepairPath(directory)))
-        return fail("Der erwartete Zielordner liegt außerhalb des USB-Exports.");
+        return fail("The expected target folder is outside the USB export.");
 
     QString stagedPath;
     const auto removeStaged = qScopeGuard([&] {
@@ -937,20 +937,20 @@ ReadResult DeviceSource::restoreAudioFilename(const QString& mountPath,
     {
         QTemporaryFile staged(QDir(directory).filePath(QStringLiteral(".brockdj-audio-repair-XXXXXX")));
         if (!writable() || !staged.open())
-            return fail("Auf dem USB-Stick konnte keine temporäre Audiodatei erstellt werden.");
+            return fail("A temporary audio file could not be created on the USB drive.");
         qint64 copied = 0;
         while (!source.atEnd()) {
             const QByteArray block = source.read(128 * 1024);
             if (block.isEmpty() || !allowed() || staged.write(block) != block.size())
-                return fail("Die Audiodatei konnte nicht vollständig kopiert werden.");
+                return fail("The audio file could not be fully copied.");
             checksum.addData(block);
             copied += block.size();
         }
         if (copied != track.exportedAudioSize || !staged.flush())
-            return fail("Die Audiodatei konnte nicht vollständig kopiert werden.");
+            return fail("The audio file could not be fully copied.");
         stagedPath = staged.fileName();
         if (stagedPath.isEmpty())
-            return fail("Auf dem USB-Stick konnte keine temporäre Audiodatei erstellt werden.");
+            return fail("A temporary audio file could not be created on the USB drive.");
         // QTemporaryFile::close() retains the native handle. Release it so
         // the audio parser can reopen the staged file on every platform.
         staged.setAutoRemove(false);
@@ -960,20 +960,20 @@ ReadResult DeviceSource::restoreAudioFilename(const QString& mountPath,
         QCryptographicHash verification(QCryptographicHash::Sha256);
         if (!copy.open(QIODevice::ReadOnly) || !verification.addData(&copy)
             || verification.result() != checksum.result())
-            return fail("Die Prüfsumme der USB-Kopie stimmt nicht mit der Originaldatei überein.");
+            return fail("The checksum of the USB copy does not match the original file.");
     }
     if (!matchesExportedAudio(stagedPath, track, format, allowsUntagged(candidate)))
-        return fail("Die temporäre USB-Kopie passt nicht zum USB-Eintrag.");
+        return fail("The temporary USB copy does not match the USB entry.");
 
     if (!writable() || QFileInfo(directory).canonicalFilePath() != directory
         || QFileInfo::exists(target) || QFileInfo(target).isSymLink())
-        return fail("Der USB-Stick oder der Zielpfad hat sich während der Reparatur geändert.");
+        return fail("The USB drive or target path changed during the repair.");
     // QTemporaryFile's rename is atomic on the same filesystem and refuses an existing target.
     QTemporaryFile staged;
     staged.setFileName(stagedPath);
     staged.setAutoRemove(false);
     if (!staged.rename(target))
-        return fail("Der erwartete Dateiname konnte auf dem USB-Stick nicht angelegt werden.");
+        return fail("The expected file name could not be created on the USB drive.");
     stagedPath.clear();
     rollbackDirectories.dismiss();
     return {true, target};

@@ -116,7 +116,7 @@ bool LibraryDatabase::importRekordboxXml(const QString& fileUrlOrPath)
         if (!parsed.ok || !m_db.isOpen()) {
             finishHealthTask({{QStringLiteral("ok"), false},
                               {QStringLiteral("error"), parsed.error.isEmpty()
-                                   ? QStringLiteral("Bibliothek nicht verfügbar") : parsed.error}});
+                                   ? QStringLiteral("Library unavailable") : parsed.error}});
             return;
         }
         finishHealthTask(applyRekordboxLibrary(parsed.library, QStringLiteral("RB XML")));
@@ -315,7 +315,7 @@ QString LibraryDatabase::prepareRbPlaylistExport(const QString& playlistId, cons
 {
     const auto rows = getPlaylistTracks(playlistId);
     if (rows.isEmpty())
-        return QStringLiteral("Wähle eine lokale Playlist mit mindestens einem Track.");
+        return QStringLiteral("Choose a local playlist with at least one track.");
     return prepareRbExport(rows, playlistName, library);
 }
 
@@ -339,7 +339,7 @@ QString LibraryDatabase::prepareRbTrackExport(const QString& trackId, RekordboxX
     while (query.next())
         rows.append(buildTrackMap(query));
     if (rows.isEmpty())
-        return QStringLiteral("Der Titel ist nicht mehr in der lokalen Sammlung.");
+        return QStringLiteral("The track is no longer in the local collection.");
     return prepareRbExport(rows, rows.first().toMap().value(QStringLiteral("title")).toString(), library);
 }
 
@@ -364,7 +364,7 @@ QString LibraryDatabase::prepareRbExport(const QVariantList& rows, const QString
         const auto fields = row.toMap();
         const QString id = fields.value(QStringLiteral("trackId")).toString();
         if (id.isEmpty())
-            return QStringLiteral("Ein Playlist-Eintrag hat keine Track-ID.");
+            return QStringLiteral("A playlist entry has no track ID.");
         if (exportedTracks.contains(id))
             continue;
         RekordboxXmlTrack track;
@@ -372,7 +372,7 @@ QString LibraryDatabase::prepareRbExport(const QVariantList& rows, const QString
         track.path = audioByTrack.value(id);
         track.title = fields.value(QStringLiteral("title")).toString();
         if (track.path.isEmpty())
-            return QStringLiteral("Audiodatei fehlt: %1").arg(track.title);
+            return QStringLiteral("Audio file missing: %1").arg(track.title);
         track.artist = fields.value(QStringLiteral("artist")).toString();
         track.album = fields.value(QStringLiteral("album")).toString();
         track.genre = fields.value(QStringLiteral("genre")).toString();
@@ -460,7 +460,7 @@ QString LibraryDatabase::exportRbPlaylistXml(const QString& playlistId, const QS
 {
     QString path = localPathFromUrlOrPath(fileUrlOrPath);
     if (path.isEmpty())
-        return QStringLiteral("Wähle einen Dateinamen.");
+        return QStringLiteral("Choose a file name.");
     if (!path.endsWith(QStringLiteral(".xml"), Qt::CaseInsensitive))
         path += QStringLiteral(".xml");
     RekordboxXmlLibrary library;
@@ -468,6 +468,6 @@ QString LibraryDatabase::exportRbPlaylistXml(const QString& playlistId, const QS
         return error;
     QString error;
     if (!writeRekordboxXml(path, library, &error))
-        return error.isEmpty() ? QStringLiteral("RB-XML konnte nicht gespeichert werden.") : error;
+        return error.isEmpty() ? QStringLiteral("The RB XML could not be saved.") : error;
     return {};
 }

@@ -266,7 +266,7 @@ private:
     {
         m_error = QStringLiteral("OneLibrary: %1").arg(m_db
             ? QString::fromUtf8(m_api.sqlite3_errmsg(m_db.get()))
-            : QStringLiteral("Die Datenbank konnte nicht geöffnet werden."));
+            : QStringLiteral("The database could not be opened."));
     }
 
     const detail::SqlCipherApi& m_api;
@@ -389,7 +389,7 @@ QString writeModernIndex(const QString& path, const Library& library)
     Q_UNUSED(path);
     Q_UNUSED(library);
 #endif
-    return QStringLiteral("SQLCipher ist für den RB USB-Export nicht verfügbar.");
+    return QStringLiteral("SQLCipher is not available for the RB USB export.");
 }
 
 } // namespace rekordbox::usb
