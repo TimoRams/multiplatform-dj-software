@@ -21,6 +21,7 @@ Rectangle {
 
     component LibraryTile: NavigationTile {
             id: tile
+            emphasisColor: UiTheme.textPrimary
             property string destination: ""
             width: rail.width
             height: rail.tileHeight
@@ -73,7 +74,7 @@ Rectangle {
             id: filesTile
             destination: "files"
             objectName: "libraryRailFiles"
-            text: qsTr("Dateien")
+            text: qsTr("Files")
             Accessible.name: text
             iconKind: "folder"
             checked: rail.browser.activeTab === "files"
@@ -93,8 +94,8 @@ Rectangle {
             id: healthTile
             destination: "health"
             objectName: "libraryRailHealth"
-            text: qsTr("Prüfen")
-            Accessible.name: qsTr("Sammlung prüfen")
+            text: qsTr("Check")
+            Accessible.name: qsTr("Check collection")
             iconKind: "collectionCheck"
             checked: rail.browser.activeTab === "health"
             onClicked: rail.browser.openWorkspaceUtility(destination)
@@ -118,6 +119,7 @@ Rectangle {
         text: qsTr("Drives")
         Accessible.name: text
         iconKind: "usb"
+        emphasisColor: UiTheme.textPrimary
         checked: rail.browser.drivesOpen
         onClicked: rail.browser.drivesOpen = !rail.browser.drivesOpen
         UiIcon {
@@ -143,7 +145,7 @@ Rectangle {
             Controls.Label {
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
-                text: qsTr("Exportiere eine Playlist mit Songs für den Player oder importiere einen RB-USB-Stick in die lokale Sammlung.")
+                text: qsTr("Export a playlist with songs for the player, or import an RB USB drive into the local collection.")
             }
             Controls.Label {
                 Layout.fillWidth: true
@@ -154,7 +156,7 @@ Rectangle {
                     : qsTr("Select a playlist in Collection to export it.")
             }
             Button {
-                text: qsTr("Playlist auf USB exportieren…")
+                text: qsTr("Export playlist to USB…")
                 variant: "primary"
                 enabled: rail.browser.workspaceCanExport && rail.browser.usbExporterAvailable
                 onClicked: {
@@ -166,10 +168,10 @@ Rectangle {
                 Layout.fillWidth: true
                 visible: !rail.browser.usbExporterAvailable
                 wrapMode: Text.WordWrap
-                text: qsTr("Dieser Build enthält den direkten Player-Export noch nicht.")
+                text: qsTr("This build does not include direct player export yet.")
             }
             Button {
-                text: qsTr("RB USB importieren…")
+                text: qsTr("Import RB USB…")
                 enabled: rail.browser.canImportRbUsb
                 onClicked: {
                     syncDialog.close()
@@ -177,7 +179,7 @@ Rectangle {
                 }
             }
             Button {
-                text: qsTr("Playlist als RB XML exportieren…")
+                text: qsTr("Export playlist as RB XML…")
                 enabled: rail.browser.workspaceCanExport
                 onClicked: {
                     syncDialog.close()

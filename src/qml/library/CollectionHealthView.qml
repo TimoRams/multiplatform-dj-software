@@ -32,8 +32,8 @@ Rectangle {
     function lastScanText() {
         const secs = summary.lastMissingScan || 0
         if (secs <= 0)
-            return "Noch nicht geprüft"
-        return "Geprüft " + new Date(secs * 1000).toLocaleString(Qt.locale(), Locale.ShortFormat)
+            return "Not checked yet"
+        return "Checked " + new Date(secs * 1000).toLocaleString(Qt.locale(), Locale.ShortFormat)
     }
 
     function maybeScan() {
@@ -52,23 +52,23 @@ Rectangle {
             database.refreshTagsFromFiles()
         } else if (check === "unanalyzed" && analyzer) {
             analyzer.analyzeAll(false)
-            statusText = "Analyse gestartet"
+            statusText = "Analysis started"
         }
     }
 
     readonly property var cards: [
-        { check: "missing", title: "Fehlende Dateien",
-          hint: "Pfad existiert nicht mehr (verschoben, umbenannt, Laufwerk fehlt).",
-          fix: "Ordner durchsuchen…" },
-        { check: "duplicate", title: "Duplikate",
-          hint: "Gleicher Artist und Titel mehrfach in der Bibliothek.", fix: "" },
-        { check: "noinfo", title: "Fehlende Infos",
-          hint: "Kein Artist/Titel oder Platzhalter wie „Track 01“.",
-          fix: "Aus Tags/Dateinamen lesen" },
-        { check: "unanalyzed", title: "Nicht analysiert",
-          hint: "Noch ohne BPM, Key und Beatgrid.", fix: "Alle analysieren" },
-        { check: "lowbitrate", title: "Niedrige Bitrate",
-          hint: "Unter 192 kbps – klingt auf großen Anlagen dünn.", fix: "" }
+        { check: "missing", title: "Missing files",
+          hint: "Path no longer exists (moved, renamed, drive missing).",
+          fix: "Search folder…" },
+        { check: "duplicate", title: "Duplicates",
+          hint: "Same artist and title appear multiple times in the library.", fix: "" },
+        { check: "noinfo", title: "Missing info",
+          hint: "No artist/title or a placeholder such as “Track 01”.",
+          fix: "Read from tags/filenames" },
+        { check: "unanalyzed", title: "Not analyzed",
+          hint: "No BPM, key or beatgrid yet.", fix: "Analyze all" },
+        { check: "lowbitrate", title: "Low bitrate",
+          hint: "Below 192 kbps – sounds thin on large systems.", fix: "" }
     ]
 
     onVisibleChanged: if (visible) { refresh(); maybeScan() }
@@ -83,14 +83,14 @@ Rectangle {
         function onAnalysisUpdated() { if (root.visible) refreshTimer.restart() }
         function onHealthTaskFinished(task, result) {
             if (task === "scan")
-                root.statusText = result.missing + " von " + result.checked + " Dateien fehlen"
+                root.statusText = result.missing + " von " + result.checked + " files missing"
             else if (task === "relocate")
                 root.statusText = result.relocated + " wiedergefunden"
                     + (result.ambiguous > 0 ? ", " + result.ambiguous + " mehrdeutig" : "")
-                    + (result.notFound > 0 ? ", " + result.notFound + " nicht gefunden" : "")
-                    + (result.conflicts > 0 ? ", " + result.conflicts + " schon in der Bibliothek" : "")
+                    + (result.notFound > 0 ? ", " + result.notFound + " not found" : "")
+                    + (result.conflicts > 0 ? ", " + result.conflicts + " already in the library" : "")
             else if (task === "tags")
-                root.statusText = result.updated + " von " + result.checked + " Tracks ergänzt"
+                root.statusText = result.updated + " von " + result.checked + " tracks added"
             else if (task === "rekordbox" && result.ok)
                 root.statusText = "Rekordbox-Import: " + result.added + " neue Tracks"
         }
@@ -101,7 +101,7 @@ Rectangle {
 
     FolderDialog {
         id: relocateDialog
-        title: "Ordner mit den verschobenen Dateien wählen"
+        title: "Choose the folder with the moved files"
         onAccepted: root.database.relocateMissingTracks(selectedFolder.toString())
     }
 
@@ -155,7 +155,7 @@ Rectangle {
                     spacing: 12
                     anchors.left: parent.left
                     Text {
-                        text: "Sammlung prüfen"
+                        text: "Check collection"
                         color: UiTheme.textPrimary
                         font.pixelSize: root.sp(16); font.weight: Font.Medium
                         anchors.verticalCenter: parent.verticalCenter
@@ -171,7 +171,7 @@ Rectangle {
                     objectName: "collectionHealthRescan"
                     anchors.right: parent.right
                     anchors.verticalCenter: parent.verticalCenter
-                    label: root.busy ? "Prüfe…" : "Neu prüfen"
+                    label: root.busy ? "Checking…" : "Check again"
                     enabledState: !root.busy
                     onClicked: root.database.scanMissingFiles()
                 }
@@ -247,7 +247,7 @@ Rectangle {
                         spacing: 6
                         HealthButton {
                             objectName: "collectionHealthShow_" + card.modelData.check
-                            label: "Anzeigen"
+                            label: "Show"
                             enabledState: card.issues > 0
                             onClicked: root.showRequested("health:" + card.modelData.check)
                         }
@@ -263,7 +263,7 @@ Rectangle {
                             objectName: "collectionHealthRemoveMissing"
                             visible: card.modelData.check === "missing"
                             danger: true
-                            label: root.pendingConfirm === "missing" ? "Wirklich entfernen?" : "Entfernen"
+                            label: root.pendingConfirm === "missing" ? "Really remove?" : "Remove"
                             enabledState: card.issues > 0 && !root.busy
                             onClicked: {
                                 if (root.pendingConfirm !== "missing") {
@@ -279,7 +279,7 @@ Rectangle {
                         HealthButton {
                             objectName: "collectionHealthUnignore_" + card.modelData.check
                             visible: card.skipped > 0
-                            label: "Ignorierte zurück"
+                            label: "Restore ignored"
                             onClicked: root.database.clearHealthIgnores(card.modelData.check)
                         }
                     }
@@ -289,9 +289,9 @@ Rectangle {
             Text {
                 width: parent.width
                 wrapMode: Text.WordWrap
-                text: "Einzelne Tracks lassen sich im Kontextmenü der Trackliste als „in Ordnung“ markieren; "
-                      + "sie tauchen dann in dieser Prüfung nicht mehr auf. "
-                      + "Mit der Suche geht es auch direkt: is:missing, health:duplicate, …"
+                text: "Individual tracks can be marked “OK” in the track list context menu;"
+                      + "they then no longer appear in this check. "
+                      + "You can also search directly: is:missing, health:duplicate, …"
                 color: UiTheme.textMuted
                 font.pixelSize: root.sp(10)
             }

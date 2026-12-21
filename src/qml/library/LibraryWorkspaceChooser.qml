@@ -20,15 +20,15 @@ Controls.Popup {
     contentItem: ColumnLayout {
         spacing: 12
         Text {
-            text: qsTr("Arbeitsbereich wählen")
+            text: qsTr("Choose workspace")
             color: UiTheme.textPrimary
             font.pixelSize: 22
             font.weight: Font.DemiBold
         }
         Repeater {
             model: [
-                { mode: "performance", title: qsTr("Performance Mode"), description: qsTr("Mixen mit Decks, Mixer und Performance-Pads.") },
-                { mode: "library", title: qsTr("Library Mode"), description: qsTr("Sammlung, Playlists und USB-Sticks durchsuchen und Tracks abspielen.") }
+                { mode: "performance", title: qsTr("Performance Mode"), description: qsTr("Mix with decks, mixer and performance pads.") },
+                { mode: "library", title: qsTr("Library Mode"), description: qsTr("Browse collection, playlists and USB drives, and play tracks.") }
             ]
             Controls.Button {
                 required property var modelData
