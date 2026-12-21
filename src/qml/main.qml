@@ -468,9 +468,8 @@ ApplicationWindow {
         readonly property var link: window.brockLinkRef
         readonly property string warningText: link ? link.warning : ""
         readonly property string transferText: link ? link.transferText : ""
-        property string resultText: ""
-        property bool resultOk: true
-        visible: warningText !== "" || transferText !== "" || resultText !== ""
+        // Transfers and load results are only logged in the terminal; the notice is for warnings.
+        visible: warningText !== ""
         z: 900
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.top: parent.top
@@ -500,34 +499,6 @@ ApplicationWindow {
                 Button {
                     text: qsTr("Dismiss")
                     onClicked: linkNotice.link.dismissWarning()
-                }
-            }
-            Text {
-                visible: linkNotice.resultText !== ""
-                width: parent.width
-                text: (linkNotice.resultOk ? "\u2713 " : "\u2715 ") + linkNotice.resultText
-                wrapMode: Text.WordWrap
-                color: linkNotice.resultOk ? UiTheme.textPrimary : UiTheme.warning
-                font.family: UiTheme.uiFontFamily
-                font.pixelSize: UiTheme.fontBody
-            }
-            Text {
-                visible: linkNotice.transferText !== ""
-                width: parent.width
-                text: linkNotice.transferText + " \u00b7 " + Math.round((linkNotice.link ? linkNotice.link.transferProgress : 0) * 100) + "%"
-                color: UiTheme.textSecondary
-                font.family: UiTheme.uiFontFamily
-                font.pixelSize: UiTheme.fontLabel
-            }
-            Rectangle {
-                visible: linkNotice.transferText !== ""
-                width: parent.width
-                height: 3
-                color: UiTheme.borderSubtle
-                Rectangle {
-                    width: parent.width * (linkNotice.link ? linkNotice.link.transferProgress : 0)
-                    height: parent.height
-                    color: UiTheme.blue
                 }
             }
         }
@@ -811,21 +782,20 @@ ApplicationWindow {
     // baseDeckMixerHeight is derived from these two values.
     readonly property real baseUiHeight: baseWaveformHeight + 300 + 4
     // The primary display keeps mixer/FX separate; AIO has an optional compact transport bar.
-    readonly property bool primaryDeckRowVisible: !window.controllerOnlyActive
-                                                   && !window.libraryExpanded
+    readonly property bool primaryDeckRowVisible: !window.libraryExpanded
                                                    && !window.allInOnePanelActive
                                                    && !window.sourcePageActive
                                                    && (window.showDeckA || window.showDeckB)
-    readonly property bool secondaryDeckRowVisible: !window.controllerOnlyActive && window.fourDeckMode && !window.libraryExpanded && !window.allInOnePanelActive && !window.sourcePageActive
+    readonly property bool secondaryDeckRowVisible: window.fourDeckMode && !window.libraryExpanded && !window.allInOnePanelActive && !window.sourcePageActive
     readonly property bool crossfaderVisible: false
     readonly property bool fxVisible: false
     readonly property int aioDeckControlsHeight:
-        !libraryWorkspaceActive && !window.controllerOnlyActive && window.allInOneMode && window.showAioDeckControls ? 42 : 0
+        !libraryWorkspaceActive && window.allInOneMode && window.showAioDeckControls ? 42 : 0
     // CDJ-style beat strips (one per visible deck) sit above the waveforms.
     readonly property int beatStripRowHeight: UiTheme.px(window.compactLayout ? 26 : 34)
     readonly property int beatStripLabelWidth: UiTheme.px(window.compactLayout ? 22 : 28)
     readonly property int beatStripWidth: UiTheme.px(window.compactLayout ? 520 : 760)
-    readonly property bool beatStripsVisible: (window.showWaveforms || window.controllerOnlyActive) && window.showBeatStrips
+    readonly property bool beatStripsVisible: window.showWaveforms && window.showBeatStrips
                                                && !window.allInOnePanelActive && !window.sourcePageActive
     Binding {
         target: window.brockLinkRef
@@ -840,10 +810,10 @@ ApplicationWindow {
         when: window.brockLinkRef !== null
     }
     readonly property var brockLinkRef: typeof brockLink !== "undefined" ? brockLink : null
-    // This computer only hosts a controller: no decks, no audio. Its controller
-    // drives the decks of the audio instance.
+    // This computer plays no audio. Its decks only mirror the decks of the audio instance
+    // (waveforms, beat grids, positions) and its controller drives those decks.
     readonly property bool controllerOnlyActive: brockLinkRef !== null && brockLinkRef.enabled && brockLinkRef.controllerOnly
-    readonly property bool waveformsShown: showWaveforms && !controllerOnlyActive
+    readonly property bool waveformsShown: showWaveforms
     // One entry per strip: local decks plus decks of linked BROCKDJ instances,
     // ordered by link player slot (A-D) once peers are present.
     readonly property var beatStripModel: {
@@ -909,20 +879,9 @@ ApplicationWindow {
     onSinglePlayerActiveChanged: _silenceOtherDecks()
     onSinglePlayerIndexChanged: _silenceOtherDecks()
 
-    Timer {
-        id: linkResultTimer
-        interval: 4500
-        onTriggered: linkNotice.resultText = ""
-    }
     // Tracks sent by a linked BROCKDJ player.
     Connections {
         target: window.brockLinkRef
-        function onRemoteLoadResult(ok, peerName, reason) {
-            linkNotice.resultOk = ok
-            linkNotice.resultText = ok ? qsTr("Track loaded on %1").arg(peerName)
-                                       : qsTr("%1 could not load the track: %2").arg(peerName).arg(reason)
-            linkResultTimer.restart()
-        }
         function onLoadRequested(engineIndex, path, fromPeer) {
             var engine = [deckA, deckB, deckC, deckD][engineIndex]
             if (engine && !engine.isPlaying)

@@ -1,6 +1,7 @@
 #include "BrockLinkManager.h"
 
 #include <QDateTime>
+#include <QDebug>
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
@@ -721,6 +722,8 @@ QString BrockLinkManager::cacheDirectory()
 
 void BrockLinkManager::setTransfer(const QString& text, double fraction)
 {
+    if (!text.isEmpty() && text != m_transferText)
+        qInfo().noquote() << "[BrockLink]" << text; // transfers are reported in the terminal only
     m_transferText = text;
     m_transferProgress = std::clamp(fraction, 0.0, 1.0);
     emit transferChanged();
@@ -811,6 +814,7 @@ void BrockLinkManager::handleCommand(const brocklink::Command& command)
         const QString text = command.ok ? tr("Track loaded on %1").arg(peerName)
                                         : tr("%1: %2").arg(peerName, command.text);
         setStatus(text);
+        qInfo().noquote() << "[BrockLink]" << text;
         if (m_transferText.startsWith(tr("Sending")))
             setTransfer(QString(), 0.0);
         emit remoteLoadResult(command.ok, peerName, command.text);
@@ -952,6 +956,23 @@ void BrockLinkManager::requestTrackAnalysis(const QString& instanceId, const QSt
     sendDatagram(brocklink::encode(command));
 }
 
+void BrockLinkManager::requestDeckPath(const QString& instanceId, int slot)
+{
+    const QUuid target(instanceId);
+    if (!m_socket || target.isNull() || !m_peers.contains(target) || slot < 0 || slot >= brocklink::kMaxSlots) {
+        emit peerDeckPathFailed(instanceId, slot);
+        return;
+    }
+    m_deckPathRequested.insert(instanceId + QLatin1Char('|') + QString::number(slot));
+    brocklink::Command command;
+    command.sender = m_instance;
+    command.target = target;
+    command.slot = static_cast<quint8>(slot);
+    command.kind = brocklink::CommandKind::DeckPathRequest;
+    command.seq = ++m_commandSeq;
+    sendDatagram(brocklink::encode(command));
+}
+
 bool BrockLinkManager::handleLibraryCommand(const brocklink::Command& command, const QString& peerName)
 {
     using brocklink::CommandKind;
@@ -992,6 +1013,27 @@ bool BrockLinkManager::handleLibraryCommand(const brocklink::Command& command, c
             return true;
         }
         replyOffer(command, CommandKind::FetchOffer, true, command.text, command.text);
+        return true;
+    }
+    case CommandKind::DeckPathRequest: {
+        const int engine = localEngineForSlot(command.slot);
+        const QString path = m_shareLibrary && engine >= 0 && m_deckPathProvider ? m_deckPathProvider(engine) : QString();
+        if (path.isEmpty() || !isAudioFile(QFileInfo(path)) || path.toUtf8().size() > brocklink::kMaxPathBytes) {
+            replyOffer(command, CommandKind::DeckPathReply, false, {}, {});
+            return true;
+        }
+        m_sharedPaths.insert(path); // the loaded file may be fetched like a catalog file
+        replyOffer(command, CommandKind::DeckPathReply, true, path, {});
+        return true;
+    }
+    case CommandKind::DeckPathReply: {
+        const QString key = senderId + QLatin1Char('|') + QString::number(command.slot);
+        if (!m_deckPathRequested.remove(key))
+            return true; // unsolicited
+        if (command.ok)
+            emit peerDeckPath(senderId, command.slot, command.text);
+        else
+            emit peerDeckPathFailed(senderId, command.slot);
         return true;
     }
     case CommandKind::AnalysisRequest: {

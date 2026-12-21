@@ -282,6 +282,16 @@ private slots:
         b.requestTrackAnalysis(aId, "/etc/hostname");
         QTRY_COMPARE_WITH_TIMEOUT(noAnalysis.count(), 1, 4000);
 
+        // A computer without audio asks which file a deck has loaded, then fetches it.
+        a.setDeckPathProvider([&](int engine) { return engine == 0 ? file.fileName() : QString(); });
+        QSignalSpy deckPath(&b, &BrockLinkManager::peerDeckPath);
+        QSignalSpy deckPathFailed(&b, &BrockLinkManager::peerDeckPathFailed);
+        b.requestDeckPath(aId, 0);
+        QTRY_COMPARE_WITH_TIMEOUT(deckPath.count(), 1, 4000);
+        QCOMPARE(deckPath.first().at(2).toString(), file.fileName());
+        b.requestDeckPath(aId, 2); // the second deck of a has nothing loaded
+        QTRY_COMPARE_WITH_TIMEOUT(deckPathFailed.count(), 1, 4000);
+
         // Only files of the library are served: a path outside the catalog is refused.
         b.requestTrackFile(aId, "/etc/hostname");
         QTRY_COMPARE_WITH_TIMEOUT(failed.count(), 1, 4000);

@@ -250,6 +250,8 @@ target_sources(${PROJECT_NAME} PRIVATE
     link/brock/BrockLinkManager.h
     link/brock/BrockLinkTransfer.h
     link/brock/BrockLinkTransfer.cpp
+    link/brock/BrockLinkMirror.h
+    link/brock/BrockLinkMirror.cpp
     link/brock/BrockLinkManager.cpp
     link/brock/BrockLinkEngineState.h
     link/brock/BrockLinkEngineState.cpp

@@ -64,6 +64,7 @@
 #include "fx/FxManager.h"
 #include "link/LinkManager.h"
 #include "link/brock/BrockLinkManager.h"
+#include "link/brock/BrockLinkMirror.h"
 #include "link/brock/BrockLinkEngineState.h"
 #include "platform/SystemMonitor.h"
 #include "controllers/midi/ParameterStore.h"
@@ -870,6 +871,17 @@ int runApplication(int argc, char *argv[])
                     link->setCatalogProvider([db] { return db->linkCatalog(); });
                     link->setAnalysisProvider([db](const QString& path) { return db->linkAnalysisForPath(path); });
                 }
+                {
+                    // Which file a deck has loaded (a computer without audio shows the same deck).
+                    link->setDeckPathProvider([decks = std::array<DjEngine*, 4>{
+                                                   runtime.deckA.get(), runtime.deckB.get(),
+                                                   runtime.deckC.get(), runtime.deckD.get()}](int index) -> QString {
+                        return index >= 0 && index < 4 && decks[static_cast<std::size_t>(index)]
+                            ? decks[static_cast<std::size_t>(index)]->trackFilePath() : QString();
+                    });
+                    new BrockLinkMirror(link, {runtime.deckA.get(), runtime.deckB.get(),
+                                               runtime.deckC.get(), runtime.deckD.get()}, link);
+                }
                 if (auto* devices = runtime.deviceLibraryManager.get()) {
                     const auto nameOf = [link](const QString& id) {
                         for (const QVariant& value : link->peers()) {
@@ -934,12 +946,16 @@ int runApplication(int argc, char *argv[])
                                      });
                     auto analyses = std::make_shared<QHash<QString, QVariantMap>>();
                     QObject::connect(link, &BrockLinkManager::peerAnalysisReady, devices,
-                                     [link, analyses](const QString& id, const QString& path, const QVariantMap& analysis) {
+                                     [link, analyses, waiting](const QString& id, const QString& path, const QVariantMap& analysis) {
+                                         if (!waiting->contains(id + QLatin1Char('|') + path))
+                                             return; // not a deck load of ours (e.g. a mirrored deck)
                                          analyses->insert(id + QLatin1Char('|') + path, analysis);
                                          link->requestTrackFile(id, path);
                                      });
                     QObject::connect(link, &BrockLinkManager::peerAnalysisFailed, devices,
-                                     [link](const QString& id, const QString& path, const QString&) {
+                                     [link, waiting](const QString& id, const QString& path, const QString&) {
+                                         if (!waiting->contains(id + QLatin1Char('|') + path))
+                                             return;
                                          link->requestTrackFile(id, path); // the peer has nothing: plain load
                                      });
                     // "send:<instance>:<slot>" entries hand the fetched file on to a player of a third
@@ -971,13 +987,8 @@ int runApplication(int argc, char *argv[])
                                                  }
                                                  // Read-only: the peer's beat grid and cues are used as they
                                                  // are; nothing is analysed or written to this library.
-                                                 QVariantMap request = analysis;
-                                                 request.insert("sourceType", "brockLink");
-                                                 request.insert("readOnlyExternal", true);
-                                                 request.insert("filePath", local);
-                                                 request.insert("sourceId", QStringLiteral("link:") + id);
-                                                 request.insert("trackId", QStringLiteral("link:") + id + QLatin1Char(':') + path);
-                                                 deck->loadExternalTrack(request);
+                                                 deck->loadExternalTrack(
+                                                     BrockLinkMirror::externalRequest(analysis, local, id, path));
                                              }
                                          }
                                      });

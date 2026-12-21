@@ -118,6 +118,10 @@ public:
     using AnalysisProvider = std::function<QVariantMap(const QString& path)>;
     void setAnalysisProvider(AnalysisProvider provider) { m_analysisProvider = std::move(provider); }
     Q_INVOKABLE void requestTrackAnalysis(const QString& instanceId, const QString& path);
+    // The file loaded on slot `slot` of a peer (a computer without audio shows that deck).
+    using DeckPathProvider = std::function<QString(int engineIndex)>;
+    void setDeckPathProvider(DeckPathProvider provider) { m_deckPathProvider = std::move(provider); }
+    Q_INVOKABLE void requestDeckPath(const QString& instanceId, int slot);
 
     void setKeyFile(const QString& path);
     [[nodiscard]] QString pairingCode() const { return m_group.displayCode(); }
@@ -233,6 +237,8 @@ signals:
     void peerTrackFailed(const QString& instanceId, const QString& path, const QString& reason);
     void peerAnalysisReady(const QString& instanceId, const QString& path, const QVariantMap& analysis);
     void peerAnalysisFailed(const QString& instanceId, const QString& path, const QString& reason);
+    void peerDeckPath(const QString& instanceId, int slot, const QString& path);
+    void peerDeckPathFailed(const QString& instanceId, int slot);
 
 private:
     struct Peer {
@@ -321,6 +327,8 @@ private:
     bool m_shareLibrary = true;
     CatalogProvider m_catalogProvider;
     AnalysisProvider m_analysisProvider;
+    DeckPathProvider m_deckPathProvider;
+    QSet<QString> m_deckPathRequested; // "<peer>|<slot>"
     QSet<QString> m_analysisRequested; // "<peer>|<path>"
     QSet<QUuid> m_catalogRequested;   // peers whose catalog offer is expected
     QSet<QString> m_fetchRequested;   // "<peer>|<path>" of expected file offers
