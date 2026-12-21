@@ -253,6 +253,8 @@ target_sources(${PROJECT_NAME} PRIVATE
     link/brock/BrockLinkManager.cpp
     link/brock/BrockLinkEngineState.h
     link/brock/BrockLinkEngineState.cpp
+    waveform/render/BeatStripItem.h
+    waveform/render/BeatStripItem.cpp
     waveform/render/ScrollingWaveformItem.h
     waveform/render/ScrollingWaveformItem.cpp
     waveform/render/StemWaveformAnimator.h

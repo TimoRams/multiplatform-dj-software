@@ -6,6 +6,8 @@ import DJSoftware
 Item {
     id: deck
     property string deckName: "A"
+    // Letter of the engine behind this deck (deckName is the player slot that is shown).
+    readonly property string engineLetter: channelId !== "" ? channelId.replace("deck", "") : deckName
     property var engine: null
     property var beatmatchPeer: null
     property var heldCueEngine: null
@@ -15,6 +17,8 @@ Item {
     // Development window cards intentionally omit the duplicated display and
     // pad surface, leaving a dense transport/loop/tempo control strip.
     property bool controlsOnly: false
+    // Single-player mode: pads lay out in one row (like a lone CDJ).
+    property bool singleRowPads: false
     property var hostWindow: null
     property var mixerControl: null
     property string channelId: ""
@@ -523,7 +527,7 @@ Item {
             if (!deck.engine) return
             // Tempo: MIDI 0-1 → slider percentage ±range
             // (play/cue are handled in main.cpp; duplicating here causes double-toggle bugs)
-            if (id === "deck" + deck.deckName + "_tempo")
+            if (id === "deck" + deck.engineLetter + "_tempo")
                 tempoSlider.value = value * 2.0 * tempoPanel.tempoRange - tempoPanel.tempoRange
         }
     }
@@ -538,7 +542,7 @@ Item {
             const trackId = drop.getDataAsString("application/x-brockdj-track-id")
             if (trackId.startsWith("local-rb:") && typeof deviceLibraryManager !== "undefined"
                     && deviceLibraryManager) {
-                deviceLibraryManager.requestDeckLoad(trackId, deck.deckName)
+                deviceLibraryManager.requestDeckLoad(trackId, deck.engineLetter)
                 drop.acceptProposedAction()
                 return
             }
@@ -1199,6 +1203,7 @@ Item {
                     accentColor: deck.accent
                     compact: true
                     // The touch surface keeps its complete pad-page selector;
+                    singleRow: deck.singleRowPads
                     // transport and mixer controls still live in the separate
                     // development window.
                     hotCueOnly: false

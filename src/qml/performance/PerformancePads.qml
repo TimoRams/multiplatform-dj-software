@@ -11,6 +11,7 @@ Item {
     property color accentColor: UiTheme.deckA
     property int activeTab: 0
     property bool hotCueOnly: false
+    property bool singleRow: false
     property bool compact: false
     readonly property var samplerController: typeof sampler !== "undefined" ? sampler : null
     readonly property var sampleEntries: samplerController ? samplerController.slots : []
@@ -756,8 +757,8 @@ Item {
                 id: padsGrid
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                columns: 4
-                rows: 2
+                columns: root.singleRow ? 8 : 4
+                rows: root.singleRow ? 1 : 2
                 columnSpacing: 4
                 rowSpacing: 4
 
@@ -769,8 +770,8 @@ Item {
                         objectName: "performancePad" + index
                         Layout.fillWidth:  true
                         Layout.fillHeight: true
-                        Layout.row:    Math.floor(index / 4)
-                        Layout.column: index % 4
+                        Layout.row:    root.singleRow ? 0 : Math.floor(index / 4)
+                        Layout.column: root.singleRow ? index : index % 4
 
                         readonly property bool isHotCueTab:   root.activeTab === 0 || root.activeTab === 7
                         readonly property bool isPadFxTab:    root.activeTab === 1

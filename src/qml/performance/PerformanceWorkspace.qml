@@ -159,15 +159,79 @@ Item {
         Item {
             id: waveformViewport
             Layout.fillWidth: true
-            Layout.minimumHeight: window.showWaveforms && !window.allInOnePanelActive && !window.sourcePageActive ? window.waveformMinimumHeight : 0
-            Layout.preferredHeight: window.showWaveforms && !window.allInOnePanelActive && !window.sourcePageActive ? window.adaptiveWaveformHeight : 0
-            Layout.maximumHeight: window.showWaveforms && !window.allInOnePanelActive && !window.sourcePageActive ? window.adaptiveWaveformHeight : 0
-            visible: window.showWaveforms && !window.allInOnePanelActive && !window.sourcePageActive
+            Layout.minimumHeight: window.waveformsShown && !window.allInOnePanelActive && !window.sourcePageActive ? window.waveformMinimumHeight : 0
+            Layout.preferredHeight: window.waveformsShown && !window.allInOnePanelActive && !window.sourcePageActive ? window.adaptiveWaveformHeight : 0
+            Layout.maximumHeight: window.waveformsShown && !window.allInOnePanelActive && !window.sourcePageActive ? window.adaptiveWaveformHeight : 0
+            visible: window.waveformsShown && !window.allInOnePanelActive && !window.sourcePageActive
             clip: true
 
             Item {
                 id: waveformCanvas
                 anchors.fill: parent
+
+        Item {
+            id: beatStripArea
+            objectName: "beatStripArea"
+            visible: window.beatStripsVisible
+            Layout.fillWidth: true
+            Layout.minimumHeight: window.beatStripsHeight
+            Layout.preferredHeight: window.beatStripsHeight
+            Layout.maximumHeight: window.beatStripsHeight
+            clip: true
+
+            Column {
+                anchors.horizontalCenter: parent.horizontalCenter
+                width: Math.min(parent.width, window.beatStripWidth + window.beatStripLabelWidth)
+                height: parent.height
+                Repeater {
+                    id: stripRepeater
+                    model: window.beatStripModel
+                    Row {
+                        required property var modelData
+                        width: parent.width
+                        height: window.beatStripRowActual
+                        opacity: modelData.placeholder ? 0.45 : 1.0
+                        function requestUpdate() { strip.requestUpdate() }
+
+                        Rectangle {
+                            id: stripLabel
+                            // The tempo master deck is filled with its colour.
+                            // One tempo master for the whole link network (local or on another computer).
+                            readonly property bool isMaster: modelData.engine ? modelData.engine.syncMaster === true
+                                : (modelData.remote ? modelData.remote.isMaster === true : false)
+                            width: window.beatStripLabelWidth
+                            height: parent.height
+                            color: isMaster ? UiTheme.deckColor(modelData.name) : UiTheme.displayBackground
+                            Text {
+                                anchors.centerIn: parent
+                                text: modelData.name
+                                color: stripLabel.isMaster ? UiTheme.displayBackground : UiTheme.deckColor(modelData.name)
+                                font.pixelSize: Math.round(Math.max(parent.height, 24) * 0.5)
+                                font.bold: true
+                            }
+                        }
+                        BeatStripItem {
+                            id: strip
+                            width: parent.width - window.beatStripLabelWidth
+                            height: parent.height
+                            engine: modelData.engine
+                            remote: modelData.remote
+                            accentColor: UiTheme.deckColor(modelData.name)
+                            backgroundColor: UiTheme.displayBackground
+                        }
+                    }
+                }
+            }
+
+            // Same per-frame cadence as the waveforms below.
+            FrameAnimation {
+                running: beatStripArea.visible
+                onTriggered: {
+                    for (var i = 0; i < stripRepeater.count; ++i)
+                        stripRepeater.itemAt(i).requestUpdate()
+                }
+            }
+        }
 
                 Item {
                     id: waveformSection
@@ -195,10 +259,14 @@ Item {
                         anchors.fill: parent
                         active: window.fourDeckMode
                         sourceComponent: Component {
+                                // Engines stay A and B; the letters shown are the player slots.
                             Item {
                                 EnlargedWaveform {
                                     x: 0
                                     y: 0
+                                singleDeck: window.singlePlayerActive ? "A" : ""
+                                letterA: window.localLetters[0]
+                                letterB: window.localLetters[1]
                                     width: parent.width
                                     height: waveformSection.physicalRowHeight
                                     deckName: "C"
@@ -252,7 +320,7 @@ Item {
         }
 
         Rectangle {
-            visible: window.showWaveforms && !window.allInOnePanelActive && !window.sourcePageActive && (window.primaryDeckRowVisible || window.secondaryDeckRowVisible || window.crossfaderVisible || window.fxVisible || window.effectiveLibraryVisible)
+            visible: window.waveformsShown && !window.allInOnePanelActive && !window.sourcePageActive && (window.primaryDeckRowVisible || window.secondaryDeckRowVisible || window.crossfaderVisible || window.fxVisible || window.effectiveLibraryVisible)
             Layout.fillWidth: true
             Layout.minimumHeight: visible ? 1 : 0
             Layout.preferredHeight: visible ? 1 : 0
@@ -290,20 +358,21 @@ Item {
                     spacing: 0
 
                     DeckControl {
-                        deckName: "A"
-                        visible: window.showDeckA
+                        deckName: window.localLetters[0]
+                        visible: window.showDeckA || window.singlePlayerActive
+                        singleRowPads: window.singlePlayerActive
                         Layout.fillWidth: true
                         Layout.fillHeight: true
                         engine: deckA
-                        beatmatchPeer: window.showDeckB ? deckB : null
+                        beatmatchPeer: window.showDeckB && !window.singlePlayerActive ? deckB : null
                         hostWindow: window
                         mixerControl: root.mixerContext
                         channelId: "deckA"
                     }
 
                     DeckControl {
-                        deckName: "B"
-                        visible: window.showDeckB
+                        deckName: window.localLetters[1]
+                        visible: window.showDeckB && !window.singlePlayerActive
                         Layout.fillWidth: true
                         Layout.fillHeight: true
                         engine: deckB
@@ -551,8 +620,8 @@ Item {
                     Layout.fillWidth: true
                     Layout.preferredWidth: 1
                     engine: deckA
-                    deckLabel: "1"
-                    accent: UiTheme.deckA
+                    deckLabel: window.localLetters[0]
+                    accent: UiTheme.deckColor(window.localLetters[0])
                 }
                 Rectangle {
                     Layout.fillHeight: true
@@ -564,10 +633,12 @@ Item {
                     Layout.fillWidth: true
                     Layout.preferredWidth: 1
                     engine: deckB
-                    deckLabel: "2"
-                    accent: UiTheme.deckB
+                    deckLabel: window.localLetters[1]
+                    accent: UiTheme.deckColor(window.localLetters[1])
                 }
             }
+                    visible: !window.singlePlayerActive
         }
     }
 }
+                    visible: !window.singlePlayerActive

@@ -847,6 +847,30 @@ Rectangle {
         })
     }
 
+    // Single-player mode: every load target (swipe, quick bar) is the selected deck.
+    // Letters shown for the two local decks (the player slots) and the engine
+    // letter a single player loads onto (always engine A).
+    readonly property string singleLoadLetter: typeof window !== "undefined" && window && window.singlePlayerActive ? window.singlePlayerDeckName : ""
+    readonly property string singleLoadEngine: singleLoadLetter !== "" ? "A" : ""
+    readonly property var shownLetters: typeof window !== "undefined" && window && window.localLetters ? window.localLetters : ["A", "B"]
+    // Load targets: this instance's decks (A+B in 2-deck mode, one in single mode)
+    // plus decks of linked BROCKDJ players, which receive the file path.
+    readonly property var loadTargets: typeof window !== "undefined" && window && window.loadTargetModel
+        ? window.loadTargetModel
+        : [{ name: "A", localLetter: "A", remote: null }, { name: "B", localLetter: "B", remote: null }]
+
+    function loadToTarget(target, filePath, trackId) {
+        if (target.remote) {
+            // Only local files can be handed to another instance.
+            if (!filePath || isExternalTrack(trackId) || typeof brockLink === "undefined" || !brockLink)
+                return
+            closeAllSwipes()
+            brockLink.sendLoad(target.remote.instanceId, target.remote.slot, filePath)
+            return
+        }
+        loadTrackToDeck(target.localLetter, filePath, trackId)
+    }
+
     // CDJ-style Instant Doubles: the playing (else any) other deck that
     // already holds this file, when the preference is enabled.
     function instantDoubleSource(targetDeck, filePath) {
@@ -3588,7 +3612,7 @@ Rectangle {
             }
 
             Repeater {
-                model: ["A", "B", "C", "D"]
+                model: libraryRoot.loadTargets
                 Rectangle {
                     required property string modelData
                     Layout.preferredWidth: 48
@@ -4049,7 +4073,8 @@ Rectangle {
 
         function settleSwipe() {
             const quickDeck = Math.abs(swipeOverdrag) >= swipeLoadDistance
-                ? (swipeOverdrag > 0 ? "B" : "A") : ""
+                ? (libraryRoot.singleLoadEngine !== "" ? libraryRoot.singleLoadEngine
+                                                       : (swipeOverdrag > 0 ? "B" : "A")) : ""
             swipeActive = false
             swipeLocked = false
             swipeOverdrag = 0
@@ -4179,17 +4204,19 @@ Rectangle {
                 visible: width > 0
 
                 Repeater {
-                    model: tr.swipeX > 0 ? ["A", "B", "C", "D"] : []
+                    model: tr.swipeX > 0 ? libraryRoot.loadTargets : []
                     TrackSwipeAction {
                         required property int index
-                        required property string modelData
-                        width: (tr.deckActionW - 3 * Design.UiTheme.space1) / 4
-                        glyph: "load"
-                        text: qsTr("Deck %1").arg(index + 1)
-                        Accessible.name: qsTr("Load on Deck %1").arg(index + 1)
-                        iconColor: Design.UiTheme.deckColor(modelData)
-                        enabled: tr.canQuickLoad
-                        onClicked: libraryRoot.loadTrackToDeck(modelData, tr.rowFilePath, tr.rowTrackId)
+                        required property var modelData
+                        width: (tr.deckActionW - (libraryRoot.loadTargets.length - 1) * Design.UiTheme.space1)
+                               / libraryRoot.loadTargets.length
+                        glyph: modelData.remote ? "sync" : "load"
+                        text: qsTr("Deck %1").arg(modelData.name)
+                        Accessible.name: modelData.remote ? qsTr("Send to linked Deck %1").arg(modelData.name)
+                                                          : qsTr("Load on Deck %1").arg(modelData.name)
+                        iconColor: Design.UiTheme.deckColor(modelData.name)
+                        enabled: tr.canQuickLoad && (!modelData.remote || tr.hasLocalSwipeActions)
+                        onClicked: libraryRoot.loadToTarget(modelData, tr.rowFilePath, tr.rowTrackId)
                     }
                 }
             }
@@ -4988,7 +5015,7 @@ Rectangle {
             z: 6
 
             sourceComponent: Rectangle {
-                color: quickLoadHint.armed ? Design.UiTheme.deckTint(quickLoadHint.towardDeckTwo ? "B" : "A")
+                color: quickLoadHint.armed ? Design.UiTheme.deckTint(quickLoadHint.shown)
                                           : Design.UiTheme.surfaceRaised
                 border.color: quickLoadHint.armed ? quickLoadHint.accent : Design.UiTheme.borderSubtle
                 Column {
@@ -4997,7 +5024,7 @@ Rectangle {
                     spacing: Design.UiTheme.dividerWidth
                     Text {
                         width: parent.width
-                        text: quickLoadHint.towardDeckTwo ? qsTr("Deck 2") : qsTr("Deck 1")
+                        text: qsTr("Deck %1").arg(quickLoadHint.shown)
                         color: quickLoadHint.accent
                         font.family: Design.UiTheme.uiFontFamily
                         font.pixelSize: Design.UiTheme.fontBody
@@ -5046,6 +5073,8 @@ Rectangle {
             anchors.left: parent.left; anchors.top: parent.top; anchors.bottom: parent.bottom
             width: 2; color: Design.UiTheme.browserSelectionAccent
             visible: navBtn.isCursor
+            readonly property string shown: libraryRoot.singleLoadLetter !== "" ? libraryRoot.singleLoadLetter
+                : libraryRoot.shownLetters[towardDeckTwo ? 1 : 0]
         }
 
         Row {

@@ -12,18 +12,33 @@ Item {
     property var fx: null
     property real waveformZoom: 0.22
     property string selectedDeck: "A"
+    // "A" or "B" shows only that deck at full height (single-player mode).
+    property string singleDeck: ""
+    // Letter (A-D) shown for the single player's deck.
+    // Letters shown for the two decks (the player slots, e.g. B and D).
+    property string letterA: "A"
+    property string letterB: "B"
     property string leftPanel: "deck" // closed | deck | grid
     property bool rightPanelOpen: false
     property bool panelStateReady: false
     Component.onCompleted: {
-        if (typeof settingsManager !== "undefined" && settingsManager)
+        if (typeof settingsManager !== "undefined" && settingsManager && !singleMode)
             rightPanelOpen = settingsManager.getUiState("performanceFxPanelOpen", "0") === "1"
+        if (singleMode)
+            collapseSidePanels()
         panelStateReady = true
     }
     onRightPanelOpenChanged: {
-        if (panelStateReady && typeof settingsManager !== "undefined" && settingsManager)
+        if (panelStateReady && !singleMode && typeof settingsManager !== "undefined" && settingsManager)
             settingsManager.setUiState("performanceFxPanelOpen", rightPanelOpen ? "1" : "0")
     }
+    // Single player: the deck info and effects panels start out of the way
+    // (they can still be opened with their handles).
+    function collapseSidePanels() {
+        leftPanel = "closed"
+        rightPanelOpen = false
+    }
+    onSingleModeChanged: if (singleMode) collapseSidePanels()
 
     readonly property real panelWidth: UiTheme.px(wideLayout ? 232 : 208)
     readonly property real handleWidth: UiTheme.touchTarget
@@ -38,9 +53,10 @@ Item {
     }
     readonly property real separatorHeight:
         Math.max(1.0 / renderDpr, Math.round(2.0 * renderDpr) / renderDpr)
-    readonly property real deckAHeight:
-        Math.floor(Math.max(0, height - separatorHeight) * renderDpr * 0.5) / renderDpr
-    readonly property real deckBY: deckAHeight + separatorHeight
+    readonly property bool singleMode: singleDeck === "A" || singleDeck === "B"
+    readonly property real deckAHeight: singleMode ? (singleDeck === "A" ? height : 0)
+        : Math.floor(Math.max(0, height - separatorHeight) * renderDpr * 0.5) / renderDpr
+    readonly property real deckBY: singleMode ? 0 : deckAHeight + separatorHeight
 
     function toggleDeckPanel() { leftPanel = leftPanel === "deck" ? "closed" : "deck" }
     function openGrid(deck) { selectedDeck = deck; leftPanel = "grid" }
@@ -1215,7 +1231,8 @@ Item {
             y: 0
             width: waveformBacking.width
             height: root.deckAHeight
-            deckName: "A"
+            visible: root.singleDeck !== "B"
+            deckName: root.letterA
             engine: root.deckAEngine
             backgroundColor: UiTheme.displayBackground
             waveformZoom: root.waveformZoom
@@ -1227,6 +1244,7 @@ Item {
             y: root.deckAHeight
             width: waveformBacking.width
             height: root.separatorHeight
+            visible: !root.singleMode
             color: UiTheme.borderSubtle
         }
 
@@ -1235,7 +1253,8 @@ Item {
             y: root.deckBY
             width: waveformBacking.width
             height: Math.max(0, root.height - y)
-            deckName: "B"
+            visible: root.singleDeck !== "A"
+            deckName: root.letterB
             engine: root.deckBEngine
             backgroundColor: UiTheme.displayBackground
             waveformZoom: root.waveformZoom
@@ -1337,7 +1356,7 @@ Item {
             width: parent.width; height: parent.height
             visible: root.leftPanel === "grid"
             engine: root.selectedEngine
-            deckName: root.selectedDeck
+            deckName: root.selectedDeck === "A" ? root.letterA : root.letterB
             onCloseRequested: root.leftPanel = "deck"
         }
 
@@ -1350,20 +1369,23 @@ Item {
                     id: quickPanelA
                     objectName: "deckQuickPanelA"
                     width: parent.width; height: root.deckAHeight
-                    engine: root.deckAEngine; deckName: "A"; selected: root.selectedDeck === "A"
+                    engine: root.deckAEngine; deckName: root.letterA; selected: root.selectedDeck === "A"
+                    visible: root.singleDeck !== "B"
                     onSelectedRequested: root.selectedDeck = "A"
                     onGridRequested: root.openGrid("A")
                 }
                 Rectangle {
                     width: parent.width; y: root.deckAHeight
                     height: root.separatorHeight; color: UiTheme.borderSubtle
+                    visible: !root.singleMode
                 }
                 PerformanceDeckQuickPanel {
                     id: quickPanelB
                     objectName: "deckQuickPanelB"
                     width: parent.width; y: root.deckBY
                     height: Math.max(0, root.height - y)
-                    engine: root.deckBEngine; deckName: "B"; selected: root.selectedDeck === "B"
+                    visible: root.singleDeck !== "A"
+                    engine: root.deckBEngine; deckName: root.letterB; selected: root.selectedDeck === "B"
                     onSelectedRequested: root.selectedDeck = "B"
                     onGridRequested: root.openGrid("B")
                 }

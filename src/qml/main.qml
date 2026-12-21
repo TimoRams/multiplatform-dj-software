@@ -40,6 +40,28 @@ ApplicationWindow {
     property real exitProgress: 0.0
     readonly property color unifiedGray: UiTheme.bg1
     property bool showWaveforms: true
+    property bool showBeatStrips: true
+    // One player only (like a single CDJ): one waveform, one beat strip, pads in one row.
+    property bool singlePlayerMode: false
+    readonly property bool singlePlayerActive: singlePlayerMode && !fourDeckMode
+    // The local decks are always engines A, B (C, D in 4-deck mode). The
+    // player slot letters that are *shown* come from the link (A+C / B+D when
+    // two players are linked, B for a single player that is deck B, ...).
+    // A single player always runs on engine A, so switching single <-> two decks
+    // never moves a track: it stays on the same deck.
+    readonly property int singlePlayerIndex: 0
+    readonly property var localLetters: {
+        var link = typeof brockLink !== "undefined" ? brockLink : null
+        var slots = link ? link.localSlots : []
+        var out = []
+        for (var i = 0; i < 4; ++i) {
+            var slot = i < slots.length && slots[i] >= 0 ? slots[i] : i
+            out.push(String.fromCharCode(65 + slot))
+        }
+        return out
+    }
+    readonly property string singlePlayerDeckName: singlePlayerActive ? localLetters[0] : ""
+    readonly property var singlePlayerEngine: deckA
     property bool showDeckA: true
     property bool showDeckB: true
     property bool showMixer: false
@@ -229,8 +251,12 @@ ApplicationWindow {
         if (typeof settingsManager === "undefined" || !settingsManager)
             return
         var s = function(key, val) { settingsManager.setUiState(key, val ? "1" : "0") }
-        s("fourDeckMode", window.fourDeckMode)
+        // What this window is (4 decks / single player) belongs to this instance only.
+        var si = function(key, val) { settingsManager.setInstanceState(key, val ? "1" : "0") }
+        si("fourDeckMode", window.fourDeckMode)
         s("showWaveforms", window.showWaveforms)
+        s("showBeatStrips", window.showBeatStrips)
+        si("singlePlayerMode", window.singlePlayerMode)
         s("showDeckA", window.showDeckA)
         s("showDeckB", window.showDeckB)
         // Persist the desktop intent for mixer/FX (stashed while AIO is active).
@@ -249,13 +275,15 @@ ApplicationWindow {
         _uiStateRestoring = true
         var b = function(key, def) { return settingsManager.getUiState(key, def ? "1" : "0") === "1" }
         window.showWaveforms  = b("showWaveforms", true)
+        window.showBeatStrips = b("showBeatStrips", true)
+        window.singlePlayerMode = settingsManager.getInstanceState("singlePlayerMode", "0") === "1"
         window.showDeckA      = b("showDeckA", true)
         window.showDeckB      = b("showDeckB", true)
         window.showLibrary    = b("showLibrary", true)
         window.showCrossfader = b("showCrossfader", true)
         window.showDevelopmentControls = b("showDevelopmentControls", false)
         window.showAioDeckControls = b("showAioDeckControls", true)
-        window.fourDeckMode   = b("fourDeckMode", false)
+        window.fourDeckMode   = settingsManager.getInstanceState("fourDeckMode", "0") === "1"
         window._desktopShowMixer = b("showMixer", true)
         window._desktopShowFxBar = b("showFxBar", true)
         var tab = settingsManager.getUiState("activeMainTab", "performance")
@@ -282,6 +310,8 @@ ApplicationWindow {
     }
     onFourDeckModeChanged:  _scheduleUiPersist()
     onShowWaveformsChanged: _scheduleUiPersist()
+    onShowBeatStripsChanged: _scheduleUiPersist()
+    onSinglePlayerModeChanged: _scheduleUiPersist()
     onShowDeckAChanged:     _scheduleUiPersist()
     onShowDeckBChanged:     _scheduleUiPersist()
     onShowMixerChanged:     _scheduleUiPersist()
@@ -650,15 +680,116 @@ ApplicationWindow {
     // baseDeckMixerHeight is derived from these two values.
     readonly property real baseUiHeight: baseWaveformHeight + 300 + 4
     // The primary display keeps mixer/FX separate; AIO has an optional compact transport bar.
-    readonly property bool primaryDeckRowVisible: !window.libraryExpanded
+    readonly property bool primaryDeckRowVisible: !window.controllerOnlyActive
+                                                   && !window.libraryExpanded
                                                    && !window.allInOnePanelActive
                                                    && !window.sourcePageActive
                                                    && (window.showDeckA || window.showDeckB)
-    readonly property bool secondaryDeckRowVisible: window.fourDeckMode && !window.libraryExpanded && !window.allInOnePanelActive && !window.sourcePageActive
+    readonly property bool secondaryDeckRowVisible: !window.controllerOnlyActive && window.fourDeckMode && !window.libraryExpanded && !window.allInOnePanelActive && !window.sourcePageActive
     readonly property bool crossfaderVisible: false
     readonly property bool fxVisible: false
     readonly property int aioDeckControlsHeight:
-        !libraryWorkspaceActive && window.allInOneMode && window.showAioDeckControls ? 42 : 0
+        !libraryWorkspaceActive && !window.controllerOnlyActive && window.allInOneMode && window.showAioDeckControls ? 42 : 0
+    // CDJ-style beat strips (one per visible deck) sit above the waveforms.
+    readonly property int beatStripRowHeight: UiTheme.px(window.compactLayout ? 26 : 34)
+    readonly property int beatStripLabelWidth: UiTheme.px(window.compactLayout ? 22 : 28)
+    readonly property int beatStripWidth: UiTheme.px(window.compactLayout ? 520 : 760)
+    readonly property bool beatStripsVisible: (window.showWaveforms || window.controllerOnlyActive) && window.showBeatStrips
+                                               && !window.allInOnePanelActive && !window.sourcePageActive
+    Binding {
+        target: window.brockLinkRef
+        property: "placementFollowsMode"
+        value: !window._uiStateRestoring
+        when: window.brockLinkRef !== null
+    }
+    Binding {
+        target: window.brockLinkRef
+        property: "deckCount"
+        value: window.fourDeckMode ? 4 : window.singlePlayerMode ? 1 : 2
+        when: window.brockLinkRef !== null
+    }
+    readonly property var brockLinkRef: typeof brockLink !== "undefined" ? brockLink : null
+    // This computer only hosts a controller: no decks, no audio. Its controller
+    // drives the decks of the audio instance.
+    readonly property bool controllerOnlyActive: brockLinkRef !== null && brockLinkRef.enabled && brockLinkRef.controllerOnly
+    readonly property bool waveformsShown: showWaveforms && !controllerOnlyActive
+    // One entry per strip: local decks plus decks of linked BROCKDJ instances,
+    // ordered by link player slot (A-D) once peers are present.
+    readonly property var beatStripModel: {
+        var link = window.brockLinkRef
+        var linked = link && link.enabled
+        var localSlots = link ? link.localSlots : []
+        var remotes = linked ? link.remoteDecks : []
+        var engines = [deckA, deckB, deckC, deckD]
+        var picks = window.controllerOnlyActive ? []
+                  : window.singlePlayerActive ? [0]
+                  : window.fourDeckMode ? [0, 1, 2, 3] : [0, 1]
+        var entries = []
+        for (var i = 0; i < picks.length; ++i) {
+            var idx = picks[i]
+            var slot = localSlots[idx]
+            if (slot === undefined || slot < 0)
+                slot = idx
+            var letter = String.fromCharCode(65 + slot)
+            entries.push({ name: letter, slot: slot, engine: engines[idx], remote: null,
+                           localLetter: String.fromCharCode(65 + idx) })
+        }
+        for (var r = 0; r < remotes.length; ++r)
+            entries.push({ name: remotes[r].name, slot: remotes[r].slot, engine: null, remote: remotes[r].deck,
+                           localLetter: "" })
+        entries = entries.slice(0, 4)
+        // The strip area always shows at least two players (A and B first):
+        // free slots appear as empty strips so the layout never jumps.
+        if (!window.controllerOnlyActive || entries.length > 0) {
+            for (var s = 0; s < 4 && entries.length < 2; ++s) {
+                var taken = false
+                for (var e = 0; e < entries.length; ++e)
+                    if (entries[e].slot === s)
+                        taken = true
+                if (!taken) {
+                    entries.push({ name: String.fromCharCode(65 + s), slot: s, engine: null, remote: null,
+                                   localLetter: "", placeholder: true })
+                }
+            }
+        }
+        // Order of the layers: C A B D.
+        entries.sort(function(a, b) { return window.layerOrder(a.slot) - window.layerOrder(b.slot) })
+        return entries
+    }
+    // Left to right the layers are C A B D, so the strips and waveforms stack in that order.
+    function layerOrder(slot) { return [1, 2, 0, 3][slot] }
+    // Library load targets: the same players as the strips (2 in 2-deck mode,
+    // 1 in single mode, plus linked remote decks), ordered by player slot.
+    readonly property var loadTargetModel: {
+        var list = window.beatStripModel.filter(function(e) { return !e.placeholder })
+        list.sort(function(a, b) { return a.slot - b.slot })
+        return list
+    }
+    // Single player: the other decks never keep playing.
+    function _silenceOtherDecks() {
+        if (!window.singlePlayerActive && !window.controllerOnlyActive)
+            return
+        var engines = [deckA, deckB, deckC, deckD]
+        for (var i = 0; i < engines.length; ++i)
+            if ((window.controllerOnlyActive || i !== 0) && engines[i] && engines[i].isPlaying)
+                engines[i].pause()
+    }
+    onControllerOnlyActiveChanged: _silenceOtherDecks()
+    onSinglePlayerActiveChanged: _silenceOtherDecks()
+    onSinglePlayerIndexChanged: _silenceOtherDecks()
+
+    // Tracks sent by a linked BROCKDJ player.
+    Connections {
+        target: window.brockLinkRef
+        function onLoadRequested(engineIndex, path, fromPeer) {
+            var engine = [deckA, deckB, deckC, deckD][engineIndex]
+            if (engine && !engine.isPlaying)
+                engine.loadTrack(path)
+        }
+    }
+    // The area is always two rows high; with 3-4 players the rows get thinner.
+    readonly property int beatStripsHeight: window.beatStripsVisible ? window.beatStripRowHeight * 2 : 0
+    readonly property real beatStripRowActual: window.beatStripsHeight / Math.max(2, window.beatStripModel.length)
     readonly property real waveformMinimumHeight:
         Math.min(window.scaledWaveformHeight, window.adaptiveWaveformHeight)
     readonly property int libraryReserveHeight: !window.effectiveLibraryVisible ? 0 : Math.round(180 * window.uiScale)
@@ -670,9 +801,9 @@ ApplicationWindow {
     readonly property real waveformAvailableHeight: _snapLengthToPhysicalPixels(Math.max(
         0,
         performanceSizingHeight - window.topBarHeight - window.fixedPerformanceHeight
-        - window.aioDeckControlsHeight - window.libraryReserveHeight - 6
+        - window.aioDeckControlsHeight - window.libraryReserveHeight - window.beatStripsHeight - 6
     ))
-    readonly property real adaptiveWaveformHeight: !window.showWaveforms ? 0
+    readonly property real adaptiveWaveformHeight: !window.waveformsShown ? 0
         : _snapLengthToPhysicalPixels(Math.max(0, !window.effectiveLibraryVisible
             ? window.waveformAvailableHeight
             : Math.min(window.waveformAvailableHeight, window.scaledWaveformHeight)))
