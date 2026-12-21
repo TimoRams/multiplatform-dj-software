@@ -92,7 +92,7 @@ bool AutomixController::startVisibleList(const QVariantList& rows, int selectedR
         return false;
     if (deck(0)->inputExternal() || deck(1)->inputExternal()
         || (deck(0)->isPlaying() && !atEnd(*deck(0)) && deck(1)->isPlaying() && !atEnd(*deck(1)))) {
-        m_notice = tr("Auto Play benötigt zwei interne Decks, von denen höchstens eines läuft.");
+        m_notice = tr("Auto Play needs two internal decks, at most one of which is playing.");
         emit statusChanged();
         return false;
     }
@@ -122,7 +122,7 @@ bool AutomixController::startVisibleList(const QVariantList& rows, int selectedR
         m_visibleTracks.append({path, external ? id : QString{}});
     }
     if (m_visibleTracks.isEmpty()) {
-        m_notice = tr("Keine Titel in der aktuellen Ansicht.");
+        m_notice = tr("No tracks in the current view.");
         emit statusChanged();
         return false;
     }
@@ -224,17 +224,17 @@ QString AutomixController::statusText() const
     if (!m_notice.isEmpty())
         return m_notice;
     switch (m_state) {
-    case State::Off: return tr("Automix aus");
-    case State::Waiting: return tr("Warteschlange leer – Tracks hinzufügen");
-    case State::Starting: return tr("Lade ersten Track …");
-    case State::Mixing: return tr("Übergang läuft");
+    case State::Off: return tr("Automix off");
+    case State::Waiting: return tr("Queue is empty – add tracks");
+    case State::Starting: return tr("Loading first track …");
+    case State::Mixing: return tr("Transition in progress");
     case State::Playing:
         if (m_next == NextState::Loading)
-            return tr("Lade nächsten Track …");
+            return tr("Loading next track …");
         if (m_next == NextState::Ready)
-            return tr("Nächster Track bereit");
-        return m_visibleMode ? tr("Kein weiterer Track in der aktuellen Liste")
-                             : tr("Kein weiterer Track in der Warteschlange");
+            return tr("Next track ready");
+        return m_visibleMode ? tr("No further track in the current list")
+                             : tr("No further track in the queue");
     }
     return {};
 }
@@ -336,7 +336,7 @@ bool AutomixController::loadListedTrack(int deckIndex)
                 self->startListedTrack(request.value(QStringLiteral("filePath")).toString(), request);
             });
     } else {
-        onDeckLoadError(deckIndex, tr("Externe Bibliothek nicht verfügbar."));
+        onDeckLoadError(deckIndex, tr("External library unavailable."));
     }
     return true;
 }
@@ -346,7 +346,7 @@ void AutomixController::startListedTrack(const QString& path, const QVariantMap&
     auto* target = deck(m_loadingDeck);
     m_loadingPath = QFileInfo(path).canonicalFilePath();
     if (m_loadingPath.isEmpty()) {
-        onDeckLoadError(m_loadingDeck, tr("Audiodatei nicht gefunden: %1").arg(path));
+        onDeckLoadError(m_loadingDeck, tr("Audio file not found: %1").arg(path));
         return;
     }
     m_loadGeneration = target->trackLoadGeneration() + 1;
@@ -460,7 +460,7 @@ void AutomixController::onDeckLoadError(int deckIndex, const QString& error)
     m_loadingPath.clear();
     if (m_visibleMode) {
         m_next = NextState::None;
-        m_notice = tr("Auto Play überspringt einen Titel: %1").arg(error);
+        m_notice = tr("Auto Play is skipping a track: %1").arg(error);
         emit statusChanged();
         return;
     }
@@ -507,7 +507,7 @@ void AutomixController::tick()
                 } else if (m_queueExhausted) {
                     main->pause();
                     if (m_notice.isEmpty())
-                        m_notice = tr("Ende der aktuellen Liste.");
+                        m_notice = tr("End of the current list.");
                     setEnabled(false);
                 } else if (m_loadingDeck < 0) {
                     m_queueExhausted = !loadNextFromQueue(1 - m_main);
@@ -590,15 +590,15 @@ void AutomixController::tick()
     switch (plan.anchor) {
     case TransitionAnchor::Outro: anchor = tr("Outro"); break;
     case TransitionAnchor::Phrase: anchor = tr("Phrase"); break;
-    case TransitionAnchor::Bar: anchor = tr("Takt"); break;
-    case TransitionAnchor::Immediate: anchor = tr("Sofort"); break;
-    case TransitionAnchor::Time: anchor = tr("Ohne Beatgrid"); break;
+    case TransitionAnchor::Bar: anchor = tr("Bar"); break;
+    case TransitionAnchor::Immediate: anchor = tr("Immediately"); break;
+    case TransitionAnchor::Time: anchor = tr("No beatgrid"); break;
     }
     if (m_visibleMode && plan.beatAligned)
         setPlanText(tr("%1 · %2 Beats").arg(anchor).arg(plan.bars * m_settings.beatsPerBar));
     else
         setPlanText(plan.beatAligned && plan.bars > 0
-            ? tr("%1 · %2 Takte").arg(anchor).arg(plan.bars)
+            ? tr("%1 · %2 bars").arg(anchor).arg(plan.bars)
             : tr("%1 · %2 s").arg(anchor).arg(std::lround(plan.outLengthSec)));
 
     if (position >= plan.outStartSec) {

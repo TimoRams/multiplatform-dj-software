@@ -220,3 +220,23 @@ separate border. These dimensions adapt the reference to BrockDJ’s layout.
 
 All application presentation remains native QML. The public reference pages
 and their screenshot tooling are used only for review.
+
+## Prepare workspace patterns
+
+The Library Workspace (Prepare) stays neutral: color appears only for data
+(deck identity, cues, musical key, waveform, playback state).
+
+- Tokens: `cardRadius` (8), `rowHeight` and `controlHeightPrepare` (32),
+  `textSubtle`, `hairline`, `selectionSurface` and `hoverSurface`.
+- All controls in a toolbar row share the 32 px height. Secondary actions use
+  the `outline` variant, tertiary actions the `ghost` variant, and Performance
+  is the only filled button in the top bar.
+- Deck info and waveform sit in bordered 8 px cards. Inside a card use
+  borderless ghost buttons for BPM, key and time.
+- Empty hot cue slots have no border and show a plus only on hover. Filled
+  slots keep the colored left bar.
+- Sidebar rows are 30 px with vector icons, a neutral selected surface and
+  muted counts. Table selection uses `selectionSurface` with a neutral marker.
+- The sorted column is marked by a chevron only, and the keyboard focus line
+  above the table is a neutral 1 px rule.
+- All visible Prepare strings are English and wrapped in `qsTr()`.

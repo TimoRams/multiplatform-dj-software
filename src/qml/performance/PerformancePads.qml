@@ -86,7 +86,7 @@ Item {
         stemsController.cacheRevision
         return !root.engine.trackFilePath || !stemsController.hasCachedStems(root.engine.trackFilePath)
     }
-    readonly property string stemsWithoutCacheNotice: qsTr("Live-Stems aus · keine vorbereiteten Stems")
+    readonly property string stemsWithoutCacheNotice: qsTr("Live stems off · no prepared stems")
     readonly property bool stemsPlayheadReady: root.engine && root.engine.stemsPlayheadReady !== undefined
         && root.engine.stemsPlayheadReady
     readonly property string stemsError: root.engine && root.engine.stemsError !== undefined

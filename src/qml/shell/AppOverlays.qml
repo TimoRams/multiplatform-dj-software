@@ -16,7 +16,7 @@ Item {
         anchors.fill: parent
         appWindow: root.appWindow
         mainLayout: root.mainLayout
-        onRecoveryWarning: message => statusOverlay.post("recovery", qsTr("Wiederherstellung"), message, true)
+        onRecoveryWarning: message => statusOverlay.post("recovery", qsTr("Recovery"), message, true)
     }
 
     StatusOverlay {
@@ -341,25 +341,25 @@ Item {
         }
 
         onStartupAudioMessageChanged: updateStartupAudio()
-        onRecorderErrorChanged: post("recorder", qsTr("Aufnahme"), recorderError, false)
+        onRecorderErrorChanged: post("recorder", qsTr("Recording"), recorderError, false)
         Component.onCompleted: {
             updateStartupAudio()
-            post("recorder", qsTr("Aufnahme"), recorderError, false)
+            post("recorder", qsTr("Recording"), recorderError, false)
             if (preview)
-                post("preview", qsTr("Vorhören"), preview.error, false)
+                post("preview", qsTr("Preview"), preview.error, false)
         }
 
         Connections {
             target: status.recorder
             function onStartFailed() {
-                status.post("recorder", qsTr("Aufnahme"), status.recorder.error, false)
+                status.post("recorder", qsTr("Recording"), status.recorder.error, false)
             }
         }
 
         Connections {
             target: status.preview
             function onErrorChanged() {
-                status.post("preview", qsTr("Vorhören"), status.preview.error, false)
+                status.post("preview", qsTr("Preview"), status.preview.error, false)
             }
         }
 
@@ -386,7 +386,7 @@ Item {
                     if (index !== 0 || !modelData)
                         return
                     const message = modelData.audioDeviceFallbackMessage
-                    status.post("audioFallback", qsTr("Audio-Gerät"), message, true)
+                    status.post("audioFallback", qsTr("Audio device"), message, true)
                     if (message)
                         fallbackTimer.restart()
                     else
@@ -525,7 +525,7 @@ Item {
                 Layout.minimumHeight: 44
                 focusPolicy: Qt.TabFocus
                 hoverEnabled: true
-                Accessible.name: qsTr("Meldung schließen")
+                Accessible.name: qsTr("Dismiss notice")
                 contentItem: Text {
                     text: "×"
                     color: UiTheme.textPrimary
@@ -539,7 +539,7 @@ Item {
                     radius: UiTheme.controlRadius
                 }
                 Controls.ToolTip.visible: closeButton.hovered
-                Controls.ToolTip.text: qsTr("Meldung schließen")
+                Controls.ToolTip.text: qsTr("Dismiss notice")
                 onActiveFocusChanged: if (activeFocus) card.closeFocused()
                 onClicked: card.dismissed()
             }

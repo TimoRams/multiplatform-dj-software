@@ -130,7 +130,7 @@ Window {
                                 settingsManager.soundColorAdjustEnabled = checked
                         }
                         ToolTip.visible: hovered
-                        ToolTip.text: "Aus: Color FX mit einem Regler und passenden Standardwerten verwenden."
+                        ToolTip.text: "Off: use Color FX with a single control and matching defaults."
                     }
                 }
 
@@ -192,14 +192,20 @@ Window {
                                         report = settingsManager.beatAnalysisDiagnostics()
                                         return
                                     }
-                                    const deck = [deckA, deckB, deckC, deckD][reportScope.currentIndex - 1]
+                                    const deck = [deckA, deckB, deckC, deckD][ (reportScope.currentIndex - 1) % 4 ]
+                                    if (reportScope.currentIndex > 4) {
+                                        const evidence = deck?.trackData?.keyEvidence || ({})
+                                        report = evidence.source ? JSON.stringify(evidence, null, 2) : ""
+                                        return
+                                    }
                                     const segments = deck ? deck.currentSegments : []
                                     report = segments.length ? JSON.stringify(segments, null, 2) : ""
                                 }
                                 ComboBox {
                                     id: reportScope
                                     model: [qsTr("Latest beat analysis"), qsTr("Deck A structure"), qsTr("Deck B structure"),
-                                        qsTr("Deck C structure"), qsTr("Deck D structure")]
+                                        qsTr("Deck C structure"), qsTr("Deck D structure"),
+                                        qsTr("Deck A harmony"), qsTr("Deck B harmony"), qsTr("Deck C harmony"), qsTr("Deck D harmony")]
                                     onActivated: parent.refresh()
                                 }
                                 Component.onCompleted: refresh()

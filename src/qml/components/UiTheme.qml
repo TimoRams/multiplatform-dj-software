@@ -10,6 +10,17 @@ QtObject {
 
     function px(value) { return Math.round(value * scale) }
 
+    // Camelot wheel colour of a key such as "8B" or "12A". Hours are spread
+    // around the hue circle, B (major) is lighter than A (minor). Returns a
+    // neutral grey when the text is not a Camelot key.
+    function camelotColor(key) {
+        const m = String(key || "").trim().match(/^(1[0-2]|[1-9])\s*([ABab])$/)
+        if (!m)
+            return textMuted
+        const hue = (((parseInt(m[1], 10) + 8) % 12) / 12)
+        return m[2].toUpperCase() === "B" ? Qt.hsla(hue, 0.62, 0.64, 1.0) : Qt.hsla(hue, 0.55, 0.58, 1.0)
+    }
+
     // Layout uses logical pixels; DPR is reserved for raster alignment.
     readonly property int touchTarget: Math.max(44, px(44))
     // Rectangular UI surfaces stay square at every UI scale.
@@ -108,6 +119,16 @@ QtObject {
     readonly property int libraryRowHeightCompact: px(24)
     readonly property int libraryRowHeightNormal: px(30)
     readonly property int performancePadSize: px(34)
+
+    // Prepare workspace tokens (additive; other workspaces do not use them).
+    readonly property int cardRadius: px(8)
+    readonly property int rowHeight: px(32)
+    readonly property int toolbarRowHeight: px(32)
+    readonly property int controlHeightPrepare: px(32)
+    readonly property color textSubtle: "#8b8b94"
+    readonly property color hairline: "#222226"
+    readonly property color selectionSurface: "#1f1f23"
+    readonly property color hoverSurface: "#18181b"
 
     // Canonical design-token names. Existing aliases below remain during the
     // component migration; new UI code uses these semantic names.
@@ -270,7 +291,7 @@ QtObject {
         musicalKey: "M10 3L7 21M17 3L14 21M5 9H20M4 15H19",
         computer: "M3 4H21V16H3ZM12 16V20M7 20H17",
         ethernet: "M4 3H20V13H4ZM12 13V20M4 20H20M4 17V22M20 17V22",
-        usb: "M12 20V3M8 7L12 3L16 7M12 15L6 11V8M12 13L18 9V7M16.5 4H19.5V7H16.5ZM4.5 6.5A1.5 1.5 0 1 0 7.5 6.5A1.5 1.5 0 1 0 4.5 6.5",
+        usb: "M9 2H15V8H9ZM6.5 8H17.5V22H6.5ZM10.5 4.5H10.6M13.5 4.5H13.6M12 12V17",
         audio: "M3 9H7L12 5V19L7 15H3ZM16 8Q20 12 16 16M19 5Q25 12 19 19",
         controller: "M3 5H21V19H3ZM12 5V19M6 9H9M6 15H9M15 9H18M15 15H18",
         analysis: "M2 12H6L8 5L12 19L16 8L18 12H22",
@@ -295,12 +316,12 @@ QtObject {
         history: "M3 11A9 9 0 1 1 6 19M3 5V11H9M12 7V12L16 14",
         heart: "M12 20L4 12A5 5 0 0 1 12 6A5 5 0 0 1 20 12Z",
         crate: "M4 8H20V20H4ZM3 4H21V8H3ZM9 12H15M12 12V16M10 14H14",
-        queue: "M4 6H20M4 11H20M4 16H11M17 14V22M13 18H21",
+        queue: "M4 6H20M4 12H14M4 18H11M18 14V22M14 18H22",
         load: "M12 3V14M8 10L12 14L16 10M5 15V20H19V15",
         list: "M5 6H21M5 12H21M5 18H21M2 6H2.1M2 12H2.1M2 18H2.1",
-        playlist: "M3 6H21M3 12H21M3 18H21",
+        playlist: "M4 6H20M4 12H20M4 18H13",
         disc: "M12 3A9 9 0 1 0 12 21A9 9 0 1 0 12 3M12 10A2 2 0 1 0 12 14A2 2 0 1 0 12 10M16 7L17 8M7 16L8 17",
-        smartPlaylist: "M3 6H11M3 12H11M3 18H11M21 7H17A2.5 2.5 0 0 0 17 12H19A2.5 2.5 0 0 1 19 17H15",
+        smartPlaylist: "M4 6H20M4 12H11M4 18H11M17.5 11L18.8 14.2L22 15.5L18.8 16.8L17.5 20L16.2 16.8L13 15.5L16.2 14.2Z",
         streaming: "M4 8A12 12 0 0 1 20 8M7 12A8 8 0 0 1 17 12M10 16A3 3 0 0 1 14 16M12 20H12.1",
         collectionCheck: "M19 5H5V21H19V5M9 5V3H15V5M8 13L11 16L16 10",
         music: "M10 18V5L20 3V16M10 18A3 2 0 1 1 4 18A3 2 0 1 1 10 18M20 16A3 2 0 1 1 14 16A3 2 0 1 1 20 16",

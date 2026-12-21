@@ -1470,7 +1470,7 @@ Item {
                             Text {
                                 visible: flx10DisplayOnlyCheckBox.visible
                                 Layout.fillWidth: true
-                                text: qsTr("Dieser Modus ersetzt keinen Audiotreiber. Ohne Audiotreiber gibt der DDJ-FLX10 keinen Ton aus. Wähle in BrockDJ einen anderen Audioausgang.")
+                                text: qsTr("This mode does not replace an audio driver. Without an audio driver the DDJ-FLX10 produces no sound. Choose a different audio output in BrockDJ.")
                                 color: flx10DisplayOnlyCheckBox.checked ? UiTheme.warning : UiTheme.textLabel
                                 font.family: UiTheme.uiFontFamily
                                 font.pixelSize: 11
@@ -1738,7 +1738,7 @@ Item {
                         spacing: 10
 
                         Button {
-                            text: "Mappings-Ordner öffnen"
+                            text: "Open mappings folder"
                             Layout.preferredHeight: 32
 
                             variant: "outline"
@@ -1784,7 +1784,7 @@ Item {
 
                             Text {
                                 anchors.verticalCenter: parent.verticalCenter
-                                text: midiManager ? (midiManager.lastMidiEvent || "–  (bewege einen Regler oder drücke eine Taste)") : "–"
+                                text: midiManager ? (midiManager.lastMidiEvent || "–  (move a control or press a button)") : "–"
                                 color: midiManager && midiManager.lastMidiEvent ? UiTheme.green : UiTheme.textMuted
                                 font.pixelSize: 11
                                 font.family: UiTheme.numericFontFamily
@@ -1800,7 +1800,7 @@ Item {
                         Item { Layout.fillWidth: true }
 
                         Button {
-                            text: "Mappings bearbeiten"
+                            text: "Edit mappings"
                             Layout.preferredHeight: 34
 
                             variant: "secondary"
@@ -1914,10 +1914,55 @@ Item {
                     ColumnLayout {
                         width: parent.width
                         spacing: 20
-                        Label { text: "Track Analysis"; color: UiTheme.textPrimary; font.bold: true }
+                        id: analysisPage
+                        readonly property var presets: [
+                            { name: qsTr("All-round · Default"), low: 65, high: 190 },
+                            { name: qsTr("Pop · Rock · Disco"), low: 75, high: 155 },
+                            { name: qsTr("Hip-Hop · R&B"), low: 60, high: 115 },
+                            { name: qsTr("House · Tech House"), low: 110, high: 135 },
+                            { name: qsTr("Techno · Trance"), low: 120, high: 155 },
+                            { name: qsTr("Hardstyle · Hard Techno"), low: 140, high: 175 },
+                            { name: qsTr("Drum & Bass"), low: 155, high: 190 },
+                            { name: qsTr("Hardcore · Uptempo"), low: 170, high: 260 },
+                            { name: qsTr("Wide range"), low: 48, high: 255 }
+                        ]
+                        function applyPreset(index) {
+                            if (!settingsManager || index < 0 || index >= presets.length) return
+                            const p = presets[index]
+                            // Expand the old interval before narrowing it to a disjoint range.
+                            if (p.low >= settingsManager.analysisMaxBpm)
+                                settingsManager.analysisMaxBpm = p.high
+                            settingsManager.analysisMinBpm = p.low
+                            settingsManager.analysisMaxBpm = p.high
+                        }
+                        Label { text: qsTr("Track analysis"); color: UiTheme.textPrimary; font.bold: true }
+                        Label { text: qsTr("Tempo-Preset"); color: UiTheme.textLabel }
                         RowLayout {
                             Layout.fillWidth: true
-                            Label { text: "Profil"; color: UiTheme.textLabel; Layout.preferredWidth: 130 }
+                            ComboBox {
+                                objectName: "analysisPresetCombo"
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                model: analysisPage.presets.map(p => p.name + "  ·  " + p.low + "–" + p.high)
+                                currentIndex: settingsManager ? analysisPage.presets.findIndex(
+                                    p => p.low === settingsManager.analysisMinBpm && p.high === settingsManager.analysisMaxBpm) : -1
+                                displayText: currentIndex < 0 ? qsTr("Custom") : currentText
+                                onActivated: index => analysisPage.applyPreset(index)
+                            }
+                            Kit.Button {
+                                text: qsTr("Standard")
+                                onClicked: analysisPage.applyPreset(0)
+                            }
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            text: qsTr("All-round covers most songs. A narrower range helps with half or double tempo. Your model choice is kept.")
+                            color: UiTheme.textLabel
+                            wrapMode: Text.WordWrap
+                        }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Label { text: "Profile"; color: UiTheme.textLabel; Layout.preferredWidth: 130 }
                             ComboBox {
                                 objectName: "analysisProfileCombo"
                                 model: ["Elektronisch", "Bisherige Analyse"]
@@ -1929,7 +1974,7 @@ Item {
                             Layout.fillWidth: true
                             visible: settingsManager && settingsManager.beatThisAvailable === true
                             spacing: UiTheme.space4
-                            Label { text: qsTr("Beat-Erkennung"); color: UiTheme.textLabel }
+                            Label { text: qsTr("Beat detection"); color: UiTheme.textLabel }
                             ComboBox {
                                 objectName: "beatAnalysisEngineCombo"
                                 Layout.fillWidth: true
@@ -1938,27 +1983,33 @@ Item {
                                     : settingsManager.beatAnalysisEngine === "full" ? 2
                                     : settingsManager.beatAnalysisEngine === "small" ? 1 : 0
                                 onActivated: index => {
-                                    if (settingsManager)
+                                    if (!settingsManager) return
+                                    if (index === 2 && !settingsManager.beatThisFullInstalled) {
+                                        currentIndex = Qt.binding(() => !settingsManager ? 0 : settingsManager.beatAnalysisEngine === "full"
+                                            ? 2 : settingsManager.beatAnalysisEngine === "small" ? 1 : 0)
+                                        installFull.open()
+                                    } else {
                                         settingsManager.beatAnalysisEngine = ["classic", "small", "full"][index]
+                                    }
                                 }
                             }
                             Label {
                                 Layout.fillWidth: true
-                                text: qsTr("Small · small0 · 10,6 MB · Enthalten · MIT · CPU")
+                                text: qsTr("Small · small0 · 10.6 MB · Included · MIT · CPU")
                                 wrapMode: Text.WordWrap
                                 color: UiTheme.textLabel
                             }
                             Label {
                                 Layout.fillWidth: true
-                                text: qsTr("Hybrid: Beat This! erkennt Beats und Taktanfänge. Die Phrasenanalyse kombiniert das geprüfte Beatgrid mit Harmonie, Klangfarbe und Energie.")
+                                text: qsTr("Hybrid: Beat This! detects beats and downbeats. Phrase analysis combines the verified beatgrid with harmony, timbre and energy.")
                                 wrapMode: Text.WordWrap
                                 color: UiTheme.textLabel
                             }
                             Label {
                                 Layout.fillWidth: true
                                 text: settingsManager && settingsManager.beatThisFullInstalled
-                                    ? qsTr("Full · final0 · 83,2 MB · Installiert · MIT · CPU")
-                                    : qsTr("Full · final0 · 83,2 MB · Optionaler Download · MIT · CPU")
+                                    ? qsTr("Full · final0 · 83.2 MB · Installed · MIT · CPU")
+                                    : qsTr("Full · final0 · 83.2 MB · Optional download · MIT · CPU")
                                 wrapMode: Text.WordWrap
                                 color: UiTheme.textLabel
                             }
@@ -1966,15 +2017,32 @@ Item {
                                 Layout.fillWidth: true
                                 visible: settingsManager && settingsManager.beatAnalysisEngine === "full"
                                     && !settingsManager.beatThisFullInstalled
-                                text: qsTr("Bis zur Installation von Full verwendet die Analyse Classic DSP.")
+                                text: qsTr("Until Full is installed, analysis uses Classic DSP.")
                                 wrapMode: Text.WordWrap
                                 color: UiTheme.textLabel
                             }
+                            Dialog {
+                                id: installFull
+                                objectName: "beatModelConfirmation"
+                                parent: Overlay.overlay
+                                anchors.centerIn: parent
+                                modal: true
+                                title: qsTr("Hybrid AI – Full")
+                                standardButtons: Dialog.Ok | Dialog.Cancel
+                                Label {
+                                    width: 280
+                                    wrapMode: Text.WordWrap
+                                    text: qsTr("Download 83.2 MB and enable Full for new analyses after verification?")
+                                    color: UiTheme.textPrimary
+                                }
+                                onAccepted: if (settingsManager) settingsManager.installBeatThisFull()
+                            }
                             RowLayout {
-                                Button {
+                                Layout.fillWidth: true
+                                Kit.Button {
                                     objectName: "beatThisFullModelAction"
-                                    text: settingsManager && settingsManager.beatModelDownloading ? qsTr("Abbrechen")
-                                        : settingsManager && settingsManager.beatThisFullInstalled ? qsTr("Full entfernen") : qsTr("Full installieren")
+                                    text: settingsManager && settingsManager.beatModelDownloading ? qsTr("Cancel")
+                                        : settingsManager && settingsManager.beatThisFullInstalled ? qsTr("Remove Full") : qsTr("Download & enable Full")
                                     onClicked: {
                                         if (settingsManager.beatModelDownloading) settingsManager.cancelBeatThisFullDownload()
                                         else if (settingsManager.beatThisFullInstalled) settingsManager.removeBeatThisFull()
@@ -1986,11 +2054,16 @@ Item {
                                     Layout.fillWidth: true
                                     visible: settingsManager && settingsManager.beatModelDownloading === true
                                     value: visible ? settingsManager.beatModelProgress : 0
+                                    indeterminate: visible && value === 0
                                 }
                             }
                             Label {
                                 Layout.fillWidth: true
-                                text: settingsManager ? (settingsManager.beatModelError || "") : ""
+                                text: settingsManager && settingsManager.beatModelDownloading
+                                    ? settingsManager.beatModelProgress > 0
+                                        ? qsTr("%1 of 83.2 MB · Checksum is verified before installation").arg((settingsManager.beatModelProgress * 83.1627).toFixed(1))
+                                        : qsTr("Preparing download …")
+                                    : settingsManager ? (settingsManager.beatModelError || "") : ""
                                 visible: text.length > 0
                                 wrapMode: Text.WordWrap
                                 color: UiTheme.textPrimary
@@ -2000,7 +2073,7 @@ Item {
                             Layout.fillWidth: true
                             columns: settingsWindow.compactContent ? 3 : 4
                             Label {
-                                text: "BPM-Bereich"
+                                text: "BPM range"
                                 color: UiTheme.textLabel
                                 Layout.columnSpan: settingsWindow.compactContent ? 3 : 1
                                 Layout.preferredWidth: settingsWindow.compactContent ? -1 : 130
@@ -2010,7 +2083,7 @@ Item {
                                 Layout.fillWidth: true
                                 Layout.minimumWidth: 0
                                 from: 30; to: settingsManager ? settingsManager.analysisMaxBpm - 1 : 254
-                                value: settingsManager ? settingsManager.analysisMinBpm : 48
+                                value: settingsManager ? settingsManager.analysisMinBpm : 65
                                 editable: true
                                 onValueModified: if (settingsManager) settingsManager.analysisMinBpm = value
                             }
@@ -2020,14 +2093,14 @@ Item {
                                 Layout.fillWidth: true
                                 Layout.minimumWidth: 0
                                 from: settingsManager ? settingsManager.analysisMinBpm + 1 : 49; to: 300
-                                value: settingsManager ? settingsManager.analysisMaxBpm : 255
+                                value: settingsManager ? settingsManager.analysisMaxBpm : 190
                                 editable: true
                                 onValueModified: if (settingsManager) settingsManager.analysisMaxBpm = value
                             }
                         }
                         Label {
                             Layout.fillWidth: true
-                            text: "Gilt für neue Analysen. Bestehende Ergebnisse bleiben bis zur gezielten Neuanalyse erhalten."
+                            text: "Applies to new analyses. Existing results are kept until you re-analyze them."
                             color: UiTheme.textLabel
                             wrapMode: Text.WordWrap
                         }
@@ -3047,14 +3120,14 @@ Item {
                     anchors.margins: settingsWindow.pageMargin
                     spacing: 12
                     Text {
-                        text: qsTr("Beim Start öffnen")
+                        text: qsTr("Open at startup")
                         color: UiTheme.textPrimary
                         font.pixelSize: 16
                     }
                     ButtonGroup { id: startupModes }
                     Repeater {
                         model: [
-                            { key: "ask", label: qsTr("Arbeitsbereich wählen") },
+                            { key: "ask", label: qsTr("Choose workspace") },
                             { key: "performance", label: qsTr("Performance Mode") },
                             { key: "library", label: qsTr("Library Mode") }
                         ]
@@ -3092,7 +3165,7 @@ Item {
                     width: Math.min(600, parent.width - 2 * x)
                     spacing: UiTheme.space4
                     Label {
-                        text: qsTr("Anzeige am Player")
+                        text: qsTr("Player display")
                         font.pixelSize: 16
                         font.weight: Font.DemiBold
                         color: UiTheme.textPrimary
@@ -3101,14 +3174,14 @@ Item {
                         Layout.fillWidth: true
                         wrapMode: Text.WordWrap
                         color: UiTheme.textSecondary
-                        text: qsTr("Für externe Player, die Musik aus der BrockDJ-Freigabe laden. Die Anzeige in BrockDJ bleibt unverändert.")
+                        text: qsTr("For external players that load music from the BrockDJ share. The display in BrockDJ is unchanged.")
                     }
                     Repeater {
                         model: [
-                            { key: "overview", label: qsTr("Waveform-Übersicht"), choices: [qsTr("Halb"), qsTr("Voll")] },
-                            { key: "color", label: qsTr("Waveform-Farbe"), choices: ["RGB", qsTr("3-Band"), qsTr("Blau")] },
-                            { key: "playhead", label: qsTr("Abspielposition"), choices: [qsTr("Mitte"), qsTr("Links")] },
-                            { key: "key", label: qsTr("Tonart"), choices: [qsTr("Klassisch"), qsTr("Alphanumerisch")] }
+                            { key: "overview", label: qsTr("Waveform overview"), choices: [qsTr("Half"), qsTr("Full")] },
+                            { key: "color", label: qsTr("Waveform color"), choices: ["RGB", qsTr("3-Band"), qsTr("Blue")] },
+                            { key: "playhead", label: qsTr("Playback position"), choices: [qsTr("Center"), qsTr("Left")] },
+                            { key: "key", label: qsTr("Key"), choices: [qsTr("Classic"), qsTr("Alphanumeric")] }
                         ]
                         GridLayout {
                             id: optionRow
@@ -3458,6 +3531,18 @@ Item {
                         checked: brockLinkPage.link ? brockLinkPage.link.acceptRemoteLoads : true
                         onToggled: if (brockLinkPage.link) brockLinkPage.link.acceptRemoteLoads = checked
                     }
+                    CheckBox {
+                        objectName: "brockLinkShareLibrary"
+                        text: qsTr("Let other players browse my library")
+                        checked: brockLinkPage.link ? brockLinkPage.link.shareLibrary : true
+                        onToggled: if (brockLinkPage.link) brockLinkPage.link.shareLibrary = checked
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        wrapMode: Text.WordWrap
+                        color: UiTheme.textMuted
+                        text: qsTr("Linked players then list this library as a source and can fetch single tracks from it. Only tracks of your library are served, and only to paired players.")
+                    }
                     Label {
                         Layout.fillWidth: true
                         wrapMode: Text.WordWrap
@@ -3492,15 +3577,3 @@ Item {
         }
     }
 }
-                    CheckBox {
-                        objectName: "brockLinkShareLibrary"
-                        text: qsTr("Let other players browse my library")
-                        checked: brockLinkPage.link ? brockLinkPage.link.shareLibrary : true
-                        onToggled: if (brockLinkPage.link) brockLinkPage.link.shareLibrary = checked
-                    }
-                    Label {
-                        Layout.fillWidth: true
-                        wrapMode: Text.WordWrap
-                        color: UiTheme.textMuted
-                        text: qsTr("Linked players then list this library as a source and can fetch single tracks from it. Only tracks of your library are served, and only to paired players.")
-                    }

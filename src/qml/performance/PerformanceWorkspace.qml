@@ -259,14 +259,13 @@ Item {
                         active: !window.fourDeckMode
                         sourceComponent: Component {
                             PerformanceWaveformScreen {
-                                // Engines stay A and B; the letters shown are the player slots.
-                                singleDeck: window.singlePlayerActive ? "A" : ""
-                                letterA: window.localLetters[0]
-                                letterB: window.localLetters[1]
                                 deckAEngine: deckA
                                 deckBEngine: deckB
                                 fx: fxManager
                                 waveformZoom: window.waveformZoom
+                                singleDeck: window.singlePlayerActive ? "A" : ""
+                                letterA: window.localLetters[0]
+                                letterB: window.localLetters[1]
                             }
                         }
                     }
@@ -559,8 +558,8 @@ Item {
             objectName: "libraryWorkspaceStatus"
             visible: window.libraryWorkspaceActive === true
             Layout.fillWidth: true
-            Layout.preferredHeight: 25
-            color: UiTheme.surfaceInset
+            Layout.preferredHeight: 26
+            color: UiTheme.surface
             border.color: UiTheme.borderSubtle
             readonly property var analyzer: typeof libraryAnalyzer !== "undefined" ? libraryAnalyzer : null
             readonly property var stemsJob: librarySection.stemsController
@@ -576,20 +575,20 @@ Item {
                     text: librarySection.workspaceSourceLabel
                     textFormat: Text.PlainText
                     elide: Text.ElideRight
-                    color: UiTheme.textPrimary
+                    color: UiTheme.textSecondary
                     font.family: UiTheme.uiFontFamily
                     font.pixelSize: 11
                 }
                 Text {
                     visible: librarySection.workspaceVisibleTrackCount >= 0
-                    text: visible ? qsTr("%n Track(s)", "", librarySection.workspaceVisibleTrackCount) : ""
-                    color: UiTheme.textSecondary
+                    text: visible ? qsTr("%n track(s)", "", librarySection.workspaceVisibleTrackCount) : ""
+                    color: UiTheme.textMuted
                     font.pixelSize: 11
                 }
                 Text {
                     Layout.fillWidth: true
                     visible: !!libraryStatus.analyzer && libraryStatus.analyzer.running
-                    text: visible ? qsTr("Analyse %1/%2 · %3% · %4")
+                    text: visible ? qsTr("Analyzing %1/%2 · %3% · %4")
                         .arg(libraryStatus.analyzer.completed)
                         .arg(libraryStatus.analyzer.total)
                         .arg(Math.round(100 * libraryStatus.analyzer.progress))

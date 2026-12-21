@@ -2532,7 +2532,7 @@ bool performancePadsThemeRuntimeTests()
     QCoreApplication::processEvents();
     ok &= require(stemPad && stemPad->opacity() < 1 && stemNotice && stemNotice->isVisible()
                       && !stemOverlay->isVisible()
-                      && stemNotice->property("text").toString().contains(QStringLiteral("keine vorbereiteten Stems")),
+                      && stemNotice->property("text").toString().contains(QStringLiteral("no prepared stems")),
                   "uncached stems are dimmed and explain why live analysis is unavailable");
     stemController->setProperty("cacheRevision", 1);
     QCoreApplication::processEvents();
@@ -5184,6 +5184,9 @@ bool stemsSettingsRuntimeTests()
             property bool stemsGpuAcceleration: false
             property bool usbLibraryReadEnabled: true
             property bool usbLibraryWriteEnabled: false
+            property int analysisMinBpm: 65
+            property int analysisMaxBpm: 190
+            property string analysisProfile: "electronic"
             property bool beatThisAvailable: true
             property bool beatThisFullInstalled: false
             property bool beatModelDownloading: false
@@ -5285,12 +5288,22 @@ bool stemsSettingsRuntimeTests()
     auto* beatInstall = findVisualItem(root, "beatThisFullModelAction");
     auto* beatProgress = findVisualItem(root, "beatThisFullModelProgress");
     if (!require(beatSelector && beatInstall && beatProgress, "beat analysis settings exist")) return false;
+    auto* preset = findVisualItem(root, "analysisPresetCombo");
+    if (!require(preset && QMetaObject::invokeMethod(preset, "activated", Q_ARG(int, 7))
+                 && settings->property("analysisMinBpm").toInt() == 170
+                 && QMetaObject::invokeMethod(preset, "activated", Q_ARG(int, 2))
+                 && settings->property("analysisMaxBpm").toInt() == 115
+                 && QMetaObject::invokeMethod(preset, "activated", Q_ARG(int, 0))
+                 && settings->property("analysisMinBpm").toInt() == 65
+                 && settings->property("analysisMaxBpm").toInt() == 190, "analysis tempo presets")) return false;
+    auto* confirm = panel->findChild<QObject*>("beatModelConfirmation");
     ok &= require(beatSelector->isVisible() && beatSelector->property("count").toInt() == 3
                       && QMetaObject::invokeMethod(beatSelector, "activated", Q_ARG(int, 2))
-                      && settings->property("beatAnalysisEngine").toString() == "full"
-                      && !settings->property("beatModelDownloading").toBool(),
-                  "selecting Full retains the separate download action");
-    QMetaObject::invokeMethod(beatInstall, "clicked");
+                      && settings->property("beatAnalysisEngine").toString() == "classic"
+                      && !settings->property("beatModelDownloading").toBool()
+                      && confirm && QMetaObject::invokeMethod(confirm, "accept")
+                      && settings->property("beatModelDownloading").toBool(),
+                  "Full requires download confirmation and keeps the previous engine until installed");
     settings->setProperty("beatModelProgress", 0.51);
     QCoreApplication::processEvents();
     ok &= require(beatProgress->isVisible()

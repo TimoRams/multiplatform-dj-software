@@ -153,7 +153,8 @@ Item {
             Text {
                 Layout.fillWidth: true
                 text: metaValue
-                color: metaHighlight ? deck.metaValue : deck.metaEmpty
+                color: !metaHighlight ? deck.metaEmpty
+                       : metaLabel === "KEY" ? UiTheme.camelotColor(metaValue) : deck.metaValue
                 font.pixelSize: 10
                 font.weight: Font.Medium
                 font.family: UiTheme.numericFontFamily
@@ -1202,8 +1203,8 @@ Item {
                     deckId: deck.channelId !== "" ? deck.channelId : (deck.deckName === "B" ? "deckB" : "deckA")
                     accentColor: deck.accent
                     compact: true
-                    // The touch surface keeps its complete pad-page selector;
                     singleRow: deck.singleRowPads
+                    // The touch surface keeps its complete pad-page selector;
                     // transport and mixer controls still live in the separate
                     // development window.
                     hotCueOnly: false

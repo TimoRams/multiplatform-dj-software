@@ -1339,8 +1339,14 @@ bool testLiveDeckFeatures(QString& error)
         request.remove("phrases");
         deck.loadExternalTrack(request);
         require(wait([&] { return deck.trackTitle() == "USB without phrases"; })
-                    && deck.currentSegments().isEmpty() && deck.beatDisplayInfo().value("valid").toBool(),
+                    && deck.currentSegments().isEmpty(),
                 "USB track without phrases retained the previous track's sections");
+        deck.setPosition(.25 / deck.getDuration());
+        require(wait([&] {
+            const auto info = deck.beatDisplayInfo();
+            return info.value("valid").toBool() && info.value("beatInBar").toInt() == 1
+                && info.value("barNumber").toInt() == 1 && info.value("segmentLabel").toString().isEmpty();
+        }), "USB grid did not start on the first imported downbeat");
         deck.play();
         require(wait([&] {
                     const auto state = deck.prepareUsbEject(QStringLiteral("fixture-usb"));
@@ -1534,8 +1540,8 @@ bool testAnalysisSettingsAndPersistence(QString& error)
     storage.folderName = directory.path().toStdString(); storage.osxLibrarySubFolder = "Application Support";
     if (!require(storage.getDefaultFile().isAChildOf(juce::File(directory.path().toStdString())), "analysis fixture escaped temporary directory")) return false;
     properties.setStorageParameters(storage);
-    if (!require(settings.analysisProfile() == QLatin1String("electronic") && settings.analysisMinBpm() == 48
-        && settings.analysisMaxBpm() == 255, "electronic analysis is not the broad-range default")) return false;
+    if (!require(settings.analysisProfile() == QLatin1String("electronic") && settings.analysisMinBpm() == 65
+        && settings.analysisMaxBpm() == 190, "electronic analysis is not the broad-range default")) return false;
     settings.setAnalysisProfile(QStringLiteral("legacy"));
     settings.setAnalysisMinBpm(90); settings.setAnalysisMaxBpm(230);
     const auto queued = settings.analysisOptions();
@@ -1543,7 +1549,7 @@ bool testAnalysisSettingsAndPersistence(QString& error)
     if (!require(settings.analysisProfile() == QLatin1String("legacy") && settings.analysisMinBpm() == 90
         && settings.analysisMaxBpm() == 230, "analysis preferences did not survive reload")) return false;
     settings.setAnalysisProfile(QStringLiteral("electronic"));
-    if (!require(settings.analysisMinBpm() == 48 && settings.analysisMaxBpm() == 255
+    if (!require(settings.analysisMinBpm() == 65 && settings.analysisMaxBpm() == 190
         && queued.profile == analysis::AnalysisProfile::Legacy, "profiles or queued options contaminated one another")) return false;
     {
         int writes = 0;
@@ -1583,12 +1589,14 @@ bool testAnalysisSettingsAndPersistence(QString& error)
         automatic.beatFingerprint = automatic.keyFingerprint = automatic.identity.optionsFingerprint;
         automatic.sections.beatGrid = 4; automatic.sections.key = 2;
         automatic.detectedKey = "9A";
+        automatic.keyEvidence = {{"margin", .125}};
         if (!require(database.requestAnalysisPersistence("analysis-track", automatic) && wait(2), "automatic analysis did not persist")) return false;
         LibraryDatabase::AnalysisSnapshot snapshot;
         if (!require(database.tryGetAnalysisData("analysis-track", &snapshot) && snapshot.bpm == 128
             && snapshot.firstBeatSample == 8820 && snapshot.sampleRate == 44100 && snapshot.beatGrid.size() == 8
             && snapshot.beatGrid.front().positionSec == .2 && snapshot.beatFingerprint == "manual"
-            && snapshot.key == "9A" && snapshot.keyFingerprint == automatic.keyFingerprint,
+            && snapshot.key == "9A" && snapshot.keyEvidence.value("margin").toDouble() == .125
+            && snapshot.keyFingerprint == automatic.keyFingerprint,
             "automatic analysis overwrote a protected grid or lost the new key provenance")) return false;
 
         auto lockedUpdate = manual;
@@ -1746,7 +1754,7 @@ bool testAnalysisSettingsAndPersistence(QString& error)
             manager.setLibraryDatabase(&database);
             QObject::connect(&manager, &LibraryAnalysisManager::progressChanged, &manager, [&] {
                 const auto stage = manager.currentStage();
-                if (stage == QStringLiteral("Analyse in der Library speichern"))
+                if (stage == QStringLiteral("Save analysis to library"))
                     sawSaving |= manager.running() && manager.currentProgress() < 1.0;
             });
             manager.analyzeTrack(trackId, trackPath, QStringLiteral("Reanalysis"), selection);
@@ -1871,6 +1879,40 @@ bool testAnalysisSettingsAndPersistence(QString& error)
             || !require(olderDeckResultDidNotWin, "pausing must not replace library reanalysis with an older deck result")
             || !require(preferenceWorks, "batch reanalysis did not replace the old grid using the available alternate location"))
             return false;
+        // Optional end-to-end regression for a local recording. Analyze a
+        // temporary copy so neither sidecar data nor a user's library changes.
+        const auto source = qEnvironmentVariable("BROCKDJ_TEST_ANALYSIS_AUDIO");
+        if (!source.isEmpty()) {
+            const QString copy = directory.filePath("reference." + QFileInfo(source).suffix());
+            const QString id = QStringLiteral("local-analysis-reference");
+            if (!require(QFile::copy(source, copy) && database.addTrack(id, "Local", "Reference", 0, copy)
+                         && database.addToFavorites(id), "Cannot stage local analysis reference")) return false;
+            LibraryAnalysisManager manager;
+            manager.setLibraryDatabase(&database);
+            manager.analyzeTrack(id, copy, "Local", "small");
+            QElapsedTimer timer;
+            timer.start();
+            while (manager.running() && timer.elapsed() < 240000) {
+                QCoreApplication::processEvents();
+                QThread::msleep(5);
+            }
+            WaveformCache::RenderInfo info;
+            LibraryDatabase::AnalysisSnapshot data;
+            const auto rows = database.getFavoriteTracks();
+            const bool current = std::ranges::any_of(rows, [](const auto& value) {
+                const auto row = value.toMap();
+                return row.value("trackId") == "local-analysis-reference" && row.value("libraryStatus") == "current";
+            });
+            if (!require(!manager.running() && !manager.failed() && manager.completed() == 1,
+                         "Library analysis failed for local audio")
+                || !require(database.tryGetAnalysisData(id, &data) && data.bpm > 0
+                            && data.beatFingerprint == settings.analysisOptions().fingerprint(),
+                            "No hybrid grid stored for reference")
+                || !require(WaveformCache::inspectRenderCache(copy, TrackData::WAVEFORM_POINTS_PER_SECOND,
+                            &info, false) && !info.overview.isEmpty(), "Missing library preview")
+                || !require(current, "Reference library row is stale")) return false;
+            qInfo() << "Local reference" << data.bpm << info.overview.size() << "bins, current";
+        }
 #endif
     }
     properties.closeFiles();

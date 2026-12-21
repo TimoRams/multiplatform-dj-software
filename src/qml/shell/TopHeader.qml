@@ -174,6 +174,14 @@ Rectangle {
     property var    latencyRows: []
     property var    audioPerfStats: ({})
     property int    beatUiTick: 0
+    Connections {
+        target: deckA ? deckA.trackData : null
+        function onBeatgridChanged() { root.beatUiTick++ }
+    }
+    Connections {
+        target: deckB ? deckB.trackData : null
+        function onBeatgridChanged() { root.beatUiTick++ }
+    }
     property var    settingsWindowInstance: null
 
     // ── Timers ───────────────────────────────────────────────────────────────
@@ -233,6 +241,8 @@ Rectangle {
         totalLatencyMs = sum
     }
 
+    readonly property var beatInfoA: deckBeatInfo(deckA)
+    readonly property var beatInfoB: deckBeatInfo(deckB)
     function deckBeatInfo(engine) {
         var _tick = root.beatUiTick
         if (!engine || !engine.trackData || !engine.trackData.isBpmAnalyzed)
@@ -854,13 +864,13 @@ Rectangle {
             ToolTip.visible: loudnessMouse.containsMouse
             ToolTip.delay: 400
             ToolTip.text: loudness
-                ? "Master-Lautheit (EBU R128)\n"
-                  + "Momentan: " + fmt(loudness.momentary) + " LUFS\n"
-                  + "Kurzzeit (3 s): " + fmt(loudness.shortTerm) + " LUFS\n"
-                  + "Integriert: " + fmt(loudness.integrated) + " LUFS\n"
-                  + "Max. Kurzzeit: " + fmt(loudness.maxShortTerm) + " LUFS\n"
-                  + "Ziel: " + target.toFixed(0) + " LUFS (Mausrad ändert)\n"
-                  + "Klick setzt die Messung zurück"
+                ? "Master loudness (EBU R128)\n"
+                  + "Momentary: " + fmt(loudness.momentary) + " LUFS\n"
+                  + "Short-term (3 s): " + fmt(loudness.shortTerm) + " LUFS\n"
+                  + "Integrated: " + fmt(loudness.integrated) + " LUFS\n"
+                  + "Max short-term: " + fmt(loudness.maxShortTerm) + " LUFS\n"
+                  + "Target: " + target.toFixed(0) + " LUFS (mouse wheel to change)\n"
+                  + "Click to reset the measurement"
                 : ""
         }
         Item { Layout.fillWidth: true }
@@ -1302,7 +1312,7 @@ Rectangle {
                 ToolTip.visible: bluetoothHover.containsMouse
                 ToolTip.text: parent.monitor && parent.monitor.bluetoothAvailable
                               ? (parent.monitor.bluetoothEnabled ? "Bluetooth eingeschaltet" : "Bluetooth ausgeschaltet")
-                              : "Bluetooth nicht verfügbar"
+                              : "Bluetooth unavailable"
                 MouseArea { id: bluetoothHover; anchors.fill: parent; hoverEnabled: true; acceptedButtons: Qt.NoButton }
             }
         }
@@ -1652,7 +1662,7 @@ Rectangle {
 
         activeFocusOnTab: true
         Accessible.role: Accessible.Button
-        Accessible.name: progress >= 0.5 ? qsTr("Schnellzugriff schließen") : qsTr("Schnellzugriff öffnen")
+        Accessible.name: progress >= 0.5 ? qsTr("Close quick access") : qsTr("Open quick access")
         Accessible.onPressAction: if (controller) controller.toggleTopBarPullDown()
         Keys.onSpacePressed: if (controller) controller.toggleTopBarPullDown()
         Keys.onReturnPressed: if (controller) controller.toggleTopBarPullDown()
@@ -1831,7 +1841,7 @@ Rectangle {
                         radius: 0
                         readonly property bool deckABeat: index < 4
                         readonly property int beatIndex: index % 4
-                        readonly property var inf: deckABeat ? root.deckBeatInfo(deckA) : root.deckBeatInfo(deckB)
+                        readonly property var inf: deckABeat ? root.beatInfoA : root.beatInfoB
                         color: !inf.valid ? UiTheme.textMuted
                              : (beatIndex + 1) === inf.beatInBar ? (deckABeat ? root.clrA : root.clrB)
                              : (deckABeat ? UiTheme.orangeDim : UiTheme.blueDim)

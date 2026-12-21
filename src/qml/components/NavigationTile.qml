@@ -6,6 +6,7 @@ Kit.Button {
     id: tile
     required property string iconKind
     property bool cursorHighlighted: false
+    property color emphasisColor: UiTheme.blue
     implicitWidth: UiTheme.sourceTileSide
     implicitHeight: implicitWidth
     hoverEnabled: true
@@ -28,7 +29,7 @@ Kit.Button {
             width: UiTheme.space1
             height: parent.height - 2 * UiTheme.space3
             visible: tile.emphasized
-            color: UiTheme.blue
+            color: tile.emphasisColor
         }
     }
 
@@ -40,7 +41,7 @@ Kit.Button {
             UiIcon {
                 anchors.horizontalCenter: parent.horizontalCenter
                 kind: tile.iconKind
-                ink: tile.emphasized ? UiTheme.blue : tile.labelColor
+                ink: tile.emphasized ? tile.emphasisColor : tile.labelColor
                 width: UiTheme.iconNormal
                 height: width
             }

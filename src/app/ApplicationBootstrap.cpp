@@ -1080,7 +1080,7 @@ int runApplication(int argc, char *argv[])
             runtime.deviceLibraryManager->setEjectGuard([&runtime](const QString& sourceId, const QString& mountPath)
                 -> std::optional<QString> {
                 if (runtime.libraryDb->rbUsbExportInProgressAt(mountPath))
-                    return QStringLiteral("Der RB-USB-Export läuft noch.");
+                    return QStringLiteral("The RB USB export is still running.");
                 QString root = QDir::cleanPath(QFileInfo(mountPath).absoluteFilePath());
                 if (!root.endsWith(QLatin1Char('/')))
                     root.append(QLatin1Char('/'));
@@ -1794,20 +1794,9 @@ int runApplication(int argc, char *argv[])
                                 || browser->property("searchText").toString() != QStringLiteral("Deck") || !sidebar->isVisible())
                                 return false;
                             browser->setProperty("searchText", QString{});
-                            const auto* overviewResize = libraryHeader->findChild<QQuickItem*>(QStringLiteral("libraryOverviewResize"));
-                            if (!overviewResize || !overviewResize->isVisible()
-                                || !overview->property("rectified").toBool() || overview->property("renderStyle").toInt() != 0) {
-                                std::fprintf(stderr, "[startup-smoke] Library overview is missing its RGB skyline or resize handle\n");
-                                return false;
-                            }
-                            const int previousHeight = libraryHeader->property("overviewHeight").toInt();
-                            const QPointF handle = overviewResize->mapToScene({overviewResize->width() / 2, overviewResize->height() / 2});
-                            const QPointF taller = handle + QPointF(0, 12);
-                            sendMouse(QEvent::MouseButtonPress, handle, Qt::LeftButton, Qt::LeftButton);
-                            sendMouse(QEvent::MouseMove, taller, Qt::NoButton, Qt::LeftButton);
-                            sendMouse(QEvent::MouseButtonRelease, taller, Qt::LeftButton, Qt::NoButton);
-                            if (libraryHeader->property("overviewHeight").toInt() != previousHeight + 12) {
-                                std::fprintf(stderr, "[startup-smoke] Library overview height did not follow the resize gesture\n");
+                            // The compact deck layout has a fixed-height overview without a resize handle.
+                            if (!overview->property("rectified").toBool() || overview->property("renderStyle").toInt() != 0) {
+                                std::fprintf(stderr, "[startup-smoke] Library overview is missing its RGB skyline\n");
                                 return false;
                             }
 
@@ -1842,6 +1831,40 @@ int runApplication(int argc, char *argv[])
                                 qWarning() << "[startup-smoke] Library column drag did not change the order"
                                            << from << to << columnOrder;
                                 return false;
+                            }
+
+                            // Exercise the same metadata notification and touch path as a
+                            // completed analysis. Only the startup fixture is modified.
+                            auto* keyButton = libraryHeader->findChild<QQuickItem*>(QStringLiteral("libraryTrackKey"));
+                            auto* keyMap = libraryHeader->findChild<QObject*>(QStringLiteral("libraryHarmonyMap"));
+                            if (!keyButton || !keyMap) return false;
+                            const QVariantMap cMajor{{"root", 0}, {"minor", false}};
+                            const QVariantMap aMinor{{"root", 9}, {"minor", true}};
+                            const QVariantList regions{
+                                QVariantMap{{"start", 0.}, {"end", 1.}, {"root", 0}, {"minor", false}, {"alternative", aMinor}},
+                                QVariantMap{{"start", 1.5}, {"end", 2.}, {"root", 9}, {"minor", true}, {"alternative", cMajor}}};
+                            runtime.deckA->getTrackData()->setKeyData("8B",
+                                {{"source", "fixture"}, {"winner", cMajor}, {"alternative", aMinor}, {"regions", regions}});
+                            QCoreApplication::processEvents();
+                            tap(keyButton);
+                            if (!keyMap->property("visible").toBool() || keyMap->property("regionCount").toInt() != 2) {
+                                qWarning() << "[startup-smoke] Prepare harmonic region map did not open";
+                                return false;
+                            }
+                            capture(QStringLiteral("library-harmony-map"));
+                            QMetaObject::invokeMethod(keyMap, "close");
+                            QCoreApplication::processEvents();
+
+                            if (auto* smartDialog = window->findChild<QObject*>(QStringLiteral("smartPlaylistDialog"))) {
+                                QMetaObject::invokeMethod(smartDialog, "open");
+                                QCoreApplication::processEvents();
+                                if (!smartDialog->property("visible").toBool()) {
+                                    std::fprintf(stderr, "[startup-smoke] Smart playlist dialog did not open\n");
+                                    return false;
+                                }
+                                capture(QStringLiteral("library-smart-playlist-dialog"));
+                                QMetaObject::invokeMethod(smartDialog, "close");
+                                QCoreApplication::processEvents();
                             }
 
                             auto* bpmButton = libraryHeader->findChild<QQuickItem*>(QStringLiteral("libraryTrackBpm"));
@@ -2019,8 +2042,8 @@ int runApplication(int argc, char *argv[])
                                 std::fprintf(stderr, "[startup-smoke] Dual waveforms are not mirrored or pads did not update\n");
                                 return false;
                             }
-                            const auto* gridTabB = item(second, "libraryDualPreparationTab2");
-                            const auto* cuesTabB = item(second, "libraryDualPreparationTab0");
+                            const auto* gridTabB = item(second, "libraryPreparationTab2");
+                            const auto* cuesTabB = item(second, "libraryPreparationTab0");
                             if (!gridTabB || !cuesTabB || !gridTabB->isVisible() || !cuesTabB->isVisible())
                                 return false;
                             const auto deckAPage = libraryHeader->property("preparationPage");
@@ -2096,12 +2119,18 @@ int runApplication(int argc, char *argv[])
                             const auto* sourceButton = window->findChild<QQuickItem*>(QStringLiteral("libraryWorkspaceSourceButton"));
                             if (!sourceButton)
                                 return false;
+                            // The corner tile is a static indicator; the page opens from the rail.
                             tap(sourceButton);
+                            QCoreApplication::processEvents();
+                            if (window->property("sourcePageActive").toBool())
+                                return false;
+                            QMetaObject::invokeMethod(window, "openLibrarySourceView");
                             QCoreApplication::processEvents();
                             if (!window->property("sourcePageActive").toBool() || !prepRoute())
                                 return false;
                             capture(QStringLiteral("library-source-selection"));
-                            tap(sourceButton);
+                            QMetaObject::invokeMethod(window, "toggleLibrarySourceView");
+                            QCoreApplication::processEvents();
                             if (window->property("sourcePageActive").toBool())
                                 return false;
                             window->resize(oldSize);

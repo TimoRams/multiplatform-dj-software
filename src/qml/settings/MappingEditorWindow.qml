@@ -154,7 +154,7 @@ Window {
             radius: UiTheme.compactRadius
             Text {
                 anchors.centerIn: parent
-                text: isLearning ? "⬤  Warte auf MIDI…" : "Learn"
+                text: isLearning ? "⬤  Waiting for MIDI…" : "Learn"
                 color: isLearning ? UiTheme.warning : UiTheme.textSecondary
                 font.pixelSize: 11; font.bold: isLearning
             }
@@ -208,7 +208,7 @@ Window {
                     Text {
                         id: savedLbl
                         anchors.centerIn: parent
-                        text: "● Gespeichert"
+                        text: "● Saved"
                         color: UiTheme.green
                         font.pixelSize: 10
                     }
@@ -268,7 +268,7 @@ Window {
                             id: searchField
                             Layout.fillWidth: true
                             Layout.fillHeight: true
-                            placeholderText: qsTr("Funktion suchen…")
+                            placeholderText: qsTr("Search function…")
                             Accessible.name: placeholderText
                             padding: 0
                             background: Item {}
@@ -335,10 +335,10 @@ Window {
                 anchors.rightMargin: 14
                 spacing: 0
 
-                Text { width: 134; text: "Funktion"; color: UiTheme.textLabel; font.pixelSize: 9; font.bold: true; font.letterSpacing: 0.5; anchors.verticalCenter: parent.verticalCenter }
-                Text { width: 86;  text: "Zugewiesen"; color: UiTheme.textLabel; font.pixelSize: 9; font.bold: true; font.letterSpacing: 0.5; anchors.verticalCenter: parent.verticalCenter }
+                Text { width: 134; text: "Function"; color: UiTheme.textLabel; font.pixelSize: 9; font.bold: true; font.letterSpacing: 0.5; anchors.verticalCenter: parent.verticalCenter }
+                Text { width: 86;  text: "Assigned"; color: UiTheme.textLabel; font.pixelSize: 9; font.bold: true; font.letterSpacing: 0.5; anchors.verticalCenter: parent.verticalCenter }
                 Text { width: 39;  text: "INV"; color: UiTheme.textLabel; font.pixelSize: 9; font.bold: true; font.letterSpacing: 0.5; anchors.verticalCenter: parent.verticalCenter }
-                Text { text: "Learn / Löschen"; color: UiTheme.textLabel; font.pixelSize: 9; font.bold: true; font.letterSpacing: 0.5; anchors.verticalCenter: parent.verticalCenter }
+                Text { text: "Learn / Clear"; color: UiTheme.textLabel; font.pixelSize: 9; font.bold: true; font.letterSpacing: 0.5; anchors.verticalCenter: parent.verticalCenter }
             }
         }
 

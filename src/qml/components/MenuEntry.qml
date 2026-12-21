@@ -8,6 +8,7 @@ Controls.MenuItem {
     property string shortcutLabel: ""
     property bool destructive: false
     property bool sectionLabel: false
+    property bool reserveGlyph: false
     enabled: !sectionLabel
     hoverEnabled: true
     implicitHeight: sectionLabel ? UiTheme.px(24) : UiTheme.menuRowHeight
@@ -40,20 +41,20 @@ Controls.MenuItem {
     contentItem: Item {
         LayoutMirroring.enabled: entry.mirrored
         LayoutMirroring.childrenInherit: true
-        implicitWidth: label.implicitWidth + (entry.glyph || entry.checkable ? 24 : 0)
+        implicitWidth: label.implicitWidth + (entry.glyph || entry.checkable || entry.reserveGlyph ? 24 : 0)
                     + shortcut.implicitWidth + (entry.shortcutLabel ? 14 : 0) + (entry.subMenu ? 14 : 0)
         implicitHeight: label.implicitHeight
         Loader {
             id: mark
-            active: entry.glyph.length > 0 || entry.checkable
+            active: entry.glyph.length > 0 || entry.checkable || entry.reserveGlyph
             width: active ? UiTheme.iconSmall : 0
             height: width
             anchors.left: parent.left
             anchors.verticalCenter: parent.verticalCenter
             sourceComponent: UiIcon {
                 kind: entry.checkable ? "check" : entry.glyph
-                visible: !entry.checkable || entry.checked
-                ink: label.color
+                visible: entry.checkable ? entry.checked : entry.glyph.length > 0
+                ink: entry.destructive || !entry.enabled ? label.color : UiTheme.textLabel
             }
         }
         Text {

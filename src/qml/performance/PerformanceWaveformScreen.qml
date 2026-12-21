@@ -590,7 +590,9 @@ Item {
                     anchors.verticalCenter: parent.verticalCenter
                     anchors.verticalCenterOffset: 7
                     width: 65
-                    text: "KEY  " + (root.engine && root.engine.trackKey ? root.engine.trackKey : "—")
+                    textFormat: Text.StyledText
+                    text: "KEY  " + (root.engine && root.engine.trackKey
+                          ? "<font color='" + UiTheme.camelotColor(root.engine.trackKey) + "'>" + root.engine.trackKey + "</font>" : "—")
                     color: root.mutedText; font.pixelSize: 10
                     elide: Text.ElideRight
                 }
@@ -1229,9 +1231,9 @@ Item {
         EnlargedWaveform {
             x: 0
             y: 0
+            visible: root.singleDeck !== "B"
             width: waveformBacking.width
             height: root.deckAHeight
-            visible: root.singleDeck !== "B"
             deckName: root.letterA
             engine: root.deckAEngine
             backgroundColor: UiTheme.displayBackground
@@ -1242,18 +1244,18 @@ Item {
         Rectangle {
             x: 0
             y: root.deckAHeight
+            visible: !root.singleMode
             width: waveformBacking.width
             height: root.separatorHeight
-            visible: !root.singleMode
             color: UiTheme.borderSubtle
         }
 
         EnlargedWaveform {
             x: 0
             y: root.deckBY
+            visible: root.singleDeck !== "A"
             width: waveformBacking.width
             height: Math.max(0, root.height - y)
-            visible: root.singleDeck !== "A"
             deckName: root.letterB
             engine: root.deckBEngine
             backgroundColor: UiTheme.displayBackground
@@ -1368,23 +1370,23 @@ Item {
                 PerformanceDeckQuickPanel {
                     id: quickPanelA
                     objectName: "deckQuickPanelA"
+                    visible: root.singleDeck !== "B"
                     width: parent.width; height: root.deckAHeight
                     engine: root.deckAEngine; deckName: root.letterA; selected: root.selectedDeck === "A"
-                    visible: root.singleDeck !== "B"
                     onSelectedRequested: root.selectedDeck = "A"
                     onGridRequested: root.openGrid("A")
                 }
                 Rectangle {
+                    visible: !root.singleMode
                     width: parent.width; y: root.deckAHeight
                     height: root.separatorHeight; color: UiTheme.borderSubtle
-                    visible: !root.singleMode
                 }
                 PerformanceDeckQuickPanel {
                     id: quickPanelB
                     objectName: "deckQuickPanelB"
+                    visible: root.singleDeck !== "A"
                     width: parent.width; y: root.deckBY
                     height: Math.max(0, root.height - y)
-                    visible: root.singleDeck !== "A"
                     engine: root.deckBEngine; deckName: root.letterB; selected: root.selectedDeck === "B"
                     onSelectedRequested: root.selectedDeck = "B"
                     onGridRequested: root.openGrid("B")
