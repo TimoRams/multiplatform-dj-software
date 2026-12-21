@@ -89,6 +89,9 @@ public:
 
     SetRecorder& recorder() noexcept { return m_recorder; }
     SamplerAudioEngine& sampler() noexcept { return m_sampler; }
+    // Hard mute of everything this computer sends to its audio device (link remotes).
+    static void setOutputSilenced(bool silenced);
+    static bool outputSilenced();
     static void setMasterVolume(float v);
     static void setAntiClipEnabled(bool enabled);
     static bool antiClipEnabled();
@@ -221,6 +224,7 @@ private:
     float m_microphoneEnvelope = 0.0f;
     float m_microphoneDuck = 1.0f;
     static std::atomic<float> s_microphonePeak;
+    static std::atomic<bool> s_outputSilenced;
 
     std::atomic<std::uint64_t> m_allocationsRt { 0 };
     std::atomic<std::uint64_t> m_bufferGrowthsRt { 0 };

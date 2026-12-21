@@ -877,6 +877,13 @@ Rectangle {
         loadTrackToDeck(target.localLetter, filePath, trackId)
     }
 
+    // The same track to the decks of all other BROCKDJ players on the network (a deck that is
+    // playing refuses it on its own computer).
+    readonly property var remoteLoadTargets: loadTargets.filter(t => !!t.remote)
+    function loadToAllRemotes(filePath, trackId) {
+        remoteLoadTargets.forEach(t => loadToTarget(t, filePath, trackId))
+    }
+
     function loadTrackToDeck(deckLetter, filePath, trackId) {
         const usbTrack = isExternalTrack(trackId)
         if (!filePath && !usbTrack) return
@@ -9316,6 +9323,9 @@ Rectangle {
                 const remotes = libraryRoot.loadTargets.filter(t => !!t.remote)
                 remotes.forEach(t => items.push({ label: qsTr("Send to linked Deck %1").arg(t.name), glyph: "sync",
                     handler: () => libraryRoot.loadToTarget(t, libraryRoot.ctxFilePath, libraryRoot.ctxTrackId) }))
+                if (remotes.length > 1)
+                    items.push({ label: qsTr("Send to all linked decks"), glyph: "sync",
+                        handler: () => libraryRoot.loadToAllRemotes(libraryRoot.ctxFilePath, libraryRoot.ctxTrackId) })
             }
             if (libraryRoot.ctxFilePath) {
                 items.push({ label: qsTr("Preview in headphones"), glyph: "audio", handler: () => previewContextTrack.triggered() })
@@ -9429,6 +9439,15 @@ Rectangle {
                 background: Rectangle { radius: Design.UiTheme.px(4); color: parent.highlighted ? Design.UiTheme.controlHover : "transparent" }
                 onTriggered: libraryRoot.loadToTarget(modelData, libraryRoot.ctxFilePath, libraryRoot.ctxTrackId)
             }
+        }
+        MenuItem {
+            text: qsTr("Send to all linked decks")
+            visible: libraryRoot.remoteLoadTargets.length > 1
+                     && (!trackContextMenu.externalTrack || libraryRoot.ctxTrackId.startsWith("link:"))
+            height: visible ? implicitHeight : 0
+            contentItem: Text { text: parent.text; color: libraryRoot.textPrimary; font.pixelSize: window.sp(11); leftPadding: 12 }
+            background: Rectangle { radius: Design.UiTheme.px(4); color: parent.highlighted ? Design.UiTheme.controlHover : "transparent" }
+            onTriggered: libraryRoot.loadToAllRemotes(libraryRoot.ctxFilePath, libraryRoot.ctxTrackId)
         }
         MenuItem {
             text: "Load to Deck B"

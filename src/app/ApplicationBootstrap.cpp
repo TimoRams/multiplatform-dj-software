@@ -881,6 +881,94 @@ int runApplication(int argc, char *argv[])
                     });
                     new BrockLinkMirror(link, {runtime.deckA.get(), runtime.deckB.get(),
                                                runtime.deckC.get(), runtime.deckD.get()}, link);
+                    // A computer that plays no audio (remote / following a main device) is
+                    // silent for real: no output, and its decks refuse to start playback.
+                    const auto applySilence = [link, mixer = runtime.mixerControl.get(), decks = std::array<DjEngine*, 4>{
+                                                   runtime.deckA.get(), runtime.deckB.get(),
+                                                   runtime.deckC.get(), runtime.deckD.get()}]() {
+                        const bool silent = link->enabled() && link->controllerOnly();
+                        AudioEngine::setOutputSilenced(silent);
+                        if (mixer) {
+                            if (silent)
+                                mixer->setRemoteSink([link](const QString& id, float value) {
+                                    if (link)
+                                        link->forwardControl(id, static_cast<double>(value), false);
+                                });
+                            else
+                                mixer->setRemoteSink({});
+                        }
+                        for (DjEngine* deck : decks) {
+                            if (!deck)
+                                continue;
+                            deck->setLinkPlaybackBlocked(silent);
+                            // On-screen transport, cue, pads and loops drive the audio computer.
+                            if (silent)
+                                deck->setLinkActionSink([link](int deckIndex, const char* action, double value) {
+                                    return link && link->forwardDeckAction(deckIndex, QString::fromLatin1(action), value);
+                                });
+                            else
+                                deck->setLinkActionSink({});
+                        }
+                    };
+                    QObject::connect(link, &BrockLinkManager::controllerOnlyChanged, link, applySilence);
+                    QObject::connect(link, &BrockLinkManager::enabledChanged, link, applySilence);
+                    applySilence();
+                    // A track sent by another player comes with that player's analysis: the deck plays it
+                    // read-only with the beat grid, cues and loops of the sender; nothing is analysed or stored.
+                    QObject::connect(link, &BrockLinkManager::loadWithAnalysisRequested, link,
+                                     [decks = std::array<DjEngine*, 4>{
+                                          runtime.deckA.get(), runtime.deckB.get(),
+                                          runtime.deckC.get(), runtime.deckD.get()}](
+                                         int index, const QString& path, const QVariantMap& analysis,
+                                         const QString& instance, const QString& remotePath, const QString&) {
+                        DjEngine* deck = index >= 0 && index < 4 ? decks[static_cast<std::size_t>(index)] : nullptr;
+                        if (!deck || deck->isPlaying())
+                            return;
+                        deck->loadExternalTrack(BrockLinkMirror::externalRequest(analysis, path, instance, remotePath));
+                    });
+                    // The audio computer runs what a remote computer asks for on its decks.
+                    QObject::connect(link, &BrockLinkManager::remoteDeckAction, link,
+                                     [decks = std::array<DjEngine*, 4>{
+                                          runtime.deckA.get(), runtime.deckB.get(),
+                                          runtime.deckC.get(), runtime.deckD.get()}](int index, const QString& action, double value) {
+                        DjEngine* deck = index >= 0 && index < 4 ? decks[static_cast<std::size_t>(index)] : nullptr;
+                        if (!deck)
+                            return;
+                        const int number = static_cast<int>(std::lround(value));
+                        using Action = std::function<void(DjEngine&, double, int)>;
+                        static const QHash<QString, Action> actions {
+                            {"togglePlay", [](DjEngine& d, double, int) { d.togglePlay(); }},
+                            {"cueButtonPress", [](DjEngine& d, double, int) { d.cueButtonPress(); }},
+                            {"cueButtonRelease", [](DjEngine& d, double, int) { d.cueButtonRelease(); }},
+                            {"pressHotCuePad", [](DjEngine& d, double, int n) { d.pressHotCuePad(n); }},
+                            {"releaseHotCuePad", [](DjEngine& d, double, int n) { d.releaseHotCuePad(n); }},
+                            {"storeHotCue", [](DjEngine& d, double, int n) { d.storeHotCue(n); }},
+                            {"triggerHotCue", [](DjEngine& d, double, int n) { d.triggerHotCue(n); }},
+                            {"triggerCuePad", [](DjEngine& d, double, int n) { d.triggerCuePad(n); }},
+                            {"storeCuePad", [](DjEngine& d, double, int n) { d.storeCuePad(n); }},
+                            {"setLoopIn", [](DjEngine& d, double, int) { d.setLoopIn(); }},
+                            {"setLoopOut", [](DjEngine& d, double, int) { d.setLoopOut(); }},
+                            {"setLoop4Beats", [](DjEngine& d, double, int) { d.setLoop4Beats(); }},
+                            {"toggleLoop4Beats", [](DjEngine& d, double, int) { d.toggleLoop4Beats(); }},
+                            {"setBeatLoop", [](DjEngine& d, double v, int) { d.setBeatLoop(v); }},
+                            {"reactivateLoop", [](DjEngine& d, double, int) { d.reactivateLoop(); }},
+                            {"deactivateLoop", [](DjEngine& d, double, int) { d.deactivateLoop(); }},
+                            {"clearLoop", [](DjEngine& d, double, int) { d.clearLoop(); }},
+                            {"halveLoopLength", [](DjEngine& d, double, int) { d.halveLoopLength(); }},
+                            {"doubleLoopLength", [](DjEngine& d, double, int) { d.doubleLoopLength(); }},
+                            {"beatJump", [](DjEngine& d, double v, int) { d.beatJump(v); }},
+                            {"beginSlipLoop", [](DjEngine& d, double v, int) { d.beginSlipLoop(v); }},
+                            {"endSlipLoop", [](DjEngine& d, double, int) { d.endSlipLoop(); }},
+                            {"reSync", [](DjEngine& d, double, int) { d.reSync(); }},
+                            {"setSyncEnabled", [](DjEngine& d, double v, int) { d.setSyncEnabled(v >= 0.5); }},
+                            {"setReverse", [](DjEngine& d, double v, int) { d.setReverse(v >= 0.5); }},
+                            {"setTempoPercent", [](DjEngine& d, double v, int) { d.setTempoPercent(v); }},
+                            {"setTempoRangePercent", [](DjEngine& d, double v, int) { d.setTempoRangePercent(v); }},
+                            {"setKeySemitoneOffset", [](DjEngine& d, double v, int) { d.setKeySemitoneOffset(v); }},
+                        };
+                        if (const auto found = actions.constFind(action); found != actions.cend())
+                            (*found)(*deck, value, number);
+                    });
                 }
                 if (auto* devices = runtime.deviceLibraryManager.get()) {
                     const auto nameOf = [link](const QString& id) {
@@ -903,13 +991,9 @@ int runApplication(int argc, char *argv[])
                             now.insert(id);
                             if (known->contains(id))
                                 continue;
-                            devices->setLinkLibraryStatus(id, peer.value("name").toString(), QObject::tr("Loading library…"));
-                            link->requestCatalog(id);
-                            // A datagram can get lost: ask once more if nothing arrived.
-                            QTimer::singleShot(2500, link, [link, loaded, id] {
-                                if (!loaded->contains(id))
-                                    link->requestCatalog(id);
-                            });
+                            // Nothing is transferred yet: the list is fetched when the library is opened.
+                            devices->setLinkLibraryStatus(id, peer.value("name").toString(),
+                                                          QObject::tr("Open to load the library"));
                         }
                         for (const QString& id : std::as_const(*known))
                             if (!now.contains(id)) {
@@ -924,12 +1008,25 @@ int runApplication(int argc, char *argv[])
                                          loaded->insert(id);
                                          devices->setLinkLibrary(id, name, rows);
                                      });
+                    QObject::connect(link, &BrockLinkManager::peerCatalogUnchanged, devices,
+                                     [devices, loaded](const QString& id) {
+                                         loaded->insert(id);
+                                         devices->linkLibraryUnchanged(id);
+                                     });
                     QObject::connect(link, &BrockLinkManager::peerCatalogFailed, devices,
                                      [devices, nameOf](const QString& id, const QString& reason) {
                                          devices->setLinkLibraryStatus(id, nameOf(id), reason);
                                      });
                     QObject::connect(devices, &DeviceLibraryManager::linkLibraryRefreshRequested, link,
-                                     [link](const QString& id) { link->requestCatalog(id); });
+                                     [link, loaded](const QString& id) {
+                                         link->requestCatalog(id);
+                                         // A datagram can get lost: ask again if nothing arrived.
+                                         for (const int delay : {2500, 6000})
+                                             QTimer::singleShot(delay, link, [link, loaded, id] {
+                                                 if (!loaded->contains(id))
+                                                     link->requestCatalog(id);
+                                             });
+                                     });
                     // A track of a linked library is fetched first, then loaded like a local file.
                     auto waiting = std::make_shared<QHash<QString, QStringList>>();
                     const auto deckForLetter = [&runtime](const QString& letter) -> DjEngine* {
@@ -969,7 +1066,8 @@ int runApplication(int argc, char *argv[])
                                          }
                                          (*waiting)[owner + QLatin1Char('|') + path]
                                              .append(QStringLiteral("send:%1:%2").arg(target).arg(slot));
-                                         link->requestTrackFile(owner, path);
+                                         // The owner's analysis first: it is passed on with the track.
+                                         link->requestTrackAnalysis(owner, path);
                                      });
                     QObject::connect(link, &BrockLinkManager::peerTrackFetched, devices,
                                      [link, waiting, analyses, deckForLetter](const QString& id, const QString& path, const QString& local) {
@@ -978,8 +1076,10 @@ int runApplication(int argc, char *argv[])
                                          for (const QString& letter : waiting->take(key)) {
                                              if (letter.startsWith(QLatin1String("send:"))) {
                                                  const QStringList part = letter.split(u':');
-                                                 if (part.size() == 3)
+                                                 if (part.size() == 3) {
+                                                     link->offerAnalysis(path, analysis);
                                                      link->sendLoadAnnounced(part[1], part[2].toInt(), local, path);
+                                                 }
                                              } else if (auto* deck = deckForLetter(letter)) {
                                                  if (analysis.value("beats").toList().isEmpty()) {
                                                      deck->loadTrack(local);

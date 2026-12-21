@@ -14,22 +14,44 @@
 #include <QJsonObject>
 #include <QSaveFile>
 #include <QNetworkInterface>
+#include <QPointer>
+#include <QThreadPool>
+#include <QMutex>
+#include <QMutexLocker>
 #include <QVariantMap>
 
 #include <algorithm>
+#include <tuple>
 #include <cmath>
 
 
 namespace {
+// Hashing a whole audio file takes long; the result is kept for as long as the file is unchanged.
 QByteArray sha256File(const QString& path)
 {
+    static QMutex mutex;
+    static QHash<QString, std::tuple<qint64, qint64, QByteArray>> known;
+    const QFileInfo info(path);
+    const qint64 size = info.size();
+    const qint64 modified = info.lastModified().toMSecsSinceEpoch();
+    {
+        QMutexLocker lock(&mutex);
+        const auto found = known.constFind(path);
+        if (found != known.cend() && std::get<0>(*found) == size && std::get<1>(*found) == modified)
+            return std::get<2>(*found);
+    }
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly))
         return {};
     QCryptographicHash hash(QCryptographicHash::Sha256);
     if (!hash.addData(&file))
         return {};
-    return hash.result();
+    const QByteArray result = hash.result();
+    QMutexLocker lock(&mutex);
+    if (known.size() > 512)
+        known.clear();
+    known.insert(path, {size, modified, result});
+    return result;
 }
 
 constexpr int kStateIntervalMs = 33;
@@ -479,6 +501,10 @@ void BrockLinkManager::removePeer(const QUuid& id, bool lost)
     m_peers.erase(it);
     releaseHeld(id);
     m_seenCommands.remove(id);
+    m_catalogLoaded.remove(id);
+    m_catalogRetry.remove(id);
+    m_loadQueue.removeIf([id](const brocklink::Command& item) { return item.sender == id; });
+    m_downloadQueue.removeIf([id](const QueuedDownload& item) { return item.offer.sender == id; });
     for (auto remote = m_remote.begin(); remote != m_remote.end();) {
         if ((*remote)->instance() == id) {
             delete *remote;
@@ -753,6 +779,7 @@ void BrockLinkManager::sendLoadAnnounced(const QString& instanceId, int slot, co
         setStatus(tr("File path too long to send"));
         return;
     }
+    m_sharedPaths.insert(announced); // the receiver asks for the analysis of exactly this path
     brocklink::Command command;
     command.sender = m_instance;
     command.target = target;
@@ -770,6 +797,64 @@ void BrockLinkManager::sendLoadAnnounced(const QString& instanceId, int slot, co
     }
     sendDatagram(brocklink::encode(command));
     setStatus(tr("Sent track to %1").arg(m_peers.value(target).name));
+}
+
+void BrockLinkManager::offerAnalysis(const QString& path, const QVariantMap& analysis)
+{
+    if (path.isEmpty() || analysis.isEmpty())
+        return;
+    if (m_pushAnalysis.size() > 64)
+        m_pushAnalysis.clear();
+    m_pushAnalysis.insert(path, analysis);
+    m_sharedPaths.insert(path);
+}
+
+void BrockLinkManager::deliverLoad(const brocklink::Command& request, int engineIndex, const QString& localPath,
+                                   const QString& peerName)
+{
+    const QString senderId = request.sender.toString(QUuid::WithoutBraces);
+    const QString key = senderId + QLatin1Char('|') + request.text;
+    const PendingPush push{request, engineIndex, localPath, peerName};
+    if (request.text.isEmpty() || !m_peers.contains(request.sender) || m_pushLoads.contains(key)) {
+        finishPush(push, {});
+        return;
+    }
+    m_pushLoads.insert(key, push);
+    requestTrackAnalysis(senderId, request.text);
+    // A lost datagram must not leave the deck empty: load without the analysis after a while.
+    QTimer::singleShot(8000, this, [this, key] {
+        if (const auto stale = m_pushLoads.take(key); stale.engineIndex >= 0)
+            finishPush(stale, {});
+    });
+}
+
+bool BrockLinkManager::resolvePush(const QString& senderId, const QString& path, const QVariantMap& analysis)
+{
+    const QString key = senderId + QLatin1Char('|') + path;
+    const auto found = m_pushLoads.find(key);
+    if (found == m_pushLoads.end())
+        return false;
+    const PendingPush push = *found;
+    m_pushLoads.erase(found);
+    finishPush(push, analysis);
+    return true;
+}
+
+void BrockLinkManager::finishPush(const PendingPush& push, const QVariantMap& analysis)
+{
+    // The deck may have started playing in the meantime.
+    const auto sample = m_provider ? m_provider(push.engineIndex) : std::nullopt;
+    if (sample && sample->playing) {
+        replyLoad(push.request, false, tr("deck is playing"));
+        return;
+    }
+    if (analysis.value(QStringLiteral("beats")).toList().isEmpty())
+        emit loadRequested(push.engineIndex, push.localPath, push.peerName);
+    else
+        emit loadWithAnalysisRequested(push.engineIndex, push.localPath, analysis,
+                                       push.request.sender.toString(QUuid::WithoutBraces),
+                                       push.request.text, push.peerName);
+    replyLoad(push.request, true, QString());
 }
 
 void BrockLinkManager::replyLoad(const brocklink::Command& request, bool ok, const QString& reason)
@@ -845,8 +930,7 @@ void BrockLinkManager::handleCommand(const brocklink::Command& command)
     if (local.isAbsolute() && local.isFile() && isAudioFile(local)
         && (command.fileSize <= 0 || local.size() == command.fileSize)
         && (command.sha256.isEmpty() || sha256File(local.absoluteFilePath()) == command.sha256)) {
-        emit loadRequested(engineIndex, local.absoluteFilePath(), peerName);
-        replyLoad(command, true, QString());
+        deliverLoad(command, engineIndex, local.absoluteFilePath(), peerName);
         return;
     }
     // Otherwise fetch it from the sender.
@@ -861,8 +945,9 @@ void BrockLinkManager::handleCommand(const brocklink::Command& command)
         replyLoad(command, false, tr("not an audio file"));
         return;
     }
-    if (m_transfer->downloading()) {
-        replyLoad(command, false, tr("busy with another transfer"));
+    if (m_transfer->downloading() || m_pendingLoad) {
+        // Several players may send at once: the loads wait for each other instead of failing.
+        m_loadQueue.append(command);
         return;
     }
     const QString dir = cacheDirectory() + QLatin1Char('/') + command.sender.toString(QUuid::WithoutBraces).left(8);
@@ -915,6 +1000,13 @@ void BrockLinkManager::requestCatalog(const QString& instanceId)
     command.sender = m_instance;
     command.target = target;
     command.kind = brocklink::CommandKind::CatalogRequest;
+    // The copy of the list kept from earlier: the peer answers "unchanged" instead of sending it again.
+    {
+        const QString dir = cacheDirectory() + QLatin1Char('/') + target.toString(QUuid::WithoutBraces).left(8);
+        QFile revision(dir + QStringLiteral("/catalog.rev"));
+        if (QFileInfo::exists(dir + QStringLiteral("/catalog.z")) && revision.open(QIODevice::ReadOnly))
+            command.text = QString::fromLatin1(revision.readAll().trimmed());
+    }
     command.seq = ++m_commandSeq;
     sendDatagram(brocklink::encode(command));
 }
@@ -943,7 +1035,8 @@ void BrockLinkManager::requestTrackAnalysis(const QString& instanceId, const QSt
     const QUuid target(instanceId);
     if (!m_socket || target.isNull() || !m_peers.contains(target) || path.isEmpty()
         || path.toUtf8().size() > brocklink::kMaxPathBytes) {
-        emit peerAnalysisFailed(instanceId, path, tr("the player is not reachable"));
+        if (!resolvePush(instanceId, path, {}))
+            emit peerAnalysisFailed(instanceId, path, tr("the player is not reachable"));
         return;
     }
     m_analysisRequested.insert(instanceId + QLatin1Char('|') + path);
@@ -983,27 +1076,49 @@ bool BrockLinkManager::handleLibraryCommand(const brocklink::Command& command, c
             replyOffer(command, CommandKind::CatalogOffer, false, tr("library sharing is switched off"), {});
             return true;
         }
-        QJsonArray rows;
-        QSet<QString> paths;
-        for (const QVariant& value : m_catalogProvider()) {
-            const QVariantMap row = value.toMap();
-            const QString path = row.value(QStringLiteral("path")).toString();
-            if (path.isEmpty() || !isAudioFile(QFileInfo(path)) || path.toUtf8().size() > brocklink::kMaxPathBytes)
-                continue;
-            paths.insert(path);
-            rows.append(QJsonObject::fromVariantMap(row));
-        }
-        m_sharedPaths = paths;
+        // The list is read on this thread (the database lives here); everything heavy runs on a worker:
+        // filtering, JSON, compression and the revision that lets peers skip an unchanged list.
+        QVariantList source = m_catalogProvider();
         const QString dir = cacheDirectory() + QStringLiteral("/catalog-out");
-        QDir().mkpath(dir);
-        const QString file = dir + QLatin1Char('/') + senderId.left(8) + QStringLiteral(".json");
-        QSaveFile out(file);
-        if (!out.open(QIODevice::WriteOnly)
-            || out.write(QJsonDocument(rows).toJson(QJsonDocument::Compact)) < 0 || !out.commit()) {
-            replyOffer(command, CommandKind::CatalogOffer, false, tr("the library list cannot be written"), {});
-            return true;
-        }
-        replyOffer(command, CommandKind::CatalogOffer, true, {}, file);
+        const QString file = dir + QLatin1Char('/') + senderId.left(8) + QStringLiteral(".z");
+        const QString known = command.text;
+        const brocklink::Command request = command;
+        QPointer<BrockLinkManager> self(this);
+        QThreadPool::globalInstance()->start([self, source = std::move(source), dir, file, known, request]() mutable {
+            QJsonArray rows;
+            QSet<QString> paths;
+            for (const QVariant& value : std::as_const(source)) {
+                const QVariantMap row = value.toMap();
+                const QString path = row.value(QStringLiteral("path")).toString();
+                if (path.isEmpty() || !isAudioFile(QFileInfo(path)) || path.toUtf8().size() > brocklink::kMaxPathBytes)
+                    continue;
+                paths.insert(path);
+                rows.append(QJsonObject::fromVariantMap(row));
+            }
+            source.clear();
+            const QByteArray json = QJsonDocument(rows).toJson(QJsonDocument::Compact);
+            const QString revision = QString::fromLatin1(
+                QCryptographicHash::hash(json, QCryptographicHash::Sha1).toHex());
+            bool written = true;
+            if (revision != known) {
+                QDir().mkpath(dir);
+                QSaveFile out(file);
+                written = out.open(QIODevice::WriteOnly) && out.write(qCompress(json, 5)) >= 0 && out.commit();
+            }
+            QMetaObject::invokeMethod(self.data(), [self, paths, revision, known, file, request, written] {
+                if (!self)
+                    return;
+                self->m_sharedPaths = paths;
+                using brocklink::CommandKind;
+                if (!written)
+                    self->replyOffer(request, CommandKind::CatalogOffer, false,
+                                     tr("the library list cannot be written"), {});
+                else if (revision == known)
+                    self->replyOffer(request, CommandKind::CatalogOffer, true, revision, {}); // unchanged
+                else
+                    self->replyOffer(request, CommandKind::CatalogOffer, true, revision, file);
+            }, Qt::QueuedConnection);
+        });
         return true;
     }
     case CommandKind::FetchRequest: {
@@ -1037,8 +1152,10 @@ bool BrockLinkManager::handleLibraryCommand(const brocklink::Command& command, c
         return true;
     }
     case CommandKind::AnalysisRequest: {
-        const QVariantMap analysis = m_shareLibrary && m_sharedPaths.contains(command.text) && m_analysisProvider
+        QVariantMap analysis = m_shareLibrary && m_sharedPaths.contains(command.text) && m_analysisProvider
             ? m_analysisProvider(command.text) : QVariantMap();
+        if (analysis.isEmpty() && m_shareLibrary)
+            analysis = m_pushAnalysis.value(command.text);
         if (analysis.isEmpty()) {
             replyOffer(command, CommandKind::AnalysisOffer, false, command.text, {});
             return true;
@@ -1060,7 +1177,8 @@ bool BrockLinkManager::handleLibraryCommand(const brocklink::Command& command, c
         if (!m_analysisRequested.remove(senderId + QLatin1Char('|') + command.text))
             return true; // unsolicited
         if (!command.ok) {
-            emit peerAnalysisFailed(senderId, command.text, tr("the player has no analysis for this file"));
+            if (!resolvePush(senderId, command.text, {}))
+                emit peerAnalysisFailed(senderId, command.text, tr("the player has no analysis for this file"));
             return true;
         }
         startPeerDownload(command, DownloadKind::Analysis, peerName);
@@ -1071,6 +1189,20 @@ bool BrockLinkManager::handleLibraryCommand(const brocklink::Command& command, c
             return true; // unsolicited
         if (!command.ok) {
             emit peerCatalogFailed(senderId, command.text);
+            return true;
+        }
+        if (command.port == 0 && command.fileSize <= 0) {
+            // Unchanged on the peer: keep what is shown, or read the copy from the last session.
+            if (m_catalogLoaded.contains(command.sender)) {
+                emit peerCatalogUnchanged(senderId);
+            } else {
+                PendingLoad cached;
+                cached.request = command;
+                cached.peerName = peerName;
+                cached.kind = DownloadKind::Catalog;
+                finishLibraryDownload(cached, true,
+                    cacheDirectory() + QLatin1Char('/') + senderId.left(8) + QStringLiteral("/catalog.z"), {});
+            }
             return true;
         }
         startPeerDownload(command, DownloadKind::Catalog, peerName);
@@ -1110,12 +1242,20 @@ void BrockLinkManager::startPeerDownload(const brocklink::Command& offer, Downlo
         return;
     }
     if (m_transfer->downloading() || m_pendingLoad) {
-        fail(tr("busy with another transfer"));
-        return;
+        if (kind != DownloadKind::Catalog && m_pendingLoad && m_pendingLoad->kind == DownloadKind::Catalog) {
+            // A track a deck waits for goes first; the library list is asked for again afterwards.
+            m_catalogRetry.insert(m_pendingLoad->request.sender);
+            m_pendingLoad.reset();
+            m_transfer->cancelDownload();
+            setTransfer(QString(), 0.0);
+        } else {
+            m_downloadQueue.append({offer, kind, peerName});
+            return;
+        }
     }
     const QString dir = cacheDirectory() + QLatin1Char('/') + senderId.left(8);
     const QString destination = kind == DownloadKind::Catalog
-        ? dir + QStringLiteral("/catalog.json")
+        ? dir + QStringLiteral("/catalog.z")
         : kind == DownloadKind::Analysis
         ? dir + QStringLiteral("/analysis.json")
         : dir + QLatin1Char('/') + safeFileName(QFileInfo(remotePath).fileName());
@@ -1148,25 +1288,47 @@ void BrockLinkManager::finishLibraryDownload(const PendingLoad& pending, bool ok
             emit peerCatalogFailed(senderId, reason);
             return;
         }
-        QFile file(path);
-        QJsonParseError error;
-        const auto doc = file.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(file.readAll(), &error)
-                                                        : QJsonDocument();
-        file.close();
-        QFile::remove(path);
-        if (!doc.isArray()) {
-            emit peerCatalogFailed(senderId, tr("the library list is damaged"));
-            return;
-        }
-        QVariantList rows = doc.array().toVariantList();
-        if (rows.size() > 200000)
-            rows = rows.mid(0, 200000);
-        emit peerCatalogReady(senderId, pending.peerName, rows);
+        // Reading, decompressing and parsing a big list stays off the interface thread.
+        const QUuid peerId = pending.request.sender;
+        const QString peerName = pending.peerName;
+        const QString revision = pending.request.text;
+        const QString revisionFile = QFileInfo(path).absolutePath() + QStringLiteral("/catalog.rev");
+        QPointer<BrockLinkManager> self(this);
+        QThreadPool::globalInstance()->start([self, path, peerId, senderId, peerName, revision, revisionFile] {
+            QFile file(path);
+            const QByteArray json = file.open(QIODevice::ReadOnly) ? qUncompress(file.readAll()) : QByteArray();
+            file.close();
+            const auto doc = QJsonDocument::fromJson(json);
+            QVariantList rows;
+            if (doc.isArray()) {
+                rows = doc.array().toVariantList();
+                if (rows.size() > 200000)
+                    rows = rows.mid(0, 200000);
+                if (!revision.isEmpty()) {
+                    QFile rev(revisionFile);
+                    if (rev.open(QIODevice::WriteOnly | QIODevice::Truncate))
+                        rev.write(revision.toLatin1());
+                }
+            } else {
+                QFile::remove(path);
+            }
+            QMetaObject::invokeMethod(self.data(), [self, peerId, senderId, peerName, rows = std::move(rows), ok = doc.isArray()] {
+                if (!self)
+                    return;
+                if (!ok) {
+                    emit self->peerCatalogFailed(senderId, tr("the library list is damaged"));
+                    return;
+                }
+                self->m_catalogLoaded.insert(peerId);
+                emit self->peerCatalogReady(senderId, peerName, rows);
+            }, Qt::QueuedConnection);
+        });
         return;
     }
     if (pending.kind == DownloadKind::Analysis) {
         if (!ok) {
-            emit peerAnalysisFailed(senderId, pending.remotePath, reason);
+            if (!resolvePush(senderId, pending.remotePath, {}))
+                emit peerAnalysisFailed(senderId, pending.remotePath, reason);
             return;
         }
         QFile file(path);
@@ -1174,10 +1336,12 @@ void BrockLinkManager::finishLibraryDownload(const PendingLoad& pending, bool ok
         file.close();
         QFile::remove(path);
         if (!doc.isObject()) {
-            emit peerAnalysisFailed(senderId, pending.remotePath, tr("the analysis is damaged"));
+            if (!resolvePush(senderId, pending.remotePath, {}))
+                emit peerAnalysisFailed(senderId, pending.remotePath, tr("the analysis is damaged"));
             return;
         }
-        emit peerAnalysisReady(senderId, pending.remotePath, doc.object().toVariantMap());
+        if (!resolvePush(senderId, pending.remotePath, doc.object().toVariantMap()))
+            emit peerAnalysisReady(senderId, pending.remotePath, doc.object().toVariantMap());
         return;
     }
     if (ok && !pending.request.sha256.isEmpty() && sha256File(path) != pending.request.sha256) {
@@ -1192,6 +1356,33 @@ void BrockLinkManager::finishLibraryDownload(const PendingLoad& pending, bool ok
     emit peerTrackFetched(senderId, pending.remotePath, path);
 }
 
+void BrockLinkManager::startNextDownload()
+{
+    if (m_pendingLoad || m_transfer->downloading())
+        return;
+    // Tracks sent to a deck of this computer come first.
+    while (!m_loadQueue.isEmpty()) {
+        const brocklink::Command next = m_loadQueue.takeFirst();
+        if (!m_peers.contains(next.sender))
+            continue;
+        handleCommand(next);
+        if (m_pendingLoad)
+            return;
+    }
+    while (!m_downloadQueue.isEmpty()) {
+        const QueuedDownload next = m_downloadQueue.takeFirst();
+        if (!m_peers.contains(next.offer.sender))
+            continue;
+        startPeerDownload(next.offer, next.kind, next.peerName);
+        if (m_pendingLoad)
+            return; // started (a cache hit finishes at once and schedules the next one itself)
+    }
+    // Nothing else is waiting: library lists that were interrupted are requested again.
+    const auto retry = std::exchange(m_catalogRetry, {});
+    for (const QUuid& peer : retry)
+        requestCatalog(peer.toString(QUuid::WithoutBraces));
+}
+
 void BrockLinkManager::finishRemoteLoad(bool ok, const QString& path, const QString& reason)
 {
     if (!m_pendingLoad)
@@ -1199,6 +1390,7 @@ void BrockLinkManager::finishRemoteLoad(bool ok, const QString& path, const QStr
     const PendingLoad pending = *m_pendingLoad;
     m_pendingLoad.reset();
     setTransfer(QString(), 0.0);
+    QMetaObject::invokeMethod(this, [this] { startNextDownload(); }, Qt::QueuedConnection);
     if (pending.kind != DownloadKind::Load) {
         finishLibraryDownload(pending, ok, path, reason);
         return;
@@ -1218,8 +1410,7 @@ void BrockLinkManager::finishRemoteLoad(bool ok, const QString& path, const QStr
         replyLoad(pending.request, false, tr("deck is playing"));
         return;
     }
-    emit loadRequested(pending.engineIndex, path, pending.peerName);
-    replyLoad(pending.request, true, QString());
+    deliverLoad(pending.request, pending.engineIndex, path, pending.peerName);
 }
 
 void BrockLinkManager::updateRouteTable()
@@ -1227,6 +1418,15 @@ void BrockLinkManager::updateRouteTable()
     RouteTable table;
     table.all = m_enabled && (m_controlAll || m_playsNoAudio);
     table.controllerOnly = m_enabled && m_playsNoAudio;
+    table.hub = m_hub != m_instance ? m_hub : QUuid();
+    if (table.hub.isNull() && m_playsNoAudio) {
+        // Remote without an elected main device: the computer that owns decks plays the audio.
+        for (auto it = m_peers.cbegin(); it != m_peers.cend(); ++it)
+            if (!it->member.deckSlots.isEmpty()) {
+                table.hub = it.key();
+                break;
+            }
+    }
     for (int slot = 0; slot < brocklink::kMaxSlots; ++slot) {
         table.localEngine[slot] = localEngineForSlot(slot);
         if (table.localEngine[slot] >= 0)
@@ -1252,16 +1452,35 @@ BrockLinkManager::ControlRoute BrockLinkManager::routeParameter(const QString& p
 {
     ControlRoute route;
     route.localParamId = paramId;
-    if (paramId.size() < 7 || !paramId.startsWith(QLatin1String("deck"))
-        || paramId.at(5) != QLatin1Char('_'))
-        return route;
-    const int slot = paramId.at(4).toLatin1() - 'A';
-    if (slot < 0 || slot >= brocklink::kMaxSlots)
-        return route;
     RouteTable table;
     {
         QMutexLocker lock(&m_routeMutex);
         table = m_route;
+    }
+    const bool deckParam = paramId.size() >= 7 && paramId.startsWith(QLatin1String("deck"))
+        && paramId.at(5) == QLatin1Char('_');
+    const int slot = deckParam ? paramId.at(4).toLatin1() - 'A' : -1;
+    if (deckParam && (slot < 0 || slot >= brocklink::kMaxSlots))
+        return route;
+    if (!deckParam) {
+        // Crossfader, master, headphones, sampler, fx: a computer without audio hands them
+        // to the computer that plays the audio.
+        if (!table.controllerOnly)
+            return route;
+        route.forwarded = true;
+        if (table.hub.isNull() || paramId.isEmpty())
+            return route;
+        brocklink::Control control;
+        control.sender = m_instance;
+        control.target = table.hub;
+        control.slot = brocklink::kGlobalControlSlot;
+        control.suffix = paramId;
+        control.value = value;
+        control.method = method ? 1 : 0;
+        control.jog = jog;
+        control.seq = m_controlSeq.fetch_add(1);
+        QMetaObject::invokeMethod(this, [this, control] { sendControl(control); }, Qt::QueuedConnection);
+        return route;
     }
     if (!table.all)
         return route;
@@ -1290,13 +1509,65 @@ BrockLinkManager::ControlRoute BrockLinkManager::routeParameter(const QString& p
     return route;
 }
 
+bool BrockLinkManager::forwardDeckAction(int slot, const QString& action, double value)
+{
+    if (slot < 0 || slot >= brocklink::kMaxSlots || action.isEmpty())
+        return false;
+    RouteTable table;
+    {
+        QMutexLocker lock(&m_routeMutex);
+        table = m_route;
+    }
+    if (!table.controllerOnly)
+        return false;
+    // The action is taken over even when nobody owns the slot: this computer plays nothing.
+    const QUuid owner = table.remoteOwner[slot];
+    if (owner.isNull())
+        return true;
+    brocklink::Control control;
+    control.sender = m_instance;
+    control.target = owner;
+    control.slot = static_cast<quint8>(slot);
+    control.suffix = QLatin1Char('@') + action;
+    control.value = static_cast<float>(value);
+    control.method = 1;
+    control.seq = m_controlSeq.fetch_add(1);
+    QMetaObject::invokeMethod(this, [this, control] { sendControl(control); }, Qt::QueuedConnection);
+    return true;
+}
+
+bool BrockLinkManager::forwardControl(const QString& paramId, double value, bool buttonLike)
+{
+    if (!m_enabled || !m_playsNoAudio)
+        return false;
+    return routeParameter(paramId, static_cast<float>(value), buttonLike ? 1 : 0, false).forwarded;
+}
+
 void BrockLinkManager::handleControl(const brocklink::Control& control)
 {
     if (!m_acceptControl)
         return;
+    if (control.slot == brocklink::kGlobalControlSlot) {
+        if (m_playsNoAudio)
+            return; // only the computer that plays the audio takes global parameters
+        if (control.method == 1) {
+            auto& held = m_remoteHeld[control.sender];
+            if (control.value > 0.0f)
+                held.insert(control.suffix);
+            else
+                held.remove(control.suffix);
+        }
+        emit remoteParameter(control.suffix, control.value, control.method, control.jog);
+        return;
+    }
     const int engineIndex = localEngineForSlot(control.slot);
     if (engineIndex < 0)
         return;
+    if (control.suffix.startsWith(QLatin1Char('@'))) {
+        if (!m_playsNoAudio)
+            emit remoteDeckAction(engineIndex, control.suffix.mid(1), control.value);
+        return;
+    }
     const QString paramId = QStringLiteral("deck%1_%2").arg(QChar('A' + engineIndex)).arg(control.suffix);
     if (control.method == 1) {
         auto& held = m_remoteHeld[control.sender];

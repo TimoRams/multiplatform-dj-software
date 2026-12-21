@@ -117,6 +117,8 @@ public:
     // The analysis a peer holds for one of its catalog files (see AnalysisRequest).
     using AnalysisProvider = std::function<QVariantMap(const QString& path)>;
     void setAnalysisProvider(AnalysisProvider provider) { m_analysisProvider = std::move(provider); }
+    // Analysis this computer forwards for a file it does not own (a track relayed from a third computer).
+    void offerAnalysis(const QString& path, const QVariantMap& analysis);
     Q_INVOKABLE void requestTrackAnalysis(const QString& instanceId, const QString& path);
     // The file loaded on slot `slot` of a peer (a computer without audio shows that deck).
     using DeckPathProvider = std::function<QString(int engineIndex)>;
@@ -195,6 +197,12 @@ public:
         QString localParamId;
     };
     ControlRoute routeParameter(const QString& paramId, float value, int method, bool jog);
+    // For on-screen controls of a computer without audio: sends the parameter to the
+    // computer that plays it. Returns true when it was forwarded (do not act locally).
+    Q_INVOKABLE bool forwardControl(const QString& paramId, double value, bool buttonLike);
+    // A named action on the deck that plays player `slot` (togglePlay, cueButtonPress, ...).
+    // Thread-safe like routeParameter(). False when this computer plays its own audio.
+    bool forwardDeckAction(int slot, const QString& action, double value);
 
     // Asks the instance `instanceId` to load `path` on its player `slot`.
     // The path must be reachable by that instance (same machine or shared storage).
@@ -225,13 +233,21 @@ signals:
     void transferChanged();
     // A peer drives local deck parameter `paramId` (already in local deck letters).
     void remoteParameter(const QString& paramId, float value, int method, bool jog);
+    // A computer without audio asked this one to run `action` on local deck `engineIndex`.
+    void remoteDeckAction(int engineIndex, const QString& action, double value);
     // A peer asked to load `path` on local deck `engineIndex` (0..3).
     void loadRequested(int engineIndex, const QString& path, const QString& fromPeer);
+    // Same, but the sender's analysis (beat grid, cues, loops, key, BPM) came with it: the deck plays
+    // the file with it, read-only, instead of analysing it again and storing it.
+    void loadWithAnalysisRequested(int engineIndex, const QString& path, const QVariantMap& analysis,
+                                   const QString& fromInstance, const QString& remotePath, const QString& fromPeer);
     void remoteLoadResult(bool ok, const QString& peer, const QString& reason);
     void shareLibraryChanged();
     // The library of a peer that shares it (rows as listed by the peer).
     void peerCatalogReady(const QString& instanceId, const QString& peerName, const QVariantList& rows);
     void peerCatalogFailed(const QString& instanceId, const QString& reason);
+    // The peer's library did not change since the copy this computer already holds.
+    void peerCatalogUnchanged(const QString& instanceId);
     // A file of a peer's library arrived (or could not be fetched).
     void peerTrackFetched(const QString& instanceId, const QString& path, const QString& localPath);
     void peerTrackFailed(const QString& instanceId, const QString& path, const QString& reason);
@@ -324,7 +340,32 @@ private:
         DownloadKind kind = DownloadKind::Load;
         QString remotePath;   // Fetch: the path as the peer lists it
     };
+    // Downloads wait for each other (one TCP download at a time). A library list never delays
+    // a track a deck waits for: it is interrupted and asked for again afterwards.
+    struct QueuedDownload {
+        brocklink::Command offer;
+        DownloadKind kind = DownloadKind::Fetch;
+        QString peerName;
+    };
+    QList<QueuedDownload> m_downloadQueue;
+    QList<brocklink::Command> m_loadQueue;   // tracks sent to this computer that wait their turn
+    QSet<QUuid> m_catalogRetry;
+    QSet<QUuid> m_catalogLoaded;   // peers whose library list this session already received
+    void startNextDownload();
     bool m_shareLibrary = true;
+    // A sent track waits for the sender's analysis before it goes to the deck.
+    struct PendingPush {
+        brocklink::Command request;
+        int engineIndex = -1;
+        QString localPath;
+        QString peerName;
+    };
+    QHash<QString, PendingPush> m_pushLoads;       // "<sender>|<remote path>"
+    QHash<QString, QVariantMap> m_pushAnalysis;    // path -> analysis of relayed files
+    void deliverLoad(const brocklink::Command& request, int engineIndex, const QString& localPath,
+                     const QString& peerName);
+    void finishPush(const PendingPush& push, const QVariantMap& analysis);
+    bool resolvePush(const QString& senderId, const QString& path, const QVariantMap& analysis);
     CatalogProvider m_catalogProvider;
     AnalysisProvider m_analysisProvider;
     DeckPathProvider m_deckPathProvider;
@@ -347,6 +388,7 @@ private:
         bool controllerOnly = false;
         int localEngine[brocklink::kMaxSlots] = {-1, -1, -1, -1};
         QUuid remoteOwner[brocklink::kMaxSlots];
+        QUuid hub;   // where global parameters of a controller-only computer go
     };
     void updateRouteTable();
     void sendControl(const brocklink::Control& control);

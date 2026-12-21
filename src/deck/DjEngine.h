@@ -1,5 +1,7 @@
 #pragma once
 
+#include <functional>
+
 #include <limits>
 #include "deck/DeckCueLoopController.h"
 #include "deck/DeckTrackLoader.h"
@@ -528,6 +530,27 @@ public slots:
     void setInputOwnership(int ownership);
     [[nodiscard]] int inputOwnership() const noexcept { return m_inputOwnership; }
     [[nodiscard]] bool inputExternal() const noexcept { return m_inputOwnership == 2; }
+public:
+    // A BROCKDJ Link remote only mirrors another computer's decks: it never starts playback.
+    // Loading and positioning (the mirror) stay possible.
+    void setLinkPlaybackBlocked(bool blocked);
+    // On such a computer the user-facing transport, cue, pad and loop actions are not
+    // executed here: the sink hands (deck index, action name, argument) to the audio computer.
+    // Returns true when the action was taken over.
+    using LinkActionSink = std::function<bool(int deckIndex, const char* action, double value)>;
+    void setLinkActionSink(LinkActionSink sink) { m_linkActionSink = std::move(sink); }
+    bool forwardLinkAction(const char* action, double value = 0.0)
+    {
+        return m_linkActionSink && m_linkActionSink(m_deckIndex, action, value);
+    }
+    // For the on-screen controls that cannot be intercepted inside the engine (sync, tempo, reverse).
+    Q_INVOKABLE bool remoteAction(const QString& action, double value = 0.0)
+    {
+        const QByteArray name = action.toUtf8();
+        return forwardLinkAction(name.constData(), value);
+    }
+    [[nodiscard]] bool linkPlaybackBlocked() const noexcept { return m_linkPlaybackBlocked; }
+public slots:
     Q_INVOKABLE void setMasterCueEnabled(bool value);
     Q_INVOKABLE void setHeadphoneMix(double value);
     void setQuantizeEnabled(bool enabled);
@@ -1023,6 +1046,8 @@ private:
     ControlClock& m_controlClock;
     const int m_deckIndex = 0;
     int m_inputOwnership = 0;
+    bool m_linkPlaybackBlocked = false;
+    LinkActionSink m_linkActionSink;
     std::unique_ptr<engine::sync::DeckSyncController> m_syncController;
     ControlClock::Registration m_controlClockRegistration;
     bool m_lastPublishedSyncEnabled = false;

@@ -322,6 +322,8 @@ void DjEngine::ejectTrack()
 
 void DjEngine::togglePlay()
 {
+    if (forwardLinkAction("togglePlay"))
+        return;
     if (latchGateCue()) return;
     if (m_transport->playRequested())
         pause();
@@ -332,7 +334,7 @@ void DjEngine::togglePlay()
 
 void DjEngine::play()
 {
-    if (inputExternal() || (m_usbCacheInterrupted && m_cacheRecoveryStopped))
+    if (inputExternal() || m_linkPlaybackBlocked || (m_usbCacheInterrupted && m_cacheRecoveryStopped))
         return;
     stopFrameCue();
     if (m_audioPipeline->cacheRecoveryState() == DeckAudioPipeline::CacheRecoveryState::Stopped) {
@@ -751,6 +753,15 @@ void DjEngine::setCueEnabled(bool value)
     AudioEngine::setPflEnabled(m_deckIndex, value);
     if (previous != value)
         emit cueEnabledChanged();
+}
+
+void DjEngine::setLinkPlaybackBlocked(bool blocked)
+{
+    if (blocked == m_linkPlaybackBlocked)
+        return;
+    m_linkPlaybackBlocked = blocked;
+    if (blocked && m_transport->playRequested())
+        pause();
 }
 
 void DjEngine::setInputOwnership(int ownership)

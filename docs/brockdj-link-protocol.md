@@ -88,7 +88,7 @@ u8 type=3 | [16] sender | [16] target | u8 slot | u8 kind (1 LoadTrack, 2 LoadRe
 
 `LoadTrack`: ask `target` to load `text` (a path it can reach) on `slot`. If the target cannot reach the file it connects to `tcpPort` of the sender (see below). `sha256` is the digest of the file, all zero if unknown; a receiver must verify it after a transfer and refuse a mismatch. `LoadResult` answers with `ok` and a human readable reason in `text`. Duplicates are filtered by the envelope counter; `seq` correlates request and result.
 
-**Library browsing.** A peer with `sharesLibrary` set can be asked for its track list. `CatalogRequest` is answered with `CatalogOffer`: `ok`, and when ok a one-shot TCP offer (`tcpPort`, `token`, `fileSize`, `sha256`) of a UTF-8 JSON array with one object per audio file (`id`, `title`, `artist`, `album`, `genre`, `key`, `comment`, `bpm`, `durationSec`, `bitrateKbps`, `rating`, `color`, `path`). `FetchRequest` carries one `path` from that list in `text`; the answer `FetchOffer` repeats the path in `text` and offers the file the same way, or has `ok` false. A sender must serve only paths it has listed in its latest catalog and must refuse everything else; a receiver must ignore offers it did not ask for and must verify `sha256`.
+**Library browsing.** A peer with `sharesLibrary` set can be asked for its track list. `CatalogRequest` carries in `text` the revision of the copy the asker already holds (empty if none) and is answered with `CatalogOffer`: `ok` with the current revision (SHA-1 of the JSON, hex) in `text`. When the revisions are equal the offer has no TCP part (`tcpPort` 0) and nothing is transferred; otherwise it is a one-shot TCP offer (`tcpPort`, `token`, `fileSize`, `sha256`) of the zlib-compressed (`qCompress` framing) UTF-8 JSON array with one object per audio file (`id`, `title`, `artist`, `album`, `genre`, `key`, `comment`, `bpm`, `durationSec`, `bitrateKbps`, `rating`, `color`, `path`). `FetchRequest` carries one `path` from that list in `text`; the answer `FetchOffer` repeats the path in `text` and offers the file the same way, or has `ok` false. A sender must serve only paths it has listed in its latest catalog and must refuse everything else; a receiver must ignore offers it did not ask for and must verify `sha256`.
 
 ### 4 Goodbye
 
@@ -102,6 +102,8 @@ u8 type=4 | [16] instance
 u8 type=5 | [16] sender | [16] target | u8 slot | string suffix (max 80 bytes)
 | f32 value | u8 method (0 standard, 1 always dispatch) | u8 jog | u32 seq
 ```
+
+A `slot` of 255 marks a parameter that belongs to no deck (`crossfader`, `master_level`, `headphone_*`, `sampler_*`, ...); `suffix` is then the complete parameter id and `target` is the computer that plays the audio. A `suffix` starting with `@` is a named deck action (`@togglePlay`, `@cueButtonPress`, `@setBeatLoop`, ...) with its argument in `value`; the receiver runs it on the deck of `slot` from a fixed list and ignores unknown names. A computer that plays no audio hands all its controls, on-screen or hardware, to the audio computer this way.
 
 Forwards one controller parameter to the deck of `slot` on `target`. `suffix` is the parameter name without its deck prefix (`vol`, `cue`, ...); the receiver attaches the letter of its own deck. A receiver ignores controls unless the user allowed remote control, and unless the sender is a known peer of the group.
 

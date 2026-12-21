@@ -897,7 +897,11 @@ Item {
                             Layout.minimumWidth: deck.wBtn
                             Layout.maximumWidth: deck.wBtn
                             fbActive: deck.engine ? deck.engine.isReverse : false
-                            onClicked: { if (deck.engine) deck.engine.setReverse(!deck.engine.isReverse) }
+                            onClicked: {
+                                if (!deck.engine) return
+                                if (deck.engine.remoteAction("setReverse", deck.engine.isReverse ? 0 : 1)) return
+                                deck.engine.setReverse(!deck.engine.isReverse)
+                            }
                         }
                         FlatBtn {
                             id: syncBtn
@@ -910,10 +914,15 @@ Item {
                             fbActiveText: UiTheme.sync
                             onClicked: {
                                 if (!deck.engine) return
+                                if (deck.engine.remoteAction("setSyncEnabled", 1)) return
                                 if (deck.engine.syncEnabled) deck.engine.reSync()
                                 else deck.engine.setSyncEnabled(true)
                             }
-                            onRightClicked: { if (deck.engine) deck.engine.setSyncEnabled(false) }
+                            onRightClicked: {
+                                if (!deck.engine) return
+                                if (deck.engine.remoteAction("setSyncEnabled", 0)) return
+                                deck.engine.setSyncEnabled(false)
+                            }
 
                             HoverHandler { id: syncTipHover }
                             Controls.ToolTip {
@@ -1264,6 +1273,8 @@ Item {
                                         : tempoPanel.tempoRange <= 32 ? 0.5
                                         : 1.0
                                 onValueChanged: { if (deck.engine) deck.engine.setTempoPercent(value) }
+                                // Moved by the user (not by a load): the audio computer follows.
+                                onMoved: { if (deck.engine) deck.engine.remoteAction("setTempoPercent", value) }
                             }
 
                             Text {

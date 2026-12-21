@@ -9,6 +9,7 @@
 #include <QVariantMap>
 
 #include <array>
+#include <functional>
 
 class DjEngine;
 class AutomixController;
@@ -38,6 +39,12 @@ public:
     // Normalized 0–1 parameters (MIDI, UI knobs) enter through the store; this
     // class converts them to engine ranges and applies them like any other move.
     void attachParameterStore(ParameterStore* store);
+
+    // Set on a computer that only remote-controls another one: every move of a mixer
+    // control made here is also handed on (parameter id like "deckA_eqHigh", normalized 0-1).
+    // The local strip still follows so the knobs stay where the user put them.
+    using RemoteSink = std::function<void(const QString& paramId, float normalized)>;
+    void setRemoteSink(RemoteSink sink) { m_remoteSink = std::move(sink); }
 
     Q_INVOKABLE void setStereoScopeEnabled(bool enabled);
     Q_INVOKABLE QVariantList readStereoScope();
@@ -90,6 +97,8 @@ private:
     };
 
     void onParameterChanged(const QString& id, float value);
+    void forwardChannel(domain::DeckId id, const char* suffix, double normalized);
+    RemoteSink m_remoteSink;
     void setChannelParameter(const QString& channelId, double value,
                              double ChannelMixState::* stateMember,
                              void (DjEngine::* applyParameter)(double));

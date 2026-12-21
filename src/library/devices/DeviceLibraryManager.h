@@ -103,6 +103,7 @@ public:
     void setLinkLibrary(const QString& instanceId, const QString& name, const QVariantList& rows);
     void setLinkLibraryStatus(const QString& instanceId, const QString& name, const QString& status);
     void removeLinkLibrary(const QString& instanceId);
+    void linkLibraryUnchanged(const QString& instanceId);
     Q_INVOKABLE void refreshLinkLibrary(const QString& deviceId);
     // Hands a track of a linked library to a player of a (possibly third) instance.
     Q_INVOKABLE void requestLinkSend(const QString& trackId, const QString& targetInstance, int targetSlot);

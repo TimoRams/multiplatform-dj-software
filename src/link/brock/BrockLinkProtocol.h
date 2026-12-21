@@ -94,6 +94,10 @@ struct Command {
 // A controller parameter for a deck owned by another instance. `suffix` is the
 // parameter name without its "deckX_" prefix; the receiver re-attaches its own
 // local deck letter for the addressed player slot.
+// Slot value of a control that belongs to no deck (crossfader, master, headphones, sampler, fx).
+// Its suffix is the complete parameter id.
+inline constexpr quint8 kGlobalControlSlot = 0xFF;
+
 struct Control {
     QUuid sender;
     QUuid target;
@@ -297,7 +301,7 @@ inline std::optional<Control> decodeControl(const QByteArray& data)
     c.method = r.u8();
     c.jog = r.boolean();
     c.seq = r.u32();
-    if (!r.ok() || !r.atEnd() || c.slot >= kMaxSlots || c.sender.isNull() || c.suffix.isEmpty()
+    if (!r.ok() || !r.atEnd() || (c.slot >= kMaxSlots && c.slot != kGlobalControlSlot) || c.sender.isNull() || c.suffix.isEmpty()
         || c.method > 1 || !std::isfinite(c.value))
         return std::nullopt;
     return c;

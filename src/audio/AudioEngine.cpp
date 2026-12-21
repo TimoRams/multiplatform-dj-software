@@ -113,6 +113,7 @@ void AudioEngine::AuxRegistration::reset() noexcept
 }
 
 std::atomic<float> AudioEngine::s_microphonePeak {0.0f};
+std::atomic<bool> AudioEngine::s_outputSilenced {false};
 
 void AudioEngine::setMicrophone(float gain, bool muted, bool talkover, bool booth, bool recording)
 {
@@ -294,6 +295,18 @@ void AudioEngine::renderWithMicrophone(const juce::AudioSourceChannelInfo& buffe
                                        const float* monoInput)
 {
     const juce::ScopedNoDenormals noDenormals;
+    // A computer that only remote-controls another one must never make a sound:
+    // whatever the render below produces is cleared again on every exit path.
+    struct SilenceGuard {
+        const juce::AudioSourceChannelInfo& info;
+        ~SilenceGuard()
+        {
+            if (s_outputSilenced.load(std::memory_order_relaxed)) {
+                info.clearActiveBufferRegion();
+                s_microphonePeak.store(0.0f, std::memory_order_relaxed);
+            }
+        }
+    } silenceGuard {bufferToFill};
     s_audioThreadScheduling.observeCallbackThread();
     const auto callbackStartTicks = juce::Time::getHighResolutionTicks();
     auto* output = bufferToFill.buffer;
@@ -603,6 +616,16 @@ void AudioEngine::captureStereoScope(const juce::AudioBuffer<float>& master, int
         s_stereoScopePoints[index] = {left[sample], right[sample]};
         sample += stride;
     });
+}
+
+void AudioEngine::setOutputSilenced(bool silenced)
+{
+    s_outputSilenced.store(silenced, std::memory_order_relaxed);
+}
+
+bool AudioEngine::outputSilenced()
+{
+    return s_outputSilenced.load(std::memory_order_relaxed);
 }
 
 void AudioEngine::setMasterVolume(float value)

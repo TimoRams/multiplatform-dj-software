@@ -1764,6 +1764,25 @@ void DeviceLibraryManager::chooseDevice(const QString& deviceId)
     setStatusMessage(found->index
                          ? QStringLiteral("Choose All Tracks or Playlists")
                          : found->status);
+    // A linked library is only fetched when somebody opens it (and then only if it changed).
+    if (found->link) {
+        const QString instance = found->linkInstance;
+        if (!found->index)
+            setLinkLibraryStatus(instance, found->name, tr("Loading library…"));
+        emit linkLibraryRefreshRequested(instance);
+    }
+}
+
+void DeviceLibraryManager::linkLibraryUnchanged(const QString& instanceId)
+{
+    const QString deviceId = QStringLiteral("link:") + instanceId;
+    auto found = m_devices.find(deviceId);
+    if (found == m_devices.end() || !found->index)
+        return;
+    found->status = tr("%1 tracks").arg(found->index->tracks.size());
+    publishDevices();
+    if (m_selectedDeviceId == deviceId)
+        setStatusMessage(QStringLiteral("Choose All Tracks or Playlists"));
 }
 
 std::shared_ptr<const rekordbox::DeviceIndex> DeviceLibraryManager::selectedIndex() const

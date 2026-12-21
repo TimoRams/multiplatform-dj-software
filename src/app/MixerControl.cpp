@@ -184,6 +184,16 @@ void MixerControl::applyChannelMixState(DeckId id)
     engine->applyPolarityInverted(state.polarityInverted);
 }
 
+void MixerControl::forwardChannel(DeckId id, const char* suffix, double normalized)
+{
+    if (!m_remoteSink)
+        return;
+    const QString paramId = QStringLiteral("deck%1_%2")
+        .arg(QChar(u'A' + static_cast<int>(domain::toIndex(id))))
+        .arg(QLatin1String(suffix));
+    m_remoteSink(paramId, static_cast<float>(std::clamp(normalized, 0.0, 1.0)));
+}
+
 void MixerControl::setChannelParameter(const QString& channelId, double value,
                                        double ChannelMixState::* stateMember,
                                        void (DjEngine::* applyParameter)(double))
@@ -194,6 +204,18 @@ void MixerControl::setChannelParameter(const QString& channelId, double value,
     m_mix[domain::toIndex(*id)].*stateMember = value;
     if (DjEngine* const engine = deck(*id))
         (engine->*applyParameter)(value);
+    if (m_remoteSink) {
+        if (stateMember == &ChannelMixState::trim)
+            forwardChannel(*id, "gain", value / 2.0);
+        else if (stateMember == &ChannelMixState::eqHigh)
+            forwardChannel(*id, "eqHigh", (value + 1.0) / 2.0);
+        else if (stateMember == &ChannelMixState::eqMid)
+            forwardChannel(*id, "eqMid", (value + 1.0) / 2.0);
+        else if (stateMember == &ChannelMixState::eqLow)
+            forwardChannel(*id, "eqLow", (value + 1.0) / 2.0);
+        else if (stateMember == &ChannelMixState::filter)
+            forwardChannel(*id, "filter", (value + 1.0) / 2.0);
+    }
 }
 
 void MixerControl::setTrim(const QString& channelId, double value)
@@ -247,6 +269,7 @@ void MixerControl::setChannelFader(const QString& channelId, double level)
         return;
     m_mix[domain::toIndex(*id)].fader = std::clamp(static_cast<float>(level), 0.0f, 1.0f);
     applyChannelVolume(*id);
+    forwardChannel(*id, "vol", level);
 }
 
 void MixerControl::setCrossfaderPosition(float cfPos)
@@ -259,6 +282,8 @@ void MixerControl::setCrossfaderPosition(float cfPos)
     m_cfPos = position;
     AudioEngine::setCrossfaderPosition(m_cfPos);
     publishCrossfaderState();
+    if (m_remoteSink)
+        m_remoteSink(QStringLiteral("crossfader"), (position + 1.0f) * 0.5f);
 }
 
 void MixerControl::beginAutomixCrossfader(float position)

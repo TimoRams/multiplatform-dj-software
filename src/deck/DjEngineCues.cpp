@@ -345,6 +345,8 @@ void DjEngine::startLoopAt(double startSec, double lengthBeats)
 
 void DjEngine::setLoopIn()
 {
+    if (forwardLinkAction("setLoopIn"))
+        return;
     if (m_usbCacheInterrupted && m_emergencyLoop)
         return;
     double pos = static_cast<double>(getVisualPosition());
@@ -373,6 +375,8 @@ void DjEngine::setLoopIn()
 
 void DjEngine::setLoopOut()
 {
+    if (forwardLinkAction("setLoopOut"))
+        return;
     if (m_usbCacheInterrupted && m_emergencyLoop)
         return;
     const double trackLen = m_transport->trackLengthSeconds();
@@ -417,6 +421,8 @@ void DjEngine::setLoopOut()
 
 void DjEngine::toggleLoop4Beats()
 {
+    if (forwardLinkAction("toggleLoop4Beats"))
+        return;
     if (m_cueLoopController.activeLoop().active) {
         deactivateLoop();
         return;
@@ -427,6 +433,8 @@ void DjEngine::toggleLoop4Beats()
 
 void DjEngine::setLoop4Beats()
 {
+    if (forwardLinkAction("setLoop4Beats"))
+        return;
     startLoopAt(static_cast<double>(getVisualPosition()), 4.0);
 }
 
@@ -444,6 +452,8 @@ void DjEngine::toggleLoopThreeQuarter()
 
 void DjEngine::setBeatLoop(double beats)
 {
+    if (forwardLinkAction("setBeatLoop", static_cast<double>(beats)))
+        return;
     if (!std::isfinite(beats) || beats <= 0.0)
         return;
     auto& loop = m_cueLoopController.activeLoop();
@@ -470,6 +480,8 @@ void DjEngine::setBeatLoop(double beats)
 
 void DjEngine::beginSlipLoop(double beats)
 {
+    if (forwardLinkAction("beginSlipLoop", static_cast<double>(beats)))
+        return;
     if (m_usbCacheInterrupted)
         return;
     if (!std::isfinite(beats) || beats <= 0.0)
@@ -490,6 +502,8 @@ void DjEngine::beginSlipLoop(double beats)
 
 void DjEngine::endSlipLoop()
 {
+    if (forwardLinkAction("endSlipLoop"))
+        return;
     if (!m_slipLoopActive)
         return;
     m_slipLoopActive = false;
@@ -503,6 +517,8 @@ void DjEngine::endSlipLoop()
 
 void DjEngine::halveLoopLength()
 {
+    if (forwardLinkAction("halveLoopLength"))
+        return;
     if (!m_cueLoopController.activeLoop().active) {
         startLoopAt(static_cast<double>(getVisualPosition()), 2.0);
         return;
@@ -513,6 +529,8 @@ void DjEngine::halveLoopLength()
 
 void DjEngine::doubleLoopLength()
 {
+    if (forwardLinkAction("doubleLoopLength"))
+        return;
     if (!m_cueLoopController.activeLoop().active) {
         startLoopAt(static_cast<double>(getVisualPosition()), 8.0);
         return;
@@ -569,6 +587,8 @@ void DjEngine::deactivateLoop()
 
 void DjEngine::reactivateLoop()
 {
+    if (forwardLinkAction("reactivateLoop"))
+        return;
     if (m_usbCacheInterrupted && m_emergencyLoop)
         return;
     m_emergencyLoop = false;
@@ -582,6 +602,8 @@ void DjEngine::reactivateLoop()
 
 void DjEngine::beatJump(double beats)
 {
+    if (forwardLinkAction("beatJump", static_cast<double>(beats)))
+        return;
     if (m_usbCacheInterrupted)
         return;
     const double trackLen = m_transport->trackLengthSeconds();
@@ -947,6 +969,8 @@ bool DjEngine::hasStorableLoopRegion() const
 
 void DjEngine::storeHotCue(int index)
 {
+    if (forwardLinkAction("storeHotCue", static_cast<double>(index)))
+        return;
     if (!isValidHotCueIndex(index) || !m_hasTrack)
         return;
 
@@ -980,6 +1004,8 @@ void DjEngine::storeHotCue(int index)
 
 void DjEngine::storeCuePad(int index)
 {
+    if (forwardLinkAction("storeCuePad", static_cast<double>(index)))
+        return;
     if (!isValidHotCueIndex(index) || !m_hasTrack)
         return;
 
@@ -1138,6 +1164,8 @@ void DjEngine::triggerHotCueJump(int index)
 
 void DjEngine::triggerCuePad(int index)
 {
+    if (forwardLinkAction("triggerCuePad", static_cast<double>(index)))
+        return;
     if (!isValidHotCueIndex(index) || !m_hasTrack)
         return;
 
@@ -1188,6 +1216,8 @@ bool DjEngine::latchGateCue()
 
 void DjEngine::pressHotCuePad(int index)
 {
+    if (forwardLinkAction("pressHotCuePad", static_cast<double>(index)))
+        return;
     if (!isValidHotCueIndex(index) || !m_hasTrack)
         return;
     const bool occupied = isLoopCuePad(index) || isHotCuePad(index);
@@ -1199,11 +1229,15 @@ void DjEngine::pressHotCuePad(int index)
 
 void DjEngine::releaseHotCuePad(int index)
 {
+    if (forwardLinkAction("releaseHotCuePad", static_cast<double>(index)))
+        return;
     endSlipHotCue(index);
 }
 
 void DjEngine::triggerHotCue(int index)
 {
+    if (forwardLinkAction("triggerHotCue", static_cast<double>(index)))
+        return;
     triggerCuePad(index);
 }
 
@@ -1341,6 +1375,7 @@ void DjEngine::startMainCueHoldPreview(quint64 pressSerial)
         || m_cueLoopController.mainCue().previewActive
         || m_transport->playRequested()
         || inputExternal()
+        || m_linkPlaybackBlocked
         || !m_hasTrack) {
         return;
     }
@@ -1371,6 +1406,8 @@ void DjEngine::startMainCueHoldPreview(quint64 pressSerial)
 
 void DjEngine::cueButtonPress()
 {
+    if (forwardLinkAction("cueButtonPress"))
+        return;
     if (!m_hasTrack)
         return;
 
@@ -1437,6 +1474,8 @@ void DjEngine::cueButtonPress()
 
 void DjEngine::cueButtonRelease()
 {
+    if (forwardLinkAction("cueButtonRelease"))
+        return;
     if (!m_cueLoopController.mainCue().buttonDown && !m_cueLoopController.mainCue().previewActive)
         return;
 

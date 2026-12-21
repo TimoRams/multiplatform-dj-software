@@ -259,6 +259,20 @@ private slots:
         QCOMPARE(rows.size(), 1); // only audio files are listed
         QCOMPARE(rows.first().toMap().value("title").toString(), QString("Browse me"));
 
+        // Asking again for an unchanged library transfers nothing.
+        QSignalSpy unchanged(&b, &BrockLinkManager::peerCatalogUnchanged);
+        b.requestCatalog(aId);
+        QTRY_COMPARE_WITH_TIMEOUT(unchanged.count(), 1, 6000);
+        QCOMPARE(catalog.count(), 1);
+        // A changed library is sent again.
+        a.setCatalogProvider([&] {
+            return QVariantList{QVariantMap{{"id", "1"}, {"title", "Browse me"}, {"path", file.fileName()}},
+                                QVariantMap{{"id", "3"}, {"title", "Second"}, {"path", file.fileName()}}};
+        });
+        b.requestCatalog(aId);
+        QTRY_COMPARE_WITH_TIMEOUT(catalog.count(), 2, 6000);
+        QCOMPARE(catalog.last().at(2).toList().size(), 2);
+
         QSignalSpy fetched(&b, &BrockLinkManager::peerTrackFetched);
         QSignalSpy failed(&b, &BrockLinkManager::peerTrackFailed);
         b.requestTrackFile(aId, file.fileName());
@@ -301,6 +315,23 @@ private slots:
         QSignalSpy refused(&b, &BrockLinkManager::peerCatalogFailed);
         b.requestCatalog(aId);
         QTRY_COMPARE_WITH_TIMEOUT(refused.count(), 1, 4000);
+    }
+
+    void globalControlRoundTrips()
+    {
+        Control c;
+        c.sender = QUuid::createUuid();
+        c.target = QUuid::createUuid();
+        c.slot = kGlobalControlSlot;
+        c.suffix = "crossfader";
+        c.value = 0.5f;
+        c.seq = 7;
+        const auto back = decodeControl(encode(c));
+        QVERIFY(back);
+        QCOMPARE(back->slot, kGlobalControlSlot);
+        QCOMPARE(back->suffix, QString("crossfader"));
+        c.slot = 9;
+        QVERIFY(!decodeControl(encode(c)));
     }
 
     void controlAndGoodbyeRoundTrip()
@@ -450,6 +481,51 @@ private slots:
         QCOMPARE(got.count(), before);
     }
 
+    void tracksForTwoDecksWaitForEachOther()
+    {
+        QStandardPaths::setTestModeEnabled(true);
+        QTemporaryDir dir;
+        QStringList files;
+        for (const char* name : {"one.mp3", "two.mp3"}) {
+            QFile file(dir.filePath(name));
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            file.write(QByteArray(300000, 'k')); file.close();
+            files << file.fileName();
+        }
+        BrockLinkManager a;
+        a.setEnabled(true);
+        if (!a.enabled())
+            QSKIP("multicast unavailable in this environment");
+        QTest::qWait(30);
+        BrockLinkManager b;
+        b.joinGroup(a.pairingCode());
+        b.setEnabled(true);
+        QTRY_VERIFY_WITH_TIMEOUT(a.peerCount() == 1 && b.peerCount() == 1, 4000);
+        QTRY_VERIFY_WITH_TIMEOUT(b.localSlots() == (QVariantList{1, 3}), 4000);
+        QSignalSpy loads(&b, &BrockLinkManager::loadRequested);
+        QSignalSpy analysed(&b, &BrockLinkManager::loadWithAnalysisRequested);
+        QSignalSpy results(&a, &BrockLinkManager::remoteLoadResult);
+        const QString bId = b.instanceId().toString(QUuid::WithoutBraces);
+        // The sender's analysis travels with the track, so the receiver does not analyse it again.
+        a.setAnalysisProvider([](const QString&) {
+            return QVariantMap{{"bpm", 126.0}, {"beats", QVariantList{QVariantMap{{"positionSec", 0.25}, {"beatInBar", 1}}}}};
+        });
+        // Announced paths that do not exist on b: both files travel over the network, back to back.
+        a.sendLoadAnnounced(bId, 1, files[0], "/elsewhere/one.mp3");
+        a.sendLoadAnnounced(bId, 3, files[1], "/elsewhere/two.mp3");
+        QTRY_COMPARE_WITH_TIMEOUT(analysed.count(), 2, 12000);
+        QTRY_COMPARE_WITH_TIMEOUT(results.count(), 2, 5000);
+        QVERIFY(results.at(0).at(0).toBool() && results.at(1).at(0).toBool());
+        QCOMPARE(loads.count(), 0);
+        QCOMPARE(analysed.first().at(2).toMap().value("bpm").toDouble(), 126.0);
+        QCOMPARE(analysed.first().at(4).toString(), QString("/elsewhere/one.mp3"));
+
+        // Without an analysis on the sender the file still loads, plainly.
+        a.setAnalysisProvider({});
+        a.sendLoadAnnounced(bId, 1, files[0], "/elsewhere/one.mp3");
+        QTRY_COMPARE_WITH_TIMEOUT(loads.count(), 1, 12000);
+    }
+
     void trackIsFetchedWhenPathDiffers()
     {
         QStandardPaths::setTestModeEnabled(true);
@@ -567,8 +643,24 @@ private slots:
         QVERIFY(r.forwarded);
         QTest::qWait(200);
         QCOMPARE(got.count(), 1);
-        // The master mixer stays out of it.
-        QVERIFY(!pad.routeParameter("crossfader", 0.5f, 0, false).forwarded);
+        // Crossfader, master and the like are played by the audio computer, too.
+        const int before = got.count();
+        QVERIFY(pad.routeParameter("crossfader", 0.25f, 0, false).forwarded);
+        QTRY_COMPARE_WITH_TIMEOUT(got.count(), before + 1, 3000);
+        QCOMPARE(got.last().at(0).toString(), QString("crossfader"));
+        QCOMPARE(got.last().at(1).toFloat(), 0.25f);
+        // The audio computer keeps its own mixer parameters.
+        QVERIFY(!audio.routeParameter("crossfader", 0.5f, 0, false).forwarded);
+        // On-screen controls of the silent computer go the same way.
+        QVERIFY(pad.forwardControl("deckA_play", 1.0, true));
+        QVERIFY(!audio.forwardControl("deckA_play", 1.0, true));
+        // Named deck actions (transport, cue, pads, loops) run on the deck of the audio computer.
+        QSignalSpy action(&audio, &BrockLinkManager::remoteDeckAction);
+        QVERIFY(pad.forwardDeckAction(1, "togglePlay", 0.0));
+        QTRY_COMPARE_WITH_TIMEOUT(action.count(), 1, 3000);
+        QCOMPARE(action.first().at(0).toInt(), 1);
+        QCOMPARE(action.first().at(1).toString(), QString("togglePlay"));
+        QVERIFY(!audio.forwardDeckAction(1, "togglePlay", 0.0)); // the audio computer plays itself
     }
 
     void pairingCodeFormatAndKeyDerivation()
