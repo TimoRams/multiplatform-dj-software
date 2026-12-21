@@ -20,6 +20,8 @@ struct Export {
     QString libraryId, musicalKey, album, genre;
     quint32 artistId = 1, albumId = 1;
     QVariantList cues;
+    qint16 gridOffset = 0;
+    bool applyEdit(const QString& database, const Message& request, QByteArray& shifted);
     void addCue(int slot, double start, double end, QString label, QString color);
     void addPerformance(const QVariantList& memory, const QVariantList& loops);
     void setArtwork(const QByteArray& encoded);
@@ -29,7 +31,7 @@ struct Export {
     int mediaCost() const;
     QByteArray rpc(QByteArrayView call, int service, quint16 mount, quint16 nfs, QFile& file,
         const QByteArray& accessGroup = {}, LinkCatalog* catalog = nullptr) const;
-    QByteArray reply(const Message& request, QList<QVariantList>& menu, qint64 size) const;
+    QByteArray reply(const Message& request, QList<QVariantList>& menu, qint64 size, bool saved = false) const;
 };
 
 class LinkSource : public QThread
@@ -43,6 +45,7 @@ public:
     // Set before start(). The loader runs on a bounded worker pool.
     std::function<void(Export&, bool artwork, QThread*)> loadMedia;
     void setTargets(const QSet<QHostAddress>& players);
+    QString editDatabase; // Empty unless explicitly authorized before start().
     const QString database;
     const std::unique_ptr<LinkCatalog> catalog;
     ~LinkSource() override;
@@ -51,6 +54,7 @@ public:
 signals:
     void mountChanged(QHostAddress peer, bool mounted);
     void requestWaveform(quint32 track);
+    void editSaved(quint32 track, QString libraryId, QVariantList cues, QByteArray shifted);
     void gridReady(quint32 track, QByteArray grid);
     void waveformReady(quint32 track, QByteArray columns, QByteArray preview);
     void targetsChanged(QSet<QHostAddress> players);

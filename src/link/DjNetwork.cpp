@@ -133,15 +133,15 @@ void DjNetwork::setupEmulator()
     if (running() || preparing)
         return;
     if (QNetworkInterface::interfaceFromName("brockdj0").isValid())
-        return report(tr("brockdj0 vorhanden · Im Emulator unter Network auswählen"));
+        return report(tr("brockdj0 present · select it under Network in the emulator"));
     if (!QFileInfo::exists("/dev/net/tun") || !QFileInfo::exists("/usr/bin/nmcli"))
-        return report(tr("TAP benötigt NetworkManager, nmcli und /dev/net/tun."));
+        return report(tr("TAP needs NetworkManager, nmcli and /dev/net/tun."));
     if (QNetworkInterface::allAddresses().contains(QHostAddress("169.254.77.1")))
-        return report(tr("169.254.77.1 ist bereits belegt."));
+        return report(tr("169.254.77.1 is already in use."));
     const auto uuid = QUuid::createUuid().toString(QUuid::WithoutBraces);
     auto* process = new QProcess(this);
     preparing = true;
-    report(tr("Dauerhaftes Emulator-Netz wird eingerichtet …"));
+    report(tr("Setting up the persistent emulator network …"));
     connect(process, &QProcess::errorOccurred, this, [this, process](QProcess::ProcessError error) {
         if (error == QProcess::FailedToStart) {
             preparing = false;
@@ -158,9 +158,9 @@ void DjNetwork::setupEmulator()
             }
             preparing = false;
             if (exit == QProcess::NormalExit && !code)
-                report(tr("Im Emulator Network → brockdj0 wählen und bei Bedarf neu starten."));
+                report(tr("In the emulator choose Network → brockdj0 and restart if needed."));
             else
-                report(tr("TAP-Fehler · %1")
+                report(tr("TAP error · %1")
                         .arg(QString::fromLocal8Bit(process->readAllStandardError()).trimmed().left(180)));
             process->deleteLater();
         });
@@ -181,7 +181,7 @@ QString DjNetwork::diagnostics() const
     for (const auto& p : peers)
         if (p.player() && p.statusAt >= 0)
             ++active;
-    return tr("%1  ·  %2 LINK-Pakete  ·  %3 Ankündigungen  ·  Decks mit Live-Status %4")
+    return tr("%1  ·  %2 LINK packets  ·  %3 announcements  ·  Decks with live status %4")
         .arg(address.ip().toString())
         .arg(received)
         .arg(announced).arg(active);
@@ -221,7 +221,7 @@ void DjNetwork::start(QString ip, int mode)
         }
     }
     if (address.ip().isNull() && candidates.isEmpty())
-        return report(tr("Keine passende IPv4-Schnittstelle."));
+        return report(tr("No suitable IPv4 interface."));
     for (int port : { 50000, 50001, 50002, 51337 }) {
         auto* socket = new QUdpSocket(this);
         sockets.append(socket);
@@ -241,8 +241,8 @@ void DjNetwork::start(QString ip, int mode)
     nextAnnouncement = 4000;
     elapsed.start();
     clock.start();
-    report(automatic ? tr("Automatisch · Warte auf Player im DJ-Netz …")
-                     : active ? tr("Prüfe freie Spielernummer …") : tr("Passiv · Nur empfangene Meldungen"));
+    report(automatic ? tr("Automatic · Waiting for players on the DJ network …")
+                     : active ? tr("Checking for a free player number …") : tr("Passive · Received messages only"));
 }
 
 void DjNetwork::stop()
@@ -283,7 +283,7 @@ void DjNetwork::receive(QUdpSocket* socket)
             interfaceIndex = selected.index;
             mac = selected.mac;
             elapsed.restart();
-            report(tr("Player erkannt · %1 · %2")
+            report(tr("Player detected · %1 · %2")
                 .arg(QNetworkInterface::interfaceFromIndex(interfaceIndex).humanReadableName(), localIp()));
         }
         if (packet.interfaceIndex() && packet.interfaceIndex() != quint32(interfaceIndex))
@@ -301,12 +301,12 @@ void DjNetwork::receive(QUdpSocket* socket)
             && data.startsWith(djlink::magic)) {
             if (djlink::asksForLaptopMedia(data)) {
                 if (!mediaRequested.contains(ip))
-                    report(tr("Freigabe · Player hat die Quelle angefragt"));
+                    report(tr("Sharing · Player requested the source"));
                 mediaRequested.insert(ip);
                 sendMedia(ip, djlink::byte(data, 47));
             }
             if (data[10] == 0x1c)
-                report(tr("Player meldet Medium nicht verfügbar"));
+                report(tr("Player reports media unavailable"));
             if (data[10] == 0x46) {
                 // Preserve the initial session greeting. Some players only
                 // request display settings once per source selection.
@@ -350,7 +350,7 @@ void DjNetwork::receive(QUdpSocket* socket)
             if (peer.pendingTrack && event->fields["source"].toInt() == 17
                 && event->fields["track"].toUInt() == peer.pendingTrack) {
                 peer.pendingTrack = 0;
-                report(tr("Player %1 · Track bestätigt").arg(peer.number));
+                report(tr("Player %1 · Track confirmed").arg(peer.number));
             }
         }
         if (event->fields.contains("mix"))
@@ -382,13 +382,13 @@ void DjNetwork::receive(QUdpSocket* socket)
             if (peer.number == 17) {
                 unshare();
                 laptop = false;
-                report(tr("Freigabe · Quelle 17 bereits belegt"));
+                report(tr("Sharing · Source 17 already in use"));
             } else if (number == 5 && elapsed.elapsed() < 4000)
                 number = 6;
             else {
                 number = 0;
                 unshare();
-                report(tr("Spielernummer belegt · Passiv"));
+                report(tr("Player number in use · Passive"));
             }
         }
     }
@@ -407,28 +407,28 @@ void DjNetwork::query(Peer& peer, const QString& id)
         if (!song)
             return;
         peer.requested = true;
-        peer.fields["cues"] = song->cues;
+        peer.fields["cues"] = editedCues.value(song->id, song->cues);
         peer.fields["album"] = song->album;
         peer.fields["genre"] = song->genre;
         peer.fields["title"] = song->title;
         peer.fields["artist"] = song->artist;
         peer.fields["duration"] = song->seconds;
         peer.fields["key"] = song->musicalKey;
-        peer.fields["detail"] = tr("Lade Waveform …");
+        peer.fields["detail"] = tr("Loading waveform …");
         emit server->requestWaveform(song->id);
         return;
     }
     if (source == 17 && server && server->peer == peer.ip && server->song.id == m.value("track").toUInt()) {
         peer.requested = true;
-        report(tr("Deck %1 meldet den freigegebenen Track").arg(peer.number));
-        peer.fields["cues"] = server->song.cues;
+        report(tr("Deck %1 reports the shared track").arg(peer.number));
+        peer.fields["cues"] = editedCues.value(server->song.id, server->song.cues);
         peer.fields["album"] = server->song.album;
         peer.fields["title"] = server->song.title;
         peer.fields["artist"] = server->song.artist;
         peer.fields["duration"] = server->song.seconds;
         peer.fields["wave"] = djlink::previewImage(server->song.preview);
         peer.columns = server->song.columns;
-        peer.grid = server->song.grid;
+        peer.grid = editedGrids.value(server->song.id, server->song.grid);
         peer.fields["gridChecked"] = true;
         peer.fields["key"] = server->song.musicalKey;
         if (peer.columns.isEmpty())
@@ -447,12 +447,12 @@ void DjNetwork::query(Peer& peer, const QString& id)
         }
     }
     if (host.isNull()) {
-        peer.fields["detail"] = tr("Warte auf Quellgerät");
+        peer.fields["detail"] = tr("Waiting for source device");
         return;
     }
     peer.requested = true;
     const bool gridOnly = peer.grid.isEmpty() && !peer.columns.isEmpty();
-    peer.fields["detail"] = gridOnly ? tr("Lade Beatgrid …") : tr("Lade Metadaten …");
+    peer.fields["detail"] = gridOnly ? tr("Loading beatgrid …") : tr("Loading metadata …");
     ++jobs;
     auto* watcher = new QFutureWatcher<QVariantMap>(this);
     connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, id, gen = peer.generation] {
@@ -481,7 +481,7 @@ void DjNetwork::query(Peer& peer, const QString& id)
         it->fields.insert(fields);
         it->fields["detail"]
             = !it->columns.isEmpty() ? QString {} : fields.contains("wave")
-            ? tr("Nur Übersicht · keine Detaildaten") : tr("Keine DBServer-Waveform verfügbar");
+            ? tr("Overview only · no detail data") : tr("No DBServer waveform available");
     });
     watcher->setFuture(
         QtConcurrent::run(djlink::fetch, host, number, m.value("slot").toInt(), m.value("track").toUInt(), gridOnly, kind));
@@ -538,7 +538,7 @@ void DjNetwork::tick()
             if (p.number == 6) {
                 number = 0;
                 unshare();
-                report(tr("Nummer belegt · Passiv"));
+                report(tr("Number in use · Passive"));
                 break;
             }
         }
@@ -562,8 +562,8 @@ void DjNetwork::tick()
             mounted.intersect(players);
             nextAnnouncement = now;
         }
-        const auto summary = decks == 0 ? tr("Bibliothek · %1 Tracks · Warte auf Player").arg(server->catalog->size())
-            : tr("Bibliothek · %1 Tracks · Decks %2 · Geräte %3").arg(server->catalog->size()).arg(decks).arg(players.size());
+        const auto summary = decks == 0 ? tr("Library · %1 tracks · Waiting for player").arg(server->catalog->size())
+            : tr("Library · %1 tracks · Decks %2 · Devices %3").arg(server->catalog->size()).arg(decks).arg(players.size());
         if (shared != summary) {
             shared = summary;
             emit changed();
@@ -572,15 +572,15 @@ void DjNetwork::tick()
     if (number && now >= nextAnnouncement) {
         announce();
         if (nextAnnouncement == 4000)
-            report(laptop && number ? tr("Freigabe · Quelle 17 + Monitor %1").arg(number)
-                    : number    ? tr("Aktiv · Monitor %1 · Unverschlüsselt").arg(number)
-                                : tr("Nummer belegt · Passiv"));
+            report(laptop && number ? tr("Sharing · Source 17 + Monitor %1").arg(number)
+                    : number    ? tr("Active · Monitor %1 · Unencrypted").arg(number)
+                                : tr("Number in use · Passive"));
         nextAnnouncement = now + 1500;
     }
     for (auto it = peers.begin(); it != peers.end(); ++it) {
         if (it->pendingTrack && now >= it->pendingUntil) {
             it->pendingTrack = 0;
-            report(tr("Player %1 · Keine Ladebestätigung").arg(it->number));
+            report(tr("Player %1 · No load confirmation").arg(it->number));
         }
         // Discovery can continue even after the player stops sending status
         // to the laptop. Renew only the handshake, never the active mount.
@@ -742,7 +742,7 @@ void DjNetwork::sendMedia(QHostAddress target, quint8 slot)
     sockets[2]->writeDatagram(packet, target, 50002);
 }
 
-void DjNetwork::share(QString device, QObject* deck)
+void DjNetwork::share(QString device, QObject* deck, bool edits)
 {
     if (server || !number || elapsed.elapsed() < 4000 || !peers.contains(device))
         return;
@@ -751,7 +751,7 @@ void DjNetwork::share(QString device, QObject* deck)
         return;
     for (const auto& p : std::as_const(peers))
         if (p.number == 17)
-            return report(tr("Quelle 17 bereits belegt."));
+            return report(tr("Source 17 already in use."));
     auto* player = qobject_cast<DjEngine*>(deck);
     if (!player || player->readOnlyExternalTrack() || !player->getTrackData())
         return;
@@ -766,7 +766,7 @@ void DjNetwork::share(QString device, QObject* deck)
         { "aif", 12 }, { "aiff", 12 } };
     if (!formats.contains(ext) || duration <= 0 || !QFileInfo(path).isAbsolute()
         || QFileInfo(path).isSymLink())
-        return report(tr("Bitte einen lokalen MP3-, M4A-, FLAC-, WAV- oder AIFF-Track laden."));
+        return report(tr("Please load a local MP3, M4A, FLAC, WAV or AIFF track."));
     const auto id = QRandomGenerator::global()->bounded(1, 0x7fffffff);
     djlink::Export song { quint32(id), path, title.left(160), artist.left(160), duration, qRound(bpm * 100),
         formats[ext], "BrockDJ-" + QByteArray::number(id) + "." + ext.toLatin1() };
@@ -787,24 +787,56 @@ void DjNetwork::share(QString device, QObject* deck)
             markers.append({beat.positionSec, beat.beatInBar});
         song.setGrid(markers);
     }
-    serve(new djlink::LinkSource(song, address.ip(), target.ip, this));
+    song.libraryId = player->localTrackId();
+    if (edits && song.libraryId.isEmpty())
+        return report(tr("Add the track to the library first to sync it."));
+    serve(new djlink::LinkSource(song, address.ip(), target.ip, this), edits);
 }
 
-void DjNetwork::shareLibrary()
+void DjNetwork::shareLibrary(bool edits)
 {
     if (server || !number || address.ip().isNull())
-        return report(tr("Freigabe benötigt eine freie Spielernummer."));
+        return report(tr("Sharing needs a free player number."));
     for (const auto& peer : std::as_const(peers))
         if (peer.number == 17)
-            return report(tr("Quelle 17 bereits belegt."));
+            return report(tr("Source 17 already in use."));
     const auto db = QSqlDatabase::database("library_conn", false);
     if (!db.isOpen())
-        return report(tr("Bibliothek nicht geöffnet."));
-    serve(new djlink::LinkSource(db.databaseName(), address.ip(), {}, this));
+        return report(tr("Library not open."));
+    serve(new djlink::LinkSource(db.databaseName(), address.ip(), {}, this), edits);
 }
 
-void DjNetwork::serve(djlink::LinkSource* s)
+void DjNetwork::serve(djlink::LinkSource* s, bool edits)
 {
+    editedCues.clear();
+    editedGrids.clear();
+    if (edits) {
+        const auto db = QSqlDatabase::database("library_conn", false);
+        if (!db.isOpen() || db.databaseName().isEmpty()) {
+            delete s;
+            return report(tr("Library not open."));
+        }
+        s->editDatabase = db.databaseName();
+    }
+    connect(s, &djlink::LinkSource::editSaved, this,
+        [this, s](quint32 track, const QString& id, const QVariantList& cues, const QByteArray& shifted) {
+            emit playerEditStored(id, !shifted.isEmpty());
+            if (server != s)
+                return;
+            editedCues.insert(track, cues);
+            if (!shifted.isEmpty())
+                editedGrids.insert(track, shifted);
+            for (auto& peer : peers) {
+                if (peer.fields.value("source").toInt() != 17 || peer.fields.value("track").toUInt() != track
+                    || !s->targets.contains(peer.ip))
+                    continue;
+                peer.fields["cues"] = cues;
+                if (!shifted.isEmpty())
+                    peer.grid = shifted;
+            }
+            report(shifted.isEmpty() ? tr("Player cues saved") : tr("Grid shift saved"));
+            emit updated();
+        });
     acknowledged.clear();
     mediaRequested.clear();
     s->loadMedia = loadPlayerMedia;
@@ -826,7 +858,7 @@ void DjNetwork::serve(djlink::LinkSource* s)
             if (peer.fields.value("source").toInt() == 17 && peer.fields.value("track").toUInt() == track
                 && s->targets.contains(peer.ip)) {
                 if (!grid.isEmpty())
-                    peer.grid = grid;
+                    peer.grid = editedGrids.value(track, grid);
                 peer.fields["gridChecked"] = true;
             }
         }
@@ -843,7 +875,7 @@ void DjNetwork::serve(djlink::LinkSource* s)
                 if (!columns.isEmpty())
                     peer.fields["duration"] = columns.size() / 300.0;
                 peer.fields["wave"] = djlink::previewImage(preview);
-                peer.fields["detail"] = columns.isEmpty() ? tr("Keine lokale Detail-Waveform") : QString{};
+                peer.fields["detail"] = columns.isEmpty() ? tr("No local detail waveform") : QString{};
             }
         });
     connect(s, &djlink::LinkSource::failed, this, [this, s](QString e) {
@@ -854,18 +886,18 @@ void DjNetwork::serve(djlink::LinkSource* s)
     });
     connect(s, &djlink::LinkSource::transferError, this, [this, s](const QString& reason) {
         if (server == s)
-            report(tr("Freigabe · Übertragungsfehler · %1").arg(reason));
+            report(tr("Sharing · Transfer error · %1").arg(reason));
     });
     connect(s, &djlink::LinkSource::listening, this, [this, s] {
         if (server != s)
             return;
-        shared = s->catalog ? tr("Bibliothek · %1 Tracks · Warte auf Player").arg(s->catalog->size())
+        shared = s->catalog ? tr("Library · %1 tracks · Waiting for player").arg(s->catalog->size())
                             : s->song.title + " · " + s->peer.toString();
         if (elapsed.elapsed() >= 4000)
             nextAnnouncement = 0;
-        report(tr("Freigabe aktiv · Nicht während der Wiedergabe beenden"));
+        report(tr("Sharing active · Do not stop during playback"));
     });
-    report(tr("Freigabe wird vorbereitet …"));
+    report(tr("Preparing share …"));
     s->start();
 }
 
@@ -884,7 +916,7 @@ void DjNetwork::unshare()
         if (s->isFinished())
             s->deleteLater();
         shared.clear();
-        report(tr("Freigabe beendet"));
+        report(tr("Sharing stopped"));
     }
 }
 
@@ -905,10 +937,10 @@ void DjNetwork::load(QString device)
 void DjNetwork::loadLibrary(QString device, QString trackId)
 {
     if (!libraryShared() || shared.isEmpty())
-        return report(tr("Keine aktive Bibliotheksfreigabe"));
+        return report(tr("No active library share"));
     const auto* song = server->catalog->libraryTrack(trackId);
     if (!song)
-        return report(tr("Track fehlt in der Freigabe · Bibliothek neu freigeben"));
+        return report(tr("Track missing from share · Share the library again"));
     sendLoad(device, song->id);
 }
 
@@ -916,13 +948,13 @@ void DjNetwork::sendLoad(const QString& device, quint32 track)
 {
     auto peer = peers.find(device);
     if (peer == peers.end() || !loadReady(*peer))
-        return report(tr("Player nicht bereit · Quelle, Wiedergabe und On Air prüfen"));
+        return report(tr("Player not ready · check source, playback and On Air"));
     const auto packet = djlink::loadTrackCommand(peer->number, track);
     if (packet.isEmpty() || sockets[2]->writeDatagram(packet, peer->ip, 50002) != packet.size())
-        return report(tr("Ladeanfrage fehlgeschlagen"));
+        return report(tr("Load request failed"));
     peer->pendingTrack = track;
     peer->pendingUntil = elapsed.elapsed() + 12000;
-    report(tr("Player %1 · Ladeanfrage gesendet").arg(peer->number));
+    report(tr("Player %1 · Load request sent").arg(peer->number));
     emit updated();
 }
 

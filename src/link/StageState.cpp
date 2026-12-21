@@ -30,7 +30,7 @@ namespace
 
 StageState::StageState(QObject* parent, QHostAddress ip, quint16 port)
     : QObject(parent)
-    , status(tr("StateMap wird verbunden …"))
+    , status(tr("Connecting StateMap …"))
     , host(ip)
     , token(QUuid::createUuid().toRfc4122())
 {
@@ -67,7 +67,7 @@ void StageState::failed()
     directory.abort();
     state.abort();
     decks.clear();
-    status = tr("StateMap nicht verfügbar");
+    status = tr("StateMap unavailable");
 }
 
 void StageState::directoryData()

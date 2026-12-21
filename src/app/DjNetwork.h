@@ -32,8 +32,8 @@ public:
     bool running() const { return clock.isActive(); }
     Q_INVOKABLE void start(QString ip, int mode);
     Q_INVOKABLE void stop();
-    Q_INVOKABLE void share(QString device, QObject* deck);
-    Q_INVOKABLE void shareLibrary();
+    Q_INVOKABLE void share(QString device, QObject* deck, bool edits = false);
+    Q_INVOKABLE void shareLibrary(bool edits = false);
     bool libraryShared() const { return server && server->catalog; }
     Q_INVOKABLE void unshare();
     Q_INVOKABLE void load(QString device);
@@ -41,6 +41,7 @@ public:
     Q_INVOKABLE void stage(QString device);
     Q_INVOKABLE void retry(QString device);
 signals:
+    void playerEditStored(QString trackId, bool grid);
     void updated();
     void playerDisplayChanged();
     void changed();
@@ -68,7 +69,9 @@ private:
     void query(Peer&, const QString&);
     void announce();
     void sendMedia(QHostAddress target, quint8 slot);
-    void serve(djlink::LinkSource* source);
+    void serve(djlink::LinkSource* source, bool edits);
+    QHash<quint32, QVariantList> editedCues;
+    QHash<quint32, QByteArray> editedGrids;
     void report(QString text);
     QList<QUdpSocket*> sockets;
     QMap<QString, Peer> peers;

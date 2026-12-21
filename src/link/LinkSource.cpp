@@ -335,7 +335,7 @@ static void encodeCues(const QVariantList& cues, bool extended, QByteArray& entr
     }
 }
 
-QByteArray Export::reply(const Message& m, QList<QVariantList>& menu, qint64 size) const
+QByteArray Export::reply(const Message& m, QList<QVariantList>& menu, qint64 size, bool saved) const
 {
     auto send = [&](quint16 type, QVariantList args) { return Message { m.id, type, args }.encode(); };
     if (!m.type && m.args.size() == 2)
@@ -365,14 +365,14 @@ QByteArray Export::reply(const Message& m, QList<QVariantList>& menu, qint64 siz
     case 0x2003:
     case 0x2103: return blob(0x4002, match ? (m.args.value(2).toUInt() ? mediumCover : smallCover) : empty);
     case 0x2004: return blob(0x4402, id && m.args.value(2).toUInt() == id ? preview : empty);
-    case 0x2101: // Separate hot cue banks and writes are unsupported.
+    case 0x2101: // Separate hot cue banks are unsupported.
     case 0x2201:
     case 0x2105:
     case 0x2705:
     case 0x2104:
     case 0x2b04: {
         const bool extended = m.type == 0x2b04 || m.type == 0x2705;
-        const bool read = match && (m.type == 0x2104 || m.type == 0x2b04);
+        const bool read = match && (saved || m.type == 0x2104 || m.type == 0x2b04);
         QByteArray entries, times;
         int hot = 0, memory = 0;
         if (read)
@@ -384,7 +384,9 @@ QByteArray Export::reply(const Message& m, QList<QVariantList>& menu, qint64 siz
         args << 0 << empty; // The legacy envelope includes the final empty pair even on refusal.
         return send(0x4702, args);
     }
-    case 0x2204: return blob(0x4602, match ? grid : empty, 0);
+    case 0x2605: return send(0x4000, {m.type, saved ? 0 : 1});
+    case 0x2804: return send(0x4000, {m.type, match ? int(quint16(gridOffset)) : 0});
+    case 0x2204: return blob(0x4602, match ? grid : empty, match ? int(quint16(gridOffset)) : 0);
     // An unavailable VBR seek map still has a fixed 400-word table
     // and a trailing sample count. Never claim a non-zero seek offset.
     case 0x2504: return blob(0x4502, match ? QByteArray(1604, 0) : empty);
@@ -510,17 +512,17 @@ void LinkSource::run()
     QTcpServer lookup, db;
     if (catalog) {
         if (!catalog->read(database)) {
-            emit failed(tr("Bibliothek nicht lesbar oder keine verfügbaren Audiodateien."));
+            emit failed(tr("Library unreadable or no audio files available."));
             return;
         }
     } else if (!QFileInfo(song.path).isFile() || !file.open(QIODevice::ReadOnly) || file.size() <= 0
         || file.size() > 0xffffffffll) {
-        emit failed(tr("Datei nicht verfügbar oder größer als 4 GiB."));
+        emit failed(tr("File unavailable or larger than 4 GiB."));
         return;
     }
     if (!mapper.bind(local, 50111, QUdpSocket::DontShareAddress) || !mount.bind(local, 0)
         || !nfs.bind(local, 0) || !lookup.listen(local, 12523) || !db.listen(local, 0)) {
-        emit failed(tr("Link Export benötigt freie Ports UDP 50111 und TCP 12523."));
+        emit failed(tr("Link Export needs free ports UDP 50111 and TCP 12523."));
         return;
     }
 
@@ -528,14 +530,19 @@ void LinkSource::run()
     // Large NFSv2 replies must be fragmentable on standard Ethernet.
     const int policy = IP_PMTUDISC_DONT;
     if (::setsockopt(int(nfs.socketDescriptor()), IPPROTO_IP, IP_MTU_DISCOVER, &policy, sizeof(policy)) != 0) {
-        emit failed(tr("LINK Export · UDP-Fragmentierung nicht verfügbar."));
+        emit failed(tr("LINK Export · UDP fragmentation unavailable."));
         return;
     }
 #endif
     // The owner enables updates only after listening() has been delivered.
     auto allowed = targets;
+    // A peer may edit only data it has requested in this share. Invalidate
+    // other readers on commit until they request the new revision.
+    QHash<QHostAddress, QSet<quint32>> cueReaders, gridReaders;
     connect(this, &LinkSource::targetsChanged, &mapper, [&](QSet<QHostAddress> next) {
         allowed = std::move(next);
+        for (auto* readers : {&cueReaders, &gridReaders})
+            readers->removeIf([&](auto it) { return !allowed.contains(it.key()); });
         for (auto* server : { &lookup, &db })
             for (auto* client : server->findChildren<QTcpSocket*>())
                 if (!allowed.contains(client->peerAddress()))
@@ -556,7 +563,7 @@ void LinkSource::run()
                 if (service == 100003 && word(d.data(), 20) == 6 && result.size() >= 28
                     && word(result, 24) && (!warning.isValid() || warning.elapsed() > 3000)) {
                     warning.start();
-                    emit transferError(tr("Audio-Lesefehler für %1 (NFS %2)").arg(remote.toString()).arg(word(result, 24)));
+                    emit transferError(tr("Audio read error for %1 (NFS %2)").arg(remote.toString()).arg(word(result, 24)));
                 }
                 if (socket.writeDatagram(result, remote, d.senderPort()) == result.size()) {
                     if (service == 100005) {
@@ -577,6 +584,13 @@ void LinkSource::run()
     // Keep decoding off the socket event loop. Jobs complete in request order
     // per connection, while other clients and NFS audio reads stay responsive.
     QCache<quint64, Export> media(32 * 1024 * 1024);
+    // Publish a private overlay only after SQLite commits. Keep the catalog
+    // immutable for GUI readers and retain the original grid for wire reads.
+    QHash<quint32, Export> edits;
+    QHash<quint32, QByteArray> shiftedGrids;
+    QSet<quint32> writing;
+    QThreadPool writer;
+    writer.setMaxThreadCount(1);
     QThreadPool pool;
     pool.setMaxThreadCount(2);
     pool.setThreadPriority(QThread::LowPriority);
@@ -632,7 +646,9 @@ void LinkSource::run()
         const auto* track = catalog ? catalog->track(id) : (song.id == id ? &song : nullptr);
         for (auto part : {Part::Grid, Part::Waveform}) {
             const auto key = cacheKey(id, part);
-            if (const auto* cached = media.object(key)) {
+            if (part == Part::Grid && shiftedGrids.contains(id)) {
+                emit gridReady(id, shiftedGrids.value(id));
+            } else if (const auto* cached = media.object(key)) {
                 if (part == Part::Grid)
                     emit gridReady(id, cached->grid);
                 else
@@ -712,6 +728,67 @@ void LinkSource::run()
                             if (!menus.contains(context) && menus.size() >= 16)
                                 return s->abort();
                             auto& menu = menus[context];
+                            const auto trackId = m.args.value(1).toUInt();
+                            const auto host = s->peerAddress();
+                            if (!editDatabase.isEmpty() && (m.type == 0x2104 || m.type == 0x2b04 || m.type == 0x2204)
+                                && (catalog ? catalog->track(trackId) != nullptr : trackId == song.id)) {
+                                auto& seen = (m.type == 0x2204 ? gridReaders : cueReaders)[host];
+                                if (seen.size() >= 1024)
+                                    seen.clear();
+                                seen.insert(trackId);
+                            }
+                            const bool gridWrite = m.type == 0x2605;
+                            const bool cueWrite = m.type == 0x2105 || m.type == 0x2705;
+                            const auto edited = edits.constFind(trackId);
+                            if (edited != edits.cend() && (m.type == 0x2104 || m.type == 0x2b04
+                                || m.type == 0x2804 || (m.type == 0x2204 && !edited->grid.isEmpty()))) {
+                                s->write(edited->reply(m, menu.rows, 0));
+                                continue;
+                            }
+                            if (gridWrite || cueWrite) {
+                                const auto* original = catalog ? catalog->track(trackId)
+                                    : (song.id == trackId ? &song : nullptr);
+                                if (!original || editDatabase.isEmpty() || writing.contains(trackId)
+                                    || writing.size() >= 8
+                                    || !(gridWrite ? gridReaders : cueReaders).value(host).contains(trackId)) {
+                                    s->write(Export{}.reply(m, menu.rows, 0));
+                                    continue;
+                                }
+                                Export item = edited != edits.cend() ? *edited : *original;
+                                if (gridWrite && item.grid.isEmpty()) {
+                                    if (const auto* baseline = media.object(cacheKey(trackId, Part::Grid)))
+                                        item.grid = baseline->grid;
+                                }
+                                writing.insert(trackId);
+                                s->setProperty("mediaPending", true);
+                                writer.start([&, item, m, host, client = QPointer<QTcpSocket>(s), pump]() mutable {
+                                    QByteArray shifted;
+                                    const bool ok = !isInterruptionRequested() && item.applyEdit(editDatabase, m, shifted);
+                                    QMetaObject::invokeMethod(&mapper, [&, item, m, host, client, pump, ok, shifted] {
+                                        writing.remove(item.id);
+                                        if (ok) {
+                                            auto& readers = shifted.isEmpty() ? cueReaders : gridReaders;
+                                            for (auto it = readers.begin(); it != readers.end(); ++it)
+                                                if (it.key() != host)
+                                                    it.value().remove(item.id);
+                                            edits.insert(item.id, item);
+                                            if (!shifted.isEmpty())
+                                                shiftedGrids.insert(item.id, shifted);
+                                            emit editSaved(item.id, item.libraryId, item.cues, shifted);
+                                        } else {
+                                            emit transferError(tr("Player change rejected · check lock, local changes or format"));
+                                        }
+                                        if (client && client->state() == QAbstractSocket::ConnectedState
+                                            && allowed.contains(client->peerAddress())) {
+                                            QList<QVariantList> unused;
+                                            client->write(item.reply(m, unused, 0, ok));
+                                            client->setProperty("mediaPending", false);
+                                            pump->start(0);
+                                        }
+                                    }, Qt::QueuedConnection);
+                                });
+                                return;
+                            }
                             const bool artwork = m.type == 0x2003 || m.type == 0x2103;
                             if (loadMedia && (artwork || m.type == 0x2004 || m.type == 0x2904
                                 || m.type == 0x2204 || m.type == 0x2c04 || m.type == 0x2d04)) {
@@ -771,6 +848,7 @@ void LinkSource::run()
     emit listening();
     if (!isInterruptionRequested())
         exec();
+    writer.waitForDone();
     pool.clear();
     pool.waitForDone();
 }

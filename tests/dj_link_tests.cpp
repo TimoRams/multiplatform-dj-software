@@ -4,6 +4,8 @@
 #include <QTemporaryDir>
 #include "link/StageState.h"
 #include <QTcpServer>
+#include <QTcpSocket>
+#include <QtEndian>
 #include <QTemporaryFile>
 #include <QUdpSocket>
 #include <QtTest>
@@ -593,11 +595,19 @@ private slots:
             QVERIFY(q.exec("INSERT INTO CuePoints VALUES ('a',7,1.234,'Einstieg 🎧','#ff2288')"));
             QVERIFY(q.exec("CREATE TABLE SavedLoops(track_id TEXT,loop_index INTEGER,in_sec REAL,out_sec REAL,label TEXT,color TEXT)"));
             QVERIFY(q.exec("INSERT INTO SavedLoops VALUES ('a',0,2.1,4.2,'Repeat','#ffffff')"));
-            QVERIFY(q.exec("CREATE TABLE Meta(key TEXT,value TEXT)"));
+            QVERIFY(q.exec("CREATE TABLE Meta(key TEXT PRIMARY KEY,value TEXT)"));
             QVERIFY(q.exec(R"(INSERT INTO Meta VALUES ('performance/local:a','{"memoryCues":[{"positionSec":1.5}]}'))"));
             QVERIFY(q.exec("CREATE TABLE Playlists(id TEXT,name TEXT,parent_id TEXT,sort_order INTEGER)"));
             QVERIFY(q.exec("CREATE TABLE PlaylistItems(playlist_id TEXT,track_id TEXT,position INTEGER)"));
             QVERIFY(q.exec("INSERT INTO Tracks VALUES ('a','Alpha','Test',12,128),('b','Beta','Artist',8,127),('c','Coda',' test ',8,127)"));
+            QVERIFY(q.exec("ALTER TABLE Tracks ADD COLUMN analysis_sample_rate REAL DEFAULT 44100"));
+            QVERIFY(q.exec("ALTER TABLE Tracks ADD COLUMN first_beat_sample INTEGER DEFAULT 11025"));
+            QVERIFY(q.exec("ALTER TABLE Tracks ADD COLUMN beatgrid_locked_by_user INTEGER DEFAULT 0"));
+            QVERIFY(q.exec("ALTER TABLE Tracks ADD COLUMN beatgrid_user_modified INTEGER DEFAULT 0"));
+            QVERIFY(q.exec("ALTER TABLE BeatGridMarkers ADD COLUMN locked_by_user INTEGER DEFAULT 0"));
+            QVERIFY(q.exec("ALTER TABLE BeatGridMarkers ADD COLUMN user_modified INTEGER DEFAULT 0"));
+            QVERIFY(q.exec("CREATE TABLE TempoNodes(track_id TEXT,position_sec REAL)"));
+            QVERIFY(q.exec("INSERT INTO TempoNodes VALUES ('a',0.25)"));
             QVERIFY(q.exec("ALTER TABLE Tracks ADD COLUMN album TEXT DEFAULT 'Club'"));
             QVERIFY(q.exec("UPDATE Tracks SET album='Live' WHERE id='c'"));
             QVERIFY(q.exec("ALTER TABLE Tracks ADD COLUMN key TEXT DEFAULT 'Am'"));
@@ -620,6 +630,7 @@ private slots:
         QCOMPARE(catalog.libraryTrack("b"), catalog.track(2));
         std::atomic_int loads{0};
         LinkSource source(path, QHostAddress::LocalHost, {}, nullptr);
+        source.editDatabase = path;
         source.loadMedia = [&](Export& item, bool artwork, QThread*) {
             if (!artwork) {
                 ++loads;
@@ -726,6 +737,108 @@ private slots:
             QCOMPARE(menu.rows.at(4).at(0).toUInt(), 98305u);
             QCOMPARE(menu.rows.at(1).at(1).toInt(), id == 1 ? 12 : 8);
         }
+
+        // Exercise the same TCP envelope a player uses, then read the result
+        // through a second client and through a fresh SQLite snapshot.
+        QTcpSocket lookup, client;
+        lookup.connectToHost(QHostAddress::LocalHost, 12523);
+        QVERIFY(lookup.waitForConnected(1000));
+        lookup.write(be(15) + QByteArray("RemoteDBServer\0", 15));
+        QVERIFY(lookup.waitForReadyRead(1000));
+        const auto port = lookup.readAll();
+        QCOMPARE(port.size(), 2);
+        client.connectToHost(QHostAddress::LocalHost, qFromBigEndian<quint16>(port.constData()));
+        QVERIFY(client.waitForConnected(1000));
+        const auto hello = QByteArray(1,17)+be(1);
+        client.write(hello);
+        QVERIFY(client.waitForReadyRead(1000));
+        QCOMPARE(client.readAll(), hello);
+        auto ask = [&](Message request) {
+            client.write(request.encode());
+            QByteArray input;
+            Message reply;
+            while (client.waitForReadyRead(2000)) {
+                input += client.readAll();
+                if (reply.parse(input) > 0 && reply.id == request.id)
+                    return reply;
+            }
+            return Message{};
+        };
+        QSignalSpy stored(&source, &LinkSource::editSaved);
+        QCOMPARE(ask({1,0,{5}}).type, 0x4000);
+        const auto list = ask({2,0x2b04,{0,1}}).args.value(3).toByteArray();
+        QVERIFY(list.size() >= 0x7c);
+        auto record = list.left(qFromLittleEndian<quint32>(list.constData()));
+        record[4] = 2;
+        qToLittleEndian<quint32>(3050,record.data()+12);
+        Message save{3,0x2705,{0,1,1,int(record.size()),record}};
+        Message refused;
+        QList<QVariantList> rows;
+        QVERIFY(refused.parse(catalog.track(1)->reply(save,rows,0)) > 0);
+        QCOMPARE(refused.args.value(1).toInt(),50);
+        auto result = ask(save);
+        QCOMPARE(result.type,0x4e02);
+        QCOMPARE(result.args.at(0).toInt(),0x2705);
+        QCOMPARE(result.args.at(1).toInt(),0);
+        QTRY_COMPARE(stored.size(),1);
+        const auto points = fetch(QHostAddress::LocalHost,5,4,1).value("cues").toList();
+        QCOMPARE(points.size(),4);
+        QCOMPARE(points.first().toMap().value("ms").toInt(),3050);
+        QCOMPARE(points.first().toMap().value("label").toString(),QString("Einstieg 🎧"));
+        QCOMPARE(points.first().toMap().value("color").toString(),QString("#ff2288"));
+        auto bad = save;
+        bad.args[3] = 1;
+        QCOMPARE(ask(bad).args.at(1).toInt(),50);
+        qToLittleEndian<quint32>(3100,record.data()+12);
+        save.args[4] = record;
+        QCOMPARE(ask(save).args.at(1).toInt(),0);
+        save.args[2] = 0;
+        QCOMPARE(ask(save).args.at(1).toInt(),0);
+        QByteArray memory(36,0);
+        qToLittleEndian<quint32>(600,memory.data()+12);
+        auto unseen = ask({4,0x2105,{0,3,1,36,memory}});
+        QCOMPARE(unseen.type,0x4702);
+        QCOMPARE(unseen.args.at(1).toInt(),50);
+        const auto legacy = ask({4,0x2105,{0,1,1,36,memory}});
+        QCOMPARE(legacy.type,0x4702);
+        QCOMPARE(legacy.args.at(1).toInt(),0);
+        QCOMPARE(ask({5,0x2605,{0,1,100}}).args.at(1).toInt(),0);
+        for (int i=0; i<2; ++i)
+            QCOMPARE(ask({6,0x2605,{0,1,65436}}).args.at(1).toInt(),0);
+        QCOMPARE(ask({7,0x2804,{0,1}}).args.at(1).toInt(),65436);
+        const auto gridReply = ask({8,0x2204,{0,1}});
+        QCOMPARE(gridReply.args.at(3).toByteArray(),media.value("grid").toByteArray());
+        QCOMPARE(gridReply.args.at(4).toInt(),65436);
+        LinkCatalog fresh;
+        QVERIFY(fresh.read(path));
+        Export persisted = *fresh.track(1);
+        QCOMPARE(persisted.cues.size(),4);
+        QCOMPARE(persisted.cues.first().toMap().value("slot").toInt(),8);
+        QCOMPARE(persisted.cues.last().toMap().value("ms").toInt(),4000);
+        persisted.readGrid(path);
+        QCOMPARE(qFromLittleEndian<quint32>(persisted.grid.constData()+24),150u);
+        {
+            auto db = QSqlDatabase::addDatabase("QSQLITE","link_local");
+            db.setDatabaseName(path);
+            QVERIFY(db.open());
+            QSqlQuery q(db);
+            QVERIFY(q.exec("SELECT first_beat_sample,beatgrid_user_modified FROM Tracks WHERE id='a'"));
+            QVERIFY(q.next());
+            QCOMPARE(q.value(0).toInt(),6615);
+            QCOMPARE(q.value(1).toInt(),1);
+            QVERIFY(q.exec("SELECT position_sec FROM TempoNodes"));
+            QVERIFY(q.next());
+            QCOMPARE(q.value(0).toDouble(),0.15);
+            QVERIFY(q.exec("UPDATE Tracks SET beatgrid_locked_by_user=1"));
+            QVERIFY(q.exec("INSERT INTO CuePoints VALUES ('a',1,5.5,'Local','#ffffff')"));
+        }
+        QSqlDatabase::removeDatabase("link_local");
+        QCOMPARE(ask({9,0x2605,{0,1,30}}).args.at(1).toInt(),1);
+        save.args[2] = 1;
+        QCOMPARE(ask(save).args.at(1).toInt(),50);
+        LinkCatalog preserved;
+        QVERIFY(preserved.read(path));
+        QCOMPARE(preserved.track(1)->cues.first().toMap().value("label").toString(),QString("Local"));
     }
 
     void monitorLoopAlignment()

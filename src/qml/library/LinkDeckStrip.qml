@@ -38,7 +38,7 @@ Rectangle {
         width: 420
         height: 190
         modal: true
-        title: qsTr("Track am CDJ ersetzen?")
+        title: qsTr("Replace the track on the CDJ?")
         standardButtons: Controls.Dialog.Ok | Controls.Dialog.Cancel
         contentItem: Controls.Label {
             text: strip.replacing
@@ -65,7 +65,7 @@ Rectangle {
             Layout.maximumWidth: 220
             spacing: 3
             Button {
-                text: qsTr("DJ-Netzwerk")
+                text: qsTr("DJ Network")
                 variant: "outline"
                 density: "compact"
                 onClicked: strip.openRequested()
@@ -93,7 +93,7 @@ Rectangle {
         Caption {
             Layout.fillWidth: true
             visible: !strip.players.length
-            text: qsTr("Warte auf Player · Am CDJ unter SOURCE die BrockDJ-Bibliothek öffnen")
+            text: qsTr("Waiting for player · open the BrockDJ library under SOURCE on the CDJ")
         }
         Repeater {
             model: strip.players.length
@@ -104,8 +104,8 @@ Rectangle {
                 readonly property bool compact: width < 236
                 readonly property string bpm: p.bpm > 0 ? Number(p.bpm).toFixed(2) : ""
                 readonly property string stateLabel: p.onAir ? "ON AIR" : p.playing ? "PLAY"
-                    : p.loading ? qsTr("Lädt …") : !p.mounted ? (compact ? "SOURCE" : qsTr("Quelle öffnen"))
-                    : !p.player ? qsTr("Warten") : p.canLoadLibrary ? (compact ? qsTr("Bereit") : qsTr("Track ablegen"))
+                    : p.loading ? qsTr("Loading …") : !p.mounted ? (compact ? "SOURCE" : qsTr("Open source"))
+                    : !p.player ? qsTr("Waiting") : p.canLoadLibrary ? (compact ? qsTr("Ready") : qsTr("Drop a track"))
                     : qsTr("Pause")
                 HoverHandler { id: tileHover }
                 Controls.ToolTip.visible: tileHover.hovered && !drop.containsDrag
@@ -151,9 +151,9 @@ Rectangle {
                     Button {
                         visible: strip.network.libraryShared
                         enabled: !!tile.p.canLoadLibrary && !!strip.selection
-                        text: qsTr("Laden")
+                        text: qsTr("Loading")
                         density: "compact"
-                        Accessible.name: qsTr("Auswahl auf Player %1 laden").arg(tile.p.number || "")
+                        Accessible.name: qsTr("Load selection on player %1").arg(tile.p.number || "")
                         onClicked: strip.request(tile.p, strip.selection)
                     }
                 }

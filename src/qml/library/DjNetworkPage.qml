@@ -7,6 +7,9 @@ Controls.Popup {
     id: page
     objectName: "djNetworkPage"
     required property var deck
+    readonly property string editWarning: writeBack.checked
+        ? qsTr("Write access enabled. Players on the shared network can change or delete hot cues and memory cues and move unlocked beatgrids. Changes are stored permanently.\n\n")
+        : ""
     parent: Controls.Overlay.overlay
     width: parent.width
     height: parent.height
@@ -16,6 +19,10 @@ Controls.Popup {
     background: Rectangle { color: UiTheme.background }
     DjNetwork {
         id: network
+        onPlayerEditStored: (trackId, grid) => {
+            if (typeof libraryDb !== "undefined" && libraryDb)
+                libraryDb.playerEditStored(trackId, grid)
+        }
         playerDisplay: typeof settingsManager !== "undefined" && settingsManager
                        ? settingsManager.linkDisplay || ({}) : ({})
     }
@@ -23,6 +30,10 @@ Controls.Popup {
     readonly property var roster: visible ? network.devices : []
     readonly property bool connected: network.running
     readonly property bool exporting: network.libraryShared || !!network.shared
+    onExportingChanged: {
+        if (!exporting)
+            writeBack.checked = false
+    }
     property int span: 8
     property bool requestShareAfterDiscovery: false
     readonly property string activeIp: network.running ? network.localIp : (adapter.currentValue || "")
@@ -44,7 +55,7 @@ Controls.Popup {
         const old = adapter.currentValue
         const choices = network.adapters()
         if (choices.length)
-            choices.unshift({name: qsTr("Automatisch · DJ-Netz finden"), ip: "auto", emulator: false})
+            choices.unshift({name: qsTr("Automatic · find DJ network"), ip: "auto", emulator: false})
         adapter.model = choices
         const saved = choices.findIndex(item => item.ip === old)
         adapter.currentIndex = saved >= 0 ? saved : (choices.length ? 0 : -1)
@@ -100,29 +111,29 @@ Controls.Popup {
         parent: Controls.Overlay.overlay
         anchors.centerIn: parent
         width: Math.min(480, page.width - 32)
-        height: Math.min(page.height - 32, (page.confirmAction === "share" || page.confirmAction === "library") ? 320 : 240)
+        height: Math.min(page.height - 32, (page.confirmAction === "share" || page.confirmAction === "library") ? (writeBack.checked ? 428 : 320) : 240)
         modal: true
-        title: page.confirmAction === "tap" ? qsTr("Lokales Emulator-Netz einrichten?")
-             : page.confirmAction === "library" ? qsTr("Bibliothek im DJ-Netz freigeben?")
-             : page.confirmAction === "share" ? qsTr("Track freigeben?")
-             : page.confirmAction === "load" ? qsTr("Track am Player ersetzen?")
-             : qsTr("Freigabe beenden?")
+        title: page.confirmAction === "tap" ? qsTr("Set up local emulator network?")
+             : page.confirmAction === "library" ? qsTr("Share library on the DJ network?")
+             : page.confirmAction === "share" ? qsTr("Share track?")
+             : page.confirmAction === "load" ? qsTr("Replace track on player?")
+             : qsTr("Stop sharing?")
         standardButtons: Controls.Dialog.Ok | Controls.Dialog.Cancel
         contentItem: Controls.Label {
             id: confirmText
             elide: Text.ElideMiddle
-            maximumLineCount: 8
+            maximumLineCount: 15
             wrapMode: Text.Wrap
             textFormat: Text.PlainText
             text: page.confirmAction === "tap"
-                ? qsTr("NetworkManager legt den dauerhaft gespeicherten TAP-Adapter brockdj0 für diesen Benutzer an (169.254.77.1/16). Startet beim Hochfahren ohne WLAN-Brücke oder Standardroute. Im Emulator danach Network → brockdj0 wählen.")
+                ? qsTr("NetworkManager creates the persistent TAP adapter brockdj0 for this user (169.254.77.1/16). It starts at boot without a Wi-Fi bridge or default route. Then choose Network → brockdj0 in the emulator.")
                 : page.confirmAction === "library"
-                ? qsTr("Deck-Monitor und Bibliotheksfreigabe auf %1 aktivieren? Jetzt und später erkannte Player können alle verfügbaren lokalen Tracks und Playlists unverschlüsselt lesen. Nur im vertrauenswürdigen DJ-Netz verwenden. Die Freigabe endet beim Trennen oder Beenden.").arg(page.activeAdapter)
+                ? page.editWarning + qsTr("Enable deck monitor and library sharing on %1? Players detected now or later can read all available local tracks and playlists unencrypted. Use only on a trusted DJ network. Sharing ends on disconnect or quit.").arg(page.activeAdapter)
                 : page.confirmAction === "share"
-                ? qsTr("Nur in einem vertrauenswürdigen, isolierten DJ-Netz verwenden. Das Gerät %1 kann diese Datei unverschlüsselt lesen. Die Freigabe bleibt beim Wechsel zu Prepare aktiv.").arg(page.target)
+                ? page.editWarning + qsTr("Use only on a trusted, isolated DJ network. The device %1 can read this file unencrypted. Sharing stays active when switching to Prepare.").arg(page.target)
                     + "\n\n" + page.trackPath
-                : page.confirmAction === "load" ? qsTr("Die Ladeanfrage ersetzt den aktuellen Track auf %1.").arg(page.target) + "\n" + network.shared
-                : qsTr("Die Wiedergabe am Player kann abbrechen. Zuerst den Track am Gerät entladen.")
+                : page.confirmAction === "load" ? qsTr("The load request replaces the current track on %1.").arg(page.target) + "\n" + network.shared
+                : qsTr("Playback on the player may stop. Unload the track on the device first.")
         }
         onAccepted: {
             if (page.confirmAction === "tap")
@@ -140,12 +151,12 @@ Controls.Popup {
                 if (!network.running)
                     network.start(approvedIp, 1)
                 if (network.running)
-                    network.shareLibrary()
+                    network.shareLibrary(writeBack.checked)
             } else if (page.confirmAction === "load")
                 network.load(page.target)
             else if (page.confirmAction === "share") {
                 if (page.deck && page.deck.trackFilePath === page.trackPath && !page.deck.readOnlyExternalTrack)
-                    network.share(page.target, page.deck)
+                    network.share(page.target, page.deck, writeBack.checked)
             } else if (page.confirmAction === "stop")
                 network.stop()
             else
@@ -172,7 +183,7 @@ Controls.Popup {
     function rhythm(d) {
         return [d.pitch !== undefined ? Number(d.pitch).toFixed(2) + " %" : "",
                 d.beat ? "Beat " + d.beat + (d.barBeat ? " / " + d.barBeat : "") : "",
-                d.cueBeats > 0 ? qsTr("Cue in %1 Beats").arg(d.cueBeats) : ""].filter(Boolean).join("   ")
+                d.cueBeats > 0 ? qsTr("Cue in %1 beats").arg(d.cueBeats) : ""].filter(Boolean).join("   ")
     }
 
     component WallClock: Row {
@@ -232,8 +243,8 @@ Controls.Popup {
             Detail {
                 Layout.fillWidth: true
                 text: [deckPopup.d.sourceBpm > 0 ? qsTr("Original %1 BPM").arg(Number(deckPopup.d.sourceBpm).toFixed(2)) : "",
-                       deckPopup.d.gridBeats ? qsTr("Beatgrid · %1 Beats").arg(deckPopup.d.gridBeats) : deckPopup.d.gridChecked ? qsTr("Kein Beatgrid verfügbar") : "",
-                       deckPopup.d.cues?.length ? qsTr("%1 Cue-/Loop-Marker").arg(deckPopup.d.cues.length) : ""].filter(Boolean).join("   ")
+                       deckPopup.d.gridBeats ? qsTr("Beatgrid · %1 Beats").arg(deckPopup.d.gridBeats) : deckPopup.d.gridChecked ? qsTr("No beatgrid available") : "",
+                       deckPopup.d.cues?.length ? qsTr("%1 cue/loop markers").arg(deckPopup.d.cues.length) : ""].filter(Boolean).join("   ")
             }
             Detail { Layout.fillWidth: true; text: page.rhythm(deckPopup.d) }
             Detail { visible: !!deckPopup.d.looping; text: page.loopText(deckPopup.d); color: UiTheme.warning }
@@ -242,19 +253,19 @@ Controls.Popup {
                 Button {
                     visible: !!deckPopup.d.track && !!deckPopup.d.canShare
                     density: "compact"
-                    text: qsTr("Neu abrufen")
+                    text: qsTr("Fetch again")
                     onClicked: network.retry(deckPopup.d.uid)
                 }
                 Button {
                     visible: !!deckPopup.d.canShare && !network.shared && !network.libraryShared
                     enabled: !!page.deck && page.deck.hasTrack && !page.deck.readOnlyExternalTrack
                     density: "compact"
-                    text: qsTr("Track freigeben…")
+                    text: qsTr("Share track…")
                     onClicked: { deckPopup.close(); page.confirm("share", page.detailId) }
                 }
                 Button {
                     visible: !!deckPopup.d.canLoad
-                    text: qsTr("Auf Deck %1 laden…").arg(deckPopup.d.number || "")
+                    text: qsTr("Load to deck %1…").arg(deckPopup.d.number || "")
                     density: "compact"
                     onClicked: { deckPopup.close(); page.confirm("load", page.detailId) }
                 }
@@ -266,20 +277,20 @@ Controls.Popup {
         RowLayout {
             spacing: 12
             WallClock {}
-            Detail { text: qsTr("DJ-Netzwerk"); font.pixelSize: 21; font.weight: Font.DemiBold; color: UiTheme.textPrimary }
-            Detail { Layout.fillWidth: true; text: network.status || qsTr("Netzwerk aus") }
+            Detail { text: qsTr("DJ Network"); font.pixelSize: 21; font.weight: Font.DemiBold; color: UiTheme.textPrimary }
+            Detail { Layout.fillWidth: true; text: network.status || qsTr("Network off") }
             Button {
                 id: config
                 visible: network.running
                 checkable: true
                 density: "compact"
                 variant: "ghost"
-                text: qsTr("Verbindung")
+                text: qsTr("Connection")
             }
-            Button { density: "compact"; variant: "ghost"; text: "−"; enabled: page.span < 32; Accessible.name: qsTr("Wellenform verkleinern"); onClicked: page.zoom(false) }
+            Button { density: "compact"; variant: "ghost"; text: "−"; enabled: page.span < 32; Accessible.name: qsTr("Zoom out waveform"); onClicked: page.zoom(false) }
             Detail { text: page.span + " s" }
-            Button { density: "compact"; variant: "ghost"; text: "+"; enabled: page.span > 2; Accessible.name: qsTr("Wellenform vergrößern"); onClicked: page.zoom(true) }
-            Button { text: qsTr("Zurück zu Prepare"); onClicked: page.close() }
+            Button { density: "compact"; variant: "ghost"; text: "+"; enabled: page.span > 2; Accessible.name: qsTr("Zoom in waveform"); onClicked: page.zoom(true) }
+            Button { text: qsTr("Back to Prepare"); onClicked: page.close() }
         }
         RowLayout {
             visible: !network.running || config.checked
@@ -292,19 +303,19 @@ Controls.Popup {
                 textRole: "name"
                 valueRole: "ip"
                 displayText: network.running && network.localIp ? page.activeAdapter : currentText
-                Accessible.name: qsTr("Netzwerkschnittstelle")
+                Accessible.name: qsTr("Network interface")
             }
             ComboBox {
                 id: mode
                 enabled: !network.running && !network.preparing
                 Layout.preferredWidth: 250
                 currentIndex: 1
-                model: [qsTr("Passiv · Nur empfangen"),qsTr("Deck-Monitor")]
+                model: [qsTr("Passive · receive only"),qsTr("Deck monitor")]
             }
             Button {
                 variant: network.running ? "secondary" : "primary"
                 enabled: !network.preparing && (network.running || adapter.currentIndex >= 0)
-                text: network.running ? qsTr("Trennen") : qsTr("Verbinden")
+                text: network.running ? qsTr("Disconnect") : qsTr("Connect")
                 onClicked: {
                     page.requestShareAfterDiscovery = false
                     if (!network.running)
@@ -321,23 +332,23 @@ Controls.Popup {
             Button {
                 density: "compact"
                 enabled: !network.preparing
-                text: qsTr("Adapter aktualisieren")
+                text: qsTr("Refresh adapters")
                 onClicked: page.refreshAdapters()
             }
             Button {
                 density: "compact"
                 visible: Qt.platform.os === "linux" && !adapter.model.some(item => item.emulator)
                 enabled: !network.preparing
-                text: qsTr("Emulator einrichten…")
+                text: qsTr("Set up emulator…")
                 onClicked: page.confirm("tap", "")
             }
             Detail {
                 Layout.fillWidth: true
                 wrapMode: Text.Wrap
                 text: adapter.currentIndex >= 0 && adapter.model[adapter.currentIndex]?.emulator
-                    ? qsTr("Emulator · Network → brockdj0 auswählen. NAT blockiert die Erkennung.")
-                    : adapter.currentValue === "auto" ? qsTr("Erkennt das Netz am ersten Player-Signal. Für Freigaben ohne Player einen Adapter wählen.")
-                    : qsTr("Für echte Player den LAN-Adapter im gemeinsamen DJ-Netz wählen. Kein virtuelles Netz erforderlich.")
+                    ? qsTr("Emulator · choose Network → brockdj0. NAT blocks discovery.")
+                    : adapter.currentValue === "auto" ? qsTr("Detects the network from the first player signal. Choose an adapter to share without a player.")
+                    : qsTr("For real players choose the LAN adapter on the shared DJ network. No virtual network required.")
             }
         }
         Detail {
@@ -351,17 +362,17 @@ Controls.Popup {
             color: UiTheme.textMuted
             wrapMode: Text.Wrap
             visible: !network.running || config.checked
-            text: !adapter.count ? qsTr("Kein aktiver IPv4-Netzwerkadapter gefunden.")
-                : page.roster.some(d => d.model === "XDJ-AZ") ? qsTr("XDJ-AZ · PRO DJ LINK Mode deaktiviert die internen Decks 3 und 4. Der Monitor zeigt die im Netzwerk gemeldeten Decks.")
-                : mode.currentIndex === 0 ? qsTr("PRO DJ LINK · Status und Beats, sofern empfangen. StageLinQ · Geräteerkennung.")
-                : qsTr("Der Deck-Monitor empfängt Status und Waveforms über PRO DJ LINK. Die Bibliotheksfreigabe ist optional.")
+            text: !adapter.count ? qsTr("No active IPv4 network adapter found.")
+                : page.roster.some(d => d.model === "XDJ-AZ") ? qsTr("XDJ-AZ · PRO DJ LINK mode disables the internal decks 3 and 4. The monitor shows the decks reported on the network.")
+                : mode.currentIndex === 0 ? qsTr("PRO DJ LINK · status and beats, when received. StageLinQ · device discovery.")
+                : qsTr("The deck monitor receives status and waveforms via PRO DJ LINK. Library sharing is optional.")
         }
         Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: UiTheme.borderSubtle }
         RowLayout {
             visible: !network.running || config.checked
             UiSwitch {
                 objectName: "linkExportLibrary"
-                text: qsTr("Bibliothek freigeben")
+                text: qsTr("Share library")
                 checked: network.libraryShared
                 enabled: network.libraryShared || (!page.requestShareAfterDiscovery && !network.preparing && !network.shared && adapter.currentIndex >= 0)
                 onToggled: {
@@ -379,14 +390,21 @@ Controls.Popup {
                     }
                 }
             }
-            Detail { text: network.shared ? qsTr("Freigabe") : qsTr("Prepare A"); font.weight: Font.DemiBold }
+            UiSwitch {
+                id: writeBack
+                objectName: "linkExportWriteBack"
+                text: qsTr("Write cues & grid back")
+                checked: false
+                enabled: !page.exporting && !network.preparing && !page.requestShareAfterDiscovery
+            }
+            Detail { text: network.shared ? qsTr("Sharing") : qsTr("Prepare A"); font.weight: Font.DemiBold }
             Detail {
                 Layout.fillWidth: true
-                text: network.shared || (page.deck && page.deck.hasTrack ? page.deck.trackTitle : qsTr("Für den Export einen lokalen Track in Prepare laden."))
+                text: network.shared || (page.deck && page.deck.hasTrack ? page.deck.trackTitle : qsTr("Load a local track in Prepare to export."))
             }
             Button {
                 visible: !!network.shared
-                text: qsTr("Freigabe beenden")
+                text: qsTr("Stop sharing")
                 onClicked: page.confirm("unshare", "")
             }
         }
@@ -407,8 +425,8 @@ Controls.Popup {
                 horizontalAlignment: Text.AlignHCenter
                 visible: !tracks.count
                 wrapMode: Text.Wrap
-                text: network.running ? qsTr("Warte auf Player im gewählten Netzwerk …")
-                    : qsTr("Verbinde Player und Laptop mit demselben DJ-Netzwerk.\nFür Waveforms den Deck-Monitor wählen.")
+                text: network.running ? qsTr("Waiting for players on the selected network …")
+                    : qsTr("Connect players and laptop to the same DJ network.\nChoose deck monitor for waveforms.")
             }
             delegate: Rectangle {
                 id: lane
@@ -433,7 +451,7 @@ Controls.Popup {
                             font.weight: Font.DemiBold
                             color: UiTheme.textPrimary
                         }
-                        Detail { text: lane.d.key || ""; color: lane.accent }
+                        Detail { text: lane.d.key || ""; color: lane.d.key ? UiTheme.camelotColor(lane.d.key) : lane.accent }
                         Detail {
                             Layout.fillWidth: true
                             horizontalAlignment: Text.AlignRight
@@ -446,7 +464,7 @@ Controls.Popup {
                             density: "compact"
                             variant: "ghost"
                             text: "•••"
-                            Accessible.name: qsTr("Deck %1 · Details und Aktionen").arg(lane.d.number)
+                            Accessible.name: qsTr("Deck %1 · details and actions").arg(lane.d.number)
                             onClicked: {
                                 page.detailId = lane.d.uid
                                 deckPopup.open()
@@ -478,7 +496,7 @@ Controls.Popup {
                         Detail {
                             Layout.fillWidth: true
                             text: [lane.d.slipping ? "SLIP" : "", lane.d.sync ? lane.d.bpmSync ? "BPM SYNC" : "SYNC" : "",
-                                   lane.d.unsafeEject ? qsTr("Medium entfernt") : lane.d.jogMode].filter(Boolean).join("  ")
+                                   lane.d.unsafeEject ? qsTr("Media removed") : lane.d.jogMode].filter(Boolean).join("  ")
                             font.pixelSize: 11
                         }
                         Detail {
@@ -514,7 +532,7 @@ Controls.Popup {
                     Detail {
                         anchors.centerIn: parent
                         visible: !plot.visible
-                        text: lane.d.detail || (lane.d.track ? qsTr("Keine Detailwellenform") : qsTr("Kein Track geladen"))
+                        text: lane.d.detail || (lane.d.track ? qsTr("No detail waveform") : qsTr("No track loaded"))
                         color: UiTheme.textMuted
                     }
                     WheelHandler {
@@ -579,7 +597,7 @@ Controls.Popup {
                         Button {
                             visible: !!unit.d.canStage
                             density: "compact"
-                            text: unit.d.listening ? qsTr("Status trennen") : qsTr("Deckstatus abrufen")
+                            text: unit.d.listening ? qsTr("Stop status") : qsTr("Fetch deck status")
                             onClicked: network.stage(unit.d.uid)
                         }
                     }
