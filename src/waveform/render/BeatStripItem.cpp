@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "TrackData.h"
+#include "deck/PhraseCounter.h"
 
 BeatStripItem::BeatStripItem(QQuickItem* parent)
     : QQuickPaintedItem(parent)
@@ -121,7 +122,9 @@ void BeatStripItem::paint(QPainter* painter)
                 continue;
             if (tick.down) {
                 painter->fillRect(QRectF(x - 1, 0, 2, h), QColor(255, 255, 255, 235));
-                const QString label = QString::number(tick.bar);
+                // Stored bar numbers are contiguous (..., -1, 0, 1); the DJ-facing count has no
+                // zero: -2, -1, 1, 2, ... (same as the waveform and the deck display).
+                const QString label = QString::number(brockdj::phrase::displayBar(tick.bar));
                 const QRectF textRect(x + 4, 2, 40, h - 2);
                 if (textRect.left() > lastLabelRight + 4) {
                     painter->setPen(QColor(255, 255, 255, 220));

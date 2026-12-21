@@ -886,7 +886,9 @@ void DjEngine::loadExternalTrack(const QVariantMap& request)
 {
     const auto sourceType = request.value(QStringLiteral("sourceType")).toString();
     const auto& settings = SettingsManager::getInstance();
-    const bool allowed = sourceType == QStringLiteral("localRb")
+    // "brockLink": a track of a linked BROCKDJ player, played with that player's analysis.
+    const bool allowed = sourceType == QStringLiteral("brockLink") ? true
+        : sourceType == QStringLiteral("localRb")
         ? settings.getUiState("localRbEnabled", "1") == "1"
         : (sourceType == QStringLiteral("rekordboxDevice") || sourceType == QStringLiteral("engineDj"))
             && settings.usbLibraryReadEnabled();
@@ -931,7 +933,17 @@ void DjEngine::loadExternalTrack(const QVariantMap& request)
     external.analysis.beats.reserve(static_cast<size_t>(beatValues.size()));
     double lastPosition = -1.0;
     double lastTempo = -1.0;
+    // The first downbeat is bar 1. Beats in front of it (a pickup) count back from bar 0, which
+    // the display shows as -1 (there is no zero), so a grid that starts off the bar still
+    // puts its first downbeat marker at 1.
     int barIndex = 0;
+    for (const QVariant& value : beatValues) {
+        const int firstBeatInBar = value.toMap().value(QStringLiteral("beatInBar")).toInt();
+        if (firstBeatInBar >= 1 && firstBeatInBar <= 4) {
+            barIndex = firstBeatInBar > 1 ? -1 : 0;
+            break;
+        }
+    }
     bool sawBeat = false;
     bool dynamicTempo = false;
     for (qsizetype beatIndex = 0; beatIndex < beatValues.size(); ++beatIndex) {
