@@ -434,10 +434,33 @@ void MidiControllerManager::processDecodedMidiEvent(int msgId, float value, bool
     }
 }
 
+void MidiControllerManager::injectRemoteParameter(const QString& paramId, float value, int method, bool jog)
+{
+    const bool wasApplying = m_applyingRouted;
+    m_applyingRouted = true;
+    const bool handledAsJog = jog
+        && dispatchFlx10JogAction(paramId, value, juce::Time::getMillisecondCounterHiRes() * 0.001);
+    if (!handledAsJog)
+        dispatchToStore(paramId, value, method ? ParameterStoreDispatch::Midi : ParameterStoreDispatch::Standard);
+    m_applyingRouted = wasApplying;
+}
+
 void MidiControllerManager::dispatchToStore(const QString& paramId, float value, ParameterStoreDispatch method)
 {
     if (!m_parameterStore)
         return;
+
+    if (m_parameterRouter && !m_applyingRouted) {
+        const auto routed = m_parameterRouter(paramId, value, method == ParameterStoreDispatch::Midi ? 1 : 0, false);
+        if (!routed)
+            return; // owned by another instance and already forwarded
+        if (*routed != paramId) {
+            m_applyingRouted = true;
+            dispatchToStore(*routed, value, method);
+            m_applyingRouted = false;
+            return;
+        }
+    }
 
     const bool onStoreThread = QThread::currentThread() == m_parameterStore->thread();
 

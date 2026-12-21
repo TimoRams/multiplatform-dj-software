@@ -25,6 +25,8 @@
 #include <juce_audio_devices/juce_audio_devices.h>
 #include <array>
 #include <atomic>
+#include <functional>
+#include <optional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -223,6 +225,22 @@ private:
         Midi
     };
     void dispatchToStore(const QString& paramId, float value, ParameterStoreDispatch method);
+
+public:
+    // BROCKDJ Link. The router sees every mapped deck parameter before it is
+    // applied: it returns the parameter id to use locally (the player slot may
+    // map to a different local deck letter), or nullopt when the parameter was
+    // forwarded to another instance and must be dropped here.
+    // `method`: 0 standard, 1 always-dispatch (buttons, encoders).
+    using ParameterRouter = std::function<std::optional<QString>(const QString& paramId, float value,
+                                                                  int method, bool jog)>;
+    void setParameterRouter(ParameterRouter router) { m_parameterRouter = std::move(router); }
+    // Applies a parameter that a controller on another instance produced.
+    void injectRemoteParameter(const QString& paramId, float value, int method, bool jog);
+
+private:
+    ParameterRouter m_parameterRouter;
+    bool m_applyingRouted = false; // a rewritten id must not be routed again
 
     std::atomic<bool> m_shutdownComplete { false };
     flx10::InputOwnershipTracker m_flx10InputOwnership;

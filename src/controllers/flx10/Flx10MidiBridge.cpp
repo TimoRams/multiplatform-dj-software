@@ -1930,6 +1930,17 @@ bool MidiControllerManager::dispatchFlx10JogAction(const QString& paramId,
 {
     if (!paramId.startsWith(QLatin1String("deck")) || paramId.size() < 7)
         return false;
+    if (m_parameterRouter && !m_applyingRouted) {
+        const auto routed = m_parameterRouter(paramId, value, 1, true);
+        if (!routed)
+            return true; // forwarded to the instance that owns this player
+        if (*routed != paramId) {
+            m_applyingRouted = true;
+            const bool handled = dispatchFlx10JogAction(*routed, value, eventTimestampSeconds);
+            m_applyingRouted = false;
+            return handled;
+        }
+    }
     const auto index = paramId.at(4).toLatin1() - 'A';
     if (index < 0 || index >= 4)
         return false;
