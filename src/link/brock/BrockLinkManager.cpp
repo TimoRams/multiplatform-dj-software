@@ -934,6 +934,24 @@ void BrockLinkManager::requestTrackFile(const QString& instanceId, const QString
     setStatus(tr("Requesting %1 from %2").arg(QFileInfo(path).fileName(), m_peers.value(target).name));
 }
 
+void BrockLinkManager::requestTrackAnalysis(const QString& instanceId, const QString& path)
+{
+    const QUuid target(instanceId);
+    if (!m_socket || target.isNull() || !m_peers.contains(target) || path.isEmpty()
+        || path.toUtf8().size() > brocklink::kMaxPathBytes) {
+        emit peerAnalysisFailed(instanceId, path, tr("the player is not reachable"));
+        return;
+    }
+    m_analysisRequested.insert(instanceId + QLatin1Char('|') + path);
+    brocklink::Command command;
+    command.sender = m_instance;
+    command.target = target;
+    command.kind = brocklink::CommandKind::AnalysisRequest;
+    command.text = path;
+    command.seq = ++m_commandSeq;
+    sendDatagram(brocklink::encode(command));
+}
+
 bool BrockLinkManager::handleLibraryCommand(const brocklink::Command& command, const QString& peerName)
 {
     using brocklink::CommandKind;
@@ -976,6 +994,36 @@ bool BrockLinkManager::handleLibraryCommand(const brocklink::Command& command, c
         replyOffer(command, CommandKind::FetchOffer, true, command.text, command.text);
         return true;
     }
+    case CommandKind::AnalysisRequest: {
+        const QVariantMap analysis = m_shareLibrary && m_sharedPaths.contains(command.text) && m_analysisProvider
+            ? m_analysisProvider(command.text) : QVariantMap();
+        if (analysis.isEmpty()) {
+            replyOffer(command, CommandKind::AnalysisOffer, false, command.text, {});
+            return true;
+        }
+        const QString dir = cacheDirectory() + QStringLiteral("/analysis-out");
+        QDir().mkpath(dir);
+        const QString file = dir + QLatin1Char('/') + senderId.left(8) + QStringLiteral(".json");
+        QSaveFile out(file);
+        if (!out.open(QIODevice::WriteOnly)
+            || out.write(QJsonDocument(QJsonObject::fromVariantMap(analysis)).toJson(QJsonDocument::Compact)) < 0
+            || !out.commit()) {
+            replyOffer(command, CommandKind::AnalysisOffer, false, command.text, {});
+            return true;
+        }
+        replyOffer(command, CommandKind::AnalysisOffer, true, command.text, file);
+        return true;
+    }
+    case CommandKind::AnalysisOffer: {
+        if (!m_analysisRequested.remove(senderId + QLatin1Char('|') + command.text))
+            return true; // unsolicited
+        if (!command.ok) {
+            emit peerAnalysisFailed(senderId, command.text, tr("the player has no analysis for this file"));
+            return true;
+        }
+        startPeerDownload(command, DownloadKind::Analysis, peerName);
+        return true;
+    }
     case CommandKind::CatalogOffer: {
         if (!m_catalogRequested.remove(command.sender))
             return true; // unsolicited
@@ -1004,10 +1052,12 @@ bool BrockLinkManager::handleLibraryCommand(const brocklink::Command& command, c
 void BrockLinkManager::startPeerDownload(const brocklink::Command& offer, DownloadKind kind, const QString& peerName)
 {
     const QString senderId = offer.sender.toString(QUuid::WithoutBraces);
-    const QString remotePath = kind == DownloadKind::Fetch ? offer.text : QString();
+    const QString remotePath = kind == DownloadKind::Catalog ? QString() : offer.text;
     const auto fail = [&](const QString& why) {
         if (kind == DownloadKind::Catalog)
             emit peerCatalogFailed(senderId, why);
+        else if (kind == DownloadKind::Analysis)
+            emit peerAnalysisFailed(senderId, remotePath, why);
         else
             emit peerTrackFailed(senderId, remotePath, why);
     };
@@ -1024,6 +1074,8 @@ void BrockLinkManager::startPeerDownload(const brocklink::Command& offer, Downlo
     const QString dir = cacheDirectory() + QLatin1Char('/') + senderId.left(8);
     const QString destination = kind == DownloadKind::Catalog
         ? dir + QStringLiteral("/catalog.json")
+        : kind == DownloadKind::Analysis
+        ? dir + QStringLiteral("/analysis.json")
         : dir + QLatin1Char('/') + safeFileName(QFileInfo(remotePath).fileName());
     PendingLoad pending;
     pending.request = offer;
@@ -1040,7 +1092,8 @@ void BrockLinkManager::startPeerDownload(const brocklink::Command& offer, Downlo
         }
     }
     setTransfer(kind == DownloadKind::Catalog ? tr("Receiving the library of %1").arg(peerName)
-                                              : tr("Receiving %1").arg(QFileInfo(remotePath).fileName()), 0.0);
+                : kind == DownloadKind::Analysis ? tr("Receiving the analysis from %1").arg(peerName)
+                : tr("Receiving %1").arg(QFileInfo(remotePath).fileName()), 0.0);
     m_transfer->download(peer->address, offer.port, offer.token, offer.fileSize, destination);
 }
 
@@ -1067,6 +1120,22 @@ void BrockLinkManager::finishLibraryDownload(const PendingLoad& pending, bool ok
         if (rows.size() > 200000)
             rows = rows.mid(0, 200000);
         emit peerCatalogReady(senderId, pending.peerName, rows);
+        return;
+    }
+    if (pending.kind == DownloadKind::Analysis) {
+        if (!ok) {
+            emit peerAnalysisFailed(senderId, pending.remotePath, reason);
+            return;
+        }
+        QFile file(path);
+        const auto doc = file.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(file.readAll()) : QJsonDocument();
+        file.close();
+        QFile::remove(path);
+        if (!doc.isObject()) {
+            emit peerAnalysisFailed(senderId, pending.remotePath, tr("the analysis is damaged"));
+            return;
+        }
+        emit peerAnalysisReady(senderId, pending.remotePath, doc.object().toVariantMap());
         return;
     }
     if (ok && !pending.request.sha256.isEmpty() && sha256File(path) != pending.request.sha256) {

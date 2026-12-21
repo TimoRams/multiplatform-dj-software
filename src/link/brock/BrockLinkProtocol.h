@@ -27,8 +27,11 @@ enum class ManualRole : quint8 { Auto = 0, Master = 1, Client = 2 };
 // CatalogRequest/CatalogOffer: ask a peer for the list of tracks in its library; the
 // answer is a JSON file offered over the TCP transfer. FetchRequest/FetchOffer: ask a
 // peer for one file of that catalog (text = the path as listed in the catalog).
+// AnalysisRequest/AnalysisOffer: the peer's analysis of that file (beat grid, cues, loops) as a
+// JSON object, so the file can be played without being analysed or stored in the own library.
 enum class CommandKind : quint8 {
-    LoadTrack = 1, LoadResult = 2, CatalogRequest = 3, CatalogOffer = 4, FetchRequest = 5, FetchOffer = 6
+    LoadTrack = 1, LoadResult = 2, CatalogRequest = 3, CatalogOffer = 4, FetchRequest = 5, FetchOffer = 6,
+    AnalysisRequest = 7, AnalysisOffer = 8
 };
 
 struct Hello {
@@ -270,7 +273,7 @@ inline std::optional<Command> decodeCommand(const QByteArray& data)
     c.token = r.u64();
     c.sha256 = r.take(32);
     c.text = r.string();
-    if (!r.ok() || !r.atEnd() || c.slot >= kMaxSlots || kind < 1 || kind > 6 || c.sender.isNull())
+    if (!r.ok() || !r.atEnd() || c.slot >= kMaxSlots || kind < 1 || kind > 8 || c.sender.isNull())
         return std::nullopt;
     if (c.sha256 == QByteArray(32, '\0'))
         c.sha256.clear();

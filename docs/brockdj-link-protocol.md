@@ -82,7 +82,7 @@ u8 type=2 | [16] instance | u8 slot | u8 flags (bit0 hasTrack, bit1 playing, bit
 ### 3 Command
 
 ```
-u8 type=3 | [16] sender | [16] target | u8 slot | u8 kind (1 LoadTrack, 2 LoadResult, 3 CatalogRequest, 4 CatalogOffer, 5 FetchRequest, 6 FetchOffer)
+u8 type=3 | [16] sender | [16] target | u8 slot | u8 kind (1 LoadTrack, 2 LoadResult, 3 CatalogRequest, 4 CatalogOffer, 5 FetchRequest, 6 FetchOffer, 7 AnalysisRequest, 8 AnalysisOffer)
 | u8 ok | u32 seq | i64 fileSize | u16 tcpPort | u64 token | [32] sha256 | string text (max 1000 bytes)
 ```
 
@@ -132,3 +132,5 @@ The TCP stream is not encrypted. Its protection is the single-use token, which o
 ## Not yet covered
 
 Encryption of State and TCP data, per-peer permissions, mDNS discovery and a machine readable set of test vectors. They are planned before the format is declared stable.
+
+**Analysis.** `AnalysisRequest` carries a catalog `path` in `text`; `AnalysisOffer` repeats it and offers a UTF-8 JSON object over the one-shot TCP transfer (`title`, `artist`, `album`, `genre`, `comment`, `durationSec`, `key`, `bpm`, `beats` as `{positionSec, beatInBar}` from the first audible beat on, `hotCues`, `loops`), or has `ok` false. The same rules as for `FetchRequest` apply: only catalog paths are answered, unsolicited offers are ignored. A receiver plays the file with this analysis and does not analyse it or add it to its own library.

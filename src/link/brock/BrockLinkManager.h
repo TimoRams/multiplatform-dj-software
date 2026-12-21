@@ -114,6 +114,10 @@ public:
     // Asks a peer for its library list / for one of its files. Answers arrive as signals.
     Q_INVOKABLE void requestCatalog(const QString& instanceId);
     Q_INVOKABLE void requestTrackFile(const QString& instanceId, const QString& path);
+    // The analysis a peer holds for one of its catalog files (see AnalysisRequest).
+    using AnalysisProvider = std::function<QVariantMap(const QString& path)>;
+    void setAnalysisProvider(AnalysisProvider provider) { m_analysisProvider = std::move(provider); }
+    Q_INVOKABLE void requestTrackAnalysis(const QString& instanceId, const QString& path);
 
     void setKeyFile(const QString& path);
     [[nodiscard]] QString pairingCode() const { return m_group.displayCode(); }
@@ -227,6 +231,8 @@ signals:
     // A file of a peer's library arrived (or could not be fetched).
     void peerTrackFetched(const QString& instanceId, const QString& path, const QString& localPath);
     void peerTrackFailed(const QString& instanceId, const QString& path, const QString& reason);
+    void peerAnalysisReady(const QString& instanceId, const QString& path, const QVariantMap& analysis);
+    void peerAnalysisFailed(const QString& instanceId, const QString& path, const QString& reason);
 
 private:
     struct Peer {
@@ -304,7 +310,7 @@ private:
     BrockLinkTransfer* m_transfer = nullptr;
     QString m_transferText;
     double m_transferProgress = 0.0;
-    enum class DownloadKind { Load, Catalog, Fetch };
+    enum class DownloadKind { Load, Catalog, Fetch, Analysis };
     struct PendingLoad {
         brocklink::Command request;
         int engineIndex = -1;
@@ -314,6 +320,8 @@ private:
     };
     bool m_shareLibrary = true;
     CatalogProvider m_catalogProvider;
+    AnalysisProvider m_analysisProvider;
+    QSet<QString> m_analysisRequested; // "<peer>|<path>"
     QSet<QUuid> m_catalogRequested;   // peers whose catalog offer is expected
     QSet<QString> m_fetchRequested;   // "<peer>|<path>" of expected file offers
     QSet<QString> m_sharedPaths;   // paths of the catalog last offered: the only files served

@@ -866,7 +866,10 @@ int runApplication(int argc, char *argv[])
                     settings->setInstanceState("brockLinkShareLibrary", link->shareLibrary() ? "1" : "0");
                 });
                 if (auto* db = runtime.libraryDb.get())
+                {
                     link->setCatalogProvider([db] { return db->linkCatalog(); });
+                    link->setAnalysisProvider([db](const QString& path) { return db->linkAnalysisForPath(path); });
+                }
                 if (auto* devices = runtime.deviceLibraryManager.get()) {
                     const auto nameOf = [link](const QString& id) {
                         for (const QVariant& value : link->peers()) {
@@ -923,8 +926,21 @@ int runApplication(int argc, char *argv[])
                     };
                     QObject::connect(devices, &DeviceLibraryManager::linkTrackRequested, link,
                                      [link, waiting](const QString& id, const QString& path, const QString& letter) {
-                                         (*waiting)[id + QLatin1Char('|') + path].append(letter);
+                                         const QString key = id + QLatin1Char('|') + path;
+                                         (*waiting)[key].append(letter);
+                                         // The peer's analysis comes first, so the deck plays the
+                                         // file with it instead of analysing and storing it here.
+                                         link->requestTrackAnalysis(id, path);
+                                     });
+                    auto analyses = std::make_shared<QHash<QString, QVariantMap>>();
+                    QObject::connect(link, &BrockLinkManager::peerAnalysisReady, devices,
+                                     [link, analyses](const QString& id, const QString& path, const QVariantMap& analysis) {
+                                         analyses->insert(id + QLatin1Char('|') + path, analysis);
                                          link->requestTrackFile(id, path);
+                                     });
+                    QObject::connect(link, &BrockLinkManager::peerAnalysisFailed, devices,
+                                     [link](const QString& id, const QString& path, const QString&) {
+                                         link->requestTrackFile(id, path); // the peer has nothing: plain load
                                      });
                     // "send:<instance>:<slot>" entries hand the fetched file on to a player of a third
                     // instance. If that instance owns the file it loads it from its own path.
@@ -940,14 +956,28 @@ int runApplication(int argc, char *argv[])
                                          link->requestTrackFile(owner, path);
                                      });
                     QObject::connect(link, &BrockLinkManager::peerTrackFetched, devices,
-                                     [link, waiting, deckForLetter](const QString& id, const QString& path, const QString& local) {
-                                         for (const QString& letter : waiting->take(id + QLatin1Char('|') + path)) {
+                                     [link, waiting, analyses, deckForLetter](const QString& id, const QString& path, const QString& local) {
+                                         const QString key = id + QLatin1Char('|') + path;
+                                         QVariantMap analysis = analyses->take(key);
+                                         for (const QString& letter : waiting->take(key)) {
                                              if (letter.startsWith(QLatin1String("send:"))) {
                                                  const QStringList part = letter.split(u':');
                                                  if (part.size() == 3)
                                                      link->sendLoadAnnounced(part[1], part[2].toInt(), local, path);
                                              } else if (auto* deck = deckForLetter(letter)) {
-                                                 deck->loadTrack(local);
+                                                 if (analysis.value("beats").toList().isEmpty()) {
+                                                     deck->loadTrack(local);
+                                                     continue;
+                                                 }
+                                                 // Read-only: the peer's beat grid and cues are used as they
+                                                 // are; nothing is analysed or written to this library.
+                                                 QVariantMap request = analysis;
+                                                 request.insert("sourceType", "brockLink");
+                                                 request.insert("readOnlyExternal", true);
+                                                 request.insert("filePath", local);
+                                                 request.insert("sourceId", QStringLiteral("link:") + id);
+                                                 request.insert("trackId", QStringLiteral("link:") + id + QLatin1Char(':') + path);
+                                                 deck->loadExternalTrack(request);
                                              }
                                          }
                                      });

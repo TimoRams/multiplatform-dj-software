@@ -269,6 +269,19 @@ private slots:
         got.close();
         QFile::remove(got.fileName());
 
+        // The analysis of a catalog file can be fetched too, so it need not be analysed again.
+        a.setAnalysisProvider([](const QString&) {
+            return QVariantMap{{"bpm", 128.0}, {"beats", QVariantList{QVariantMap{{"positionSec", 0.5}, {"beatInBar", 1}}}}};
+        });
+        QSignalSpy analysis(&b, &BrockLinkManager::peerAnalysisReady);
+        b.requestTrackAnalysis(aId, file.fileName());
+        QTRY_COMPARE_WITH_TIMEOUT(analysis.count(), 1, 6000);
+        QCOMPARE(analysis.first().at(2).toMap().value("bpm").toDouble(), 128.0);
+        QCOMPARE(analysis.first().at(2).toMap().value("beats").toList().size(), 1);
+        QSignalSpy noAnalysis(&b, &BrockLinkManager::peerAnalysisFailed);
+        b.requestTrackAnalysis(aId, "/etc/hostname");
+        QTRY_COMPARE_WITH_TIMEOUT(noAnalysis.count(), 1, 4000);
+
         // Only files of the library are served: a path outside the catalog is refused.
         b.requestTrackFile(aId, "/etc/hostname");
         QTRY_COMPARE_WITH_TIMEOUT(failed.count(), 1, 4000);

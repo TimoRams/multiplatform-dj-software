@@ -468,6 +468,55 @@ QVariantMap LibraryDatabase::getTrackMeta(const QString& trackId) const
     return m;
 }
 
+QVariantMap LibraryDatabase::linkAnalysisForPath(const QString& path) const
+{
+    const QString trackId = trackIdForFilePath(path);
+    AnalysisSnapshot snapshot;
+    if (trackId.isEmpty() || !tryGetAnalysisData(trackId, &snapshot) || !snapshot.isAnalyzed
+        || snapshot.beatGrid.empty())
+        return {};
+    QVariantMap result;
+    QSqlQuery q(m_db);
+    q.prepare("SELECT COALESCE(title,''), COALESCE(artist,''), COALESCE(album,''), COALESCE(genre,''), "
+              "COALESCE(comment,''), COALESCE(duration_sec,0) FROM Tracks WHERE id = :id");
+    q.bindValue(":id", trackId);
+    if (q.exec() && q.next()) {
+        result.insert("title", q.value(0).toString());
+        result.insert("artist", q.value(1).toString());
+        result.insert("album", q.value(2).toString());
+        result.insert("genre", q.value(3).toString());
+        result.insert("comment", q.value(4).toString());
+        result.insert("durationSec", q.value(5).toDouble());
+    }
+    result.insert("key", snapshot.key);
+    result.insert("bpm", snapshot.bpm);
+    QVariantList beats;
+    beats.reserve(static_cast<qsizetype>(snapshot.beatGrid.size()));
+    for (const auto& marker : snapshot.beatGrid) {
+        if (marker.positionSec < 0.0)
+            continue;
+        beats.push_back(QVariantMap{{"positionSec", marker.positionSec}, {"beatInBar", marker.beatInBar}});
+    }
+    result.insert("beats", beats);
+    QVariantList hotCues;
+    for (const QVariant& value : cuePointsForTrack(trackId)) {
+        const QVariantMap cue = value.toMap();
+        hotCues.push_back(QVariantMap{{"hotCueIndex", cue.value("index")}, {"positionSec", cue.value("positionSec")},
+                                      {"label", cue.value("label")}, {"color", cue.value("color")}});
+    }
+    result.insert("hotCues", hotCues);
+    QVariantList loops;
+    for (const QVariant& value : savedLoopsForTrack(trackId)) {
+        const QVariantMap loop = value.toMap();
+        loops.push_back(QVariantMap{{"hotCueIndex", loop.value("index", loop.value("loopIndex", -1))},
+                                    {"positionSec", loop.value("inSec", loop.value("positionSec"))},
+                                    {"loopEndSec", loop.value("outSec", loop.value("loopEndSec", -1.0))},
+                                    {"label", loop.value("label")}, {"color", loop.value("color")}});
+    }
+    result.insert("loops", loops);
+    return result;
+}
+
 QVariantList LibraryDatabase::linkCatalog() const
 {
     QVariantList result;

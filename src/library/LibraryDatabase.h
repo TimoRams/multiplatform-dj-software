@@ -183,6 +183,10 @@ public:
     // One row per track (title, artist, album, genre, key, comment, bpm, durationSec,
     // bitrateKbps, rating, color, path) for BROCKDJ Link library sharing.
     [[nodiscard]] QVariantList linkCatalog() const;
+    // What a linked player needs to play `path` without analysing it: metadata, beat grid
+    // (from the first audible beat on), hot cues and saved loops. Empty if the file is unknown
+    // or not analysed.
+    [[nodiscard]] QVariantMap linkAnalysisForPath(const QString& path) const;
     Q_INVOKABLE QVariantList getPlaylistAnalysisItems(const QString& playlistId,
                                                       bool includeAnalyzed = false) const;
     Q_INVOKABLE bool isTrackInPlaylist(const QString& playlistId, const QString& trackId) const;
