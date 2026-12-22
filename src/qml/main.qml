@@ -782,11 +782,16 @@ ApplicationWindow {
     // baseDeckMixerHeight is derived from these two values.
     readonly property real baseUiHeight: baseWaveformHeight + 300 + 4
     // The primary display keeps mixer/FX separate; AIO has an optional compact transport bar.
+    // With the library shown, the deck controls give way to a compact player overview at the bottom.
+    readonly property bool compactDeckBarActive: window.effectiveLibraryVisible && !window.libraryWorkspaceActive
+                                                  && !window.utilityPageActive && !window.sourcePageActive
+                                                  && !window.settingsPanelActive
     readonly property bool primaryDeckRowVisible: !window.libraryExpanded
                                                    && !window.allInOnePanelActive
                                                    && !window.sourcePageActive
+                                                   && !window.compactDeckBarActive
                                                    && (window.showDeckA || window.showDeckB)
-    readonly property bool secondaryDeckRowVisible: window.fourDeckMode && !window.libraryExpanded && !window.allInOnePanelActive && !window.sourcePageActive
+    readonly property bool secondaryDeckRowVisible: window.fourDeckMode && !window.compactDeckBarActive && !window.libraryExpanded && !window.allInOnePanelActive && !window.sourcePageActive
     readonly property bool crossfaderVisible: false
     readonly property bool fxVisible: false
     readonly property int aioDeckControlsHeight:
@@ -859,6 +864,19 @@ ApplicationWindow {
     }
     // Left to right the layers are C A B D, so the strips and waveforms stack in that order.
     function layerOrder(slot) { return [1, 2, 0, 3][slot] }
+    // Clicking the beat strips switches them to the waveform of the tempo master deck (same area).
+    property bool masterViewActive: false
+    readonly property var masterEntry: {
+        var list = window.beatStripModel
+        for (var i = 0; i < list.length; ++i) {
+            var e = list[i]
+            if (e.placeholder)
+                continue
+            if (e.engine ? e.engine.syncMaster === true : (e.remote ? e.remote.isMaster === true : false))
+                return e
+        }
+        return null
+    }
     // Library load targets: the same players as the strips (2 in 2-deck mode,
     // 1 in single mode, plus linked remote decks), ordered by player slot.
     readonly property var loadTargetModel: {
@@ -920,10 +938,13 @@ ApplicationWindow {
         performanceSizingHeight - window.topBarHeight - window.fixedPerformanceHeight
         - window.aioDeckControlsHeight - window.libraryReserveHeight - window.beatStripsHeight - 6
     ))
+    // One player row is as high as a row in two-player mode, whatever the window size: the area
+    // never grows beyond the scaled reference height. Single mode shows one row, two-player mode
+    // two, and the four-player mode divides the two-row area among four.
     readonly property real adaptiveWaveformHeight: !window.waveformsShown ? 0
-        : _snapLengthToPhysicalPixels(Math.max(0, !window.effectiveLibraryVisible
-            ? window.waveformAvailableHeight
-            : Math.min(window.waveformAvailableHeight, window.scaledWaveformHeight)))
+        : _snapLengthToPhysicalPixels(Math.max(0,
+            Math.min(window.waveformAvailableHeight, window.scaledWaveformHeight)
+            * (window.singlePlayerActive ? 0.5 : 1.0)))
     // MAIN LAYOUT – direct child, no async Loader wrapping
     DjNetworkPage { id: networkPage; deck: window.workspaceDeck }
     readonly property bool linkExportActive: networkPage.exporting

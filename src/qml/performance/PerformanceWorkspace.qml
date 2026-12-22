@@ -183,6 +183,7 @@ Item {
                 anchors.horizontalCenter: parent.horizontalCenter
                 width: Math.min(parent.width, window.beatStripWidth + window.beatStripLabelWidth)
                 height: parent.height
+                visible: !window.masterViewActive
                 Repeater {
                     id: stripRepeater
                     model: window.beatStripModel
@@ -223,12 +224,91 @@ Item {
                 }
             }
 
+            // Master view: same area as the strips, so nothing moves when switching.
+            Item {
+                id: masterView
+                objectName: "beatStripMasterView"
+                anchors.horizontalCenter: parent.horizontalCenter
+                width: Math.min(parent.width, window.beatStripWidth + window.beatStripLabelWidth)
+                height: parent.height
+                visible: window.masterViewActive
+                readonly property var entry: window.masterEntry
+                readonly property bool remoteMaster: !!entry && !entry.engine && !!entry.remote
+                readonly property color deckTone: entry ? UiTheme.deckColor(entry.name) : UiTheme.textMuted
+
+                Rectangle {
+                    anchors.fill: parent
+                    color: UiTheme.displayBackground
+                }
+                // The master deck plays on this computer: its waveform is shown below anyway.
+                Text {
+                    anchors.centerIn: parent
+                    visible: !masterView.remoteMaster
+                    text: masterView.entry ? qsTr("MASTER DECK") : qsTr("NO MASTER DECK")
+                    color: masterView.deckTone
+                    font.pixelSize: Math.round(Math.max(parent.height * 0.4, 12))
+                    font.bold: true
+                    font.letterSpacing: 2
+                }
+                LinkWaveformItem {
+                    id: linkWave
+                    anchors.fill: parent
+                    visible: masterView.remoteMaster
+                    remote: masterView.remoteMaster ? masterView.entry.remote : null
+                    accentColor: masterView.deckTone
+                    backgroundColor: UiTheme.displayBackground
+                    renderStyle: typeof settingsManager !== "undefined" && settingsManager ? settingsManager.waveformRenderStyle : 0
+                }
+                Text {
+                    anchors.centerIn: parent
+                    visible: masterView.remoteMaster && !linkWave.ready
+                    text: qsTr("Receiving waveform of deck %1…").arg(masterView.entry ? masterView.entry.name : "")
+                    color: UiTheme.textMuted
+                    font.pixelSize: Math.round(Math.max(parent.height * 0.32, 10))
+                }
+                Rectangle {
+                    visible: masterView.remoteMaster
+                    width: window.beatStripLabelWidth
+                    height: parent.height
+                    color: masterView.deckTone
+                    Text {
+                        anchors.centerIn: parent
+                        text: masterView.entry ? masterView.entry.name : ""
+                        color: UiTheme.displayBackground
+                        font.pixelSize: Math.round(Math.max(parent.height, 24) * 0.5)
+                        font.bold: true
+                    }
+                }
+                Timer {
+                    interval: 1000
+                    repeat: true
+                    running: masterView.visible && masterView.remoteMaster && !linkWave.ready
+                    triggeredOnStart: true
+                    onTriggered: {
+                        if (window.brockLinkRef && masterView.entry && masterView.entry.remote)
+                            window.brockLinkRef.wantWaveform(masterView.entry.remote.instanceId, masterView.entry.slot)
+                    }
+                }
+            }
+
+            // Click anywhere on the area to switch between the beat strips and the master deck.
+            MouseArea {
+                anchors.fill: parent
+                cursorShape: Qt.PointingHandCursor
+                onClicked: window.masterViewActive = !window.masterViewActive
+                Accessible.role: Accessible.Button
+                Accessible.name: window.masterViewActive ? qsTr("Show the beat strips of all decks")
+                                                         : qsTr("Show the waveform of the master deck")
+            }
+
             // Same per-frame cadence as the waveforms below.
             FrameAnimation {
                 running: beatStripArea.visible
                 onTriggered: {
                     for (var i = 0; i < stripRepeater.count; ++i)
                         stripRepeater.itemAt(i).requestUpdate()
+                    if (masterView.visible && masterView.remoteMaster)
+                        linkWave.requestUpdate()
                 }
             }
         }
@@ -338,6 +418,16 @@ Item {
             Layout.preferredHeight: visible ? 1 : 0
             Layout.maximumHeight: visible ? 1 : 0
             color: UiTheme.divider
+        }
+
+        // Deck information and overviews stay at the bottom of the screen: free space (library
+        // hidden) goes between the waveforms and them.
+        Item {
+            Layout.fillWidth: true
+            Layout.fillHeight: !window.effectiveLibraryVisible && !window.settingsPanelActive
+                               && !window.samplerPageActive && !window.fxPageActive && !window.sourcePageActive
+            Layout.preferredHeight: 0
+            visible: Layout.fillHeight
         }
 
         Item {
@@ -551,6 +641,14 @@ Item {
             Layout.preferredHeight: 0
             Layout.maximumHeight: window.effectiveLibraryVisible && !window.sourcePageActive ? window.height : 0
             visible: window.effectiveLibraryVisible && !window.sourcePageActive
+        }
+
+        // Compact player overview at the very bottom while the library is shown.
+        CompactDeckBar {
+            objectName: "compactDeckBar"
+            Layout.fillWidth: true
+            appWindow: window
+            visible: window.compactDeckBarActive
         }
 
         Rectangle {
