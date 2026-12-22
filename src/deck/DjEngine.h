@@ -548,6 +548,8 @@ public:
     using LinkLoadSink = std::function<bool(int deckIndex, const QString& path)>;
     void setLinkLoadSink(LinkLoadSink sink) { m_linkLoadSink = std::move(sink); }
     void setLinkMirrorLoading(bool on) noexcept { m_linkMirrorLoading = on; }
+    // The mirror of the audio computer's deck may start playback (silently) although users cannot.
+    void setLinkMirrorPlaying(bool on) noexcept { m_linkMirrorPlaying = on; }
     bool forwardLinkLoad(const QString& path)
     {
         return m_linkLoadSink && !m_linkMirrorLoading && !path.isEmpty() && m_linkLoadSink(m_deckIndex, path);
@@ -1059,6 +1061,7 @@ private:
     LinkActionSink m_linkActionSink;
     LinkLoadSink m_linkLoadSink;
     bool m_linkMirrorLoading = false;
+    bool m_linkMirrorPlaying = false;
     std::unique_ptr<engine::sync::DeckSyncController> m_syncController;
     ControlClock::Registration m_controlClockRegistration;
     bool m_lastPublishedSyncEnabled = false;

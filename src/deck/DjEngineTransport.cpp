@@ -334,7 +334,7 @@ void DjEngine::togglePlay()
 
 void DjEngine::play()
 {
-    if (inputExternal() || m_linkPlaybackBlocked || (m_usbCacheInterrupted && m_cacheRecoveryStopped))
+    if (inputExternal() || (m_linkPlaybackBlocked && !m_linkMirrorPlaying) || (m_usbCacheInterrupted && m_cacheRecoveryStopped))
         return;
     stopFrameCue();
     if (m_audioPipeline->cacheRecoveryState() == DeckAudioPipeline::CacheRecoveryState::Stopped) {

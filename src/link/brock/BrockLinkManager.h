@@ -35,6 +35,8 @@ class BrockLinkManager : public QObject
     Q_PROPERTY(QVariantList localSlots READ localSlots NOTIFY slotsChanged)
     Q_PROPERTY(QVariantList remoteDecks READ remoteDecks NOTIFY remoteDecksChanged)
     Q_PROPERTY(QVariantList peers READ peers NOTIFY peersChanged)
+    // Every deck of every other computer as a load/control target, known from the peers' hello alone.
+    Q_PROPERTY(QVariantList playerTargets READ playerTargets NOTIFY peersChanged)
     Q_PROPERTY(int peerCount READ peerCount NOTIFY peersChanged)
     Q_PROPERTY(QString status READ status NOTIFY statusChanged)
     // Accept tracks sent by peers (never onto a deck that is playing).
@@ -100,6 +102,15 @@ public:
     [[nodiscard]] QVariantList localSlots() const;
     [[nodiscard]] QVariantList remoteDecks() const;
     [[nodiscard]] QVariantList peers() const;
+    [[nodiscard]] QVariantList playerTargets() const;
+    // What the audio computer's deck of `slot` is doing (from its state messages).
+    Q_INVOKABLE bool remoteDeckHasTrack(int slot) const;
+    Q_INVOKABLE bool remoteDeckPlaying(int slot) const;
+    // On-screen control of a computer without audio: runs `action` on player `slot` of the audio computer.
+    Q_INVOKABLE bool sendDeckAction(int slot, const QString& action, double value = 0.0)
+    {
+        return forwardDeckAction(slot, action, value);
+    }
     [[nodiscard]] int peerCount() const { return static_cast<int>(m_peers.size()); }
     [[nodiscard]] QString status() const { return m_status; }
     [[nodiscard]] QUuid instanceId() const { return m_instance; }

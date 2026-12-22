@@ -85,8 +85,16 @@ Rectangle {
         color: UiTheme.borderSubtle
     }
 
+    // Computer without audio: the player is the audio computer's, whether or not its file has
+    // reached this computer yet.
+    readonly property bool remoteControlled: typeof brockLink !== "undefined" && brockLink
+        && brockLink.enabled && brockLink.controllerOnly
+    function remoteSlot(letter) { return String(letter).charCodeAt(0) - 65 }
+    function remoteHasTrack(letter) { return remoteControlled && brockLink.remoteDecks.length >= 0 && brockLink.remoteDeckHasTrack(remoteSlot(letter)) }
     function togglePlayback() {
-        if (hasTrack)
+        if (remoteControlled && remoteHasTrack(deckLetter))
+            brockLink.sendDeckAction(remoteSlot(deckLetter), "togglePlay")
+        else if (hasTrack)
             deck.togglePlay()
         else if (browser)
             browser.loadWorkspaceTrack(browser.getCursorFilePath(), browser.getCursorTrackId(), deckLetter)
@@ -330,14 +338,14 @@ Rectangle {
             PrepButton {
                 visible: header.expanded && !header.sourceOpen
                 text: header.hasTrack && header.deck.isPlaying ? qsTr("Pause A") : qsTr("Play A")
-                enabled: header.hasTrack
+                enabled: header.hasTrack || header.remoteHasTrack(header.deckLetter)
                 onClicked: header.togglePlayback()
             }
             PrepButton {
                 visible: header.expanded && header.dual && !header.sourceOpen
                 text: header.secondDeck && header.secondDeck.isPlaying ? qsTr("Pause B") : qsTr("Play B")
-                enabled: !!header.secondDeck && header.secondDeck.hasTrack
-                onClicked: header.secondDeck.togglePlay()
+                enabled: (!!header.secondDeck && header.secondDeck.hasTrack) || header.remoteHasTrack("B")
+                onClicked: header.remoteHasTrack("B") ? brockLink.sendDeckAction(1, "togglePlay") : header.secondDeck.togglePlay()
             }
             PrepButton {
                 id: djLinkButton
@@ -621,9 +629,9 @@ Rectangle {
                             glyph: !header.hasTrack ? "load" : header.deck.isPlaying ? "pause" : "play"
                             Layout.fillWidth: true
                             Layout.preferredWidth: 1
-                            text: !header.hasTrack ? qsTr("Load")
+                            text: !header.hasTrack && !header.remoteHasTrack(header.deckLetter) ? qsTr("Load")
                                 : (header.deck.isPlaying ? qsTr("Pause") : qsTr("Play"))
-                            enabled: header.deck && (header.hasTrack || (header.browser
+                            enabled: header.deck && (header.hasTrack || header.remoteHasTrack(header.deckLetter) || (header.browser
                                 && (!!header.browser.activeTrackFilePath
                                     || header.browser.isExternalTrack(header.browser.activeTrackId)
                                     || !!header.browser.fileCursorName)))

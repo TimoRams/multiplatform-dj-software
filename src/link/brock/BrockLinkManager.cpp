@@ -695,6 +695,42 @@ QVariantList BrockLinkManager::remoteDecks() const
     return out;
 }
 
+QVariantList BrockLinkManager::playerTargets() const
+{
+    QVariantList out;
+    for (auto it = m_peers.cbegin(); it != m_peers.cend(); ++it)
+        for (int slot : it->member.deckSlots) {
+            if (slot < 0 || slot >= brocklink::kMaxSlots)
+                continue;
+            QVariantMap entry;
+            entry.insert(QStringLiteral("slot"), slot);
+            entry.insert(QStringLiteral("name"), slotLetter(slot));
+            entry.insert(QStringLiteral("instanceId"), it.key().toString(QUuid::WithoutBraces));
+            entry.insert(QStringLiteral("peerName"), it->name);
+            out.push_back(entry);
+        }
+    std::sort(out.begin(), out.end(), [](const QVariant& a, const QVariant& b) {
+        return a.toMap().value(QStringLiteral("slot")).toInt() < b.toMap().value(QStringLiteral("slot")).toInt();
+    });
+    return out;
+}
+
+bool BrockLinkManager::remoteDeckHasTrack(int slot) const
+{
+    for (const auto* deck : m_remote)
+        if (deck->slot() == slot)
+            return deck->hasTrack();
+    return false;
+}
+
+bool BrockLinkManager::remoteDeckPlaying(int slot) const
+{
+    for (const auto* deck : m_remote)
+        if (deck->slot() == slot)
+            return deck->playing();
+    return false;
+}
+
 QVariantList BrockLinkManager::peers() const
 {
     QVariantList out;
@@ -926,7 +962,7 @@ void BrockLinkManager::handleCommand(const brocklink::Command& command)
         replyLoad(command, false, tr("no such player"));
         return;
     }
-    if (!m_acceptLoads) {
+    if (!m_acceptLoads && !wantsHub()) {
         replyLoad(command, false, tr("remote loads are disabled"));
         return;
     }
@@ -1032,6 +1068,12 @@ bool BrockLinkManager::sendLoadToSlot(int slot, const QString& path)
             sendLoad(it.key().toString(QUuid::WithoutBraces), slot, path);
             return true;
         }
+    if (m_playsNoAudio) {
+        const QString text = tr("No computer plays player %1: the track was not loaded").arg(slotLetter(slot));
+        qWarning().noquote() << "[BrockLink]" << text;
+        setStatus(text);
+        return true; // never load into the silent mirror deck
+    }
     return false;
 }
 
@@ -1204,7 +1246,7 @@ bool BrockLinkManager::handleLibraryCommand(const brocklink::Command& command, c
     }
     case CommandKind::FetchRequest: {
         const QFileInfo info(command.text);
-        if (!m_shareLibrary || !m_sharedPaths.contains(command.text) || !info.isFile() || !isAudioFile(info)) {
+        if (!(m_shareLibrary || wantsHub()) || !m_sharedPaths.contains(command.text) || !info.isFile() || !isAudioFile(info)) {
             replyOffer(command, CommandKind::FetchOffer, false, command.text, {});
             return true;
         }
@@ -1213,7 +1255,7 @@ bool BrockLinkManager::handleLibraryCommand(const brocklink::Command& command, c
     }
     case CommandKind::DeckPathRequest: {
         const int engine = localEngineForSlot(command.slot);
-        const QString path = m_shareLibrary && engine >= 0 && m_deckPathProvider ? m_deckPathProvider(engine) : QString();
+        const QString path = (m_shareLibrary || wantsHub()) && engine >= 0 && m_deckPathProvider ? m_deckPathProvider(engine) : QString();
         if (path.isEmpty() || !isAudioFile(QFileInfo(path)) || path.toUtf8().size() > brocklink::kMaxPathBytes) {
             replyOffer(command, CommandKind::DeckPathReply, false, {}, {});
             return true;
@@ -1233,9 +1275,9 @@ bool BrockLinkManager::handleLibraryCommand(const brocklink::Command& command, c
         return true;
     }
     case CommandKind::AnalysisRequest: {
-        QVariantMap analysis = m_shareLibrary && m_sharedPaths.contains(command.text) && m_analysisProvider
+        QVariantMap analysis = (m_shareLibrary || wantsHub()) && m_sharedPaths.contains(command.text) && m_analysisProvider
             ? m_analysisProvider(command.text) : QVariantMap();
-        if (analysis.isEmpty() && m_shareLibrary)
+        if (analysis.isEmpty() && (m_shareLibrary || wantsHub()))
             analysis = m_pushAnalysis.value(command.text);
         if (analysis.isEmpty()) {
             replyOffer(command, CommandKind::AnalysisOffer, false, command.text, {});
@@ -1603,8 +1645,16 @@ bool BrockLinkManager::forwardDeckAction(int slot, const QString& action, double
         return false;
     // The action is taken over even when nobody owns the slot: this computer plays nothing.
     const QUuid owner = table.remoteOwner[slot];
-    if (owner.isNull())
+    if (owner.isNull()) {
+        // Say so instead of doing nothing: there is no computer playing this player.
+        QMetaObject::invokeMethod(this, [this, slot] {
+            const QString text = tr("No computer plays player %1: nothing to control").arg(slotLetter(slot));
+            qWarning().noquote() << "[BrockLink]" << text;
+            setStatus(text);
+        }, Qt::QueuedConnection);
         return true;
+    }
+    qInfo().noquote() << "[BrockLink] control" << slotLetter(slot) << action << "->" << m_peers.value(owner).name;
     brocklink::Control control;
     control.sender = m_instance;
     control.target = owner;
@@ -1626,7 +1676,7 @@ bool BrockLinkManager::forwardControl(const QString& paramId, double value, bool
 
 void BrockLinkManager::handleControl(const brocklink::Control& control)
 {
-    if (!m_acceptControl)
+    if (!m_acceptControl && !wantsHub())
         return;
     if (control.slot == brocklink::kGlobalControlSlot) {
         if (m_playsNoAudio)
@@ -1645,8 +1695,11 @@ void BrockLinkManager::handleControl(const brocklink::Control& control)
     if (engineIndex < 0)
         return;
     if (control.suffix.startsWith(QLatin1Char('@'))) {
-        if (!m_playsNoAudio)
+        if (!m_playsNoAudio) {
+            qInfo().noquote() << "[BrockLink] control from" << m_peers.value(control.sender).name
+                              << control.suffix.mid(1) << "-> deck" << QChar(u'A' + engineIndex);
             emit remoteDeckAction(engineIndex, control.suffix.mid(1), control.value);
+        }
         return;
     }
     const QString paramId = QStringLiteral("deck%1_%2").arg(QChar('A' + engineIndex)).arg(control.suffix);

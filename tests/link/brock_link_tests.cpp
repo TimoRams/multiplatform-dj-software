@@ -568,7 +568,10 @@ private slots:
         QVERIFY(pad.sendLoadToSlot(1, file.fileName()));
         QTRY_COMPARE_WITH_TIMEOUT(loads.count(), 1, 4000);
         QCOMPARE(loads.first().at(0).toInt(), 1);
-        QVERIFY(!pad.sendLoadToSlot(3, file.fileName())); // nobody plays slot D
+        // Nobody plays slot D: the silent computer says so and never loads it into its own deck.
+        QVERIFY(pad.sendLoadToSlot(3, file.fileName()));
+        QVERIFY(pad.status().contains("No computer plays player D"));
+        QCOMPARE(loads.count(), 1);
     }
 
     void tracksForTwoDecksWaitForEachOther()
@@ -751,6 +754,36 @@ private slots:
         QCOMPARE(action.first().at(0).toInt(), 1);
         QCOMPARE(action.first().at(1).toString(), QString("togglePlay"));
         QVERIFY(!audio.forwardDeckAction(1, "togglePlay", 0.0)); // the audio computer plays itself
+    }
+
+    void remoteSeesAndDrivesTheMainComputer()
+    {
+        BrockLinkManager audio;
+        audio.setLinkMode("main");
+        audio.setShareLibrary(false); // the main device serves its decks regardless
+        audio.setAcceptRemoteControl(false);
+        audio.setEnabled(true);
+        if (!audio.enabled())
+            QSKIP("multicast unavailable in this environment");
+        QTest::qWait(30);
+        BrockLinkManager pad;
+        pad.setLinkMode("remote");
+        pad.joinGroup(audio.pairingCode());
+        pad.setEnabled(true);
+        QTRY_VERIFY_WITH_TIMEOUT(audio.peerCount() == 1 && pad.peerCount() == 1, 4000);
+        // The load targets are known from the hello alone, before any deck state arrives.
+        QTRY_COMPARE_WITH_TIMEOUT(pad.playerTargets().size(), 2, 3000);
+        QCOMPARE(pad.playerTargets().first().toMap().value("slot").toInt(), 0);
+        QVERIFY(!pad.remoteDeckHasTrack(0));
+        QVERIFY(!pad.remoteDeckPlaying(0));
+        // Deck actions reach the main device even though it declined remote control as a setting.
+        QSignalSpy action(&audio, &BrockLinkManager::remoteDeckAction);
+        QVERIFY(pad.sendDeckAction(0, "togglePlay"));
+        QTRY_COMPARE_WITH_TIMEOUT(action.count(), 1, 3000);
+        QCOMPARE(action.first().at(1).toString(), QString("togglePlay"));
+        // A player nobody plays is reported instead of being dropped silently.
+        QVERIFY(pad.sendDeckAction(3, "togglePlay"));
+        QTRY_VERIFY_WITH_TIMEOUT(pad.status().contains("No computer plays player D"), 2000);
     }
 
     void pairingCodeFormatAndKeyDerivation()

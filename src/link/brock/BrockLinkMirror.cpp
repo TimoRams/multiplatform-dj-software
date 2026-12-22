@@ -118,6 +118,8 @@ int BrockLinkMirror::pendingSlot(const QString& instanceId, const QString& path)
 void BrockLinkMirror::release()
 {
     for (int i = 0; i < 4; ++i) {
+        if (m_decks[i])
+            m_decks[i]->setLinkMirrorPlaying(false);
         if (m_slots[i].loadedHere && m_decks[i]) {
             const MirrorLoading mirrorLoading(m_decks[i]);
             m_decks[i]->ejectTrack();
@@ -176,17 +178,25 @@ void BrockLinkMirror::follow()
         auto& state = m_slots[slot];
         if (!engine || !state.loadedHere)
             continue;
-        // These decks never play audio here.
-        if (engine->isPlaying())
-            engine->pause();
+        // The mirror deck runs along with the audio computer's deck (silently: this computer's
+        // output is muted), so play/pause, the playhead and the waveform match what is heard there.
+        engine->setLinkMirrorPlaying(true);
         auto* remote = remoteFor(slot);
-        if (!remote || !remote->hasTrack() || state.loadedGeneration != remote->trackGeneration())
+        if (!remote || !remote->hasTrack() || state.loadedGeneration != remote->trackGeneration()) {
+            if (engine->isPlaying())
+                engine->pause();
             continue;
+        }
+        const bool remotePlaying = remote->playing();
+        if (remotePlaying && !engine->isPlaying())
+            engine->play();
+        else if (!remotePlaying && engine->isPlaying())
+            engine->pause();
         const double duration = engine->getDuration();
         if (!(duration > 0.0))
             continue;
         const double target = std::clamp(remote->positionNow(), 0.0, duration);
-        if (std::abs(target - engine->getVisualPosition()) > 0.004)
+        if (std::abs(target - engine->getVisualPosition()) > (remotePlaying ? 0.03 : 0.004))
             engine->setPosition(static_cast<float>(target / duration));
     }
 }

@@ -863,6 +863,22 @@ ApplicationWindow {
     // 1 in single mode, plus linked remote decks), ordered by player slot.
     readonly property var loadTargetModel: {
         var list = window.beatStripModel.filter(function(e) { return !e.placeholder })
+        // A computer without audio can send to every player of the audio computer as soon as it is
+        // known (its hello), without waiting for the first deck state.
+        var link = window.brockLinkRef
+        if (window.controllerOnlyActive && link) {
+            var known = link.playerTargets
+            for (var t = 0; t < known.length; ++t) {
+                var present = false
+                for (var q = 0; q < list.length; ++q)
+                    if (list[q].slot === known[t].slot && list[q].remote)
+                        present = true
+                if (!present)
+                    list.push({ name: known[t].name, slot: known[t].slot, engine: null,
+                                remote: { instanceId: known[t].instanceId, slot: known[t].slot },
+                                localLetter: "" })
+            }
+        }
         list.sort(function(a, b) { return a.slot - b.slot })
         return list
     }

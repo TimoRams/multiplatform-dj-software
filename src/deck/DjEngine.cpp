@@ -619,7 +619,7 @@ void DjEngine::onTransportControlTick(const ControlTickContext& context)
     if (transportUpdate.audioRunning) {
         // Accumulate real audible playback time for play-count logging. Use wall
         // time instead of assuming the control timer fires exactly every 4 ms.
-        if (!m_playLogged && !m_currentTrackId.isEmpty() && m_transport->playRequested()) {
+        if (!m_playLogged && !m_linkPlaybackBlocked && !m_currentTrackId.isEmpty() && m_transport->playRequested()) {
             const double elapsedSec = m_playHistoryClock.isValid()
                 ? static_cast<double>(m_playHistoryClock.restart()) / 1000.0
                 : 0.0;
