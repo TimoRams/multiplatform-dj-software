@@ -9,6 +9,15 @@
 #include "BrockLinkRemoteDeck.h"
 #include "deck/DjEngine.h"
 
+namespace {
+// The mirror's own loads must not be taken over by the load sink of a computer without audio.
+struct MirrorLoading {
+    explicit MirrorLoading(DjEngine* engine) : engine(engine) { engine->setLinkMirrorLoading(true); }
+    ~MirrorLoading() { engine->setLinkMirrorLoading(false); }
+    DjEngine* engine;
+};
+} // namespace
+
 BrockLinkMirror::BrockLinkMirror(BrockLinkManager* link, std::array<DjEngine*, 4> decks, QObject* parent)
     : QObject(parent), m_link(link), m_decks(decks)
 {
@@ -62,6 +71,7 @@ BrockLinkMirror::BrockLinkMirror(BrockLinkManager* link, std::array<DjEngine*, 4
                 state.pending = false;
                 state.loadedGeneration = state.requestedGeneration;
                 state.loadedHere = true;
+                const MirrorLoading mirrorLoading(m_decks[slot]);
                 if (state.analysis.value(QStringLiteral("beats")).toList().isEmpty())
                     m_decks[slot]->loadTrack(local);
                 else
@@ -108,8 +118,10 @@ int BrockLinkMirror::pendingSlot(const QString& instanceId, const QString& path)
 void BrockLinkMirror::release()
 {
     for (int i = 0; i < 4; ++i) {
-        if (m_slots[i].loadedHere && m_decks[i])
+        if (m_slots[i].loadedHere && m_decks[i]) {
+            const MirrorLoading mirrorLoading(m_decks[i]);
             m_decks[i]->ejectTrack();
+        }
         m_slots[i] = {};
     }
 }

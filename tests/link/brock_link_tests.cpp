@@ -3,6 +3,8 @@
 #include <QUdpSocket>
 #include <QSignalSpy>
 #include <QTemporaryDir>
+#include <QTcpServer>
+#include <QTcpSocket>
 
 #include "link/brock/BrockLinkLogic.h"
 #include "link/brock/BrockLinkManager.h"
@@ -479,6 +481,94 @@ private slots:
         a.routeParameter("deckB_vol", 0.1f, 0, false);
         QTest::qWait(300);
         QCOMPARE(got.count(), before);
+    }
+
+    void downloadTriesTheNextAddress()
+    {
+        QTemporaryDir dir;
+        QFile src(dir.filePath("source.mp3"));
+        QVERIFY(src.open(QIODevice::WriteOnly));
+        src.write(QByteArray(100000, 'z')); src.close();
+        BrockLinkTransfer sender, receiver;
+        receiver.setConnectTimeoutMs(300);
+        quint16 port = 0; quint64 token = 0; qint64 size = 0;
+        QVERIFY(sender.offer(src.fileName(), port, token, size));
+        QSignalSpy done(&receiver, &BrockLinkTransfer::downloadFinished);
+        // The first address is not reachable (documentation range), the second one is.
+        receiver.download({QHostAddress("192.0.2.77"), QHostAddress::LocalHost}, port, token, size,
+                          dir.filePath("out/got.mp3"));
+        QTRY_COMPARE_WITH_TIMEOUT(done.count(), 1, 8000);
+        QVERIFY2(done.first().at(0).toBool(), qPrintable(done.first().at(2).toString()));
+        QCOMPARE(QFileInfo(dir.filePath("out/got.mp3")).size(), size);
+    }
+
+    void stalledDownloadIsGivenUp()
+    {
+        QTemporaryDir dir;
+        // A sender that takes the token, sends a little and then says nothing.
+        QTcpServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost, 0));
+        QObject::connect(&server, &QTcpServer::newConnection, &server, [&server] {
+            auto* socket = server.nextPendingConnection();
+            QObject::connect(socket, &QTcpSocket::readyRead, socket, [socket] {
+                socket->readAll();
+                socket->write(QByteArray(1000, 'a'));
+            });
+        });
+        BrockLinkTransfer receiver;
+        receiver.setStallTimeoutMs(600);
+        QSignalSpy done(&receiver, &BrockLinkTransfer::downloadFinished);
+        receiver.download(QHostAddress::LocalHost, server.serverPort(), 42, 1000000, dir.filePath("out/never.mp3"));
+        QTRY_COMPARE_WITH_TIMEOUT(done.count(), 1, 5000);
+        QVERIFY(!done.first().at(0).toBool());
+        QVERIFY(!receiver.downloading());
+        QVERIFY(!QFileInfo::exists(dir.filePath("out/never.mp3.part")));
+    }
+
+    void catalogIsAskedForOnlyOnce()
+    {
+        QStandardPaths::setTestModeEnabled(true);
+        BrockLinkManager a;
+        a.setEnabled(true);
+        if (!a.enabled())
+            QSKIP("multicast unavailable in this environment");
+        int built = 0;
+        a.setCatalogProvider([&built] { ++built; return QVariantList{}; });
+        QTest::qWait(30);
+        BrockLinkManager b;
+        b.joinGroup(a.pairingCode());
+        b.setEnabled(true);
+        QTRY_VERIFY_WITH_TIMEOUT(a.peerCount() == 1 && b.peerCount() == 1, 4000);
+        const QString aId = a.instanceId().toString(QUuid::WithoutBraces);
+        b.requestCatalog(aId);
+        b.requestCatalog(aId);
+        b.requestCatalog(aId);
+        QTest::qWait(1500);
+        QCOMPARE(built, 1);
+    }
+
+    void loadToSlotReachesTheOwner()
+    {
+        QTemporaryDir dir;
+        QFile file(dir.filePath("slot.mp3"));
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write("x"); file.close();
+        BrockLinkManager audio;
+        audio.setEnabled(true);
+        if (!audio.enabled())
+            QSKIP("multicast unavailable in this environment");
+        QTest::qWait(30);
+        BrockLinkManager pad;
+        pad.setLinkMode("remote");
+        pad.joinGroup(audio.pairingCode());
+        pad.setEnabled(true);
+        QTRY_VERIFY_WITH_TIMEOUT(audio.peerCount() == 1 && pad.peerCount() == 1, 4000);
+        QTRY_COMPARE_WITH_TIMEOUT(audio.localSlots(), (QVariantList{0, 1}), 3000);
+        QSignalSpy loads(&audio, &BrockLinkManager::loadRequested);
+        QVERIFY(pad.sendLoadToSlot(1, file.fileName()));
+        QTRY_COMPARE_WITH_TIMEOUT(loads.count(), 1, 4000);
+        QCOMPARE(loads.first().at(0).toInt(), 1);
+        QVERIFY(!pad.sendLoadToSlot(3, file.fileName())); // nobody plays slot D
     }
 
     void tracksForTwoDecksWaitForEachOther()

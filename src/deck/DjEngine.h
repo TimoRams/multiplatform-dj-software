@@ -543,6 +543,15 @@ public:
     {
         return m_linkActionSink && m_linkActionSink(m_deckIndex, action, value);
     }
+    // A load requested here (library, drop, controller) goes to the audio computer instead. The
+    // mirror that shows that computer's deck loads for real and says so with setLinkMirrorLoading().
+    using LinkLoadSink = std::function<bool(int deckIndex, const QString& path)>;
+    void setLinkLoadSink(LinkLoadSink sink) { m_linkLoadSink = std::move(sink); }
+    void setLinkMirrorLoading(bool on) noexcept { m_linkMirrorLoading = on; }
+    bool forwardLinkLoad(const QString& path)
+    {
+        return m_linkLoadSink && !m_linkMirrorLoading && !path.isEmpty() && m_linkLoadSink(m_deckIndex, path);
+    }
     // For the on-screen controls that cannot be intercepted inside the engine (sync, tempo, reverse).
     Q_INVOKABLE bool remoteAction(const QString& action, double value = 0.0)
     {
@@ -1048,6 +1057,8 @@ private:
     int m_inputOwnership = 0;
     bool m_linkPlaybackBlocked = false;
     LinkActionSink m_linkActionSink;
+    LinkLoadSink m_linkLoadSink;
+    bool m_linkMirrorLoading = false;
     std::unique_ptr<engine::sync::DeckSyncController> m_syncController;
     ControlClock::Registration m_controlClockRegistration;
     bool m_lastPublishedSyncEnabled = false;

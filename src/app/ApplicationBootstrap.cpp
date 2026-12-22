@@ -908,6 +908,13 @@ int runApplication(int argc, char *argv[])
                                 });
                             else
                                 deck->setLinkActionSink({});
+                            // Anything loaded on a deck here (drop, library, controller) goes to the audio computer.
+                            if (silent)
+                                deck->setLinkLoadSink([link](int deckIndex, const QString& path) {
+                                    return link && link->sendLoadToSlot(deckIndex, path);
+                                });
+                            else
+                                deck->setLinkLoadSink({});
                         }
                     };
                     QObject::connect(link, &BrockLinkManager::controllerOnlyChanged, link, applySilence);
@@ -1018,15 +1025,7 @@ int runApplication(int argc, char *argv[])
                                          devices->setLinkLibraryStatus(id, nameOf(id), reason);
                                      });
                     QObject::connect(devices, &DeviceLibraryManager::linkLibraryRefreshRequested, link,
-                                     [link, loaded](const QString& id) {
-                                         link->requestCatalog(id);
-                                         // A datagram can get lost: ask again if nothing arrived.
-                                         for (const int delay : {2500, 6000})
-                                             QTimer::singleShot(delay, link, [link, loaded, id] {
-                                                 if (!loaded->contains(id))
-                                                     link->requestCatalog(id);
-                                             });
-                                     });
+                                     [link](const QString& id) { link->requestCatalog(id); });
                     // A track of a linked library is fetched first, then loaded like a local file.
                     auto waiting = std::make_shared<QHash<QString, QStringList>>();
                     const auto deckForLetter = [&runtime](const QString& letter) -> DjEngine* {

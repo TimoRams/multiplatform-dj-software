@@ -1,6 +1,7 @@
 #include "BrockLinkTransfer.h"
 
 #include "link/brock/BrockLinkCodec.h"
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -115,14 +116,14 @@ void BrockLinkTransfer::onConnection()
     }
 }
 
-void BrockLinkTransfer::download(const QHostAddress& address, quint16 port, quint64 token, qint64 size,
+void BrockLinkTransfer::download(const QList<QHostAddress>& addresses, quint16 port, quint64 token, qint64 size,
                                  const QString& destination)
 {
     if (m_download) {
         emit downloadFinished(false, destination, tr("another transfer is running"));
         return;
     }
-    if (size <= 0 || size > kMaxFileSize) {
+    if (size <= 0 || size > kMaxFileSize || addresses.isEmpty()) {
         emit downloadFinished(false, destination, tr("invalid file size"));
         return;
     }
@@ -131,6 +132,9 @@ void BrockLinkTransfer::download(const QHostAddress& address, quint16 port, quin
     d->destination = destination;
     d->partPath = destination + QStringLiteral(".part");
     d->size = size;
+    d->addresses = addresses;
+    d->port = port;
+    d->token = token;
     d->file = new QFile(d->partPath);
     if (!d->file->open(QIODevice::WriteOnly | QIODevice::Truncate)) {
         delete d->file;
@@ -138,40 +142,80 @@ void BrockLinkTransfer::download(const QHostAddress& address, quint16 port, quin
         emit downloadFinished(false, destination, tr("cannot write the cache folder"));
         return;
     }
-    d->socket = new QTcpSocket(this);
     m_download = d;
-    const QString name = QFileInfo(destination).fileName();
-    connect(d->socket, &QTcpSocket::connected, d->socket, [d, token] {
-        d->socket->write(brocklink::Writer().u64(token).take());
-    });
-    connect(d->socket, &QTcpSocket::readyRead, d->socket, [this, d, name] {
+    // One watchdog covers connecting and receiving: nothing may stall a transfer for good.
+    d->lastActivityMs = QDateTime::currentMSecsSinceEpoch();
+    d->watchdog = new QTimer;
+    d->watchdog->setInterval(250);
+    connect(d->watchdog, &QTimer::timeout, this, [this, d] {
         if (m_download != d)
             return;
-        const QByteArray data = d->socket->readAll();
+        const qint64 idle = QDateTime::currentMSecsSinceEpoch() - d->lastActivityMs;
+        const bool connected = d->socket && d->socket->state() == QAbstractSocket::ConnectedState;
+        if (connected && idle > m_stallTimeoutMs)
+            finishDownload(false, tr("transfer stalled"));
+        else if (!connected && idle > m_connectTimeoutMs)
+            connectNext(d); // gives up with "peer did not answer" when no address is left
+    });
+    d->watchdog->start();
+    connectNext(d);
+}
+
+void BrockLinkTransfer::connectNext(Download* d)
+{
+    if (m_download != d)
+        return;
+    if (d->nextAddress >= d->addresses.size()) {
+        finishDownload(false, tr("peer did not answer"));
+        return;
+    }
+    if (d->socket) {
+        d->socket->disconnect();
+        d->socket->abort();
+        d->socket->deleteLater();
+        d->socket = nullptr;
+    }
+    d->file->resize(0);
+    d->file->seek(0);
+    d->received = 0;
+    d->lastActivityMs = QDateTime::currentMSecsSinceEpoch();
+    const QHostAddress address = d->addresses.at(d->nextAddress++);
+    auto* socket = new QTcpSocket(this);
+    d->socket = socket;
+    const QString name = QFileInfo(d->destination).fileName();
+    connect(socket, &QTcpSocket::connected, socket, [d, socket] {
+        socket->write(brocklink::Writer().u64(d->token).take());
+        d->lastActivityMs = QDateTime::currentMSecsSinceEpoch();
+    });
+    connect(socket, &QTcpSocket::readyRead, socket, [this, d, name, socket] {
+        if (m_download != d || d->socket != socket)
+            return;
+        const QByteArray data = socket->readAll();
         if (d->received + data.size() > d->size) {
             finishDownload(false, tr("peer sent more data than announced"));
             return;
         }
         d->file->write(data);
         d->received += data.size();
+        d->lastActivityMs = QDateTime::currentMSecsSinceEpoch();
         emit progress(false, name, double(d->received) / double(d->size));
         if (d->received == d->size)
             finishDownload(true, QString());
     });
-    connect(d->socket, &QTcpSocket::disconnected, d->socket, [this, d] {
-        if (m_download == d)
+    connect(socket, &QTcpSocket::disconnected, socket, [this, d, socket] {
+        if (m_download == d && d->socket == socket)
             finishDownload(d->received == d->size, tr("connection closed early"));
     });
-    connect(d->socket, &QTcpSocket::errorOccurred, d->socket, [this, d] {
-        if (m_download == d)
-            finishDownload(false, d->socket->errorString());
+    connect(socket, &QTcpSocket::errorOccurred, socket, [this, d, socket] {
+        if (m_download != d || d->socket != socket)
+            return;
+        if (socket->state() != QAbstractSocket::ConnectedState && d->received == 0
+            && d->nextAddress < d->addresses.size())
+            connectNext(d); // this address is not reachable: try the next one
+        else
+            finishDownload(false, socket->errorString());
     });
-    // A stalled transfer must not block the next one forever.
-    QTimer::singleShot(15000, d->socket, [this, d] {
-        if (m_download == d && d->received == 0)
-            finishDownload(false, tr("peer did not answer"));
-    });
-    d->socket->connectToHost(address, port);
+    socket->connectToHost(address, d->port);
 }
 
 void BrockLinkTransfer::cancelDownload()
@@ -186,9 +230,15 @@ void BrockLinkTransfer::finishDownload(bool ok, const QString& error)
     if (!d)
         return;
     m_download = nullptr;
-    d->socket->disconnect();
-    d->socket->abort();
-    d->socket->deleteLater();
+    if (d->watchdog) {
+        d->watchdog->stop();
+        delete d->watchdog;
+    }
+    if (d->socket) {
+        d->socket->disconnect();
+        d->socket->abort();
+        d->socket->deleteLater();
+    }
     d->file->close();
     QString failure = error;
     if (ok) {

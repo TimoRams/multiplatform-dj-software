@@ -359,6 +359,20 @@ void BrockLinkManager::readPending()
                 emit rejectedChanged();
             continue;
         }
+        {
+            // The same datagram arrives once per interface of the sender, each with its own source
+            // address. Which of them can be reached for a download is not known: keep them all.
+            bool v4 = false;
+            const quint32 raw = from.toIPv4Address(&v4);
+            if (v4) {
+                const QHostAddress address(raw);
+                auto& list = m_peerAddresses[opened->sender];
+                list.removeAll(address);
+                list.prepend(address);
+                while (list.size() > 6)
+                    list.removeLast();
+            }
+        }
         if (!m_windows[opened->sender].accept(opened->counter))
             continue; // duplicate or replay
         const QByteArray& data = opened->payload;
@@ -960,7 +974,7 @@ void BrockLinkManager::handleCommand(const brocklink::Command& command)
         return;
     }
     setTransfer(tr("Receiving %1").arg(remoteName.fileName()), 0.0);
-    m_transfer->download(peer->address, command.port, command.token, command.fileSize, destination);
+    m_transfer->download(downloadAddresses(command.sender), command.port, command.token, command.fileSize, destination);
 }
 
 void BrockLinkManager::replyOffer(const brocklink::Command& request, brocklink::CommandKind kind, bool ok,
@@ -990,12 +1004,79 @@ void BrockLinkManager::replyOffer(const brocklink::Command& request, brocklink::
     sendDatagram(brocklink::encode(reply));
 }
 
-void BrockLinkManager::requestCatalog(const QString& instanceId)
+QList<QHostAddress> BrockLinkManager::downloadAddresses(const QUuid& peer) const
+{
+    QList<QHostAddress> list = m_peerAddresses.value(peer);
+    const auto found = m_peers.constFind(peer);
+    if (found != m_peers.constEnd() && !found->address.isNull() && !list.contains(found->address))
+        list.append(found->address);
+    // Addresses in a subnet of one of our own interfaces are the likely ones; the rest follows.
+    const auto sameNetwork = [](const QHostAddress& address) {
+        for (const auto& iface : QNetworkInterface::allInterfaces())
+            for (const auto& entry : iface.addressEntries())
+                if (entry.ip().protocol() == QAbstractSocket::IPv4Protocol
+                    && address.isInSubnet(entry.ip(), entry.prefixLength()))
+                    return true;
+        return false;
+    };
+    std::stable_partition(list.begin(), list.end(), sameNetwork);
+    return list;
+}
+
+bool BrockLinkManager::sendLoadToSlot(int slot, const QString& path)
+{
+    if (slot < 0 || slot >= brocklink::kMaxSlots || path.isEmpty())
+        return false;
+    for (auto it = m_peers.cbegin(); it != m_peers.cend(); ++it)
+        if (it->member.deckSlots.contains(slot)) {
+            sendLoad(it.key().toString(QUuid::WithoutBraces), slot, path);
+            return true;
+        }
+    return false;
+}
+
+void BrockLinkManager::scheduleCatalogRetry(const QUuid& peer)
+{
+    // A datagram can get lost: ask again, but never while the list is already on its way.
+    QTimer::singleShot(3000, this, [this, peer] {
+        if (!m_peers.contains(peer) || m_catalogLoaded.contains(peer))
+            return;
+        const bool busy = (m_pendingLoad && m_pendingLoad->kind == DownloadKind::Catalog
+                           && m_pendingLoad->request.sender == peer)
+            || std::any_of(m_downloadQueue.cbegin(), m_downloadQueue.cend(), [peer](const QueuedDownload& item) {
+                   return item.kind == DownloadKind::Catalog && item.offer.sender == peer;
+               });
+        if (busy || !m_catalogRequested.contains(peer))
+            return; // on its way, or it already arrived
+        if (m_catalogRetries.value(peer, 0) <= 0) {
+            m_catalogRequested.remove(peer);
+            emit peerCatalogFailed(peer.toString(QUuid::WithoutBraces), tr("the other computer did not answer"));
+            return;
+        }
+        --m_catalogRetries[peer];
+        m_catalogRequested.remove(peer);
+        requestCatalog(peer.toString(QUuid::WithoutBraces), true);
+    });
+}
+
+void BrockLinkManager::requestCatalog(const QString& instanceId, bool retry)
 {
     const QUuid target(instanceId);
     if (!m_socket || target.isNull() || !m_peers.contains(target))
         return;
+    if (!retry) {
+        // The list of this peer is already being asked for or received: do not start it twice.
+        const bool downloading = (m_pendingLoad && m_pendingLoad->kind == DownloadKind::Catalog
+                                  && m_pendingLoad->request.sender == target)
+            || std::any_of(m_downloadQueue.cbegin(), m_downloadQueue.cend(), [target](const QueuedDownload& item) {
+                   return item.kind == DownloadKind::Catalog && item.offer.sender == target;
+               });
+        if (downloading || m_catalogRequested.contains(target))
+            return;
+        m_catalogRetries[target] = 2;
+    }
     m_catalogRequested.insert(target);
+    scheduleCatalogRetry(target);
     brocklink::Command command;
     command.sender = m_instance;
     command.target = target;
@@ -1276,7 +1357,7 @@ void BrockLinkManager::startPeerDownload(const brocklink::Command& offer, Downlo
     setTransfer(kind == DownloadKind::Catalog ? tr("Receiving the library of %1").arg(peerName)
                 : kind == DownloadKind::Analysis ? tr("Receiving the analysis from %1").arg(peerName)
                 : tr("Receiving %1").arg(QFileInfo(remotePath).fileName()), 0.0);
-    m_transfer->download(peer->address, offer.port, offer.token, offer.fileSize, destination);
+    m_transfer->download(downloadAddresses(offer.sender), offer.port, offer.token, offer.fileSize, destination);
 }
 
 void BrockLinkManager::finishLibraryDownload(const PendingLoad& pending, bool ok, const QString& path,

@@ -112,8 +112,10 @@ public:
     using CatalogProvider = std::function<QVariantList()>;
     void setCatalogProvider(CatalogProvider provider) { m_catalogProvider = std::move(provider); }
     // Asks a peer for its library list / for one of its files. Answers arrive as signals.
-    Q_INVOKABLE void requestCatalog(const QString& instanceId);
+    Q_INVOKABLE void requestCatalog(const QString& instanceId, bool retry = false);
     Q_INVOKABLE void requestTrackFile(const QString& instanceId, const QString& path);
+    // Sends `path` to the computer that plays the audio for player `slot` (for a computer without audio).
+    Q_INVOKABLE bool sendLoadToSlot(int slot, const QString& path);
     // The analysis a peer holds for one of its catalog files (see AnalysisRequest).
     using AnalysisProvider = std::function<QVariantMap(const QString& path)>;
     void setAnalysisProvider(AnalysisProvider provider) { m_analysisProvider = std::move(provider); }
@@ -352,6 +354,10 @@ private:
     QSet<QUuid> m_catalogRetry;
     QSet<QUuid> m_catalogLoaded;   // peers whose library list this session already received
     void startNextDownload();
+    QHash<QUuid, QList<QHostAddress>> m_peerAddresses;   // every sender address seen, newest first
+    [[nodiscard]] QList<QHostAddress> downloadAddresses(const QUuid& peer) const;
+    QHash<QUuid, int> m_catalogRetries;   // attempts left per peer
+    void scheduleCatalogRetry(const QUuid& peer);
     bool m_shareLibrary = true;
     // A sent track waits for the sender's analysis before it goes to the deck.
     struct PendingPush {

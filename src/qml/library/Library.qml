@@ -885,6 +885,15 @@ Rectangle {
     }
 
     function loadTrackToDeck(deckLetter, filePath, trackId) {
+        // A computer without audio: the track goes to the deck of the audio computer, which plays it.
+        if (typeof brockLink !== "undefined" && brockLink && brockLink.enabled && brockLink.controllerOnly
+                && (!isExternalTrack(trackId) || (trackId && trackId.startsWith("link:")))) {
+            const remoteTarget = loadTargets.find(t => !!t.remote && t.name === deckLetter)
+            if (remoteTarget) {
+                loadToTarget(remoteTarget, filePath, trackId)
+                return
+            }
+        }
         const usbTrack = isExternalTrack(trackId)
         if (!filePath && !usbTrack) return
         if (typeof libraryPreview !== "undefined" && libraryPreview)

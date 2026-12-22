@@ -874,6 +874,8 @@ void DjEngine::returnToSlipPosition()
 
 void DjEngine::loadTrack(const QString& rawPath)
 {
+    if (forwardLinkLoad(QUrl(rawPath).isLocalFile() ? QUrl(rawPath).toLocalFile() : rawPath))
+        return;
     beginTrackLoad(rawPath);
 }
 
@@ -895,6 +897,8 @@ void DjEngine::reportTrackLoadError(const QString& message)
 
 void DjEngine::loadExternalTrack(const QVariantMap& request)
 {
+    if (forwardLinkLoad(request.value(QStringLiteral("filePath")).toString()))
+        return;
     const auto sourceType = request.value(QStringLiteral("sourceType")).toString();
     const auto& settings = SettingsManager::getInstance();
     // "brockLink": a track of a linked BROCKDJ player, played with that player's analysis.
@@ -1344,6 +1348,8 @@ bool DjEngine::instantDoubleFrom(DjEngine* source)
 {
     if (!source || source == this || !source->hasTrack() || source->trackFilePath().isEmpty())
         return false;
+    if (forwardLinkLoad(source->trackFilePath()))
+        return true;
     const auto before = m_trackLoader.currentGeneration();
     beginTrackLoad(source->trackFilePath());
     const auto after = m_trackLoader.currentGeneration();
