@@ -100,7 +100,11 @@ inline QList<int> assignSlots(const Member& self, const std::vector<Member>& pee
         }
         return -1;
     };
-    const int base = self.manualSlotBase;
+    // Peers that share no decks (controller-only computers) do not count. Alone, the players are
+    // always A (single), A+B (two decks) or A-D (four), whatever was chosen while linked.
+    const bool alone = std::none_of(peers.begin(), peers.end(),
+                                    [](const Member& p) { return !p.deckSlots.isEmpty(); });
+    const int base = alone ? -1 : self.manualSlotBase;
     if (deckCount <= 0)
         return {};
     if (deckCount <= 1) {
@@ -108,10 +112,7 @@ inline QList<int> assignSlots(const Member& self, const std::vector<Member>& pee
         return {slot};
     }
     if (deckCount == 2) {
-        // Peers that share no decks (controller-only computers) do not count.
-        const bool alone = std::none_of(peers.begin(), peers.end(),
-                                        [](const Member& p) { return !p.deckSlots.isEmpty(); });
-        if (alone && base < 0)
+        if (alone)
             return {0, 1};
         const int preferred = base >= 0 ? base % 2 : 0;
         for (int i = 0; i < 2; ++i) {
