@@ -1172,6 +1172,31 @@ void BrockLinkManager::requestTrackAnalysis(const QString& instanceId, const QSt
     sendDatagram(brocklink::encode(command));
 }
 
+void BrockLinkManager::wantWaveform(const QString& instanceId, int slot)
+{
+    const QUuid target(instanceId);
+    const QString key = instanceId + QLatin1Char('|') + QString::number(slot);
+    const auto found = m_remote.constFind(remoteKey(target, slot));
+    if (!m_socket || target.isNull() || !m_peers.contains(target) || found == m_remote.constEnd()
+        || !(*found)->hasTrack() || (*found)->hasWaveform())
+        return;
+    const quint64 generation = (*found)->trackGeneration();
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    // One request per track, repeated only after a few seconds without an answer.
+    if (m_waveformRequested.value(key) == generation && now - m_waveformAskedAt.value(key) < 5000)
+        return;
+    m_waveformRequested.insert(key, generation);
+    m_waveformAskedAt.insert(key, now);
+    brocklink::Command command;
+    command.sender = m_instance;
+    command.target = target;
+    command.slot = static_cast<quint8>(slot);
+    command.kind = brocklink::CommandKind::WaveformRequest;
+    command.text = QString::number(generation);
+    command.seq = ++m_commandSeq;
+    sendDatagram(brocklink::encode(command));
+}
+
 void BrockLinkManager::requestDeckPath(const QString& instanceId, int slot)
 {
     const QUuid target(instanceId);
@@ -1296,6 +1321,34 @@ bool BrockLinkManager::handleLibraryCommand(const brocklink::Command& command, c
         replyOffer(command, CommandKind::AnalysisOffer, true, command.text, file);
         return true;
     }
+    case CommandKind::WaveformRequest: {
+        const int engine = localEngineForSlot(command.slot);
+        const QByteArray data = engine >= 0 && m_waveformProvider ? m_waveformProvider(engine) : QByteArray();
+        if (data.isEmpty()) {
+            replyOffer(command, CommandKind::WaveformOffer, false, command.text, {});
+            return true;
+        }
+        const QString dir = cacheDirectory() + QStringLiteral("/waveform-out");
+        QDir().mkpath(dir);
+        const QString file = dir + QLatin1Char('/') + senderId.left(8) + QLatin1Char('-')
+            + QString::number(command.slot) + QStringLiteral(".bwv");
+        QSaveFile out(file);
+        if (!out.open(QIODevice::WriteOnly) || out.write(data) < 0 || !out.commit()) {
+            replyOffer(command, CommandKind::WaveformOffer, false, command.text, {});
+            return true;
+        }
+        replyOffer(command, CommandKind::WaveformOffer, true, command.text, file);
+        return true;
+    }
+    case CommandKind::WaveformOffer: {
+        const QString key = senderId + QLatin1Char('|') + QString::number(command.slot);
+        if (!m_waveformRequested.contains(key) || command.text != QString::number(m_waveformRequested.value(key)))
+            return true; // unsolicited or for an older track
+        if (!command.ok)
+            return true; // asked for again after a few seconds
+        startPeerDownload(command, DownloadKind::Waveform, peerName);
+        return true;
+    }
     case CommandKind::AnalysisOffer: {
         if (!m_analysisRequested.remove(senderId + QLatin1Char('|') + command.text))
             return true; // unsolicited
@@ -1355,6 +1408,8 @@ void BrockLinkManager::startPeerDownload(const brocklink::Command& offer, Downlo
             emit peerCatalogFailed(senderId, why);
         else if (kind == DownloadKind::Analysis)
             emit peerAnalysisFailed(senderId, remotePath, why);
+        else if (kind == DownloadKind::Waveform)
+            return;
         else
             emit peerTrackFailed(senderId, remotePath, why);
     };
@@ -1381,6 +1436,8 @@ void BrockLinkManager::startPeerDownload(const brocklink::Command& offer, Downlo
         ? dir + QStringLiteral("/catalog.z")
         : kind == DownloadKind::Analysis
         ? dir + QStringLiteral("/analysis.json")
+        : kind == DownloadKind::Waveform
+        ? dir + QLatin1Char('/') + QStringLiteral("waveform-") + QString::number(offer.slot) + QStringLiteral(".bwv")
         : dir + QLatin1Char('/') + safeFileName(QFileInfo(remotePath).fileName());
     PendingLoad pending;
     pending.request = offer;
@@ -1398,6 +1455,7 @@ void BrockLinkManager::startPeerDownload(const brocklink::Command& offer, Downlo
     }
     setTransfer(kind == DownloadKind::Catalog ? tr("Receiving the library of %1").arg(peerName)
                 : kind == DownloadKind::Analysis ? tr("Receiving the analysis from %1").arg(peerName)
+                : kind == DownloadKind::Waveform ? tr("Receiving the waveform from %1").arg(peerName)
                 : tr("Receiving %1").arg(QFileInfo(remotePath).fileName()), 0.0);
     m_transfer->download(downloadAddresses(offer.sender), offer.port, offer.token, offer.fileSize, destination);
 }
@@ -1446,6 +1504,23 @@ void BrockLinkManager::finishLibraryDownload(const PendingLoad& pending, bool ok
                 emit self->peerCatalogReady(senderId, peerName, rows);
             }, Qt::QueuedConnection);
         });
+        return;
+    }
+    if (pending.kind == DownloadKind::Waveform) {
+        if (!ok)
+            return;
+        QFile file(path);
+        const QByteArray data = file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+        file.close();
+        QFile::remove(path);
+        const int slot = pending.request.slot;
+        const QString key = senderId + QLatin1Char('|') + QString::number(slot);
+        const auto deck = m_remote.constFind(remoteKey(pending.request.sender, slot));
+        if (deck != m_remote.constEnd() && !data.isEmpty()
+            && QString::number((*deck)->trackGeneration()) == pending.request.text) {
+            (*deck)->setWaveform(data, (*deck)->trackGeneration());
+            m_waveformRequested.remove(key);
+        }
         return;
     }
     if (pending.kind == DownloadKind::Analysis) {

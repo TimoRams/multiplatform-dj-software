@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QByteArray>
 #include <QObject>
 #include <QString>
 
@@ -41,6 +42,14 @@ public:
     [[nodiscard]] bool masterManual() const { return m_state.masterManual; }
     [[nodiscard]] qint64 masterClaimMs() const { return m_state.masterClaimMs; }
     [[nodiscard]] quint64 trackGeneration() const { return m_trackGeneration; }
+    // Waveform overview of the loaded track (see brocklink::buildWaveformOverview), once received.
+    [[nodiscard]] const QByteArray& waveform() const { return m_waveform; }
+    [[nodiscard]] bool hasWaveform() const { return !m_waveform.isEmpty() && m_waveformGeneration == m_trackGeneration; }
+    void setWaveform(const QByteArray& data, quint64 generation)
+    {
+        m_waveform = data;
+        m_waveformGeneration = generation;
+    }
     // Seconds since the last state arrived.
     [[nodiscard]] double ageSeconds() const { return steadyNow() - m_receivedAt; }
     // Where we are inside the beat / bar of the track grid right now.
@@ -131,6 +140,8 @@ private:
     brocklink::DeckState m_state;
     double m_receivedAt = 0.0;
     quint64 m_trackGeneration = 1;
+    QByteArray m_waveform;
+    quint64 m_waveformGeneration = 0;
     std::deque<std::pair<qint64, qint64>> m_offsetWindow; // (arrival, arrival - stamp) in microseconds
     qint64 m_minOffsetUs = 0;
 };

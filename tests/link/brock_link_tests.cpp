@@ -786,6 +786,38 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(pad.status().contains("No computer plays player D"), 2000);
     }
 
+    void theWaveformOfARemoteDeckArrives()
+    {
+        QStandardPaths::setTestModeEnabled(true);
+        BrockLinkManager audio;
+        audio.setLinkMode("main");
+        audio.setEnabled(true);
+        if (!audio.enabled())
+            QSKIP("multicast unavailable in this environment");
+        QTest::qWait(30);
+        const QByteArray overview = qCompress(QByteArray("BWV2") + QByteArray::fromHex("5802") + QByteArray::fromHex("02000000")
+                                              + QByteArray(16, '\x40'));
+        audio.setWaveformProvider([&](int engine) { return engine == 0 ? overview : QByteArray(); });
+        audio.setStateProvider([](int i) -> std::optional<DeckState> {
+            if (i != 0) return std::nullopt;
+            DeckState s; s.hasTrack = true; s.title = "Song"; s.trackBpm = 120; s.tempoRatio = 1.0;
+            return s;
+        });
+        BrockLinkManager pad;
+        pad.setLinkMode("remote");
+        pad.joinGroup(audio.pairingCode());
+        pad.setEnabled(true);
+        QTRY_VERIFY_WITH_TIMEOUT(pad.remoteDecks().size() == 1, 5000);
+        auto* deck = qobject_cast<BrockLinkRemoteDeck*>(pad.remoteDecks().first().toMap().value("deck").value<QObject*>());
+        QVERIFY(deck);
+        QVERIFY(!deck->hasWaveform());
+        const QString id = audio.instanceId().toString(QUuid::WithoutBraces);
+        pad.wantWaveform(id, 0);
+        QTRY_VERIFY_WITH_TIMEOUT(deck->hasWaveform(), 5000);
+        QCOMPARE(deck->waveform(), overview);
+        pad.wantWaveform(id, 0); // already there: nothing more is asked for
+    }
+
     void pairingCodeFormatAndKeyDerivation()
     {
         const auto key = GroupKey::generate();
@@ -1026,33 +1058,22 @@ private slots:
         QCOMPARE(got.first().at(2).toLongLong(), qint64(2000));
     }
 
-    void switchingSingleAndTwoDecksKeepsTheColumn()
+    void aLonePlayerIsAlwaysAAndB()
     {
-        BrockLinkManager m; // not linked: a lone player still has slots
+        BrockLinkManager m; // not linked: nobody else shares decks
         QCOMPARE(m.localSlots(), (QVariantList{0, 1}));
         m.setPlacementFollowsMode(true);
 
-        m.setSlotBase(1);                 // choose deck B as the single player
+        // Even a remembered "deck B" choice does not matter while nobody else is connected.
+        m.setSlotBase(1);
         m.setDeckCount(1);
-        QCOMPARE(m.localSlots(), (QVariantList{1}));
-        m.setDeckCount(2);                // B becomes B + D
-        QCOMPARE(m.localSlots(), (QVariantList{1, 3}));
-        m.setDeckCount(1);                // and back to B
-        QCOMPARE(m.localSlots(), (QVariantList{1}));
-
-        m.setSlotBase(-1);                // automatic single player is A ...
         QCOMPARE(m.localSlots(), (QVariantList{0}));
-        m.setDeckCount(2);                // ... and becomes A + C
-        QCOMPARE(m.localSlots(), (QVariantList{0, 2}));
-        QCOMPARE(m.slotBase(), 0);
-
-        // Restoring saved state must not rewrite the placement.
-        m.setPlacementFollowsMode(false);
-        m.setSlotBase(2);
-        m.setDeckCount(1);
-        QCOMPARE(m.localSlots(), (QVariantList{2}));
         m.setDeckCount(2);
-        QCOMPARE(m.slotBase(), 2);
+        QCOMPARE(m.localSlots(), (QVariantList{0, 1}));
+        m.setDeckCount(4);
+        QCOMPARE(m.localSlots(), (QVariantList{0, 1, 2, 3}));
+        m.setDeckCount(1);
+        QCOMPARE(m.localSlots(), (QVariantList{0}));
     }
 
     void theTempoMasterIsVisibleAcrossTheNetwork()

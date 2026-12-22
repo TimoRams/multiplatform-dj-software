@@ -30,10 +30,13 @@ enum class ManualRole : quint8 { Auto = 0, Master = 1, Client = 2 };
 // AnalysisRequest/AnalysisOffer: the peer's analysis of that file (beat grid, cues, loops) as a
 // DeckPathRequest/DeckPathReply: which file a player of the peer (slot) has loaded right now, so a
 // computer that plays no audio can show the same deck.
+// WaveformRequest/WaveformOffer: a compact overview of the waveform of a player (slot), offered as a
+// file, so another computer can draw the master deck's waveform without having its audio file.
 // JSON object, so the file can be played without being analysed or stored in the own library.
 enum class CommandKind : quint8 {
     LoadTrack = 1, LoadResult = 2, CatalogRequest = 3, CatalogOffer = 4, FetchRequest = 5, FetchOffer = 6,
-    AnalysisRequest = 7, AnalysisOffer = 8, DeckPathRequest = 9, DeckPathReply = 10
+    AnalysisRequest = 7, AnalysisOffer = 8, DeckPathRequest = 9, DeckPathReply = 10,
+    WaveformRequest = 11, WaveformOffer = 12
 };
 
 struct Hello {
@@ -279,7 +282,7 @@ inline std::optional<Command> decodeCommand(const QByteArray& data)
     c.token = r.u64();
     c.sha256 = r.take(32);
     c.text = r.string();
-    if (!r.ok() || !r.atEnd() || c.slot >= kMaxSlots || kind < 1 || kind > 10 || c.sender.isNull())
+    if (!r.ok() || !r.atEnd() || c.slot >= kMaxSlots || kind < 1 || kind > 12 || c.sender.isNull())
         return std::nullopt;
     if (c.sha256 == QByteArray(32, '\0'))
         c.sha256.clear();

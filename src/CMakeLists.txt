@@ -257,6 +257,8 @@ target_sources(${PROJECT_NAME} PRIVATE
     link/brock/BrockLinkEngineState.cpp
     waveform/render/BeatStripItem.h
     waveform/render/BeatStripItem.cpp
+    waveform/render/LinkWaveformItem.h
+    waveform/render/LinkWaveformItem.cpp
     waveform/render/ScrollingWaveformItem.h
     waveform/render/ScrollingWaveformItem.cpp
     waveform/render/StemWaveformAnimator.h
@@ -321,6 +323,7 @@ set(BROCKDJ_QML_FILES
     src/qml/library/LinkDeckStrip.qml
     src/qml/library/LibraryWorkspaceHeader.qml
     src/qml/library/LibraryWorkspaceDecks.qml
+    src/qml/library/CompactDeckBar.qml
     src/qml/library/LibraryWorkspaceChooser.qml
     src/qml/library/LibrarySourceRail.qml
     src/qml/library/SourcePage.qml

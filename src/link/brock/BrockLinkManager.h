@@ -137,6 +137,11 @@ public:
     using DeckPathProvider = std::function<QString(int engineIndex)>;
     void setDeckPathProvider(DeckPathProvider provider) { m_deckPathProvider = std::move(provider); }
     Q_INVOKABLE void requestDeckPath(const QString& instanceId, int slot);
+    // Waveform overview of a deck of this computer (compressed, see buildWaveformOverview).
+    using WaveformProvider = std::function<QByteArray(int engineIndex)>;
+    void setWaveformProvider(WaveformProvider provider) { m_waveformProvider = std::move(provider); }
+    // Asks the owner of a remote deck for its waveform (once per track; repeated calls are cheap).
+    Q_INVOKABLE void wantWaveform(const QString& instanceId, int slot);
 
     void setKeyFile(const QString& path);
     [[nodiscard]] QString pairingCode() const { return m_group.displayCode(); }
@@ -345,7 +350,7 @@ private:
     BrockLinkTransfer* m_transfer = nullptr;
     QString m_transferText;
     double m_transferProgress = 0.0;
-    enum class DownloadKind { Load, Catalog, Fetch, Analysis };
+    enum class DownloadKind { Load, Catalog, Fetch, Analysis, Waveform };
     struct PendingLoad {
         brocklink::Command request;
         int engineIndex = -1;
@@ -386,6 +391,9 @@ private:
     CatalogProvider m_catalogProvider;
     AnalysisProvider m_analysisProvider;
     DeckPathProvider m_deckPathProvider;
+    WaveformProvider m_waveformProvider;
+    QHash<QString, quint64> m_waveformRequested; // "<peer>|<slot>" -> track generation asked for
+    QHash<QString, qint64> m_waveformAskedAt;
     QSet<QString> m_deckPathRequested; // "<peer>|<slot>"
     QSet<QString> m_analysisRequested; // "<peer>|<path>"
     QSet<QUuid> m_catalogRequested;   // peers whose catalog offer is expected

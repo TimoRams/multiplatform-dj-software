@@ -136,3 +136,10 @@ The TCP stream is not encrypted. Its protection is the single-use token, which o
 Encryption of State and TCP data, per-peer permissions, mDNS discovery and a machine readable set of test vectors. They are planned before the format is declared stable.
 
 **Analysis.** `AnalysisRequest` carries a catalog `path` in `text`; `AnalysisOffer` repeats it and offers a UTF-8 JSON object over the one-shot TCP transfer (`title`, `artist`, `album`, `genre`, `comment`, `durationSec`, `key`, `bpm`, `beats` as `{positionSec, beatInBar}` from the first audible beat on, `hotCues`, `loops`), or has `ok` false. The same rules as for `FetchRequest` apply: only catalog paths are answered, unsolicited offers are ignored. A receiver plays the file with this analysis and does not analyse it or add it to its own library.
+
+## Waveform of a deck (WaveformRequest 11 / WaveformOffer 12)
+
+A computer that shows the tempo master deck of another computer asks that computer for the waveform
+of the deck (`slot`; `text` = the receiver's track generation). The answer is the usual file offer
+(TCP, token) of a qCompress'ed overview: `"BWV2"`, points per second (u16 LE, 600), count (u32 LE),
+then 8 bytes per point: min and max (i16 LE), rms, bass, mid, treble. The receiver draws it with the same colour mapping as the deck waveform and adds the beat grid from the deck state. A request for an older track is ignored.

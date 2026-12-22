@@ -879,6 +879,12 @@ int runApplication(int argc, char *argv[])
                         return index >= 0 && index < 4 && decks[static_cast<std::size_t>(index)]
                             ? decks[static_cast<std::size_t>(index)]->trackFilePath() : QString();
                     });
+                    link->setWaveformProvider([decks = std::array<DjEngine*, 4>{
+                                                   runtime.deckA.get(), runtime.deckB.get(),
+                                                   runtime.deckC.get(), runtime.deckD.get()}](int index) -> QByteArray {
+                        return index >= 0 && index < 4 ? brocklink::buildWaveformOverview(decks[static_cast<std::size_t>(index)])
+                                                       : QByteArray();
+                    });
                     new BrockLinkMirror(link, {runtime.deckA.get(), runtime.deckB.get(),
                                                runtime.deckC.get(), runtime.deckD.get()}, link);
                     // A computer that plays no audio (remote / following a main device) is
