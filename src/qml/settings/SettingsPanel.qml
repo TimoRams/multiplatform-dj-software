@@ -3385,6 +3385,13 @@ Item {
                               : qsTr("Every computer plays through its own audio device and controller. Choose Main device on the computer that should do all the audio and MIDI; the others then follow automatically.")
                     }
                     Label {
+                        visible: linkModeCombo.currentIndex !== 0
+                        Layout.fillWidth: true
+                        wrapMode: Text.WordWrap
+                        color: UiTheme.warning
+                        text: qsTr("Work in progress: the remote audio device mode is not fully implemented yet. Some controls on the remote computer (cue, pads, loops) may not work until the main device's track has arrived there.")
+                    }
+                    Label {
                         visible: brockLinkPage.link ? brockLinkPage.link.hubName.length > 0 : false
                         Layout.fillWidth: true
                         wrapMode: Text.WordWrap
