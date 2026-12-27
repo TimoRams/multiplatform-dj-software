@@ -837,8 +837,11 @@ void TerminalUi::drawWaveform(int index, int x, int y, int w, int h, int color)
         return;
     }
     const double position = d->getVisualPosition();
-    const double startSec = position - windowSec / 2.0;
+    // The columns sit on a fixed time grid (multiples of perColumn). The view moves by whole columns,
+    // so a column always shows the same sound and nothing flickers while the track scrolls.
     const double perColumn = windowSec / w;
+    const std::int64_t startColumn = static_cast<std::int64_t>(std::floor(position / perColumn)) - w / 2;
+    const double startSec = static_cast<double>(startColumn) * perColumn;
     TrackData* track = d->getTrackData();
 
     // Beat grid lines behind the waveform
@@ -896,10 +899,12 @@ void TerminalUi::drawWaveform(int index, int x, int y, int w, int h, int color)
         const double t1 = t0 + perColumn;
         if (t1 < 0.0 || t0 > duration)
             continue;
-        const std::int64_t i0 = static_cast<std::int64_t>(std::floor(std::max(0.0, t0) * lps));
-        const std::int64_t i1 = std::max(i0, static_cast<std::int64_t>(std::ceil(t1 * lps)) - 1);
-        // Sample at most ~32 lines per column; the window can hold tens of thousands.
-        const std::int64_t stride = std::max<std::int64_t>(1, (i1 - i0 + 1) / 32);
+        // Every column covers exactly the same number of lines, sampled at fixed positions of the grid
+        // (at most ~32 per column; a window can hold tens of thousands).
+        const std::int64_t perColumnLines = std::max<std::int64_t>(1, std::llround(perColumn * lps));
+        const std::int64_t stride = std::max<std::int64_t>(1, perColumnLines / 32);
+        const std::int64_t i0 = ((startColumn + col) * perColumnLines / stride) * stride;
+        const std::int64_t i1 = i0 + perColumnLines - 1;
         double peak = 0.0, rms = 0.0, bass = 0.0, midBand = 0.0, treble = 0.0;
         int count = 0;
         for (std::int64_t i = i0; i <= i1; i += stride) {
@@ -923,7 +928,7 @@ void TerminalUi::drawWaveform(int index, int x, int y, int w, int h, int color)
         static const int kCore[2] = {214, 75};
         static const int kHigh[2] = {230, 159};
         const double trebleShare = treble / std::max(bass + midBand + treble, 1e-6);
-        const int fg = (top >= 1e-4 && trebleShare > 0.42) ? kHigh[index] : kCore[index];
+        const int fg = (top >= 1e-4 && trebleShare > 0.5) ? kHigh[index] : kCore[index];
         const int fgDim = kShell[index];
         const int core = std::clamp(static_cast<int>(std::lround(std::pow(std::clamp(rms * 1.6, 0.0, 1.0), 0.8) * halfRows / 2.0)), 0, halfRows / 2);
         const int n = std::clamp(static_cast<int>(std::lround(std::pow(std::clamp(peak, 0.0, 1.0), 0.8) * halfRows / 2.0)), peak > 0.01 ? 1 : 0, halfRows / 2);
