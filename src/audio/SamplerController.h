@@ -139,6 +139,10 @@ public:
                              double endSec = -1, double sourceBpm = 0, bool loop = false, bool sync = false,
                              const QString& name = {}, const QString& color = {}, double gain = 1);
     Q_INVOKABLE void captureDeck(int pad, int deck, int beats = 4);
+    // Fills the eight pads of the shown bank with the built-in drum synth (0 = 808, 1 = 909). With
+    // `withBeat` it also writes a simple house pattern into the sequencer. Replaces the bank's samples.
+    Q_INVOKABLE bool loadDrumKit(int kit, bool withBeat);
+    Q_INVOKABLE bool bankHasSamples() const;
     Q_INVOKABLE void setSequencerStep(int pad, int step, bool enabled);
     Q_INVOKABLE void clearSequencerPattern();
     Q_INVOKABLE void setSequencerVelocity(int pad, int step, int velocity);

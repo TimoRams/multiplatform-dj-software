@@ -2682,7 +2682,28 @@ int runApplication(int argc, char *argv[])
                                 runtime.fxManager->setWetDry(1, 0.5f);
                                 runtime.fxManager->setBeatDivision(1, 0.5f);
                                 runtime.fxManager->setUnitEnabled(1, true);
+                                if (runtime.sampler) {
+                                    runtime.sampler->loadDrumKit(0, true);
+                                    QEventLoop loading;
+                                    QTimer::singleShot(1500, &loading, &QEventLoop::quit);
+                                    loading.exec();
+                                    const auto drumSlots = runtime.sampler->slotList();
+                                    const auto drumSteps = runtime.sampler->sequencerSteps();
+                                    if (drumSlots.size() < 8 || !drumSlots[0].toMap().value("loaded").toBool()
+                                        || drumSlots[0].toMap().value("name").toString() != QStringLiteral("Kick")
+                                        || drumSteps.value(0).toList().value(4).toInt() != 127
+                                        || drumSteps.value(2).toList().value(4).toInt() != 110) {
+                                        qCritical() << "[startup-smoke] Drum kit did not load into the sampler bank";
+                                        app.exit(2);
+                                        return;
+                                    }
+                                }
                                 capture(QStringLiteral("effects-rmx-echo"));
+                                window->resize(1024, 600);
+                                capture(QStringLiteral("effects-rmx-1024x600"), nullptr, 220);
+                                window->resize(1920, 1080);
+                                capture(QStringLiteral("effects-rmx-1920x1080"));
+                                window->resize(1280, 800);
                                 runtime.fxManager->setUnitEnabled(1, false);
                             }
                             window->setProperty("activeMainTab", QStringLiteral("performance"));

@@ -1,6 +1,7 @@
 #include "audio/formats/AudioFormats.h"
 #include "SamplerController.h"
 #include "audio/AudioEngine.h"
+#include "audio/DrumKit.h"
 #include "deck/DjEngine.h"
 #include "deck/sync/DeckSync.h"
 #include "link/LinkManager.h"
@@ -402,6 +403,43 @@ void SamplerController::probeFile(const QString& path) {
         if (!reader || reader->numChannels < 1 || reader->numChannels > 2 || !std::isfinite(reader->sampleRate) || reader->sampleRate < 8000 || reader->sampleRate > 384000) return {{"error", "Select a supported mono/stereo audio file"}};
         return {{"duration", reader->lengthInSamples / reader->sampleRate}, {"name", QFileInfo(path).completeBaseName()}, {"waveform",sourceOverview(*reader)}, {"sampleRate", reader->sampleRate}};
     }));
+}
+bool SamplerController::bankHasSamples() const {
+    for (int pad = 0; pad < 8; ++pad)
+        if (!m_slots[m_bank * 8 + pad].asset.isEmpty() || m_slots[m_bank * 8 + pad].loading) return true;
+    return false;
+}
+bool SamplerController::loadDrumKit(int kit, bool withBeat) {
+    if (m_stopped) return false;
+    kit = std::clamp(kit, 0, brockdj::drums::kKits - 1);
+    const QString directory = QDir(m_directory).filePath("kits");
+    if (!QDir().mkpath(directory)) { fail("Cannot create the drum kit folder"); return false; }
+    // Render into stable files first: the sampler copies them into its own storage while loading.
+    QStringList files;
+    for (int pad = 0; pad < 8; ++pad) {
+        const QString path = QDir(directory).filePath(QString("kit%1_%2.wav").arg(kit).arg(pad));
+        if (!brockdj::drums::writeWav(path.toStdString(), brockdj::drums::render(kit, pad))) {
+            fail("Cannot write the drum kit"); return false;
+        }
+        files.append(path);
+    }
+    for (int pad = 0; pad < 8; ++pad) {
+        const auto& info = brockdj::drums::kPadInfo[pad];
+        loadFile(pad, files[pad], 0, -1, 0, false, false, QString::fromLatin1(info.name), QString::fromLatin1(info.color), info.gain);
+    }
+    if (withBeat) {
+        // 16 steps of house: kick on the beat, clap on 2 and 4, closed hats everywhere, open hat on the off-beats.
+        clearSequencerPattern();
+        const auto put = [this](int pad, std::initializer_list<int> steps, int velocity) {
+            for (const int step : steps) setSequencerVelocity(pad, step, velocity);
+        };
+        put(0, {0, 4, 8, 12}, 127);
+        put(2, {4, 12}, 110);
+        put(3, {0, 2, 4, 6, 8, 10, 12, 14}, 70);
+        put(4, {2, 6, 10, 14}, 95);
+    }
+    emit changed();
+    return true;
 }
 void SamplerController::loadFile(int pad, const QString& path, double start, double end, double bpm, bool loop, bool sync,
                                  const QString& name, const QString& color, double gain) {

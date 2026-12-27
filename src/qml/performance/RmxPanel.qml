@@ -14,6 +14,22 @@ Item {
     property real availableHeight: 600
     property bool hold: false
     property bool saveMode: false
+    // Built-in drums play through the sampler: its pads, sequencer, locks and motion all apply to them.
+    property var drums: typeof sampler !== "undefined" ? sampler : null
+    property int drumKit: 0
+    property bool drumBeat: true
+    property bool replaceArmed: false
+    readonly property var drumEntries: drums && drums.slots ? drums.slots : []
+    readonly property bool bankHasDrums: drumEntries.length >= 8 && drumEntries[0].loaded === true
+    Timer { id: replaceTimer; interval: 3000; onTriggered: root.replaceArmed = false }
+    function loadKit() {
+        if (!drums) return
+        if (drums.bankHasSamples() && !bankHasDrums && !replaceArmed) {
+            replaceArmed = true; replaceTimer.restart(); return
+        }
+        replaceArmed = false
+        drums.loadDrumKit(drumKit, drumBeat)
+    }
     property var scenes: [null, null, null, null]
 
     // The effects, grouped by character. `name` is what FxManager.setEffectType understands.
@@ -223,7 +239,7 @@ Item {
                 id: xyPad
                 objectName: "rmxPad"
                 Layout.fillWidth: true
-                Layout.preferredHeight: Math.max(UiTheme.px(280), Math.min(UiTheme.px(460), root.availableHeight - UiTheme.px(230)))
+                Layout.preferredHeight: Math.max(UiTheme.px(200), Math.min(UiTheme.px(760), root.availableHeight - UiTheme.px(440)))
                 color: UiTheme.displayBackground
                 radius: UiTheme.controlRadius
                 border.width: root.engaged || root.touching ? 2 : 1
@@ -312,20 +328,148 @@ Item {
                 Text { text: qsTr("BEAT"); color: UiTheme.textSecondary; font.pixelSize: 11 }
                 Repeater {
                     model: root.divisions
-                    Button {
+                    Rectangle {
                         required property var modelData
                         required property int index
                         objectName: "rmxBeat" + index
+                        readonly property bool selected: root.nearestDivision(root.division) === index
+                        readonly property bool usable: !!root.manager && root.hasEffect && !root.touching
                         Layout.fillWidth: true
-                        Layout.minimumWidth: 0
-                        text: modelData.label
-                        variant: "outline"
-                        accentColor: root.accent
-                        checked: root.nearestDivision(root.division) === index
-                        enabled: !!root.manager && root.hasEffect && !root.touching
-                        onClicked: {
-                            root.manager.setBeatDivision(root.unit, modelData.value)
-                            root.manager.setSyncEnabled(root.unit, true)
+                        Layout.preferredWidth: UiTheme.px(48)
+                        Layout.minimumWidth: UiTheme.px(28)
+                        Layout.preferredHeight: UiTheme.touchTarget
+                        radius: UiTheme.controlRadius
+                        color: selected ? Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.30)
+                            : (beatMouse.pressed ? UiTheme.controlPressed : UiTheme.panelDeep)
+                        border.width: selected ? 2 : 1
+                        border.color: selected ? root.accent : UiTheme.borderSubtle
+                        opacity: usable ? 1 : 0.5
+                        Text {
+                            anchors.centerIn: parent
+                            text: modelData.label
+                            color: parent.selected ? UiTheme.textPrimary : UiTheme.textSecondary
+                            font.pixelSize: 12; font.family: UiTheme.numericFontFamily
+                        }
+                        MouseArea {
+                            id: beatMouse
+                            anchors.fill: parent
+                            enabled: parent.usable
+                            onClicked: {
+                                root.manager.setBeatDivision(root.unit, modelData.value)
+                                root.manager.setSyncEnabled(root.unit, true)
+                            }
+                        }
+                    }
+                }
+            }
+            // ── Drums: built-in synth voices played through the sampler ──
+            ColumnLayout {
+                id: drumSection
+                objectName: "rmxDrums"
+                Layout.fillWidth: true
+                spacing: UiTheme.px(6)
+                Flow {
+                    Layout.fillWidth: true
+                    spacing: UiTheme.px(6)
+                    Text { text: qsTr("DRUMS"); height: UiTheme.px(28); verticalAlignment: Text.AlignVCenter; color: UiTheme.textSecondary; font.pixelSize: 11; font.weight: Font.DemiBold; font.letterSpacing: 1 }
+                    Repeater {
+                        model: 4
+                        Rectangle {
+                            required property int index
+                            objectName: "rmxBank" + index
+                            readonly property bool selected: !!root.drums && root.drums.bank === index
+                            width: UiTheme.px(34); height: UiTheme.px(28)
+                            radius: UiTheme.controlRadius
+                            color: selected ? UiTheme.controlSelected : UiTheme.panelDeep
+                            border.width: 1; border.color: selected ? UiTheme.focus : UiTheme.borderSubtle
+                            Text { anchors.centerIn: parent; text: "ABCD"[index]; color: parent.selected ? UiTheme.textPrimary : UiTheme.textSecondary; font.pixelSize: 12 }
+                            MouseArea { anchors.fill: parent; onClicked: if (root.drums) root.drums.bank = index }
+                        }
+                    }
+                    Repeater {
+                        model: ["808", "909"]
+                        Rectangle {
+                            required property string modelData
+                            required property int index
+                            objectName: "rmxKit" + modelData
+                            readonly property bool selected: root.drumKit === index
+                            width: UiTheme.px(48); height: UiTheme.px(28)
+                            radius: UiTheme.controlRadius
+                            color: selected ? UiTheme.controlSelected : UiTheme.panelDeep
+                            border.width: 1; border.color: selected ? UiTheme.focus : UiTheme.borderSubtle
+                            Text { anchors.centerIn: parent; text: modelData; color: parent.selected ? UiTheme.textPrimary : UiTheme.textSecondary; font.pixelSize: 12 }
+                            MouseArea { anchors.fill: parent; onClicked: root.drumKit = index }
+                        }
+                    }
+                    Rectangle {
+                        objectName: "rmxKitBeat"
+                        width: UiTheme.px(76); height: UiTheme.px(28)
+                        radius: UiTheme.controlRadius
+                        color: root.drumBeat ? UiTheme.controlSelected : UiTheme.panelDeep
+                        border.width: 1; border.color: root.drumBeat ? UiTheme.focus : UiTheme.borderSubtle
+                        Text { anchors.centerIn: parent; text: qsTr("+ BEAT"); color: root.drumBeat ? UiTheme.textPrimary : UiTheme.textSecondary; font.pixelSize: 12 }
+                        MouseArea { anchors.fill: parent; onClicked: root.drumBeat = !root.drumBeat }
+                    }
+                    Rectangle {
+                        objectName: "rmxLoadKit"
+                        width: UiTheme.px(150); height: UiTheme.px(28)
+                        radius: UiTheme.controlRadius
+                        color: root.replaceArmed ? UiTheme.dangerFill : UiTheme.panelRaised
+                        border.width: 1; border.color: root.replaceArmed ? UiTheme.error : UiTheme.borderStrong
+                        Text {
+                            anchors.centerIn: parent
+                            text: root.replaceArmed ? qsTr("TAP AGAIN: REPLACE") : (root.bankHasDrums ? qsTr("RELOAD KIT") : qsTr("LOAD KIT"))
+                            color: UiTheme.textPrimary; font.pixelSize: 12; font.weight: Font.DemiBold
+                        }
+                        MouseArea { anchors.fill: parent; enabled: !!root.drums; onClicked: root.loadKit() }
+                    }
+                    Rectangle {
+                        objectName: "rmxSeq"
+                        readonly property bool running: !!root.drums && root.drums.sequencerEnabled
+                        width: UiTheme.px(70); height: UiTheme.px(28)
+                        radius: UiTheme.controlRadius
+                        color: running ? UiTheme.dangerFill : UiTheme.panelRaised
+                        border.width: 1; border.color: running ? UiTheme.error : UiTheme.borderStrong
+                        Text { anchors.centerIn: parent; text: parent.running ? qsTr("■ STOP") : qsTr("▶ PLAY"); color: UiTheme.textPrimary; font.pixelSize: 12; font.weight: Font.DemiBold }
+                        MouseArea { anchors.fill: parent; enabled: !!root.drums; onClicked: root.drums.sequencerEnabled = !root.drums.sequencerEnabled }
+                    }
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: UiTheme.px(6)
+                    Repeater {
+                        model: 8
+                        Rectangle {
+                            id: drumPad
+                            required property int index
+                            readonly property var entry: root.drumEntries[index] || ({})
+                            readonly property bool loaded: entry.loaded === true
+                            readonly property bool playing: entry.transportState === "PLAYING"
+                            readonly property color tone: entry.color ? entry.color : UiTheme.borderStrong
+                            objectName: "rmxDrum" + index
+                            Layout.fillWidth: true
+                            Layout.preferredWidth: UiTheme.px(60)
+                            Layout.minimumWidth: UiTheme.px(40)
+                            Layout.preferredHeight: UiTheme.px(64)
+                            radius: UiTheme.controlRadius
+                            color: playing ? Qt.rgba(tone.r, tone.g, tone.b, 0.65)
+                                : (drumMouse.pressed ? Qt.rgba(tone.r, tone.g, tone.b, 0.40) : (loaded ? Qt.rgba(tone.r, tone.g, tone.b, 0.16) : UiTheme.panelDeep))
+                            border.width: playing ? 2 : 1
+                            border.color: loaded ? tone : UiTheme.borderSubtle
+                            Text {
+                                anchors.fill: parent; anchors.margins: UiTheme.px(3)
+                                text: drumPad.loaded ? drumPad.entry.name : qsTr("empty")
+                                horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                                wrapMode: Text.WordWrap; elide: Text.ElideRight
+                                color: drumPad.loaded ? UiTheme.textPrimary : UiTheme.textSubtle
+                                font.pixelSize: 12; font.weight: Font.DemiBold
+                            }
+                            MouseArea {
+                                id: drumMouse
+                                anchors.fill: parent
+                                enabled: drumPad.loaded
+                                onPressed: root.drums.trigger(drumPad.index)
+                            }
                         }
                     }
                 }

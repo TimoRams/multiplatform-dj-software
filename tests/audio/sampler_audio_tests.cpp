@@ -1,3 +1,4 @@
+#include "audio/DrumKit.h"
 #include "audio/SamplerAudioEngine.h"
 #include "audio/SamplerMidiPickup.h"
 #include <chrono>
@@ -337,6 +338,34 @@ int main() {
         while (frames < 384002) renderCount(std::min(1024, 384002 - frames));
         require(sequencer.sequencerBank() == 1, "queued change completes after handover without restarting the pattern");
     }
+    {
+        // Built-in drum synth: every voice exists, is finite, normalised, and sounds like what it is called.
+        namespace drums = brockdj::drums;
+        auto crossings = [](const std::vector<float>& x, std::size_t count) {
+            int zero = 0;
+            for (std::size_t i = 1; i < std::min(count, x.size()); ++i) if ((x[i - 1] < 0) != (x[i] < 0)) ++zero;
+            return zero;
+        };
+        bool allFine = true;
+        for (int kit = 0; kit < drums::kKits; ++kit)
+            for (int pad = 0; pad < drums::kPads; ++pad) {
+                const auto voice = drums::render(kit, pad);
+                float peak = 0; bool finite = true;
+                for (const float v : voice) { finite &= std::isfinite(v); peak = std::max(peak, std::abs(v)); }
+                allFine &= finite && voice.size() > 2000 && peak > 0.85f && peak <= 0.91f && std::abs(voice.back()) < 0.01f;
+            }
+        require(allFine, "every drum voice of both kits is finite, normalised and ends silent");
+        const auto kick = drums::render(0, 0), hat = drums::render(0, 3), kick909 = drums::render(1, 0);
+        require(crossings(kick, 8000) < 60 && crossings(hat, 4000) > 300,
+                "the kick is a low tone and the hat is bright noise");
+        require(drums::render(0, 0) == kick && kick909 != kick && kick909.size() < kick.size(),
+                "rendering is deterministic and the 909 kick is tighter than the 808");
+        require(drums::render(0, 4).size() > drums::render(0, 3).size() * 3, "the open hat rings longer than the closed hat");
+        const std::string wav = "/tmp/brockdj_drum_test.wav";
+        require(drums::writeWav(wav, kick), "a drum voice can be written as a WAV file");
+        std::remove(wav.c_str());
+    }
+
     {
         // Electribe-style step locks and the motion sequence, rendered offline at 120 BPM (one step = 6000 samples).
         using Engine = SamplerAudioEngine;
