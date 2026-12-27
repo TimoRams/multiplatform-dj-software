@@ -86,6 +86,7 @@ Rectangle {
 
     readonly property var viewToggleDefinitions: [
         { label: "Scrolling Waveforms", propertyName: "showWaveforms", defaultOn: true },
+        { label: "Two Windows (2 Players)", propertyName: "dualScreenEnabled", defaultOn: false },
         { label: "Single Player", propertyName: "singlePlayerMode", defaultOn: false },
         { label: "Beat Strips", propertyName: "showBeatStrips", defaultOn: true },
         { label: "Development Controls", propertyName: "showDevelopmentControls", defaultOn: false },

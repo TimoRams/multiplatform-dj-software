@@ -2867,6 +2867,9 @@ Rectangle {
     Connections {
         target: parameterStore
         function onParameterChanged(id, value) {
+            // Dual-screen mode: the select wheel and library buttons drive the screen used last.
+            if (id.indexOf("library_") === 0 && window && window.isActiveScreen === false)
+                return
             if (!libraryRoot.visible) {
                 if (id === "library_browse" && value !== 0
                         && (!window || !window.sourcePageActive)) {
@@ -3118,10 +3121,10 @@ Rectangle {
 
         Text {
             anchors.centerIn: parent
-            visible: !previewImage.visible && !!previewCell.trackPath
-            text: qsTr("Preview")
-            color: libraryRoot.textSecond
-            font.pixelSize: window.sp(10)
+            visible: !previewImage.visible && !!previewCell.trackPath && !previewCell.analyzed
+            text: qsTr("Not analyzed")
+            color: Design.UiTheme.textMuted
+            font.pixelSize: window.sp(11)
         }
 
         Item {
@@ -5523,6 +5526,8 @@ Rectangle {
                                 visible: count > 0
                                 Layout.fillWidth: true
                                 Layout.preferredHeight: Math.min(count * 30, Math.max(90, libraryRoot.height * 0.4))
+                                // A squeezed list would run under the eject button below it.
+                                Layout.minimumHeight: Math.min(count * 30, 90)
                                 model: libraryRoot.buildWorkspaceUsbTree(driveRow.playlists, driveRow.folders)
                                 clip: true
                                 interactive: contentHeight > height
@@ -5537,6 +5542,8 @@ Rectangle {
                                     objectName: "drivePlaylist"
                                     width: driveLists.width - 6
                                     height: 30
+                                    topPadding: 0
+                                    bottomPadding: 0
                                     leftPadding: 5 + Math.min(6, entry.depth) * 12
                                     rightPadding: 6
                                     Accessible.name: entry.name
@@ -9165,6 +9172,22 @@ Rectangle {
                         visible: workspaceInspector.hasSelection
                         color: Design.UiTheme.borderSubtle
                     }
+                    // Library entries of local tracks can be edited here. USB and file entries stay read-only.
+                    TrackEditorPanel {
+                        id: trackEditor
+                        Layout.fillWidth: true
+                        visible: workspaceInspector.hasSelection && active
+                            && !libraryRoot.isExternalTrack(workspaceInspector.trackId)
+                        db: typeof libraryDb !== "undefined" ? libraryDb : null
+                        trackId: workspaceInspector.trackId
+                        track: workspaceInspector.track
+                    }
+                    Rectangle {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 1
+                        visible: trackEditor.visible
+                        color: Design.UiTheme.borderSubtle
+                    }
                     Repeater {
                         model: [
                             { label: "BPM", value: workspaceInspector.track.bpm > 0
@@ -9172,9 +9195,9 @@ Rectangle {
                             { label: qsTr("Key"), value: workspaceInspector.track.key },
                             { label: qsTr("Length"), value: workspaceInspector.track.durationSec > 0
                                 ? libraryRoot.formatPreviewTime(workspaceInspector.track.durationSec) : "" },
-                            { label: qsTr("Genre"), value: workspaceInspector.track.genre },
-                            { label: qsTr("Album"), value: workspaceInspector.track.album },
-                            { label: qsTr("Rating"), value: workspaceInspector.track.rating > 0
+                            { label: qsTr("Genre"), edited: true, value: workspaceInspector.track.genre },
+                            { label: qsTr("Album"), edited: true, value: workspaceInspector.track.album },
+                            { label: qsTr("Rating"), edited: true, value: workspaceInspector.track.rating > 0
                                 ? "★".repeat(Math.min(5, workspaceInspector.track.rating)) : "" },
                             { label: qsTr("Bitrate"), value: workspaceInspector.track.bitrateKbps > 0
                                 ? workspaceInspector.track.bitrateKbps + " kbps" : "" },
@@ -9184,9 +9207,9 @@ Rectangle {
                                 ? libraryRoot.formatHistoryDate(workspaceInspector.track.lastPlayed) : "" },
                             { label: qsTr("Added"), value: workspaceInspector.track.dateAdded > 0
                                 ? libraryRoot.formatHistoryDate(workspaceInspector.track.dateAdded) : "" },
-                            { label: qsTr("Comment"), value: workspaceInspector.track.comment },
+                            { label: qsTr("Comment"), edited: true, value: workspaceInspector.track.comment },
                             { label: qsTr("File"), value: workspaceInspector.track.usbPathRecovery || workspaceInspector.track.loadIssue }
-                        ].filter(field => !!field.value)
+                        ].filter(field => !!field.value && !(trackEditor.visible && field.edited))
                         RowLayout {
                             required property var modelData
                             Layout.fillWidth: true

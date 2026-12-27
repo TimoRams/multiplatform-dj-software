@@ -159,7 +159,8 @@ PhraseKind phraseKindFromLabel(const char* label) noexcept
     if (std::strcmp(label, "MediumEnergy") == 0 || std::strcmp(label, "Verse") == 0
         || std::strcmp(label, "Build") == 0)
         return PhraseKind::Medium;
-    if (std::strcmp(label, "HighEnergy") == 0 || std::strcmp(label, "Drop") == 0)
+    if (std::strcmp(label, "HighEnergy") == 0 || std::strcmp(label, "Drop") == 0
+        || std::strcmp(label, "Chorus") == 0)
         return PhraseKind::High;
     return PhraseKind::Unknown;
 }

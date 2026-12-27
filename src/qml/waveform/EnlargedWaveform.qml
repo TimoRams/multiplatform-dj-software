@@ -526,18 +526,34 @@ Item {
             Component.onDestruction: resetGesture()
         }
 
-        WheelHandler {
-            acceptedModifiers: Qt.ControlModifier
-            onWheel: (event) => {
-                if (!root.zoomController) {
-                    event.accepted = false
+        // Mouse wheel and touchpad scrolling zoom the waveform. This is a MouseArea and not a
+        // WheelHandler because a handler only accepts the device types it knows, and some
+        // systems report touchpads as "unknown". It takes no buttons, so dragging is unaffected.
+        MouseArea {
+            id: zoomWheel
+            objectName: "waveformZoomWheel"
+            anchors.fill: scrubArea
+            acceptedButtons: Qt.NoButton
+            property real pending: 0
+            onWheel: wheel => {
+                if (!root.zoomController || (wheel.angleDelta.y === 0 && wheel.pixelDelta.y === 0)) {
+                    wheel.accepted = false
                     return
                 }
-                if (event.angleDelta.y > 0)
-                    root.zoomController.zoomIn()
-                else if (event.angleDelta.y < 0)
-                    root.zoomController.zoomOut()
-                event.accepted = true
+                // A touchpad reports pixels (40 px per step); a wheel reports 120 per notch.
+                const step = wheel.pixelDelta.y !== 0 ? wheel.pixelDelta.y * 3 : wheel.angleDelta.y
+                // A change of direction starts a new gesture.
+                if (pending * step < 0)
+                    pending = 0
+                pending += step
+                while (Math.abs(pending) >= 120) {
+                    if (pending > 0)
+                        root.zoomController.zoomIn()
+                    else
+                        root.zoomController.zoomOut()
+                    pending -= pending > 0 ? 120 : -120
+                }
+                wheel.accepted = true
             }
         }
 

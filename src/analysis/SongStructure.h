@@ -45,6 +45,7 @@ inline constexpr std::string_view kBuild = "Build";
 inline constexpr std::string_view kDrop = "Drop";
 inline constexpr std::string_view kBreakdown = "Breakdown";
 inline constexpr std::string_view kOutro = "Outro";
+inline constexpr std::string_view kChorus = "Chorus";
 inline constexpr std::string_view kSection = "Section";
 inline constexpr std::string_view kSilence = "Silence";
 
@@ -54,7 +55,8 @@ inline constexpr double kMaxBuildSec = 48.0;
 [[nodiscard]] inline bool isSongPartLabel(std::string_view label) noexcept
 {
     return label == kIntro || label == kVerse || label == kBuild || label == kDrop
-        || label == kBreakdown || label == kOutro || label == kSilence || label == kSection;
+        || label == kBreakdown || label == kOutro || label == kSilence || label == kSection
+        || label == kChorus;
 }
 
 // Energy labels written by the original phrase analyser.
@@ -75,6 +77,7 @@ inline constexpr double kMaxBuildSec = 48.0;
     if (label == kDrop) return "#E0533D";
     if (label == kBreakdown) return "#8B67C2";
     if (label == kOutro) return "#3F6A9E";
+    if (label == kChorus) return "#D9822B";
     if (label == kSection) return "#687786";
     if (label == kSilence) return "#555555";
     return "#808080";

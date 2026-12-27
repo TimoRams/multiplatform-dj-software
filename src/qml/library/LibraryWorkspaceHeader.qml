@@ -52,7 +52,8 @@ Rectangle {
     readonly property real duration: hasTrack ? deck.trackDurationSec : 0
     readonly property bool compact: width < 720
     readonly property bool stacked: false
-    readonly property int panelGap: dense ? UiTheme.space2 : UiTheme.space4
+    // Panels touch: a negative gap lets neighbouring 1 px borders overlap into a single line.
+    readonly property int panelGap: -UiTheme.dividerWidth
     readonly property int panelInset: dense ? UiTheme.space2 : UiTheme.space4
     readonly property real positionSec: hasTrack ? duration * deck.progress : 0
     readonly property var songParts: hasTrack ? (deck.currentSegments || []) : []
@@ -254,10 +255,10 @@ Rectangle {
     ColumnLayout {
         id: headerLayout
         anchors.fill: parent
-        anchors.leftMargin: UiTheme.space4
-        anchors.rightMargin: UiTheme.space4
+        anchors.leftMargin: 0
+        anchors.rightMargin: 0
         anchors.topMargin: 0
-        anchors.bottomMargin: header.primary || header.dense ? UiTheme.space3 : 0
+        anchors.bottomMargin: 0
         spacing: header.panelGap
 
         RowLayout {
@@ -752,18 +753,34 @@ Rectangle {
                             onVisibleChanged: if (!visible) releaseDeck()
                             onEnabledChanged: if (!enabled) releaseDeck()
                         }
-                        WheelHandler {
-                            acceptedModifiers: Qt.ControlModifier
-                            onWheel: event => {
-                                if (!header.zoomController) {
-                                    event.accepted = false
+                        // Mouse wheel and touchpad scrolling zoom the waveform. This is a MouseArea and not a
+                        // WheelHandler because a handler only accepts the device types it knows, and some
+                        // systems report touchpads as "unknown". It takes no buttons, so dragging is unaffected.
+                        MouseArea {
+                            id: zoomWheel
+                            objectName: "waveformZoomWheel"
+                            anchors.fill: parent
+                            acceptedButtons: Qt.NoButton
+                            property real pending: 0
+                            onWheel: wheel => {
+                                if (!header.zoomController || (wheel.angleDelta.y === 0 && wheel.pixelDelta.y === 0)) {
+                                    wheel.accepted = false
                                     return
                                 }
-                                if (event.angleDelta.y > 0)
-                                    header.zoomController.zoomIn()
-                                else if (event.angleDelta.y < 0)
-                                    header.zoomController.zoomOut()
-                                event.accepted = event.angleDelta.y !== 0
+                                // A touchpad reports pixels (40 px per step); a wheel reports 120 per notch.
+                                const step = wheel.pixelDelta.y !== 0 ? wheel.pixelDelta.y * 3 : wheel.angleDelta.y
+                                // A change of direction starts a new gesture.
+                                if (pending * step < 0)
+                                    pending = 0
+                                pending += step
+                                while (Math.abs(pending) >= 120) {
+                                    if (pending > 0)
+                                        header.zoomController.zoomIn()
+                                    else
+                                        header.zoomController.zoomOut()
+                                    pending -= pending > 0 ? 120 : -120
+                                }
+                                wheel.accepted = true
                             }
                         }
                     }
@@ -1200,7 +1217,6 @@ Rectangle {
                     visible: header.dense
                     Layout.fillHeight: true
                     Layout.preferredWidth: header.width >= 1000 ? 172 : 142
-                    radius: UiTheme.controlRadius
                     color: UiTheme.surface
                     border.color: UiTheme.borderSubtle
 

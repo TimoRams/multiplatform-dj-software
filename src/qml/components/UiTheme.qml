@@ -121,7 +121,8 @@ QtObject {
     readonly property int performancePadSize: px(34)
 
     // Prepare workspace tokens (additive; other workspaces do not use them).
-    readonly property int cardRadius: px(8)
+    // Large parts (panels, cards, deck blocks) are square and meet at 1 px lines; only controls are rounded.
+    readonly property int cardRadius: 0
     readonly property int rowHeight: px(32)
     readonly property int toolbarRowHeight: px(32)
     readonly property int controlHeightPrepare: px(32)

@@ -152,10 +152,8 @@ Item {
         visible: player.dual && !player.expanded && !!mixer
         width: 36
         anchors.right: parent.right
-        anchors.rightMargin: UiTheme.space4
         y: UiTheme.toolbarHeight + player.panelGap
-        height: Math.max(0, splitter.y - UiTheme.space3 - y)
-        radius: UiTheme.cardRadius
+        height: Math.max(0, splitter.y - y + UiTheme.dividerWidth)
         color: UiTheme.surface
         border.color: UiTheme.borderSubtle
 

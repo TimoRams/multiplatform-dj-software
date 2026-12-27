@@ -8,6 +8,8 @@
 #include "deck/DjEngine.h"
 #include "audio/AudioEngine.h"
 #include "SettingsManager.h"
+#include "DualScreenController.h"
+#include "TerminalUi.h"
 #include "MixerControl.h"
 #include "controllers/ControllerIntegrationManager.h"
 #include "fx/FxManager.h"
@@ -95,6 +97,12 @@ void performExitTeardown(ApplicationRuntime& runtime, bool manualBackup)
         }
     }
 
+    // The second window of the dual-screen mode goes first; it uses the same decks and library.
+    if (runtime.terminalUi)
+        runtime.terminalUi->stop();
+    if (runtime.dualScreen)
+        runtime.dualScreen->shutdown();
+
     for (DjEngine* deck : {runtime.deckA.get(), runtime.deckB.get(),
                            runtime.deckC.get(), runtime.deckD.get()}) {
         if (deck)
@@ -181,6 +189,7 @@ void shutdownApplication(ApplicationRuntime& runtime)
 
     if (runtime.engine) {
         Q_ASSERT(QThread::currentThread() == runtime.engine->thread());
+        runtime.dualScreen.reset();
         clearQmlContextProperties(*runtime.engine);
         runtime.engine->clearComponentCache();
         const auto qmlRoots = runtime.engine->rootObjects();

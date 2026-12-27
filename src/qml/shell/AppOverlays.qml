@@ -108,6 +108,9 @@ Item {
                 loadingIndicator.activeStage = loadingIndicator.startupStages.length - 1
                 loadingIndicator.stageProgress = 1.0
                 mainLayout.visible = true
+                // The second window of the dual-screen mode shows no welcome or recovery notices.
+                if (window.secondaryScreen)
+                    return
                 if (typeof appConfig !== "undefined" && appConfig && !appConfig.firstRunCompleted)
                     root.welcomeActive = true
                 if (typeof libraryDb !== "undefined" && libraryDb && libraryDb.recoveryWarningNeeded)

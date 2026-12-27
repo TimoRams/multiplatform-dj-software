@@ -1,5 +1,7 @@
 #include "ApplicationBootstrap.h"
 #include "ApplicationLifecycle.h"
+#include "DualScreenController.h"
+#include "TerminalUi.h"
 #include "audio/SamplerController.h"
 #include "app/AutomixController.h"
 #include "app/MidiClockController.h"
@@ -263,8 +265,13 @@ int runApplication(int argc, char *argv[])
 {
     bool startupCloseSmoke = false;
     bool startupEarlyCloseSmoke = false;
+    bool terminalMode = false;
     for (int i = 1; i < argc; ++i) {
         const QString argument = QString::fromLocal8Bit(argv[i]);
+        if (argument == QStringLiteral("--tui") || argument == QStringLiteral("--terminal")) {
+            terminalMode = true;
+            continue;
+        }
         if (argument == QStringLiteral("--startup-close-smoke")
             || argument == QStringLiteral("--ci-startup-smoke-test")) {
             startupCloseSmoke = true;
@@ -277,6 +284,23 @@ int runApplication(int argc, char *argv[])
     }
     const bool startupFlx10Smoke = startupCloseSmoke && !startupEarlyCloseSmoke
         && qEnvironmentVariableIntValue("BROCKDJ_SMOKE_FLX10") == 1;
+
+    if (terminalMode && !startupCloseSmoke) {
+        if (!TerminalUi::supported()) {
+            std::fprintf(stderr, "BrockDJ --tui needs an interactive terminal (stdin and stdout must be a terminal).\n");
+            return 2;
+        }
+        // The terminal belongs to the interface: everything the program logs goes to a file.
+        const QString logDirectory = QDir::homePath() + QStringLiteral("/.cache/BrockDJ");
+        QDir().mkpath(logDirectory);
+        const QByteArray logPath = (logDirectory + QStringLiteral("/tui.log")).toLocal8Bit();
+        if (!std::freopen(logPath.constData(), "w", stderr) || !std::freopen(logPath.constData(), "a", stdout))
+            return 2;
+        qputenv("QT_QPA_PLATFORM", "offscreen");
+        qputenv("QT_QUICK_BACKEND", "software");
+        qunsetenv("QSG_RHI_BACKEND");
+        qputenv("BROCKDJ_RHI_BACKEND", "auto");
+    }
 
     std::unique_ptr<QTemporaryDir> startupSmokeDirectory;
     if (startupCloseSmoke) {
@@ -355,6 +379,8 @@ int runApplication(int argc, char *argv[])
     // Set the application default through the API before that point.
     QGuiApplication::setHighDpiScaleFactorRoundingPolicy(Qt::HighDpiScaleFactorRoundingPolicy::RoundPreferFloor);
     QGuiApplication app(argc, argv);
+    if (terminalMode)
+        app.setQuitOnLastWindowClosed(false);   // the window is hidden once the terminal interface runs
     const bool renderDiagnostics = renderDiagnosticsEnabled();
     if (renderDiagnostics) {
         QString requestedRhi = qEnvironmentVariable("BROCKDJ_RHI_BACKEND").trimmed();
@@ -710,6 +736,9 @@ int runApplication(int argc, char *argv[])
         engine, QmlContextProperty::LibraryCover, runtime.libraryCoverService.get());
 
     const auto url = QUrl(u"qrc:/DJSoftware/src/qml/main.qml"_s);
+    runtime.dualScreen = std::make_unique<DualScreenController>(&engine, url, &settingsManager);
+    ApplicationLifecycle::setQmlContextProperty(
+        engine, QmlContextProperty::DualScreen, runtime.dualScreen.get());
     bool startupSmokeReady = false;
     std::atomic_bool startupSoftwareFrameRendered{false};
     QObject::connect(&engine, &QQmlApplicationEngine::objectCreated,
@@ -783,6 +812,8 @@ int runApplication(int argc, char *argv[])
                 engine, QmlContextProperty::DeckC, runtime.deckC.get());
             ApplicationLifecycle::setQmlContextProperty(
                 engine, QmlContextProperty::DeckD, runtime.deckD.get());
+            if (runtime.dualScreen)
+                runtime.dualScreen->setDecks(runtime.deckA.get(), runtime.deckB.get());
 
             if (runtime.brockLink && runtime.settingsManager) {
                 auto* link = runtime.brockLink.get();
@@ -1416,6 +1447,40 @@ int runApplication(int argc, char *argv[])
                 runtime.appConfig->completeFirstRun(false);
             if (runtime.rootObjectForStartup)
                 runtime.rootObjectForStartup->setProperty("startupReady", true);
+            if (terminalMode && !startupCloseSmoke && runtime.rootObjectForStartup) {
+                runtime.rootObjectForStartup->setProperty("headless", true);
+                if (runtime.libraryTableModel)
+                    runtime.libraryTableModel->refresh();
+                TerminalUiServices services;
+                services.decks = {runtime.deckA.get(), runtime.deckB.get(), runtime.deckC.get(), runtime.deckD.get()};
+                services.parameters = runtime.parameterStore.get();
+                services.mixer = runtime.mixerControl.get();
+                services.library = runtime.libraryTableModel.get();
+                services.fx = runtime.fxManager.get();
+                services.sampler = runtime.sampler.get();
+                services.settings = runtime.settingsManager;
+                services.quit = [&runtime] {
+                    QTimer::singleShot(0, QCoreApplication::instance(), [&runtime] {
+                        // Qt 6 quit() closes the windows and main.qml answers that with its exit prompt.
+                        for (QWindow* window : QGuiApplication::allWindows())
+                            window->setProperty("allowDirectClose", true);
+                        if (runtime.terminalUi)
+                            runtime.terminalUi->stop();
+                        if (runtime.exitGate)
+                            runtime.exitGate->finalizeExit(false);
+                        else
+                            QCoreApplication::quit();
+                    });
+                };
+                runtime.terminalUi = std::make_unique<TerminalUi>(std::move(services));
+                if (!runtime.terminalUi->start(true)) {
+                    runtime.terminalUi.reset();
+                    qCritical() << "[tui] Could not take over the terminal";
+                    QCoreApplication::exit(2);
+                } else if (auto* window = qobject_cast<QWindow*>(runtime.rootObjectForStartup.data())) {
+                    window->hide();     // nothing is drawn in a window any more
+                }
+            }
             if (startupCloseSmoke) {
                 startupSmokeReady = true;
                 qInfo() << "[startup-smoke] Runtime ready; closing initialized root";
@@ -2606,6 +2671,139 @@ int runApplication(int argc, char *argv[])
                             window->setProperty("fourDeckMode", false);
                             QMetaObject::invokeMethod(window, "setAllInOneMode", Q_ARG(QVariant, QVariant(true)));
                             capture(QStringLiteral("aio-performance"));
+                            // Terminal interface: built in memory, driven with real mouse/keyboard byte sequences.
+                            {
+                                TerminalUiServices services;
+                                services.decks = {runtime.deckA.get(), runtime.deckB.get(), runtime.deckC.get(), runtime.deckD.get()};
+                                services.parameters = runtime.parameterStore.get();
+                                services.mixer = runtime.mixerControl.get();
+                                services.library = runtime.libraryTableModel.get();
+                                services.fx = runtime.fxManager.get();
+                                services.sampler = runtime.sampler.get();
+                                services.settings = runtime.settingsManager;
+                                TerminalUi tui(std::move(services));
+                                tui.setFixedSize(120, 38);
+                                const auto fail = [&](const char* what) {
+                                    std::fprintf(stderr, "[startup-smoke] Terminal UI: %s\n%s\n", what, qPrintable(tui.frameString()));
+                                    app.exit(2);
+                                };
+                                if (!tui.start(false)) { fail("did not start"); return; }
+                                tui.renderFrame();
+                                for (const char* label : {"DECK 1", "DECK 2", "MIXER", "BEAT FX", "CROSSFADER", "KEYLOCK", "LOOP IN", "HOT CUE"})
+                                    if (tui.find(QString::fromLatin1(label)).x() < 0) { fail(label); return; }
+                                // SGR mouse press + release, exactly as a terminal sends it
+                                const auto sgrClick = [&](int column, int row, int button = 0) {
+                                    tui.feedInput(QStringLiteral("\x1b[<%1;%2;%3M\x1b[<%1;%2;%3m").arg(button).arg(column + 1).arg(row + 1).toUtf8());
+                                };
+                                DjEngine* deckOne = runtime.deckA.get();
+                                const bool keyBefore = deckOne->property("keylock").toBool();
+                                const QPoint keylock = tui.find(QStringLiteral("KEYLOCK"));
+                                sgrClick(keylock.x() + 2, keylock.y());
+                                if (deckOne->property("keylock").toBool() == keyBefore) { fail("click on KEYLOCK did not toggle the key lock"); return; }
+                                sgrClick(keylock.x() + 2, keylock.y());
+                                if (deckOne->property("keylock").toBool() != keyBefore) { fail("second click on KEYLOCK did not toggle back"); return; }
+                                // Crossfader: click at the far right, right click resets
+                                const QPoint cross = tui.find(QStringLiteral("CROSSFADER"));
+                                sgrClick(cross.x() + 22, cross.y() + 1);
+                                if (runtime.parameterStore->getParameter(QStringLiteral("crossfader")) < 0.85f) { fail("click at the right of the crossfader did not move it"); return; }
+                                sgrClick(cross.x() + 22, cross.y() + 1, 2);
+                                if (std::abs(runtime.parameterStore->getParameter(QStringLiteral("crossfader")) - 0.5f) > 0.01f) { fail("right click did not reset the crossfader"); return; }
+                                // Wheel over the crossfader
+                                tui.feedInput(QStringLiteral("\x1b[<65;%1;%2M").arg(cross.x() + 11).arg(cross.y() + 2).toUtf8());
+                                if (!(runtime.parameterStore->getParameter(QStringLiteral("crossfader")) < 0.49f)) { fail("wheel did not move the crossfader"); return; }
+                                // Pad mode and keyboard
+                                const QPoint loopMode = tui.find(QStringLiteral("JUMP"));
+                                sgrClick(loopMode.x() + 2, loopMode.y());
+                                if (tui.find(QStringLiteral("+16")).x() < 0) { fail("JUMP mode did not show its pads"); return; }
+                                tui.feedInput("\t");
+                                tui.feedInput("k");
+                                if (!runtime.deckB->property("keylock").toBool()) { fail("Tab then k did not change the key lock of deck 2"); return; }
+                                tui.feedInput("k");
+                                // Tabs
+                                tui.feedInput("\x1bOR");
+                                if (tui.find(QStringLiteral("Audio driver")).x() < 0) { fail("F3 did not open the settings"); return; }
+                                const QPoint libraryTab = (tui.feedInput("\x1bOP"), tui.find(QStringLiteral("LIBRARY")));
+                                sgrClick(libraryTab.x() + 2, libraryTab.y());
+                                if (tui.find(QStringLiteral("Search:")).x() < 0) { fail("the LIBRARY tab did not open"); return; }
+                                tui.feedInput("zzzz-no-such-track");
+                                if (tui.find(QStringLiteral("Search: zzzz-no-such-track")).x() < 0) { fail("typing in the library did not fill the search field"); return; }
+                                tui.feedInput("\x1b");      // clears the search
+                                tui.feedInput("\x1b");      // back to the decks
+                                if (tui.find(QStringLiteral("KEYLOCK")).x() < 0) { fail("Esc did not return to the decks"); return; }
+                                tui.setFixedSize(60, 20);
+                                tui.renderFrame();
+                                if (tui.find(QStringLiteral("too small")).x() < 0) { fail("a small terminal did not show the size hint"); return; }
+                                tui.setFixedSize(120, 38);
+                                tui.renderFrame();
+                                if (!capturePath.isEmpty()) {
+                                    QFile dump(QDir(capturePath).filePath(QStringLiteral("terminal-ui.txt")));
+                                    if (dump.open(QIODevice::WriteOnly | QIODevice::Truncate))
+                                        dump.write(tui.frameString().toUtf8());
+                                }
+                                tui.stop();
+                            }
+                            // Dual-screen mode: a second window is the second player; the select
+                            // wheel follows the window that was used last.
+                            {
+                                runtime.dualScreen->setEnabled(true);
+                                QElapsedTimer opening;
+                                opening.start();
+                                while (!runtime.dualScreen->secondWindow() && opening.elapsed() < 5000)
+                                    QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                                QQuickWindow* second = runtime.dualScreen->secondWindow();
+                                if (!second) {
+                                    qCritical() << "[startup-smoke] The second window of the dual-screen mode did not open";
+                                    app.exit(2);
+                                    return;
+                                }
+                                second->resize(1280, 800);
+                                capture(QStringLiteral("dual-screen-1"));
+                                capture(QStringLiteral("dual-screen-2"), second, 600);
+                                const QString firstTitle = window->title();
+                                const QString secondTitle = second->title();
+                                if (!firstTitle.contains(QStringLiteral("Screen 1")) || !firstTitle.contains(QStringLiteral("Player A"))
+                                    || !secondTitle.contains(QStringLiteral("Screen 2")) || !secondTitle.contains(QStringLiteral("Player B"))) {
+                                    std::fprintf(stderr, "[startup-smoke] Dual-screen window titles are wrong: %s | %s\n", qPrintable(firstTitle), qPrintable(secondTitle));
+                                    qCritical() << "[startup-smoke] Dual-screen window titles are wrong:" << firstTitle << secondTitle;
+                                    app.exit(2);
+                                    return;
+                                }
+                                // A click makes a window the screen the select wheel drives.
+                                const auto click = [](QQuickWindow* target) {
+                                    const QPoint at(target->width() / 2, target->height() / 2);
+                                    QMouseEvent press(QEvent::MouseButtonPress, QPointF(at), QPointF(target->mapToGlobal(at)),
+                                                      Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                                    QCoreApplication::sendEvent(target, &press);
+                                    QMouseEvent release(QEvent::MouseButtonRelease, QPointF(at), QPointF(target->mapToGlobal(at)),
+                                                        Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                                    QCoreApplication::sendEvent(target, &release);
+                                    QCoreApplication::processEvents();
+                                };
+                                click(second);
+                                const bool secondActive = second->property("isActiveScreen").toBool()
+                                    && !window->property("isActiveScreen").toBool();
+                                click(static_cast<QQuickWindow*>(window));
+                                const bool firstActive = window->property("isActiveScreen").toBool()
+                                    && !second->property("isActiveScreen").toBool();
+                                if (!secondActive || !firstActive) {
+                                    std::fprintf(stderr, "[startup-smoke] wheel follow %d %d\n", secondActive, firstActive);
+                                    qCritical() << "[startup-smoke] The select wheel does not follow the clicked window"
+                                                << secondActive << firstActive;
+                                    app.exit(2);
+                                    return;
+                                }
+                                runtime.dualScreen->setEnabled(false);
+                                QElapsedTimer closing;
+                                closing.start();
+                                while (runtime.dualScreen->secondWindow() && closing.elapsed() < 2000)
+                                    QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                                QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+                                if (window->title() != QStringLiteral("BrockDJ")) {
+                                    qCritical() << "[startup-smoke] Leaving dual-screen mode did not restore the title";
+                                    app.exit(2);
+                                    return;
+                                }
+                            }
                             window->setProperty("activeMainTab", QStringLiteral("library"));
                             capture(QStringLiteral("aio-performance-library-rail"));
                             window->setProperty("activeMainTab", QStringLiteral("settings"));

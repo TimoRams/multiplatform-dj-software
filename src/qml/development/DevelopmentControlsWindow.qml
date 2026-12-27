@@ -15,7 +15,7 @@ Window {
     maximumWidth: 1280
     minimumHeight: 430
     maximumHeight: 430
-    visible: appWindow && appWindow.showDevelopmentControls
+    visible: appWindow && appWindow.showDevelopmentControls && !appWindow.secondaryScreen
     title: "BrockDJ — Development Controls"
     color: UiTheme.surfaceInset
     palette: ControlPalette {}

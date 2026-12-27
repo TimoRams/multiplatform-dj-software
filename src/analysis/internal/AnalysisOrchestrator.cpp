@@ -1,4 +1,5 @@
 #include "analysis/internal/AnalysisOrchestrator.h"
+#include "analysis/internal/PhraseLayoutSegments.h"
 #include "analysis/internal/FeatureAnalysis.h"
 #include "analysis/AnalysisTypes.h"
 #include "analysis/internal/BeatAnalysis.h"
@@ -82,7 +83,14 @@ bool runAnalysisOrchestrator(const AnalysisOrchestratorInput& input)
             // only one level, even when the detectors pick nearby timestamps.
             const auto first = std::upper_bound(phraseStarts.begin(), phraseStarts.end(), section.startTime + 0.25);
             const auto last = std::lower_bound(first, phraseStarts.end(), section.endTime - 0.25);
-            section.phraseStarts = QVector<double>(first, last);
+            // Boundaries that were merged into this part (see layoutPhrases) stay phrase starts.
+            auto starts = section.phraseStarts;
+            for (auto it = first; it != last; ++it) {
+                const bool known = std::ranges::any_of(starts, [&](double start) { return std::abs(start - *it) < 1.0; });
+                if (!known) starts.push_back(*it);
+            }
+            std::sort(starts.begin(), starts.end());
+            section.phraseStarts = std::move(starts);
         };
 #if BROCKDJ_HAS_LINKSEG
         if (input.options.beatEngine != analysis::BeatEngine::Classic && grid.size() >= 4
@@ -103,6 +111,12 @@ bool runAnalysisOrchestrator(const AnalysisOrchestratorInput& input)
                 const auto& vocals = readStems();
                 if (threadShouldExit()) return;
                 auto sections = analysis::fuseStructure(neural, features, dsp, vocals);
+                sections = analysis::layoutPhrases(std::move(sections), grid, duration,
+                    [&vocals](double start, double end) {
+                        auto voice = analysis::vocalEvidence(vocals.summarize(start, end));
+                        voice.insert(QStringLiteral("source"), QString::fromLatin1(vocals.source));
+                        return voice;
+                    });
                 for (auto& section : sections) {
                     if (!cooperateWithAudio()) return;
                     attachPhrases(section);
@@ -115,8 +129,9 @@ bool runAnalysisOrchestrator(const AnalysisOrchestratorInput& input)
             m_trackData->reportStage(text("Phrase analysis · DSP fallback"));
         }
 #endif
+        dsp = analysis::layoutPhrases(std::move(dsp), grid, duration);
         for (auto& segment : dsp) {
-            segment.analysisSource = QStringLiteral("brockdj-phrase-dsp-v6");
+            segment.analysisSource = QStringLiteral("brockdj-phrase-dsp-v7");
             attachPhrases(segment);
         }
         m_trackData->setSegmentsData(std::move(dsp));

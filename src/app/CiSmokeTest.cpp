@@ -17,6 +17,7 @@
 #include "app/ControlClock.h"
 #include "app/SettingsManager.h"
 #include "library/LibraryDatabase.h"
+#include "library/LibraryFolderSync.h"
 #include "library/LibraryAnalysisManager.h"
 #include "library/LibraryPreviewPlayer.h"
 #include "library/LibraryTableModel.h"
@@ -1681,6 +1682,138 @@ bool testAnalysisSettingsAndPersistence(QString& error)
             && database.getTrackMeta("analysis-track").value("rating").toInt() == 5
             && database.cuePointsForTrack("analysis-track").size() == 1,
             "rekordbox import overwrote the locked grid or missed metadata")) return false;
+
+        // Library-only metadata edits: single and batch, change notifications and tags.
+        {
+            int metaChanges = 0;
+            const QMetaObject::Connection metaConnection = QObject::connect(
+                &database, &LibraryDatabase::trackMetaChanged, &database, [&metaChanges] { ++metaChanges; });
+            const QVariantMap before = database.getTrackMeta("analysis-track");
+            const bool single = database.updateTrackMetadata("analysis-track", {{"artist", "  Edited Artist "}, {"genre", "Techno"}});
+            const QVariantMap edited = database.getTrackMeta("analysis-track");
+            const int batch = database.updateTracksMetadata({"analysis-track", freshId, "no-such-track"},
+                                                            {{"rating", 4}, {"color", "#40c040"}, {"energy", 9}});
+            const QString tagId = database.createTag("Warm-up");
+            const int tagged = database.addTagToTracks({"analysis-track", freshId}, tagId);
+            QObject::disconnect(metaConnection);
+            if (!require(single && edited.value("artist") == "Edited Artist" && edited.value("genre") == "Techno"
+                && edited.value("title") == database.getTrackMeta("analysis-track").value("title"),
+                "single metadata edit was not stored or changed the wrong field")) return false;
+            if (!require(batch == 2 && database.getTrackMeta(freshId).value("rating").toInt() == 4
+                && database.getTrackMeta("analysis-track").value("color") == "#40C040"
+                && database.getTrackMeta("analysis-track").value("energy") == before.value("energy"),
+                "batch metadata edit missed a track or accepted an invalid energy")) return false;
+            if (!require(metaChanges >= 3, "metadata edits must announce each changed track")) return false;
+            if (!require(tagged == 2 && database.getTagsForTrack(freshId).size() == 1
+                && database.getTagsForTrack("analysis-track").size() == 1,
+                "batch tagging failed")) return false;
+            database.updateTrackMetadata("analysis-track", {{"artist", before.value("artist")}, {"genre", before.value("genre")}});
+        }
+
+        // Music folder sync: new files are added, moved files are found again with their data,
+        // copies are not added twice, and nothing happens unless the user asks.
+        {
+            // A small tagged WAV: artist and title live in a RIFF INFO chunk, like in real files.
+            const auto writeWav = [](const QString& path, int seconds, const QString& artist, const QString& title) {
+                QDir().mkpath(QFileInfo(path).absolutePath());
+                QFile file(path);
+                if (!file.open(QIODevice::WriteOnly))
+                    return false;
+                QByteArray body;
+                const auto le32 = [&body](quint32 v) { for (int i = 0; i < 4; ++i) body.append(char((v >> (8 * i)) & 0xff)); };
+                const auto le16 = [&body](quint16 v) { body.append(char(v & 0xff)); body.append(char(v >> 8)); };
+                const quint32 rate = 8000, bytes = rate * 2 * quint32(seconds);
+                body += "WAVEfmt "; le32(16); le16(1); le16(1); le32(rate); le32(rate * 2); le16(2); le16(16);
+                body += "data"; le32(bytes); body += QByteArray(int(bytes), '\0');
+                QByteArray info("INFO");
+                const auto addText = [&info](const char* id, const QString& text) {
+                    QByteArray value = text.toUtf8() + '\0';
+                    if (value.size() % 2) value += '\0';
+                    info += id;
+                    for (int i = 0; i < 4; ++i) info.append(char((quint32(value.size()) >> (8 * i)) & 0xff));
+                    info += value;
+                };
+                addText("INAM", title);
+                addText("IART", artist);
+                body += "LIST";
+                for (int i = 0; i < 4; ++i) body.append(char((quint32(info.size()) >> (8 * i)) & 0xff));
+                body += info;
+                QByteArray riff("RIFF");
+                for (int i = 0; i < 4; ++i) riff.append(char((quint32(body.size()) >> (8 * i)) & 0xff));
+                file.write(riff);
+                file.write(body);
+                file.close();
+                // Looks like a finished download, not a file that is still being written.
+                return file.open(QIODevice::ReadWrite)
+                    && file.setFileTime(QDateTime::currentDateTime().addSecs(-3600), QFileDevice::FileModificationTime);
+            };
+            auto* sync = qobject_cast<LibraryFolderSync*>(database.folderSyncObject());
+            const QString watch = directory.filePath("watch");
+            const QString first = watch + "/Artist A/first song.wav";
+            const QString second = watch + "/Artist B/second song.wav";
+            const auto scan = [&sync]() {
+                bool done = false;
+                const auto connection = QObject::connect(sync, &LibraryFolderSync::scanningChanged, sync,
+                                                         [&done, &sync] { if (!sync->scanning()) done = true; });
+                sync->scanNow();
+                QElapsedTimer timer;
+                timer.start();
+                while (!done && timer.elapsed() < 30000) {
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                    QThread::msleep(2);
+                }
+                QObject::disconnect(connection);
+                return done;
+            };
+            if (!require(sync && !sync->enabled() && writeWav(first, 3, "Artist A", "First Song") && writeWav(second, 4, "Artist B", "Second Song"),
+                         "folder sync must exist, be off by default and fixtures must be written")) return false;
+            // Only the fixture folder: the default music folder belongs to whoever runs the test.
+            for (const QString& folder : sync->folders()) sync->removeFolder(folder);
+            sync->addFolder(watch);
+            sync->addFolder(watch + "/Artist A");   // inside a watched folder: ignored
+            if (!require(sync->folders().contains(watch) && database.trackIdForFilePath(first).isEmpty(),
+                         "adding a folder must not import anything by itself")) return false;
+            const bool firstScanDone = scan();
+            if (!require(firstScanDone && !database.trackIdForFilePath(first).isEmpty()
+                && !database.trackIdForFilePath(second).isEmpty()
+                && sync->status().contains("2 new"), "the first scan must add both files")) return false;
+
+            // The user's data stays with the track when its file moves.
+            const QString firstId = database.trackIdForFilePath(first);
+            const QString moved = watch + "/Artist B/first song.wav";
+            if (!require(database.setTrackRating(firstId, 4) && QFile::rename(first, moved),
+                         "folder sync move fixture")) return false;
+            if (!require(scan() && database.trackIdForFilePath(moved) == firstId
+                && database.trackIdForFilePath(first).isEmpty()
+                && database.getTrackMeta(firstId).value("rating").toInt() == 4
+                && sync->status().contains("0 new") && sync->status().contains("1 found again"),
+                "a moved file must be found again and keep its rating")) return false;
+
+            // Renamed as well as moved: the tags still identify the recording.
+            const QString renamed = watch + "/Artist A/Totally Different Name.wav";
+            if (!require(QFile::rename(moved, renamed), "folder sync rename fixture")) return false;
+            if (!require(scan() && database.trackIdForFilePath(renamed) == firstId
+                && database.trackIdForFilePath(moved).isEmpty()
+                && database.getTrackMeta(firstId).value("rating").toInt() == 4
+                && sync->status().contains("1 found again"),
+                "a renamed file must be found again through its tags")) return false;
+
+            // A copy of an intact track is not a second track.
+            const QString copy = watch + "/copy of second.wav";
+            if (!require(writeWav(copy, 4, "Artist B", "Second Song"), "folder sync copy fixture")) return false;
+            if (!require(scan() && database.trackIdForFilePath(copy).isEmpty(),
+                         "a copy of an intact track must not be added")) return false;
+
+            // Settings are kept in the library; removing a folder stops it from being scanned.
+            if (!require(database.getSetting("folderSync.folders").contains(watch)
+                && database.getSetting("folderSync.enabled") == "0", "folder sync settings were not stored")) return false;
+            sync->removeFolder(watch);
+            if (!require(!sync->folders().contains(watch), "folder was not removed")) return false;
+            // The later checks count the library's tracks: leave only what the test found before.
+            if (!require(database.removeTrackFromLibrary(firstId)
+                && database.removeTrackFromLibrary(database.trackIdForFilePath(second)),
+                "folder sync fixtures could not be removed")) return false;
+        }
 
         const auto waitForBatch = [](const LibraryAnalysisManager& manager) {
             QElapsedTimer timer;

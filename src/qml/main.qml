@@ -10,7 +10,9 @@ ApplicationWindow {
     minimumWidth: 800
     minimumHeight: 600
     visible: true
-    title: "BrockDJ"
+    // Dual-screen mode: the window bar says which player this window is.
+    title: window.dualScreen ? "BrockDJ \u2014 Screen " + window.screenNumber + " \u00b7 Player " + window.localLetters[0]
+                             : "BrockDJ"
     color: UiTheme.background
     palette: ControlPalette {}
     background: Rectangle {
@@ -22,6 +24,42 @@ ApplicationWindow {
     }
     font.hintingPreference: Font.PreferFullHinting
     font.family: interFont.status === FontLoader.Ready ? UiTheme.uiFontFamily : font.family
+    // 0: the normal window. 2: the second window of the dual-screen mode (set when it is created).
+    property int windowRole: 0
+    readonly property bool secondaryScreen: windowRole === 2
+    readonly property int screenNumber: secondaryScreen ? 2 : 1
+    readonly property var dualController: typeof dualScreenController !== "undefined" ? dualScreenController : null
+    // Both windows are players of one program, each in single-player form.
+    readonly property bool dualScreen: dualController !== null && dualController.enabled
+    // Mirrors the controller so the view menu can switch the mode like every other view option.
+    property bool dualScreenEnabled: dualController !== null && dualController.enabled
+    onDualScreenEnabledChanged: if (dualController && dualController.enabled !== dualScreenEnabled)
+        dualController.enabled = dualScreenEnabled
+    // Controller input meant for "the screen" (select wheel, library shortcuts) goes to one window.
+    // Terminal mode (--tui): the window stays hidden and the terminal interface owns the controller input.
+    property bool headless: false
+    readonly property bool isActiveScreen: !window.headless && ScreenFocus.isActive(window, window.dualScreen)
+    onActiveChanged: if (active) ScreenFocus.claim(window)
+    Connections {
+        target: window.dualController
+        function onEnabledChanged() { window.dualScreenEnabled = window.dualController.enabled }
+    }
+    // The window the select wheel drives shows a thin line in its player colour.
+    Rectangle {
+        objectName: "activeScreenMarker"
+        parent: window.contentItem
+        z: 10000
+        anchors.top: parent.top
+        anchors.left: parent.left
+        anchors.right: parent.right
+        height: 2
+        visible: window.dualScreen && window.isActiveScreen
+        color: UiTheme.deckColor(window.localLetters[0])
+        enabled: false
+    }
+    // Any click, touch or wheel turn in a window makes it the screen the select wheel drives
+    // (the dual-screen controller calls this from its window-level event filter).
+    function claimScreen() { ScreenFocus.claim(window) }
     property bool libraryExpanded: false
     function openSamplerEditor(pad, path) {
         openMainPage("sampler")
@@ -43,7 +81,7 @@ ApplicationWindow {
     property bool showBeatStrips: true
     // One player only (like a single CDJ): one waveform, one beat strip, pads in one row.
     property bool singlePlayerMode: false
-    readonly property bool singlePlayerActive: singlePlayerMode && !fourDeckMode
+    readonly property bool singlePlayerActive: (singlePlayerMode || dualScreen) && !fourDeckMode
     // The local decks are always engines A, B (C, D in 4-deck mode). The
     // player slot letters that are *shown* come from the link (A+C / B+D when
     // two players are linked, B for a single player that is deck B, ...).
@@ -55,10 +93,15 @@ ApplicationWindow {
         var slots = link ? link.localSlots : []
         var out = []
         for (var i = 0; i < 4; ++i) {
-            var slot = i < slots.length && slots[i] >= 0 ? slots[i] : i
+            var real = window.realDeckIndex(i)
+            var slot = real < slots.length && slots[real] >= 0 ? slots[real] : real
             out.push(String.fromCharCode(65 + slot))
         }
         return out
+    }
+    // The second window of the dual-screen mode shows deck B as its deck A (and the other way round).
+    function realDeckIndex(index) {
+        return window.secondaryScreen && index < 2 ? 1 - index : index
     }
     readonly property string singlePlayerDeckName: singlePlayerActive ? localLetters[0] : ""
     readonly property var singlePlayerEngine: deckA
@@ -84,7 +127,13 @@ ApplicationWindow {
     readonly property bool libraryPreparationRoute: libraryWorkspaceActive && !libraryDualDeck
     onLibraryPreparationRouteChanged: updateLibraryAudioRoute()
     onWorkspaceDeckChanged: updateLibraryAudioRoute()
-    onStartupReadyChanged: if (startupReady) initializeWorkspace()
+    onStartupReadyChanged: {
+        if (startupReady)
+            initializeWorkspace()
+        // The first window tells the dual-screen controller that the program is up.
+        if (startupReady && !window.secondaryScreen && window.dualController)
+            window.dualController.primaryReady(window)
+    }
 
     function updateLibraryAudioRoute() {
         if (libraryPreparationRoute && typeof automix !== "undefined" && automix && automix.enabled)
@@ -94,6 +143,10 @@ ApplicationWindow {
     }
 
     function initializeWorkspace() {
+        if (window.secondaryScreen) {
+            window.selectWorkspace("performance")
+            return
+        }
         const mode = settingsManager ? settingsManager.getUiState("startupWorkspace", "performance") : "performance"
         if (mode === "library" || mode === "performance")
             selectWorkspace(mode)
@@ -179,6 +232,12 @@ ApplicationWindow {
     }
 
     function requestAppClose() {
+        // Closing the second window only leaves the dual-screen mode.
+        if (window.secondaryScreen) {
+            if (window.dualController)
+                window.dualController.enabled = false
+            return
+        }
         if (exitShutdownInProgress || exitPromptVisible)
             return
         // Qt Quick popups stack above the in-scene exit overlay.
@@ -246,7 +305,8 @@ ApplicationWindow {
     }
 
     function _persistUiState() {
-        if (_uiStateRestoring)
+        // The second window never overwrites what the first one saved.
+        if (_uiStateRestoring || window.secondaryScreen)
             return
         if (typeof settingsManager === "undefined" || !settingsManager)
             return
@@ -308,7 +368,13 @@ ApplicationWindow {
         closeTopBarPullDown()
         _scheduleUiPersist()
     }
-    onFourDeckModeChanged:  _scheduleUiPersist()
+    onFourDeckModeChanged: {
+        // Two windows are two players: four decks do not combine with it.
+        if (window.fourDeckMode && window.dualScreen)
+            window.fourDeckMode = false
+        _scheduleUiPersist()
+    }
+    onDualScreenChanged: if (window.dualScreen && window.fourDeckMode) window.fourDeckMode = false
     onShowWaveformsChanged: _scheduleUiPersist()
     onShowBeatStripsChanged: _scheduleUiPersist()
     onSinglePlayerModeChanged: _scheduleUiPersist()
@@ -321,6 +387,9 @@ ApplicationWindow {
     onShowDevelopmentControlsChanged: _scheduleUiPersist()
     onShowAioDeckControlsChanged: _scheduleUiPersist()
     onActiveMainTabChanged: {
+        // Opening the library makes this window the one the select wheel drives.
+        if (activeMainTab === "library" || activeMainTab === "source")
+            ScreenFocus.claim(window)
         closeTopBarPullDown()
         _scheduleUiPersist()
     }
@@ -357,6 +426,13 @@ ApplicationWindow {
     }
 
     onClosing: function(close) {
+        if (window.secondaryScreen) {
+            close.accepted = true
+            ScreenFocus.release(window, null)
+            if (window.dualController && window.dualController.enabled)
+                window.dualController.enabled = false
+            return
+        }
         if (allowDirectClose) {
             close.accepted = true
             return
@@ -444,8 +520,30 @@ ApplicationWindow {
 
     onStartupLibraryReadyChanged: _refreshLibraryAfterStartup()
 
+    Timer {
+        id: secondaryLibraryTimer
+        interval: 120
+        repeat: true
+        running: window.secondaryScreen
+        property int attempts: 0
+        onTriggered: {
+            // The second window starts after the library is ready: fill its library view.
+            if (performanceWorkspace.librarySection || ++attempts > 40) {
+                stop()
+                window._refreshLibraryAfterStartup()
+            }
+        }
+    }
+
     Component.onCompleted: {
         window._restoreUiState()
+        if (window.secondaryScreen) {
+            window.singlePlayerMode = false
+            window.fourDeckMode = false
+            window.workspaceMode = "performance"
+            window.workspaceChoicePending = false
+            window.activeMainTab = "performance"
+        }
         if (settingsManager) {
             libraryDualDeck = settingsManager.getUiState("libraryDeckLayout", "single") === "dual"
             libraryDeckHeight = Math.max(260, Math.min(520,
@@ -638,6 +736,8 @@ ApplicationWindow {
     component UiShortcutManager: Item {
         id: shortcutRoot
         required property var appWindow
+        // Application-wide shortcuts act on one window; two enabled copies would be ambiguous.
+        readonly property bool shortcutsActive: appWindow.isActiveScreen !== false
 
         function textInputFocused() {
             return appWindow && appWindow._isTextInputFocused()
@@ -646,48 +746,56 @@ ApplicationWindow {
         Shortcut {
             sequence: "Ctrl+="
             context: Qt.ApplicationShortcut
+            enabled: shortcutRoot.shortcutsActive
             onActivated: if (!shortcutRoot.textInputFocused() && waveformZoomController)
                              waveformZoomController.zoomIn()
         }
         Shortcut {
             sequence: "Ctrl++"
             context: Qt.ApplicationShortcut
+            enabled: shortcutRoot.shortcutsActive
             onActivated: if (!shortcutRoot.textInputFocused() && waveformZoomController)
                              waveformZoomController.zoomIn()
         }
         Shortcut {
             sequence: "Ctrl+-"
             context: Qt.ApplicationShortcut
+            enabled: shortcutRoot.shortcutsActive
             onActivated: if (!shortcutRoot.textInputFocused() && waveformZoomController)
                              waveformZoomController.zoomOut()
         }
         Shortcut {
             sequence: "Ctrl+0"
             context: Qt.ApplicationShortcut
+            enabled: shortcutRoot.shortcutsActive
             onActivated: if (!shortcutRoot.textInputFocused() && waveformZoomController)
                              waveformZoomController.reset()
         }
         Shortcut {
             sequence: "Ctrl+Shift+="
             context: Qt.ApplicationShortcut
+            enabled: shortcutRoot.shortcutsActive
             onActivated: if (!shortcutRoot.textInputFocused() && uiScaleController)
                              uiScaleController.increase()
         }
         Shortcut {
             sequence: "Ctrl+Shift++"
             context: Qt.ApplicationShortcut
+            enabled: shortcutRoot.shortcutsActive
             onActivated: if (!shortcutRoot.textInputFocused() && uiScaleController)
                              uiScaleController.increase()
         }
         Shortcut {
             sequence: "Ctrl+Shift+-"
             context: Qt.ApplicationShortcut
+            enabled: shortcutRoot.shortcutsActive
             onActivated: if (!shortcutRoot.textInputFocused() && uiScaleController)
                              uiScaleController.decrease()
         }
         Shortcut {
             sequence: "Ctrl+Shift+0"
             context: Qt.ApplicationShortcut
+            enabled: shortcutRoot.shortcutsActive
             onActivated: if (!shortcutRoot.textInputFocused() && uiScaleController)
                              uiScaleController.reset()
         }
@@ -700,6 +808,7 @@ ApplicationWindow {
     Shortcut {
         sequence: "Space"
         context: Qt.ApplicationShortcut
+        enabled: window.isActiveScreen
         onActivated: {
             if (window._isTextInputFocused())
                 return
@@ -719,6 +828,7 @@ ApplicationWindow {
     Shortcut {
         sequence: "Escape"
         context: Qt.ApplicationShortcut
+        enabled: window.isActiveScreen
         onActivated: {
             if (window._isTextInputFocused())
                 return
@@ -748,6 +858,7 @@ ApplicationWindow {
 
     Connections {
         target: (typeof midiManager !== "undefined" && midiManager !== null) ? midiManager : null
+        enabled: window.isActiveScreen
         function onLibraryViewToggleRequested() {
             window.toggleAllInOneLibrary()
         }
@@ -806,13 +917,13 @@ ApplicationWindow {
         target: window.brockLinkRef
         property: "placementFollowsMode"
         value: !window._uiStateRestoring
-        when: window.brockLinkRef !== null
+        when: window.brockLinkRef !== null && !window.secondaryScreen
     }
     Binding {
         target: window.brockLinkRef
         property: "deckCount"
-        value: window.fourDeckMode ? 4 : window.singlePlayerMode ? 1 : 2
-        when: window.brockLinkRef !== null
+        value: window.fourDeckMode ? 4 : (window.singlePlayerMode && !window.dualScreen) ? 1 : 2
+        when: window.brockLinkRef !== null && !window.secondaryScreen
     }
     readonly property var brockLinkRef: typeof brockLink !== "undefined" ? brockLink : null
     // This computer plays no audio. Its decks only mirror the decks of the audio instance
@@ -828,14 +939,15 @@ ApplicationWindow {
         var remotes = linked ? link.remoteDecks : []
         var engines = [deckA, deckB, deckC, deckD]
         var picks = window.controllerOnlyActive ? []
+                  : window.dualScreen ? [0, 1]
                   : window.singlePlayerActive ? [0]
                   : window.fourDeckMode ? [0, 1, 2, 3] : [0, 1]
         var entries = []
         for (var i = 0; i < picks.length; ++i) {
             var idx = picks[i]
-            var slot = localSlots[idx]
+            var slot = localSlots[window.realDeckIndex(idx)]
             if (slot === undefined || slot < 0)
-                slot = idx
+                slot = window.realDeckIndex(idx)
             var letter = String.fromCharCode(65 + slot)
             entries.push({ name: letter, slot: slot, engine: engines[idx], remote: null,
                            localLetter: String.fromCharCode(65 + idx) })
@@ -902,6 +1014,9 @@ ApplicationWindow {
     }
     // Single player: the other decks never keep playing.
     function _silenceOtherDecks() {
+        // In dual-screen mode the other deck belongs to the other window.
+        if (window.dualScreen)
+            return
         if (!window.singlePlayerActive && !window.controllerOnlyActive)
             return
         var engines = [deckA, deckB, deckC, deckD]
@@ -916,6 +1031,7 @@ ApplicationWindow {
     // Tracks sent by a linked BROCKDJ player.
     Connections {
         target: window.brockLinkRef
+        enabled: !window.secondaryScreen
         function onLoadRequested(engineIndex, path, fromPeer) {
             var engine = [deckA, deckB, deckC, deckD][engineIndex]
             if (engine && !engine.isPlaying)

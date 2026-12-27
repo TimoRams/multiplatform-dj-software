@@ -7,6 +7,7 @@
 #include <QTimer>
 #include <QVariantList>
 #include <QHash>
+#include <QList>
 #include <vector>
 #include <memory>
 
@@ -16,6 +17,7 @@
 #include "analysis/AnalysisTypes.h"
 
 class LibraryTableModel;
+class LibraryFolderSync;
 namespace brockdj::library { struct RekordboxXmlLibrary; }
 
 class LibraryDatabase : public QObject
@@ -98,12 +100,40 @@ public:
     // Retrieve the track_id for a given file path (returns empty string if not found).
     Q_INVOKABLE QString trackIdForFilePath(const QString& filePath) const;
 
+    // Every file location with the data needed to recognise the same recording elsewhere.
+    struct SyncLocation {
+        QString trackId;
+        QString path;
+        QString artist;
+        QString title;
+        int durationSec = 0;
+    };
+    [[nodiscard]] QList<SyncLocation> allLocationsForSync() const;
+    // Moves one file location to a new path. Cues, grid, playlists and the cached waveform stay
+    // with the track. False when the old path is unknown or the new path already belongs to a track.
+    bool relocateLocation(const QString& oldPath, const QString& newPath);
+    // Wraps many writes in one transaction. Only for short, synchronous use on the main thread.
+    bool beginBulkWrite() { return m_db.isOpen() && m_db.transaction(); }
+    void endBulkWrite() { if (!m_db.commit()) m_db.rollback(); }
+
+    // Adds music from watched folders automatically and finds moved files again (off by default).
+    Q_PROPERTY(QObject* folderSync READ folderSyncObject CONSTANT)
+    [[nodiscard]] QObject* folderSyncObject() const;
+
     // ── Per-track user metadata ────────────────────────────────────────────
     Q_INVOKABLE bool setTrackRating(const QString& trackId, int rating);   // 0–5
     Q_INVOKABLE bool setTrackEnergy(const QString& trackId, int energy);   // 0–5
     Q_INVOKABLE bool setTrackColor(const QString& trackId, const QString& colorHex);
     Q_INVOKABLE bool setTrackNotes(const QString& trackId, const QString& notes);
-    // Returns map with: rating, energy, color, notes, genre, album, comment, playCount, lastPlayed, dateAdded
+    // Edit text fields in the library only (the audio file is never written). `fields` may hold
+    // title, artist, album, genre and comment; unknown keys are ignored, an empty title is kept as is.
+    Q_INVOKABLE bool updateTrackMetadata(const QString& trackId, const QVariantMap& fields);
+    // Batch variants: one transaction and one change notification for the whole selection.
+    // `fields` may also hold rating and energy (0-5) and color ("" or "#RRGGBB").
+    // Return the number of tracks changed, or -1 when nothing was written.
+    Q_INVOKABLE int updateTracksMetadata(const QStringList& trackIds, const QVariantMap& fields);
+    Q_INVOKABLE int addTagToTracks(const QStringList& trackIds, const QString& tagId);
+    // Returns map with: rating, energy, color, notes, title, artist, genre, album, comment, playCount, lastPlayed, dateAdded
     Q_INVOKABLE QVariantMap getTrackMeta(const QString& trackId) const;
 
     // ── Tag system ─────────────────────────────────────────────────────────
@@ -334,6 +364,7 @@ private:
                               const QString& trackId, const QString& mountPath, bool engine = false, bool createOnly = false);
 
     QSqlDatabase m_db;
+    LibraryFolderSync* m_folderSync = nullptr;
     QString m_healthTask;
     QString m_rbUsbExportMount;
     LibraryTableModel* m_tableModel = nullptr;

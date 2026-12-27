@@ -3390,8 +3390,10 @@ bool qmlMergeRuntimeTests()
             property int zoomCommits: 0
             function previewZoom(value) { zoom = value }
             function commitZoom() { ++zoomCommits }
-            function zoomIn() { zoomFraction = 0.75; zoomLabel = "1.5x" }
-            function zoomOut() { zoomFraction = 0.5; zoomLabel = "1.0x" }
+            property int zoomInCalls: 0
+            property int zoomOutCalls: 0
+            function zoomIn() { ++zoomInCalls; zoomFraction = 0.75; zoomLabel = "1.5x" }
+            function zoomOut() { ++zoomOutCalls; zoomFraction = 0.5; zoomLabel = "1.0x" }
         }
     )"), "QML merge zoom context instantiates");
     auto deviceLibrary = createQmlObject(engine, QStringLiteral(R"(
@@ -3604,6 +3606,52 @@ bool qmlMergeRuntimeTests()
     ok &= require(waveformZoom->property("zoomCommits").toInt() == 1
                       && !deckB->property("scratchHeld").toBool(),
                   "finishing the pinch commits the shared zoom once");
+
+    // Mouse wheel and touchpad scrolling over a waveform zoom it, with or without Ctrl.
+    {
+        const auto wheel = [&](const QPoint& at, int delta, Qt::KeyboardModifiers modifiers,
+                               Qt::ScrollPhase phase = Qt::NoScrollPhase, const QPoint& pixels = {}) {
+            QWheelEvent event(QPointF(at), QPointF(performanceWindow.mapToGlobal(at)), pixels,
+                              QPoint(0, delta), Qt::NoButton, modifiers, phase, false);
+            QCoreApplication::sendEvent(&performanceWindow, &event);
+            QCoreApplication::processEvents();
+        };
+        const auto calls = [&](const char* name) { return waveformZoom->property(name).toInt(); };
+        const int in0 = calls("zoomInCalls"), out0 = calls("zoomOutCalls");
+        wheel(pointA, 120, Qt::NoModifier);
+        ok &= require(calls("zoomInCalls") == in0 + 1,
+                      "scrolling up over a waveform zooms in without a modifier");
+        wheel(pointB, -120, Qt::NoModifier);
+        ok &= require(calls("zoomOutCalls") == out0 + 1,
+                      "scrolling down over the other waveform zooms out");
+        wheel(pointA, 120, Qt::ControlModifier);
+        ok &= require(calls("zoomInCalls") == in0 + 2, "Ctrl plus wheel still zooms");
+        // Real touchpads and unknown devices report their own device types and scroll phases.
+        for (const auto type : {QInputDevice::DeviceType::TouchPad, QInputDevice::DeviceType::Unknown,
+                                QInputDevice::DeviceType::Mouse}) {
+            QPointingDevice device(QStringLiteral("test scroll device"), 77, type,
+                                   QPointingDevice::PointerType::Generic, QInputDevice::Capability::Scroll
+                                   | QInputDevice::Capability::PixelScroll | QInputDevice::Capability::Position, 1, 0);
+            const int before = calls("zoomInCalls");
+            for (const auto phase : {Qt::ScrollBegin, Qt::ScrollUpdate, Qt::ScrollUpdate, Qt::ScrollUpdate,
+                                     Qt::ScrollUpdate, Qt::ScrollEnd}) {
+                QWheelEvent event(QPointF(pointA), QPointF(performanceWindow.mapToGlobal(pointA)), QPoint(0, 10),
+                                  QPoint(0, 30), Qt::NoButton, Qt::NoModifier, phase, false,
+                                  Qt::MouseEventNotSynthesized, &device);
+                QCoreApplication::sendEvent(&performanceWindow, &event);
+                QCoreApplication::processEvents();
+            }
+            ok &= require(calls("zoomInCalls") > before,
+                          (std::string("a two-finger touchpad scroll zooms whatever device type the system reports, type ")
+                              + std::to_string(int(type))).c_str());
+        }
+        // A touchpad sends many small pixel steps: four steps of 10 px make one zoom step.
+        const int beforeSteps = calls("zoomInCalls");
+        for (int i = 0; i < 4; ++i)
+            wheel(pointA, 30, Qt::NoModifier, Qt::ScrollUpdate, QPoint(0, 10));
+        ok &= require(calls("zoomInCalls") == beforeSteps + 1,
+                      "small touchpad steps add up to one zoom step");
+    }
 
     QObject* quickA = performance->findChild<QObject*>(QStringLiteral("deckQuickPanelA"));
     QObject* quickB = performance->findChild<QObject*>(QStringLiteral("deckQuickPanelB"));
@@ -6088,6 +6136,10 @@ int main(int argc, char** argv)
         qputenv("QT_QUICK_BACKEND", "software");
     qputenv("QT_QUICK_CONTROLS_STYLE", "Basic");
     QGuiApplication app(argc, argv);
+    // Fixtures load components from source files; singletons the shell uses are registered by hand.
+    qmlRegisterSingletonType(QUrl::fromLocalFile(QString::fromUtf8(BROCKDJ_SOURCE_DIR)
+                                 + QStringLiteral("/src/qml/components/ScreenFocus.qml")),
+                             "DJSoftware", 1, 0, "ScreenFocus");
     if (!require(QFontDatabase::addApplicationFont(QString::fromUtf8(BROCKDJ_SOURCE_DIR)
                      + QStringLiteral("/assets/fonts/InterVariable.ttf")) >= 0,
                  "the component fixtures load the application's Inter font"))

@@ -1,6 +1,7 @@
 #include "LibraryDatabase.h"
 #include "analysis/AnalysisTypes.h"
 #include "LibraryTableModel.h"
+#include "TrackMetadataEdit.h"
 #include "waveform/WaveformCache.h"
 
 #include <QDateTime>
@@ -440,6 +441,34 @@ bool LibraryDatabase::setTrackNotes(const QString& trackId, const QString& notes
     return true;
 }
 
+bool LibraryDatabase::updateTrackMetadata(const QString& trackId, const QVariantMap& fields)
+{
+    return updateTracksMetadata(QStringList{trackId}, fields) > 0;
+}
+
+int LibraryDatabase::updateTracksMetadata(const QStringList& trackIds, const QVariantMap& fields)
+{
+    const int changed = brockdj::library::updateTrackFields(m_db, trackIds, fields);
+    if (changed < 0)
+        return changed;
+    for (const QString& id : trackIds)
+        emit trackMetaChanged(id);
+    // Title, artist, album and genre are table columns.
+    scheduleTableModelRefresh();
+    scheduleBackupSync();
+    return changed;
+}
+
+int LibraryDatabase::addTagToTracks(const QStringList& trackIds, const QString& tagId)
+{
+    const int tagged = brockdj::library::addTagToTracks(m_db, trackIds, tagId);
+    if (tagged < 0)
+        return tagged;
+    emit tagsChanged();
+    scheduleBackupSync();
+    return tagged;
+}
+
 QVariantMap LibraryDatabase::getTrackMeta(const QString& trackId) const
 {
     if (!m_db.isOpen() || trackId.isEmpty())
@@ -449,7 +478,8 @@ QVariantMap LibraryDatabase::getTrackMeta(const QString& trackId) const
         "SELECT COALESCE(rating,0), COALESCE(energy,0), COALESCE(color,''),"
         "       COALESCE(notes,''), COALESCE(genre,''), COALESCE(album,''),"
         "       COALESCE(comment,''), COALESCE(play_count,0),"
-        "       COALESCE(last_played,0), COALESCE(date_added,0)"
+        "       COALESCE(last_played,0), COALESCE(date_added,0),"
+        "       COALESCE(title,''), COALESCE(artist,'')"
         " FROM Tracks WHERE id = :id LIMIT 1");
     q.bindValue(":id", trackId);
     if (!q.exec() || !q.next())
@@ -465,6 +495,8 @@ QVariantMap LibraryDatabase::getTrackMeta(const QString& trackId) const
     m["playCount"]  = q.value(7).toInt();
     m["lastPlayed"] = q.value(8).toLongLong();
     m["dateAdded"]  = q.value(9).toLongLong();
+    m["title"]      = q.value(10).toString();
+    m["artist"]     = q.value(11).toString();
     return m;
 }
 

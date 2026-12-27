@@ -1847,56 +1847,110 @@ Item {
                         color: UiTheme.separatorSubtle
                     }
 
-                    RowLayout {
+                    ColumnLayout {
+                        id: folderSyncSection
                         Layout.fillWidth: true
-                        spacing: 16
+                        spacing: 10
+                        readonly property var sync: typeof libraryDb !== "undefined" && libraryDb ? libraryDb.folderSync : null
 
-                        Text {
-                            text: "Music Folder"
-                            color: UiTheme.textLabel
-                            font.family: UiTheme.uiFontFamily
-                            font.pixelSize: 12
-                            Layout.preferredWidth: 130
-                        }
-
-                        Rectangle {
+                        RowLayout {
                             Layout.fillWidth: true
-                            height: 32
-                            color: UiTheme.surfaceInset
-                            border.color: UiTheme.borderSubtle
-                            radius: 0
-
+                            spacing: 16
                             Text {
-                                anchors.verticalCenter: parent.verticalCenter
-                                anchors.left: parent.left
-                                anchors.leftMargin: 12
-                                text: "~/Music"
-                                color: UiTheme.textSecondary
+                                text: qsTr("Music folders")
+                                color: UiTheme.textLabel
+                                font.family: UiTheme.uiFontFamily
                                 font.pixelSize: 12
-                                font.family: UiTheme.numericFontFamily
+                                Layout.preferredWidth: 130
+                            }
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 2
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: qsTr("Add music from these folders automatically")
+                                    color: UiTheme.textPrimary
+                                    font.family: UiTheme.uiFontFamily
+                                    font.pixelSize: 12
+                                    wrapMode: Text.Wrap
+                                }
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: qsTr("New files are added to the library, and tracks you moved or renamed inside these folders are found again with their cues, grid and playlists. Audio files are never changed.")
+                                    color: UiTheme.textMuted
+                                    font.family: UiTheme.uiFontFamily
+                                    font.pixelSize: 11
+                                    wrapMode: Text.Wrap
+                                }
+                            }
+                            Kit.UiSwitch {
+                                enabled: folderSyncSection.sync !== null
+                                checked: folderSyncSection.sync ? folderSyncSection.sync.enabled : false
+                                onToggled: if (folderSyncSection.sync) folderSyncSection.sync.enabled = checked
                             }
                         }
 
-                        Rectangle {
-                            width: 70
-                            height: 32
-                            color: UiTheme.buttonBg(false, false, false)
-                            border.color: UiTheme.borderSubtle
-                            radius: 0
+                        Repeater {
+                            model: folderSyncSection.sync ? folderSyncSection.sync.folders : []
+                            delegate: RowLayout {
+                                required property string modelData
+                                Layout.fillWidth: true
+                                spacing: 8
+                                Rectangle {
+                                    Layout.fillWidth: true
+                                    Layout.leftMargin: 146
+                                    height: 32
+                                    color: UiTheme.surfaceInset
+                                    border.color: UiTheme.borderSubtle
+                                    radius: 0
+                                    Text {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        anchors.left: parent.left
+                                        anchors.right: parent.right
+                                        anchors.margins: 12
+                                        text: modelData
+                                        elide: Text.ElideMiddle
+                                        color: UiTheme.textSecondary
+                                        font.pixelSize: 12
+                                        font.family: UiTheme.numericFontFamily
+                                    }
+                                }
+                                Button {
+                                    text: qsTr("Remove")
+                                    onClicked: folderSyncSection.sync.removeFolder(modelData)
+                                }
+                            }
+                        }
 
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Layout.leftMargin: 146
+                            spacing: 8
+                            Button {
+                                text: qsTr("Add folder…")
+                                enabled: folderSyncSection.sync !== null
+                                onClicked: musicFolderPicker.open()
+                            }
+                            Button {
+                                text: qsTr("Scan now")
+                                enabled: folderSyncSection.sync !== null && !folderSyncSection.sync.scanning
+                                    && folderSyncSection.sync.folders.length > 0
+                                onClicked: folderSyncSection.sync.scanNow()
+                            }
                             Text {
-                                anchors.centerIn: parent
-                                text: "Browse"
-                                color: UiTheme.textSecondary
+                                Layout.fillWidth: true
+                                text: folderSyncSection.sync ? folderSyncSection.sync.status : ""
+                                elide: Text.ElideRight
+                                color: UiTheme.textMuted
                                 font.family: UiTheme.uiFontFamily
                                 font.pixelSize: 11
                             }
+                        }
 
-                            MouseArea {
-                                anchors.fill: parent
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: {}
-                            }
+                        Dialogs.FolderDialog {
+                            id: musicFolderPicker
+                            title: qsTr("Choose a music folder")
+                            onAccepted: if (folderSyncSection.sync) folderSyncSection.sync.addFolder(selectedFolder.toString())
                         }
                     }
                 }

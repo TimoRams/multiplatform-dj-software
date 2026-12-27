@@ -9,6 +9,13 @@ Item {
     property alias librarySection: librarySection
     readonly property var autoPlayController: typeof automix !== "undefined" ? automix : null
     readonly property var mixerContext: typeof mixerControl !== "undefined" ? mixerControl : null
+    // Free height (library hidden, no page open). In all-in-one mode the deck rows sit directly on the
+    // transport bar and the free height is split into equal gaps: under the header, between beat
+    // strips and waveforms, and between waveforms and deck rows. The desktop layout keeps its single
+    // gap above the deck rows.
+    readonly property bool freeHeightAvailable: !window.effectiveLibraryVisible && !window.settingsPanelActive
+        && !window.samplerPageActive && !window.fxPageActive && !window.sourcePageActive
+    readonly property bool centerContent: window.allInOneMode && !window.allInOnePanelActive && freeHeightAvailable
 
     function toggleAutoPlay() {
         const ctl = autoPlayController
@@ -170,6 +177,14 @@ Item {
         }
 
         Item {
+            objectName: "centerSpacerTop"
+            Layout.fillWidth: true
+            Layout.fillHeight: root.centerContent
+            Layout.preferredHeight: 0
+            visible: root.centerContent
+        }
+
+        Item {
             id: beatStripArea
             objectName: "beatStripArea"
             visible: window.beatStripsVisible
@@ -179,9 +194,17 @@ Item {
             Layout.maximumHeight: window.beatStripsHeight
             clip: true
 
+            // The strip itself (without its label column) is centred on the area, so its
+            // playhead sits exactly above the waveform playhead. Even pixel widths keep
+            // the playhead on a whole pixel.
+            readonly property int stripInnerWidth: 2 * Math.floor(Math.max(0,
+                Math.min(window.beatStripWidth, width - 2 * window.beatStripLabelWidth)) / 2)
+            readonly property int stripBlockWidth: stripInnerWidth + window.beatStripLabelWidth
+            readonly property int stripBlockX: Math.round(width / 2 - stripInnerWidth / 2 - window.beatStripLabelWidth)
+
             Column {
-                anchors.horizontalCenter: parent.horizontalCenter
-                width: Math.min(parent.width, window.beatStripWidth + window.beatStripLabelWidth)
+                x: beatStripArea.stripBlockX
+                width: beatStripArea.stripBlockWidth
                 height: parent.height
                 visible: !window.masterViewActive
                 Repeater {
@@ -228,8 +251,8 @@ Item {
             Item {
                 id: masterView
                 objectName: "beatStripMasterView"
-                anchors.horizontalCenter: parent.horizontalCenter
-                width: Math.min(parent.width, window.beatStripWidth + window.beatStripLabelWidth)
+                x: beatStripArea.stripBlockX
+                width: beatStripArea.stripBlockWidth
                 height: parent.height
                 visible: window.masterViewActive
                 readonly property var entry: window.masterEntry
@@ -311,6 +334,14 @@ Item {
                         linkWave.requestUpdate()
                 }
             }
+        }
+
+        Item {
+            objectName: "centerSpacerStrips"
+            Layout.fillWidth: true
+            Layout.fillHeight: root.centerContent && window.beatStripsVisible
+            Layout.preferredHeight: 0
+            visible: Layout.fillHeight
         }
 
         Item {
@@ -411,6 +442,14 @@ Item {
             }
         }
 
+        Item {
+            objectName: "centerSpacerDecks"
+            Layout.fillWidth: true
+            Layout.fillHeight: root.centerContent
+            Layout.preferredHeight: 0
+            visible: root.centerContent
+        }
+
         Rectangle {
             visible: window.waveformsShown && !window.allInOnePanelActive && !window.sourcePageActive && (window.primaryDeckRowVisible || window.secondaryDeckRowVisible || window.crossfaderVisible || window.fxVisible || window.effectiveLibraryVisible)
             Layout.fillWidth: true
@@ -424,8 +463,7 @@ Item {
         // hidden) goes between the waveforms and them.
         Item {
             Layout.fillWidth: true
-            Layout.fillHeight: !window.effectiveLibraryVisible && !window.settingsPanelActive
-                               && !window.samplerPageActive && !window.fxPageActive && !window.sourcePageActive
+            Layout.fillHeight: root.freeHeightAvailable && !root.centerContent
             Layout.preferredHeight: 0
             visible: Layout.fillHeight
         }

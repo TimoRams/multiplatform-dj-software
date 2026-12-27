@@ -1,4 +1,5 @@
 #include "LibraryDatabase.h"
+#include "LibraryFolderSync.h"
 #include <QJsonDocument>
 #include <QJsonObject>
 #include "LibraryTableModel.h"
@@ -27,6 +28,13 @@ LibraryDatabase::LibraryDatabase(QObject* parent)
     m_databaseWorkerResultTimer.setTimerType(Qt::CoarseTimer);
     connect(&m_databaseWorkerResultTimer, &QTimer::timeout,
             this, &LibraryDatabase::collectDatabaseWorkerResults);
+
+    m_folderSync = new LibraryFolderSync(this);
+}
+
+QObject* LibraryDatabase::folderSyncObject() const
+{
+    return m_folderSync;
 }
 
 LibraryDatabase::~LibraryDatabase()
@@ -151,6 +159,7 @@ bool LibraryDatabase::open()
     emit mirroredDatabaseStatusChanged();
     qDebug() << "[LibraryDatabase] open(): finished in" << timer.elapsed() << "ms";
 
+    m_folderSync->databaseOpened();
     return true;
 }
 QDateTime LibraryDatabase::lastManualBackupTime() const

@@ -243,6 +243,9 @@ Rectangle {
         function onParameterChanged(id, value) {
             if (!root.visible)
                 return
+            if (id.indexOf("library_") === 0 && typeof window !== "undefined" && window
+                    && window.isActiveScreen === false)
+                return
             if (id === "library_browse") {
                 if (value !== 0)
                     root.moveCursor(value)
@@ -283,15 +286,18 @@ Rectangle {
 
     Item {
         id: browser
-        width: Math.min(parent.width - 40, 1040)
-        anchors.top: parent.top; anchors.bottom: parent.bottom
-        anchors.topMargin: 12; anchors.bottomMargin: 12
-        anchors.horizontalCenter: parent.horizontalCenter
+        // The page is made of full-height parts that touch and are separated by 1 px lines.
+        anchors.fill: parent
 
         Item {
             id: heading
-            width: parent.width; height: 44
+            width: parent.width; height: 64
+            Rectangle {
+                anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
+                height: UiTheme.dividerWidth; color: UiTheme.borderSubtle
+            }
             Column {
+                x: 20; anchors.verticalCenter: parent.verticalCenter
                 spacing: 5
                 Text {
                     text: "Sources"; color: UiTheme.textPrimary
@@ -303,7 +309,7 @@ Rectangle {
                 }
             }
             IconButton {
-                anchors.right: parent.right
+                anchors.right: parent.right; anchors.rightMargin: 12
                 anchors.verticalCenter: parent.verticalCenter
                 glyph: "close"
                 variant: "ghost"
@@ -315,18 +321,15 @@ Rectangle {
         }
 
         RowLayout {
-            anchors.top: heading.bottom; anchors.topMargin: 8
-            anchors.left: parent.left; anchors.right: parent.right
-            height: Math.min(parent.height - heading.height - 8,
-                             Math.max(208, 122 + Math.min(7, root.devices.length) * 50))
-            spacing: 16
+            anchors.top: heading.bottom
+            anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
+            spacing: -UiTheme.dividerWidth
 
             Rectangle {
                 id: sourcePanel
-                Layout.preferredWidth: Math.min(400, browser.width * 0.43)
+                Layout.preferredWidth: Math.min(400, browser.width * 0.34)
                 Layout.fillHeight: true
-                Layout.alignment: Qt.AlignTop
-                color: UiTheme.inspectorSurface; radius: UiTheme.popupRadius
+                color: UiTheme.inspectorSurface
                 border.color: UiTheme.borderSubtle
 
                 ColumnLayout {
@@ -463,7 +466,7 @@ Rectangle {
             Rectangle {
                 id: servicePanel
                 Layout.fillWidth: true; Layout.fillHeight: true
-                color: UiTheme.inspectorSurface; radius: UiTheme.popupRadius
+                color: UiTheme.inspectorSurface
                 border.color: UiTheme.borderSubtle
                 ColumnLayout {
                     anchors.fill: parent; anchors.margins: 12

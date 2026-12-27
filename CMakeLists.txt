@@ -542,6 +542,7 @@ endif()
 
 set_source_files_properties(
     src/qml/components/UiTheme.qml
+    src/qml/components/ScreenFocus.qml
     PROPERTIES QT_QML_SINGLETON_TYPE TRUE
 )
 
@@ -1557,6 +1558,22 @@ target_link_libraries(BrockDJ_library_search_tests PRIVATE Qt6::Core Qt6::Sql)
 target_compile_features(BrockDJ_library_search_tests PRIVATE cxx_std_23)
 add_test(NAME library_search COMMAND BrockDJ_library_search_tests)
 
+add_executable(BrockDJ_track_metadata_edit_tests
+    tests/library/track_metadata_edit_tests.cpp
+    src/library/TrackMetadataEdit.cpp)
+target_include_directories(BrockDJ_track_metadata_edit_tests PRIVATE src)
+target_link_libraries(BrockDJ_track_metadata_edit_tests PRIVATE Qt6::Core Qt6::Gui Qt6::Sql)
+target_compile_features(BrockDJ_track_metadata_edit_tests PRIVATE cxx_std_23)
+add_test(NAME track_metadata_edit COMMAND BrockDJ_track_metadata_edit_tests)
+
+add_executable(BrockDJ_folder_sync_plan_tests
+    tests/library/folder_sync_plan_tests.cpp
+    src/library/FolderSyncPlan.cpp)
+target_include_directories(BrockDJ_folder_sync_plan_tests PRIVATE src)
+target_link_libraries(BrockDJ_folder_sync_plan_tests PRIVATE Qt6::Core)
+target_compile_features(BrockDJ_folder_sync_plan_tests PRIVATE cxx_std_23)
+add_test(NAME folder_sync_plan COMMAND BrockDJ_folder_sync_plan_tests)
+
 add_executable(BrockDJ_rekordbox_xml_tests
     tests/library/rekordbox_xml_tests.cpp
     src/library/RekordboxXml.cpp)
@@ -1641,6 +1658,12 @@ add_executable(BrockDJ_song_structure_tests
 target_include_directories(BrockDJ_song_structure_tests PRIVATE src)
 target_compile_features(BrockDJ_song_structure_tests PRIVATE cxx_std_23)
 add_test(NAME song_structure COMMAND BrockDJ_song_structure_tests)
+
+add_executable(BrockDJ_phrase_layout_tests
+    tests/analysis/phrase_layout_tests.cpp)
+target_include_directories(BrockDJ_phrase_layout_tests PRIVATE src)
+target_compile_features(BrockDJ_phrase_layout_tests PRIVATE cxx_std_23)
+add_test(NAME phrase_layout COMMAND BrockDJ_phrase_layout_tests)
 
 add_executable(BrockDJ_playlist_files_tests
     tests/library/playlist_files_tests.cpp
@@ -1731,6 +1754,8 @@ set(_brockdj_executable_targets
     BrockDJ_time_stretch_tests
     BrockDJ_database_worker_tests
     BrockDJ_library_search_tests
+    BrockDJ_track_metadata_edit_tests
+    BrockDJ_folder_sync_plan_tests
     BrockDJ_rekordbox_xml_tests
     BrockDJ_loudness_meter_tests
     BrockDJ_automix_planner_tests

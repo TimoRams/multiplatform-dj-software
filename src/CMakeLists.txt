@@ -19,6 +19,10 @@ target_sources(${PROJECT_NAME} PRIVATE
     app/ApplicationBootstrap.cpp
     app/CiSmokeTest.cpp
     app/ApplicationLifecycle.cpp
+    app/DualScreenController.h
+    app/DualScreenController.cpp
+    app/TerminalUi.h
+    app/TerminalUi.cpp
     app/ControlClock.cpp
     app/RenderPressurePolicy.h
     app/RenderPressurePolicy.cpp
@@ -179,6 +183,9 @@ target_sources(${PROJECT_NAME} PRIVATE
     library/LibraryTableModel.cpp
     library/LibrarySearchQuery.h
     library/LibrarySearchQuery.cpp
+    library/TrackMetadataEdit.cpp
+    library/FolderSyncPlan.cpp
+    library/LibraryFolderSync.cpp
     library/LibraryPlaylistFiles.cpp
     library/LibraryHealth.cpp
     library/CollectionHealth.h
@@ -282,6 +289,7 @@ qt_add_resources(${PROJECT_NAME} "BrockDJ_controller_mappings"
 set(BROCKDJ_QML_FILES
     src/qml/main.qml
     src/qml/components/UiTheme.qml
+    src/qml/components/ScreenFocus.qml
     src/qml/components/ControlPalette.qml
     src/qml/components/ControlFrame.qml
     src/qml/components/PopupFrame.qml
@@ -329,6 +337,7 @@ set(BROCKDJ_QML_FILES
     src/qml/library/SourcePage.qml
     src/qml/library/UsbDeviceAction.qml
     src/qml/library/CollectionHealthView.qml
+    src/qml/library/TrackEditorPanel.qml
     src/qml/settings/SettingsPanel.qml
     src/qml/settings/MappingEditorWindow.qml
     src/qml/shell/AppOverlays.qml

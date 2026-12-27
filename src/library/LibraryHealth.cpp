@@ -341,6 +341,53 @@ bool LibraryDatabase::relinkTrackFile(const QString& trackId, const QString& old
     return true;
 }
 
+QList<LibraryDatabase::SyncLocation> LibraryDatabase::allLocationsForSync() const
+{
+    QList<SyncLocation> rows;
+    if (!m_db.isOpen())
+        return rows;
+    QSqlQuery q(m_db);
+    if (!q.exec(QStringLiteral(
+            "SELECT l.track_id, l.file_path, COALESCE(t.artist,''), COALESCE(t.title,''), COALESCE(t.duration_sec,0)"
+            " FROM Locations l JOIN Tracks t ON t.id = l.track_id"))) {
+        qWarning() << "[LibraryDatabase] allLocationsForSync:" << q.lastError().text();
+        return rows;
+    }
+    while (q.next())
+        rows.push_back({q.value(0).toString(), q.value(1).toString(), q.value(2).toString(),
+                        q.value(3).toString(), q.value(4).toInt()});
+    return rows;
+}
+
+bool LibraryDatabase::relocateLocation(const QString& oldPath, const QString& newPath)
+{
+    if (!m_db.isOpen() || oldPath.isEmpty() || newPath.isEmpty() || oldPath == newPath)
+        return false;
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("UPDATE Locations SET file_path = :new WHERE file_path = :old"));
+    q.bindValue(QStringLiteral(":new"), newPath);
+    q.bindValue(QStringLiteral(":old"), oldPath);
+    // The UNIQUE path constraint fails when the found file is already its own track.
+    if (!q.exec() || q.numRowsAffected() <= 0)
+        return false;
+    q.prepare(QStringLiteral("DELETE FROM MissingFiles WHERE file_path = :old"));
+    q.bindValue(QStringLiteral(":old"), oldPath);
+    q.exec();
+    // Keep the cached waveform so the moved file does not need a re-render.
+    for (const int pps : {600, TrackData::WAVEFORM_POINTS_PER_SECOND}) {
+        for (const auto cachePath : {WaveformCache::cachePathFor, WaveformCache::renderCachePathFor}) {
+            const auto oldCache = cachePath(oldPath, pps);
+            const auto newCache = cachePath(newPath, pps);
+            if (oldCache != newCache && QFile::exists(oldCache) && !QFile::exists(newCache)
+                && !QFile::rename(oldCache, newCache))
+                qWarning() << "[LibraryDatabase] Could not move waveform cache:" << oldCache;
+        }
+    }
+    scheduleTableModelRefresh();
+    scheduleBackupSync();
+    return true;
+}
+
 bool LibraryDatabase::relocateMissingTracks(const QString& folderUrlOrPath)
 {
     const QString root = localPathFromUrlOrPath(folderUrlOrPath);
@@ -368,27 +415,9 @@ bool LibraryDatabase::relocateMissingTracks(const QString& folderUrlOrPath)
         int conflicts = 0;
         if (m_db.isOpen()) {
             for (auto it = match.moves.cbegin(); it != match.moves.cend(); ++it) {
-                QSqlQuery q(m_db);
-                q.prepare(QStringLiteral("UPDATE Locations SET file_path = :new WHERE file_path = :old"));
-                q.bindValue(QStringLiteral(":new"), it.value());
-                q.bindValue(QStringLiteral(":old"), it.key());
-                // The UNIQUE path constraint fails when the found file is already its own track.
-                if (!q.exec() || q.numRowsAffected() <= 0) {
+                if (!relocateLocation(it.key(), it.value())) {
                     ++conflicts;
                     continue;
-                }
-                q.prepare(QStringLiteral("DELETE FROM MissingFiles WHERE file_path = :old"));
-                q.bindValue(QStringLiteral(":old"), it.key());
-                q.exec();
-                // Keep the cached waveform so the moved file does not need a re-render.
-                for (const int pps : {600, TrackData::WAVEFORM_POINTS_PER_SECOND}) {
-                    for (const auto cachePath : {WaveformCache::cachePathFor, WaveformCache::renderCachePathFor}) {
-                        const auto oldCache = cachePath(it.key(), pps);
-                        const auto newCache = cachePath(it.value(), pps);
-                        if (oldCache != newCache && QFile::exists(oldCache) && !QFile::exists(newCache)
-                            && !QFile::rename(oldCache, newCache))
-                            qWarning() << "[LibraryDatabase] Could not move waveform cache:" << oldCache;
-                    }
                 }
                 ++relocated;
             }
