@@ -894,6 +894,8 @@ void TerminalUi::drawWaveform(int index, int x, int y, int w, int h, int color)
         return (line.flags & waveform_line_flags::kAvailable) ? &line : nullptr;
     };
     const int halfRows = h * 2;
+    struct Column { bool valid = false; double peak = 0, rms = 0, bass = 0, mid = 0, treble = 0; };
+    std::vector<Column> columns(static_cast<std::size_t>(w));
     for (int col = 0; col < w; ++col) {
         const double t0 = startSec + col * perColumn;
         const double t1 = t0 + perColumn;
@@ -905,33 +907,62 @@ void TerminalUi::drawWaveform(int index, int x, int y, int w, int h, int color)
         const std::int64_t stride = std::max<std::int64_t>(1, perColumnLines / 32);
         const std::int64_t i0 = ((startColumn + col) * perColumnLines / stride) * stride;
         const std::int64_t i1 = i0 + perColumnLines - 1;
-        double peak = 0.0, rms = 0.0, bass = 0.0, midBand = 0.0, treble = 0.0;
+        Column& c = columns[static_cast<std::size_t>(col)];
         int count = 0;
         for (std::int64_t i = i0; i <= i1; i += stride) {
             const WaveformLine* line = lineAt(i);
             if (!line)
                 continue;
-            peak = std::max(peak, std::max(std::abs(static_cast<double>(line->minimum)), std::abs(static_cast<double>(line->maximum))) / 32767.0);
-            rms += line->rms / 255.0;
-            bass += line->bass / 255.0;
-            midBand += line->mid / 255.0;
-            treble += line->treble / 255.0;
+            c.peak = std::max(c.peak, std::max(std::abs(static_cast<double>(line->minimum)), std::abs(static_cast<double>(line->maximum))) / 32767.0);
+            c.rms += line->rms / 255.0;
+            c.bass += line->bass / 255.0;
+            c.mid += line->mid / 255.0;
+            c.treble += line->treble / 255.0;
             ++count;
         }
         if (count == 0)
             continue;
-        rms /= count; bass /= count; midBand /= count; treble /= count;
-        const double top = std::max({bass, midBand, treble, 1e-6});
-        // Clean look: one colour family per deck. Dark shell (peak), bright core (rms); where the
-        // highs dominate the core turns almost white, so hats and snares still stand out.
-        static const int kShell[2] = {94, 24};
-        static const int kCore[2] = {214, 75};
-        static const int kHigh[2] = {230, 159};
-        const double trebleShare = treble / std::max(bass + midBand + treble, 1e-6);
-        const int fg = (top >= 1e-4 && trebleShare > 0.5) ? kHigh[index] : kCore[index];
-        const int fgDim = kShell[index];
-        const int core = std::clamp(static_cast<int>(std::lround(std::pow(std::clamp(rms * 1.6, 0.0, 1.0), 0.8) * halfRows / 2.0)), 0, halfRows / 2);
-        const int n = std::clamp(static_cast<int>(std::lround(std::pow(std::clamp(peak, 0.0, 1.0), 0.8) * halfRows / 2.0)), peak > 0.01 ? 1 : 0, halfRows / 2);
+        c.rms /= count; c.bass /= count; c.mid /= count; c.treble /= count;
+        c.valid = true;
+    }
+    // Colour: a smooth mix of three clear colours (bass orange, mids green, highs blue) by the share of
+    // each band, smoothed over the neighbouring columns so it never flickers from column to column.
+    const double anchors[3][3] = {{1.00, 0.38, 0.12}, {0.25, 0.92, 0.35}, {0.25, 0.55, 1.00}};
+    const auto cube = [](double r, double g, double b, double brightness) {
+        const auto q = [&](double v) { return std::clamp(static_cast<int>(std::lround(std::clamp(v * brightness, 0.0, 1.0) * 5.0)), 0, 5); };
+        return 16 + 36 * q(r) + 6 * q(g) + q(b);
+    };
+    for (int col = 0; col < w; ++col) {
+        const Column& c = columns[static_cast<std::size_t>(col)];
+        if (!c.valid)
+            continue;
+        double bass = 0, mid = 0, treble = 0, weight = 0;
+        for (int k = -2; k <= 2; ++k) {
+            const int n = col + k;
+            if (n < 0 || n >= w || !columns[static_cast<std::size_t>(n)].valid)
+                continue;
+            const Column& o = columns[static_cast<std::size_t>(n)];
+            const double wt = k == 0 ? 3.0 : (std::abs(k) == 1 ? 2.0 : 1.0);
+            const double sum = std::max(o.bass + o.mid + o.treble, 1e-6);
+            bass += wt * o.bass / sum; mid += wt * o.mid / sum; treble += wt * o.treble / sum;
+            weight += wt;
+        }
+        double r = color == kDeckColor[0] ? 1.0 : 0.5, g = 0.5, b = color == kDeckColor[0] ? 0.2 : 1.0;   // no spectrum: deck colour
+        if (weight > 0 && bass + mid + treble > 1e-6) {
+            // Sharpen: the dominant band decides the colour, so kicks, vocals and hats read as clear colours
+            bass = bass * bass; mid = mid * mid; treble = treble * treble;
+            const double total = bass + mid + treble;
+            bass /= total; mid /= total; treble /= total;
+            r = bass * anchors[0][0] + mid * anchors[1][0] + treble * anchors[2][0];
+            g = bass * anchors[0][1] + mid * anchors[1][1] + treble * anchors[2][1];
+            b = bass * anchors[0][2] + mid * anchors[1][2] + treble * anchors[2][2];
+            const double top = std::max({r, g, b, 1e-6});
+            r /= top; g /= top; b /= top;                      // keep it vivid
+        }
+        const int fg = cube(r, g, b, 1.0);
+        const int fgDim = cube(r, g, b, 0.5);
+        const int n = std::clamp(static_cast<int>(std::lround(std::pow(std::clamp(c.peak, 0.0, 1.0), 0.8) * halfRows / 2.0)), c.peak > 0.01 ? 1 : 0, halfRows / 2);
+        const int core = std::clamp(static_cast<int>(std::lround(std::pow(std::clamp(c.rms * 1.6, 0.0, 1.0), 0.8) * halfRows / 2.0)), 0, halfRows / 2);
         const int lo = halfRows / 2 - n;
         const int hi = halfRows / 2 + n;       // [lo, hi) are filled half rows
         for (int row = 0; row < h; ++row) {
