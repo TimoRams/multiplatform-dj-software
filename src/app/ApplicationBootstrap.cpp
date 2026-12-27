@@ -2663,6 +2663,18 @@ int runApplication(int argc, char *argv[])
                             capture(QStringLiteral("source-selection"));
                             window->setProperty("activeMainTab", QStringLiteral("sampler"));
                             capture(QStringLiteral("sampler"));
+                            if (!capturePath.isEmpty() && runtime.sampler) {
+                                // Sequencer view with a few locks and a recorded motion lane.
+                                for (int step : {0, 4, 8, 12}) runtime.sampler->setSequencerStep(0, step, true);
+                                runtime.sampler->setStepLock(0, 4, QStringLiteral("ratchet"), 3);
+                                runtime.sampler->setStepLock(0, 8, QStringLiteral("probability"), 50);
+                                runtime.sampler->setStepLock(0, 12, QStringLiteral("pitch"), 7);
+                                if (auto* panel = window->findChild<QQuickItem*>(QStringLiteral("samplerPanel")))
+                                    { panel->setProperty("sequencerMode", true); panel->setProperty("lockEditorOpen", true); }
+                                capture(QStringLiteral("sampler-sequencer"));
+                                if (auto* panel = window->findChild<QQuickItem*>(QStringLiteral("samplerPanel")))
+                                    panel->setProperty("sequencerMode", false);
+                            }
                             window->setProperty("activeMainTab", QStringLiteral("fx"));
                             capture(QStringLiteral("effects"));
                             window->setProperty("activeMainTab", QStringLiteral("performance"));

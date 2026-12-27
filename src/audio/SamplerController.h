@@ -28,6 +28,11 @@ class SamplerController final : public QObject {
     Q_PROPERTY(QVariantList sequencerPattern READ sequencerPattern NOTIFY changed)
     Q_PROPERTY(QVariantList sequencerSteps READ sequencerSteps NOTIFY changed)
     Q_PROPERTY(QVariantList sequencerTracks READ sequencerTracks NOTIFY changed)
+    // Per step: which parameter locks are set (bit 1 probability, 2 pitch, 4 gate, 8 ratchet).
+    Q_PROPERTY(QVariantList sequencerLocks READ sequencerLocks NOTIFY changed)
+    Q_PROPERTY(bool motionRecording READ motionRecording WRITE setMotionRecording NOTIFY motionChanged)
+    // FILTER, PITCH, LEVEL as heard right now (0..1).
+    Q_PROPERTY(QVariantList motionValues READ motionValues NOTIFY playbackChanged)
     Q_PROPERTY(int sequencerLength READ sequencerLength WRITE setSequencerLength NOTIFY changed)
     Q_PROPERTY(int sequencerActiveBank READ sequencerActiveBank NOTIFY playbackChanged)
     Q_PROPERTY(int sequencerPendingBank READ sequencerPendingBank NOTIFY playbackChanged)
@@ -85,6 +90,18 @@ public:
     QVariantList sequencerPattern() const;
     QVariantList sequencerSteps() const;
     QVariantList sequencerTracks() const;
+    QVariantList sequencerLocks() const;
+    QVariantList motionValues() const;
+    bool motionRecording() const { return m_audio.motionRecording(); }
+    void setMotionRecording(bool recording);
+    Q_INVOKABLE QVariantMap stepLock(int pad, int step) const;
+    // key: probability (0-100), pitch (-24..24), gate (0-16), ratchet (1-4)
+    Q_INVOKABLE void setStepLock(int pad, int step, const QString& key, int value);
+    Q_INVOKABLE void clearStepLock(int pad, int step);
+    // Knob of the motion sequence (0 FILTER, 1 PITCH, 2 LEVEL). Touched knobs are recorded while REC is on.
+    Q_INVOKABLE void setMotionKnob(int param, double value, bool touched);
+    Q_INVOKABLE QVariantList motionLane(int param) const;   // 64 values of the shown pattern, -1 = empty
+    Q_INVOKABLE void clearMotion(int param = -1);
     int sequencerLength() const { return m_patternLengths[m_bank]; }
     int sequencerActiveBank() const { return m_audio.sequencerBank(); }
     int sequencerPendingBank() const { return m_audio.sequencerPendingBank(); }
@@ -135,6 +152,7 @@ public:
     void shutdown();
 signals:
     void changed();
+    void motionChanged();
     void playbackChanged();
     void previewChanged();
     void editorChanged();
@@ -194,6 +212,8 @@ private:
     QString m_directory, m_error, m_clockSource = "INTERNAL";
     std::array<Slot, 32> m_slots;
     std::array<std::array<std::uint8_t, SamplerAudioEngine::kSequenceSteps>, 32> m_patterns {};
+    std::array<std::array<std::uint32_t, SamplerAudioEngine::kSequenceSteps>, 32> m_locks {};
+    std::array<bool, SamplerAudioEngine::kMotionParams> m_motionTouched {};
     std::array<int, 4> m_patternLengths {16, 16, 16, 16};
     std::array<std::uint8_t, 4> m_patternMuted {}, m_patternSolo {};
     std::array<DjEngine*, 4> m_decks {};

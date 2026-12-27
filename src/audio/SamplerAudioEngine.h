@@ -27,6 +27,12 @@ struct SamplerBeatClock {
     std::uint64_t generation = 0;
 };
 
+struct SamplerStartOptions {
+    double pitchRatio = 1;     // varispeed factor for one-shots
+    double gateBeats = 0;      // 0 = play to the end
+    bool overlap = false;      // ratchet hits: never replace the previous hit of the same pad
+};
+
 class SamplerAudioEngine final {
 public:
     static constexpr int kSlots = 32, kVoices = 8, kSequenceSteps = 64;
@@ -66,6 +72,27 @@ public:
     // Beat repeat while held: loops `steps` sixteenths from the engage point
     // (0 = off). The playhead keeps running underneath, so release is in time.
     void setSequencerRoll(int steps) noexcept;
+    // Electribe-style per-step parameter locks. An all-zero word is the default (always, no pitch, full length, one hit).
+    struct StepLock {
+        int probability = 100;   // 0..100 percent chance that the step plays
+        int pitch = 0;           // -24..24 semitones (one-shots; synced loops keep their pitch)
+        int gate = 0;            // 0 = natural length, 1..16 = n quarter steps
+        int ratchet = 1;         // 1..4 hits inside the step
+        bool isDefault() const noexcept { return probability == 100 && pitch == 0 && gate == 0 && ratchet == 1; }
+    };
+    static std::uint32_t packLock(const StepLock& lock) noexcept;
+    static StepLock unpackLock(std::uint32_t word) noexcept;
+    void setSequencerLock(int bank, int track, int step, const StepLock& lock) noexcept;
+    // Motion sequence: one lane per parameter and bank, one value (0..254) per step, 255 = nothing recorded.
+    static constexpr int kMotionParams = 3;   // 0 FILTER (0.5 = off), 1 PITCH (0.5 = 0 st, +-12), 2 LEVEL (1 = full)
+    void setMotionRecording(bool recording) noexcept { m_motionRecording.store(recording, std::memory_order_release); }
+    bool motionRecording() const noexcept { return m_motionRecording.load(std::memory_order_acquire); }
+    // The knob position. While touched it overrides the recorded motion and, when recording, is written into the lane.
+    void setMotionKnob(int param, float value, bool touched) noexcept;
+    float motionShown(int param) const noexcept;      // the value that is audible right now
+    int motionStep(int bank, int param, int step) const noexcept;
+    void setMotionStep(int bank, int param, int step, int value) noexcept;
+    void clearMotion(int bank, int param) noexcept;   // param < 0: all lanes of the bank
     bool sequencerFillActive() const noexcept { return m_sequenceFillActive.load(std::memory_order_relaxed); }
     // Deterministic fill decision for one step; 0 = no extra hit.
     static int fillVelocity(std::int64_t bar, int stepInBeat, int track, int density, int trackPeak) noexcept;
@@ -103,6 +130,9 @@ private:
                      const SamplerBeatClock& clock, bool sequencerEnabled) noexcept;
     struct ReadGuard;
     struct Source;
+    float nextRandom() noexcept;
+    void processBus(juce::AudioBuffer<float>& program, juce::AudioBuffer<float>& cue, int samples, int outputOffset,
+                    float gain, float previousGain, float cueTarget, float previousCueGain) noexcept;
     struct Command { int slot = -1; int quantize = 0; bool stop = false; std::uint64_t generation = 0; };
     bool enqueue(Command command);
     void closeGate();
@@ -110,7 +140,8 @@ private:
     SamplerBeatClock clockSnapshot() noexcept;
     void retire(Voice& voice) noexcept;
     void start(int slot, int quantize, double beat, const SamplerBeatClock& clock,
-               bool sequenced = false, double scheduledBeat = 0, float velocity = 1) noexcept;
+               bool sequenced = false, double scheduledBeat = 0, float velocity = 1,
+               const SamplerStartOptions& options = {}) noexcept;
     std::array<std::unique_ptr<SamplerSample>, kSlots> m_samples;
     std::array<std::unique_ptr<Voice>, kVoices> m_voices;
     std::array<std::atomic<int>, kSlots> m_states {};
@@ -127,6 +158,15 @@ private:
     std::array<std::array<std::atomic<std::uint8_t>, kSequenceSteps>, kSlots> m_sequenceVelocities {};
     std::array<std::atomic<int>, 4> m_sequenceLengths;
     std::array<std::atomic<std::uint16_t>, 4> m_sequenceTracks {};
+    std::array<std::array<std::atomic<std::uint32_t>, kSequenceSteps>, kSlots> m_sequenceLocks {};
+    std::array<std::array<std::array<std::atomic<std::uint8_t>, kSequenceSteps>, kMotionParams>, 4> m_motion {};
+    std::array<std::atomic<float>, kMotionParams> m_motionKnob {}, m_motionShownValue {};
+    std::array<std::atomic<bool>, kMotionParams> m_motionTouched {};
+    std::atomic<bool> m_motionRecording {false};
+    std::array<float, kMotionParams> m_motionTarget {0.5f, 0.5f, 1.0f}, m_motionSmoothed {0.5f, 0.5f, 1.0f};
+    std::uint32_t m_random = 0x9e3779b9u;
+    std::vector<float> m_busLeft, m_busRight;
+    std::array<float, 2> m_filterState1 {}, m_filterState2 {};
     std::atomic<int> m_sequenceBank {0}, m_sequencerStep {0};
     std::atomic<int> m_activeSequenceBank {0};
     std::atomic<bool> m_sequenceRunning {false};

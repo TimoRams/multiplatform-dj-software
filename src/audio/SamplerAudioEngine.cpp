@@ -84,6 +84,8 @@ struct SamplerAudioEngine::Voice {
     float velocity = 1;
     std::array<float, 2> last {}, tail {};
     int tailRemaining = 0;
+    double pitchRatio = 1;
+    std::int64_t gateRemaining = -1;
 };
 
 SamplerAudioEngine::PlaybackSnapshot SamplerAudioEngine::PlaybackCell::read() const noexcept {
@@ -175,6 +177,9 @@ void SamplerAudioEngine::renderPreview(juce::AudioBuffer<float>& cue, int count,
 
 SamplerAudioEngine::SamplerAudioEngine() {
     for (auto& length : m_sequenceLengths) length.store(16);
+    for (auto& bank : m_motion) for (auto& lane : bank) for (auto& value : lane) value.store(255);
+    m_motionKnob[0].store(0.5f); m_motionKnob[1].store(0.5f); m_motionKnob[2].store(1.0f);
+    m_motionShownValue[0].store(0.5f); m_motionShownValue[1].store(0.5f); m_motionShownValue[2].store(1.0f);
     for (auto& v : m_voices) v = std::make_unique<Voice>(*this);
 }
 SamplerAudioEngine::~SamplerAudioEngine() { release(); }
@@ -187,6 +192,9 @@ void SamplerAudioEngine::prepare(int block, double rate) {
     release(); closeGate(); m_rate = rate;
     for (auto& v : m_voices) {
         v->scratch.setSize(2, block);
+        m_busLeft.assign(static_cast<std::size_t>(block), 0.0f);
+        m_busRight.assign(static_cast<std::size_t>(block), 0.0f);
+        m_filterState1 = {}; m_filterState2 = {};
         v->stretch.prepareToPlay(block, rate);
         v->stretch.setInputPlaybackActive(false);
     }
@@ -254,6 +262,53 @@ void SamplerAudioEngine::setSequencerVelocity(int bank, int track, int step, int
     if (bank < 0 || bank >= 4 || track < 0 || track >= 8 || step < 0 || step >= kSequenceSteps) return;
     m_sequenceVelocities[bank * 8 + track][step].store(
         static_cast<std::uint8_t>(std::clamp(velocity, 0, 127)), std::memory_order_release);
+}
+std::uint32_t SamplerAudioEngine::packLock(const StepLock& lock) noexcept {
+    const auto probability = static_cast<std::uint32_t>(100 - std::clamp(lock.probability, 0, 100));
+    const auto pitch = static_cast<std::uint32_t>(static_cast<std::uint8_t>(static_cast<std::int8_t>(std::clamp(lock.pitch, -24, 24))));
+    const auto gate = static_cast<std::uint32_t>(std::clamp(lock.gate, 0, 16));
+    const auto ratchet = static_cast<std::uint32_t>(std::clamp(lock.ratchet, 1, 4) - 1);
+    return probability | (pitch << 8) | (gate << 16) | (ratchet << 24);
+}
+SamplerAudioEngine::StepLock SamplerAudioEngine::unpackLock(std::uint32_t word) noexcept {
+    StepLock lock;
+    lock.probability = std::clamp(100 - static_cast<int>(word & 255), 0, 100);
+    lock.pitch = std::clamp(static_cast<int>(static_cast<std::int8_t>((word >> 8) & 255)), -24, 24);
+    lock.gate = std::clamp(static_cast<int>((word >> 16) & 255), 0, 16);
+    lock.ratchet = std::clamp(static_cast<int>((word >> 24) & 255) + 1, 1, 4);
+    return lock;
+}
+void SamplerAudioEngine::setSequencerLock(int bank, int track, int step, const StepLock& lock) noexcept {
+    if (bank < 0 || bank >= 4 || track < 0 || track >= 8 || step < 0 || step >= kSequenceSteps) return;
+    m_sequenceLocks[bank * 8 + track][step].store(packLock(lock), std::memory_order_release);
+}
+void SamplerAudioEngine::setMotionKnob(int param, float value, bool touched) noexcept {
+    if (param < 0 || param >= kMotionParams) return;
+    m_motionKnob[param].store(std::clamp(std::isfinite(value) ? value : 0.5f, 0.0f, 1.0f), std::memory_order_release);
+    m_motionTouched[param].store(touched, std::memory_order_release);
+}
+float SamplerAudioEngine::motionShown(int param) const noexcept {
+    return param >= 0 && param < kMotionParams ? m_motionShownValue[param].load(std::memory_order_relaxed) : 0.0f;
+}
+int SamplerAudioEngine::motionStep(int bank, int param, int step) const noexcept {
+    if (bank < 0 || bank >= 4 || param < 0 || param >= kMotionParams || step < 0 || step >= kSequenceSteps) return -1;
+    const int value = m_motion[bank][param][step].load(std::memory_order_acquire);
+    return value == 255 ? -1 : value;
+}
+void SamplerAudioEngine::setMotionStep(int bank, int param, int step, int value) noexcept {
+    if (bank < 0 || bank >= 4 || param < 0 || param >= kMotionParams || step < 0 || step >= kSequenceSteps) return;
+    m_motion[bank][param][step].store(static_cast<std::uint8_t>(value < 0 ? 255 : std::clamp(value, 0, 254)),
+                                      std::memory_order_release);
+}
+void SamplerAudioEngine::clearMotion(int bank, int param) noexcept {
+    if (bank < 0 || bank >= 4) return;
+    for (int p = 0; p < kMotionParams; ++p)
+        if (param < 0 || param == p)
+            for (int step = 0; step < kSequenceSteps; ++step) m_motion[bank][p][step].store(255, std::memory_order_release);
+}
+float SamplerAudioEngine::nextRandom() noexcept {
+    m_random ^= m_random << 13; m_random ^= m_random >> 17; m_random ^= m_random << 5;
+    return static_cast<float>(m_random >> 8) / 16777216.0f;
 }
 void SamplerAudioEngine::setSequencerLength(int bank, int steps) noexcept {
     if (bank >= 0 && bank < 4 && steps >= 16 && steps <= kSequenceSteps && steps % 16 == 0)
@@ -336,12 +391,13 @@ void SamplerAudioEngine::retire(Voice& v) noexcept {
     v.slot = -1; v.pending = false; v.sequenced = false; v.envelope = 0;
 }
 void SamplerAudioEngine::start(int slot, int quantize, double beat, const SamplerBeatClock& clock,
-                               bool sequenced, double scheduledBeat, float velocity) noexcept {
+                               bool sequenced, double scheduledBeat, float velocity,
+                               const SamplerStartOptions& options) noexcept {
     auto* sample = m_samples[slot].get();
     if (!sample) return;
     Voice* voice = nullptr;
     bool retiredExisting = false;
-    for (auto& v : m_voices) if (v->slot == slot) {
+    if (!options.overlap) for (auto& v : m_voices) if (v->slot == slot) {
         if ((sample->loop || v->pending) && !v->stopping) {
             if (!sequenced) { v->stopping = true; return; }
             retire(*v);
@@ -365,13 +421,17 @@ void SamplerAudioEngine::start(int slot, int quantize, double beat, const Sample
     voice->slot = slot; voice->stopping = false; voice->order = ++m_order;
     voice->sequenced = sequenced;
     voice->velocity = velocity;
+    voice->pitchRatio = sample->sync ? 1.0 : std::clamp(options.pitchRatio, 0.25, 4.0);
+    voice->gateRemaining = options.gateBeats > 0
+        ? std::max<std::int64_t>(1, std::llround(options.gateBeats * 60 / std::max(20.0, clock.bpm) * m_rate)) : -1;
     voice->quantize = quantize;
     voice->targetBeat = sequenced ? scheduledBeat
         : quantize > 0 ? std::ceil((beat + 1e-8) / quantize) * quantize : beat;
     voice->pending = quantize > 0 || (sequenced && scheduledBeat > beat + 1e-8);
     voice->clockGeneration = clock.generation;
     voice->source.position.store(0); voice->source.sample.store(sample);
-    const double ratio = sample->sync && sample->bpm > 0 ? std::clamp(clock.bpm / sample->bpm, 0.25, 4.0) : 1;
+    const double ratio = (sample->sync && sample->bpm > 0 ? std::clamp(clock.bpm / sample->bpm, 0.25, 4.0) : 1)
+        * voice->pitchRatio;
     voice->source.timeline.reset(0, ratio);
     voice->stretch.setTrackGeneration(voice->source.generation.load());
     voice->stretch.setTempoRatio(ratio); voice->stretch.setPitchLockEnabled(sample->sync);
@@ -397,11 +457,59 @@ void SamplerAudioEngine::render(juce::AudioBuffer<float>& program, juce::AudioBu
         offset += count;
     }
 }
+void SamplerAudioEngine::processBus(juce::AudioBuffer<float>& program, juce::AudioBuffer<float>& cueBuffer,
+                                    int samples, int outputOffset, float gain, float previousGain,
+                                    float cueTarget, float previousCueGain) noexcept {
+    // One filter and one level lane for the whole sampler, driven by the motion sequence or the knobs.
+    const float smooth = 1.0f - std::exp(-1.0f / static_cast<float>(std::max(1.0, m_rate * 0.012)));
+    const float centre = m_motionSmoothed[0];
+    const bool filterOn = std::abs(centre - 0.5f) > 0.02f;
+    float a1 = 0, a2 = 0, a3 = 0, k = 1.1f;
+    const bool highPass = centre > 0.5f;
+    if (filterOn) {
+        const float amount = std::min(1.0f, std::abs(centre - 0.5f) * 2.0f);
+        const float cutoff = highPass ? 20.0f * std::pow(250.0f, amount) : 20000.0f * std::pow(0.005f, amount);
+        const float g = std::tan(3.14159265f * std::min(cutoff, static_cast<float>(m_rate) * 0.45f) / static_cast<float>(m_rate));
+        a1 = 1.0f / (1.0f + g * (g + k)); a2 = g * a1; a3 = g * a2;
+    } else {
+        m_filterState1 = {}; m_filterState2 = {};
+    }
+    for (int i = 0; i < samples; ++i) {
+        for (int p = 0; p < kMotionParams; ++p) m_motionSmoothed[p] += (m_motionTarget[p] - m_motionSmoothed[p]) * smooth;
+        const float masterGain = previousGain + (gain - previousGain) * static_cast<float>(i + 1) / samples;
+        const float cueGain = previousCueGain + (cueTarget - previousCueGain) * static_cast<float>(i + 1) / samples;
+        const float level = std::clamp(m_motionSmoothed[2], 0.0f, 1.0f);
+        for (int ch = 0; ch < 2; ++ch) {
+            float x = (ch == 0 ? m_busLeft : m_busRight)[static_cast<std::size_t>(i)];
+            if (filterOn) {
+                const float v3 = x - m_filterState2[ch];
+                const float v1 = a1 * m_filterState1[ch] + a2 * v3;
+                const float v2 = m_filterState2[ch] + a2 * m_filterState1[ch] + a3 * v3;
+                m_filterState1[ch] = 2 * v1 - m_filterState1[ch];
+                m_filterState2[ch] = 2 * v2 - m_filterState2[ch];
+                x = highPass ? x - k * v1 - v2 : v2;
+                if (!std::isfinite(x)) { x = 0; m_filterState1[ch] = m_filterState2[ch] = 0; }
+            }
+            x *= level;
+            program.addSample(ch, outputOffset + i, x * masterGain);
+            cueBuffer.addSample(ch, outputOffset + i, x * cueGain);
+        }
+    }
+    for (int p = 0; p < kMotionParams; ++p) m_motionShownValue[p].store(m_motionSmoothed[p], std::memory_order_relaxed);
+}
 void SamplerAudioEngine::renderBlock(juce::AudioBuffer<float>& program, juce::AudioBuffer<float>& cueBuffer,
                                      int samples, double startTime, int outputOffset,
                                      const SamplerBeatClock& clock, bool sequencerEnabled) noexcept {
     const double beat = clock.beat + (startTime - clock.timestamp) * clock.bpm / 60;
     const auto currentStep = static_cast<std::int64_t>(std::floor(beat * 4 + 1e-8));
+    // Motion targets: the knob rules while it is touched or when the bank has no motion recorded for it.
+    for (int p = 0; p < kMotionParams; ++p) {
+        bool hasLane = false;
+        if (sequencerEnabled && !m_motionTouched[p].load(std::memory_order_acquire))
+            for (int i = 0; i < kSequenceSteps && !hasLane; ++i)
+                hasLane = m_motion[sequencerBank()][p][i].load(std::memory_order_relaxed) != 255;
+        if (!hasLane) m_motionTarget[p] = m_motionKnob[p].load(std::memory_order_acquire);
+    }
     if (sequencerEnabled && !m_sequenceWasEnabled) {
         m_sequenceOriginStep = static_cast<std::int64_t>(std::ceil(beat * 4 - 1e-8));
         m_lastSequenceStep = m_sequenceOriginStep - 1;
@@ -470,18 +578,41 @@ void SamplerAudioEngine::renderBlock(juce::AudioBuffer<float>& program, juce::Au
             const bool fill = roll == 0 && fillEvery > 0 && stepInBeat >= 0 && (bar + 1) % fillEvery == 0;
             m_sequenceFillActive.store(fill, std::memory_order_relaxed);
             const int density = fill ? m_sequenceFillDensity.load(std::memory_order_acquire) : 0;
+            for (int p = 0; p < kMotionParams; ++p) {
+                if (m_motionTouched[p].load(std::memory_order_acquire)) {
+                    if (m_motionRecording.load(std::memory_order_acquire))
+                        m_motion[sequenceBank][p][patternStep].store(static_cast<std::uint8_t>(
+                            std::lround(m_motionKnob[p].load(std::memory_order_acquire) * 254)), std::memory_order_release);
+                } else {
+                    const int recorded = m_motion[sequenceBank][p][lookupStep].load(std::memory_order_acquire);
+                    if (recorded != 255) m_motionTarget[p] = static_cast<float>(recorded) / 254.0f;
+                }
+            }
             for (int track = 0; track < 8; ++track) {
                 const int slot = sequenceBank * 8 + track;
                 if ((muted & (1 << track)) || (solo && !(solo & (1 << track))) || !m_samples[slot]) continue;
                 int velocity = m_sequenceVelocities[slot][lookupStep].load(std::memory_order_acquire);
+                const bool fromPattern = velocity != 0;
                 if (!velocity && density > 0 && !m_samples[slot]->loop) {
                     int peak = 0;
                     for (int i = 0; i < m_activeSequenceLength; ++i)
                         peak = std::max(peak, static_cast<int>(m_sequenceVelocities[slot][i].load(std::memory_order_relaxed)));
                     velocity = fillVelocity(bar, stepInBeat, track, density, peak);
                 }
-                if (velocity)
-                    start(slot, 0, beat, clock, true, scheduledBeat, velocity / 127.0f);
+                if (!velocity) continue;
+                StepLock lock;
+                if (fromPattern) lock = unpackLock(m_sequenceLocks[slot][lookupStep].load(std::memory_order_acquire));
+                if (lock.probability < 100 && nextRandom() * 100.0f >= static_cast<float>(lock.probability)) continue;
+                SamplerStartOptions options;
+                options.pitchRatio = std::exp2(lock.pitch / 12.0);
+                const int hits = m_samples[slot]->loop ? 1 : lock.ratchet;
+                const double hitLength = 0.25 / hits;
+                const double lockedGate = lock.gate > 0 ? lock.gate * 0.0625 : 0.0;
+                options.gateBeats = hits > 1 ? (lockedGate > 0 ? std::min(lockedGate, hitLength) : hitLength * 0.85) : lockedGate;
+                for (int hit = 0; hit < hits; ++hit) {
+                    options.overlap = hit > 0;
+                    start(slot, 0, beat, clock, true, scheduledBeat + hit * hitLength, velocity / 127.0f, options);
+                }
             }
         }
         m_lastSequenceStep = std::max(m_lastSequenceStep, currentStep);
@@ -512,6 +643,9 @@ void SamplerAudioEngine::renderBlock(juce::AudioBuffer<float>& program, juce::Au
     // Accumulate pre-fader sampler signal in scratch output, then apply one
     // shared gain ramp so it is independent of the number of active voices.
     const float previousGain = m_smoothedGain;
+    if (static_cast<std::size_t>(samples) > m_busLeft.size()) return;
+    std::fill_n(m_busLeft.begin(), samples, 0.0f);
+    std::fill_n(m_busRight.begin(), samples, 0.0f);
     for (auto& owned : m_voices) {
         auto& v = *owned;
         if (v.slot < 0 && v.tailRemaining <= 0) continue;
@@ -540,6 +674,8 @@ void SamplerAudioEngine::renderBlock(juce::AudioBuffer<float>& program, juce::Au
         if (!count && v.tailRemaining <= 0) { publishVoice(v, beat + samples / m_rate * clock.bpm / 60); continue; }
         if (count && sample) {
             double ratio = sample->sync && sample->bpm > 0 ? std::clamp(clock.bpm / sample->bpm, 0.25, 4.0) : 1;
+            if (!sample->sync)
+                ratio = std::clamp(ratio * v.pitchRatio * std::exp2((m_motionSmoothed[1] - 0.5) * 2.0), 0.125, 8.0);
             if (sample->sync && sample->loop && !v.pending && offset == 0) {
                 const double sourceBeat = v.source.position.load() / sample->sampleRate * sample->bpm / 60;
                 const double error = std::remainder(beat - v.targetBeat - sourceBeat, 1.0);
@@ -556,7 +692,6 @@ void SamplerAudioEngine::renderBlock(juce::AudioBuffer<float>& program, juce::Au
             if (!sample->loop && v.source.position.load() >= sample->pcm.getNumSamples()) v.stopping = true;
         }
         for (int i = 0; i < samples; ++i) {
-            const float masterGain = previousGain + (gain - previousGain) * static_cast<float>(i + 1) / samples;
             std::array<float, 2> value {};
             if (v.tailRemaining > 0) {
                 const float tailGain = v.tailRemaining / std::max(1.0, m_rate * 0.005);
@@ -564,20 +699,20 @@ void SamplerAudioEngine::renderBlock(juce::AudioBuffer<float>& program, juce::Au
                 --v.tailRemaining;
             }
             if (count && i >= offset && v.slot >= 0 && sample) {
+                if (v.gateRemaining > 0 && --v.gateRemaining == 0) v.stopping = true;
                 v.envelope = std::clamp(v.envelope + (v.stopping ? -step : step), 0.0f, 1.0f);
                 for (int ch = 0; ch < 2; ++ch) value[ch] += v.scratch.getSample(ch, i - offset) * v.envelope * sample->gain * v.velocity;
             }
             for (int ch = 0; ch < 2; ++ch) {
                 const float finite = std::isfinite(value[ch]) ? value[ch] : 0;
-                program.addSample(ch, outputOffset + i, finite * masterGain);
-                const float cueGain = previousCueGain + (cueTarget - previousCueGain) * static_cast<float>(i + 1) / samples;
-                cueBuffer.addSample(ch, outputOffset + i, finite * cueGain);
+                (ch == 0 ? m_busLeft : m_busRight)[static_cast<std::size_t>(i)] += finite;
                 v.last[ch] = finite;
             }
         }
         if (v.slot >= 0 && v.stopping && v.envelope <= 0) retire(v);
         publishVoice(v, beat + samples / m_rate * clock.bpm / 60);
     }
+    processBus(program, cueBuffer, samples, outputOffset, gain, previousGain, cueTarget, previousCueGain);
     renderPreview(cueBuffer, samples, outputOffset);
     m_smoothedGain = gain;
     m_smoothedCueGain = cueTarget;

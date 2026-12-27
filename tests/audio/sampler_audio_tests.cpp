@@ -338,6 +338,107 @@ int main() {
         require(sequencer.sequencerBank() == 1, "queued change completes after handover without restarting the pattern");
     }
     {
+        // Electribe-style step locks and the motion sequence, rendered offline at 120 BPM (one step = 6000 samples).
+        using Engine = SamplerAudioEngine;
+        require(Engine::packLock({}) == 0 && Engine::unpackLock(0).probability == 100 && Engine::unpackLock(0).ratchet == 1,
+                "an all-zero lock word is the default step");
+        Engine::StepLock lock; lock.probability = 35; lock.pitch = -7; lock.gate = 5; lock.ratchet = 3;
+        const auto back = Engine::unpackLock(Engine::packLock(lock));
+        require(back.probability == 35 && back.pitch == -7 && back.gate == 5 && back.ratchet == 3, "step locks survive packing");
+        require(Engine::unpackLock(0xffffffffu).probability >= 0 && Engine::unpackLock(0xffffffffu).ratchet <= 4,
+                "a damaged lock word is clamped into range");
+
+        auto burst = [](int length) {
+            auto b = std::make_unique<SamplerSample>();
+            b->sampleRate = 48000; b->pcm.setSize(2, length);
+            for (int ch = 0; ch < 2; ++ch) juce::FloatVectorOperations::fill(b->pcm.getWritePointer(ch), 0.5f, length);
+            return b;
+        };
+        // Renders `total` samples of a one-pad pattern (step 0 only) and returns the left channel.
+        auto render = [&](Engine& e, int total) {
+            std::vector<float> out;
+            juce::AudioBuffer<float> bus(2, 128), phones(2, 128);
+            double time = 0;
+            for (int done = 0; done < total; done += 128) {
+                bus.clear(); phones.clear(); e.render(bus, phones, 128, time); time += 128.0 / 48000;
+                for (int i = 0; i < 128; ++i) out.push_back(bus.getSample(0, i));
+            }
+            return out;
+        };
+        auto bursts = [](const std::vector<float>& x, int from, int to) {
+            int count = 0; bool on = false;
+            for (int i = from; i < to && i < static_cast<int>(x.size()); ++i) {
+                const bool loud = std::abs(x[static_cast<std::size_t>(i)]) > 1e-4f;
+                if (loud && !on) ++count;
+                on = loud;
+            }
+            return count;
+        };
+        auto active = [](const std::vector<float>& x, int from, int to) {
+            int count = 0;
+            for (int i = from; i < to && i < static_cast<int>(x.size()); ++i) if (std::abs(x[static_cast<std::size_t>(i)]) > 1e-4f) ++count;
+            return count;
+        };
+        auto make = [&](int length, const Engine::StepLock& stepLock) {
+            auto e = std::make_unique<Engine>();
+            e->prepare(128, 48000);
+            e->install(0, burst(length));
+            e->publishClock({120, 0, 0, 30});
+            e->setSequencerVelocity(0, 0, 0, 127);
+            e->setSequencerLock(0, 0, 0, stepLock);
+            e->setSequencerEnabled(true);
+            return e;
+        };
+
+        { auto e = make(300, {}); const auto x = render(*e, 6000);
+          require(bursts(x, 0, 6000) == 1, "a plain step plays exactly one hit"); e->release(); }
+        { Engine::StepLock r; r.ratchet = 4; auto e = make(300, r); const auto x = render(*e, 6000);
+          require(bursts(x, 0, 6000) == 4, "ratchet 4 plays four hits inside the step"); e->release(); }
+        { Engine::StepLock r; r.probability = 0; auto e = make(300, r); const auto x = render(*e, 6000);
+          require(bursts(x, 0, 6000) == 0, "probability 0 never plays the step"); e->release(); }
+        { Engine::StepLock r; r.probability = 50; auto e = make(300, r);
+          for (int step = 0; step < 16; ++step) { e->setSequencerVelocity(0, 0, step, 127); e->setSequencerLock(0, 0, step, r); }
+          const int played = bursts(render(*e, 96000), 0, 96000);
+          require(played >= 3 && played <= 13, "probability 50 plays roughly half of the steps"); e->release(); }
+        { auto open = make(96000, {}); const auto a = render(*open, 6000);
+          Engine::StepLock g; g.gate = 2; auto cut = make(96000, g); const auto b = render(*cut, 6000);
+          require(active(a, 4000, 6000) > 1500 && active(b, 4000, 6000) == 0 && active(b, 0, 2500) > 1000,
+                  "a gate lock cuts the hit after its length"); open->release(); cut->release(); }
+        { auto plain = make(4800, {}); const auto a = render(*plain, 6000);
+          Engine::StepLock up; up.pitch = 12; auto high = make(4800, up); const auto b = render(*high, 6000);
+          require(active(b, 0, 6000) > 0 && active(b, 0, 6000) < active(a, 0, 6000) * 0.7,
+                  "a +12 semitone lock plays the one-shot twice as fast"); plain->release(); high->release(); }
+        {   // motion knobs: level and filter act on the whole sampler bus
+            auto e = make(96000, {}); e->setSequencerEnabled(false);
+            e->setSequencerEnabled(true);
+            auto x = render(*e, 12000);
+            require(std::abs(x[11000]) > 0.3f, "the sampler bus passes audio with neutral knobs");
+            e->setMotionKnob(2, 0.0f, true); x = render(*e, 12000);
+            require(std::abs(x[11000]) < 0.01f, "the level knob fades the sampler out");
+            e->setMotionKnob(2, 1.0f, false); e->setMotionKnob(0, 1.0f, true); x = render(*e, 24000);
+            require(std::abs(x.back()) < 0.05f, "the filter knob at full high-pass removes the held tone");
+            e->setMotionKnob(0, 0.5f, false); x = render(*e, 12000);
+            require(std::abs(x.back()) > 0.3f, "releasing the filter knob restores the sound");
+            e->release();
+        }
+        {   // recording and playing back a motion lane
+            auto e = make(96000, {});
+            render(*e, 400);
+            e->setMotionRecording(true); e->setMotionKnob(2, 0.25f, true);
+            render(*e, 6000 * 4);
+            e->setMotionKnob(2, 1.0f, false); e->setMotionRecording(false);
+            require(e->motionStep(0, 2, 1) == 64 && e->motionStep(0, 2, 2) == 64, "touching a knob while recording writes the lane");
+            require(e->motionStep(0, 0, 1) == -1, "untouched knobs record nothing");
+            render(*e, 6000 * 20);
+            require(std::abs(e->motionShown(2) - 0.25f) < 0.03f, "a recorded lane drives the knob value on playback");
+            e->clearMotion(0, -1);
+            render(*e, 6000 * 4);
+            require(e->motionStep(0, 2, 1) == -1 && e->motionShown(2) > 0.9f, "clearing the lane gives control back to the knob");
+            e->release();
+        }
+    }
+
+    {
         SamplerAudioEngine sequencer;
         sequencer.prepare(1024, 48000);
         sequencer.publishClock({120, 0, 0, 50});

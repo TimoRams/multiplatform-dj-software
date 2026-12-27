@@ -133,12 +133,87 @@ QVariantList SamplerController::sequencerTracks() const {
                                  {"solo", bool(m_patternSolo[m_bank] & (1 << track))}});
     return result;
 }
+QVariantList SamplerController::sequencerLocks() const {
+    QVariantList result;
+    for (int track = 0; track < 8; ++track) {
+        QVariantList steps;
+        for (const auto word : m_locks[m_bank * 8 + track]) {
+            const auto lock = SamplerAudioEngine::unpackLock(word);
+            steps.append((lock.probability != 100 ? 1 : 0) | (lock.pitch != 0 ? 2 : 0)
+                         | (lock.gate != 0 ? 4 : 0) | (lock.ratchet != 1 ? 8 : 0));
+        }
+        result.append(QVariant(steps));
+    }
+    return result;
+}
+QVariantList SamplerController::motionValues() const {
+    QVariantList result;
+    for (int p = 0; p < SamplerAudioEngine::kMotionParams; ++p) result.append(m_audio.motionShown(p));
+    return result;
+}
+void SamplerController::setMotionRecording(bool recording) {
+    if (m_audio.motionRecording() == recording) return;
+    m_audio.setMotionRecording(recording);
+    if (!recording) save();
+    emit motionChanged();
+}
+QVariantMap SamplerController::stepLock(int pad, int step) const {
+    if (pad < 0 || pad >= 8 || step < 0 || step >= SamplerAudioEngine::kSequenceSteps) return {};
+    const auto lock = SamplerAudioEngine::unpackLock(m_locks[m_bank * 8 + pad][step]);
+    return {{"probability", lock.probability}, {"pitch", lock.pitch}, {"gate", lock.gate}, {"ratchet", lock.ratchet}};
+}
+void SamplerController::setStepLock(int pad, int step, const QString& key, int value) {
+    if (pad < 0 || pad >= 8 || step < 0 || step >= SamplerAudioEngine::kSequenceSteps) { fail("Invalid sequencer step"); return; }
+    auto& word = m_locks[m_bank * 8 + pad][step];
+    const auto previous = word;
+    auto lock = SamplerAudioEngine::unpackLock(word);
+    if (key == "probability") lock.probability = std::clamp(value, 0, 100);
+    else if (key == "pitch") lock.pitch = std::clamp(value, -24, 24);
+    else if (key == "gate") lock.gate = std::clamp(value, 0, 16);
+    else if (key == "ratchet") lock.ratchet = std::clamp(value, 1, 4);
+    else { fail("Unknown step lock"); return; }
+    word = SamplerAudioEngine::packLock(lock);
+    if (word == previous) return;
+    if (!save()) { word = previous; emit changed(); return; }
+    m_audio.setSequencerLock(m_bank, pad, step, lock);
+    emit changed();
+}
+void SamplerController::clearStepLock(int pad, int step) {
+    if (pad < 0 || pad >= 8 || step < 0 || step >= SamplerAudioEngine::kSequenceSteps) return;
+    auto& word = m_locks[m_bank * 8 + pad][step];
+    if (word == 0) return;
+    const auto previous = word;
+    word = 0;
+    if (!save()) { word = previous; emit changed(); return; }
+    m_audio.setSequencerLock(m_bank, pad, step, {});
+    emit changed();
+}
+void SamplerController::setMotionKnob(int param, double value, bool touched) {
+    if (param < 0 || param >= SamplerAudioEngine::kMotionParams) return;
+    const bool wasTouched = m_motionTouched[static_cast<std::size_t>(param)];
+    m_motionTouched[static_cast<std::size_t>(param)] = touched;
+    m_audio.setMotionKnob(param, static_cast<float>(value), touched);
+    if (wasTouched && !touched && m_audio.motionRecording()) { if (save()) emit motionChanged(); }
+}
+QVariantList SamplerController::motionLane(int param) const {
+    QVariantList lane;
+    for (int step = 0; step < SamplerAudioEngine::kSequenceSteps; ++step) lane.append(m_audio.motionStep(m_bank, param, step));
+    return lane;
+}
+void SamplerController::clearMotion(int param) {
+    m_audio.clearMotion(m_bank, param);
+    save();
+    emit motionChanged();
+}
 void SamplerController::publishSequencerBank(int bank) {
     m_audio.setSequencerLength(bank, m_patternLengths[bank]);
     m_audio.setSequencerTracks(bank, m_patternMuted[bank], m_patternSolo[bank]);
     for (int track = 0; track < 8; ++track)
         for (int step = 0; step < SamplerAudioEngine::kSequenceSteps; ++step)
             m_audio.setSequencerVelocity(bank, track, step, m_patterns[bank * 8 + track][step]);
+    for (int track = 0; track < 8; ++track)
+        for (int step = 0; step < SamplerAudioEngine::kSequenceSteps; ++step)
+            m_audio.setSequencerLock(bank, track, step, SamplerAudioEngine::unpackLock(m_locks[bank * 8 + track][step]));
 }
 void SamplerController::setBank(int bank) {
     bank = std::clamp(bank, 0, 3); if (bank == m_bank) return;
@@ -261,15 +336,20 @@ void SamplerController::setInternalBpm(double bpm) {
 void SamplerController::copySequencerPattern(int destination) {
     if (destination < 0 || destination >= 4 || destination == m_bank) { fail("Choose a different destination pattern"); return; }
     const auto previous = m_patterns;
+    const auto previousLocks = m_locks;
     const int length = m_patternLengths[destination];
     const auto muted = m_patternMuted[destination], solo = m_patternSolo[destination];
     for (int track = 0; track < 8; ++track)
-        m_patterns[destination * 8 + track] = m_patterns[m_bank * 8 + track];
+        { m_patterns[destination * 8 + track] = m_patterns[m_bank * 8 + track];
+          m_locks[destination * 8 + track] = m_locks[m_bank * 8 + track]; }
+    for (int p = 0; p < SamplerAudioEngine::kMotionParams; ++p)
+        for (int step = 0; step < SamplerAudioEngine::kSequenceSteps; ++step)
+            m_audio.setMotionStep(destination, p, step, m_audio.motionStep(m_bank, p, step));
     m_patternLengths[destination] = sequencerLength();
     m_patternMuted[destination] = m_patternMuted[m_bank];
     m_patternSolo[destination] = m_patternSolo[m_bank];
     if (!save()) {
-        m_patterns = previous; m_patternLengths[destination] = length;
+        m_patterns = previous; m_locks = previousLocks; m_patternLengths[destination] = length;
         m_patternMuted[destination] = muted; m_patternSolo[destination] = solo;
         emit changed();
         return;
@@ -279,8 +359,10 @@ void SamplerController::copySequencerPattern(int destination) {
 }
 void SamplerController::clearSequencerPattern() {
     const auto previous = m_patterns;
-    for (int track = 0; track < 8; ++track) m_patterns[m_bank * 8 + track].fill(0);
-    if (!save()) { m_patterns = previous; emit changed(); return; }
+    const auto previousLocks = m_locks;
+    for (int track = 0; track < 8; ++track) { m_patterns[m_bank * 8 + track].fill(0); m_locks[m_bank * 8 + track].fill(0); }
+    m_audio.clearMotion(m_bank, -1);
+    if (!save()) { m_patterns = previous; m_locks = previousLocks; emit changed(); return; }
     publishSequencerBank(m_bank);
     emit changed();
 }
@@ -473,7 +555,20 @@ bool SamplerController::save() {
     for (int bank = 0; bank < 4; ++bank) {
         lengths.append(m_patternLengths[bank]); muted.append(m_patternMuted[bank]); solo.append(m_patternSolo[bank]);
     }
-    const auto data = QJsonDocument(QJsonObject{{"version",2},{"bank",m_bank},{"gain",m_gain},
+    QJsonArray locks;
+    for (const auto& track : m_locks) {
+        QJsonArray steps;
+        for (const auto word : track) steps.append(static_cast<double>(word));
+        locks.append(steps);
+    }
+    QJsonArray motion;
+    for (int bank = 0; bank < 4; ++bank)
+        for (int p = 0; p < SamplerAudioEngine::kMotionParams; ++p) {
+            QJsonArray lane;
+            for (int step = 0; step < SamplerAudioEngine::kSequenceSteps; ++step) lane.append(m_audio.motionStep(bank, p, step));
+            motion.append(lane);
+        }
+    const auto data = QJsonDocument(QJsonObject{{"version",3},{"locks",locks},{"motion",motion},{"bank",m_bank},{"gain",m_gain},
         {"quantize",m_quantize},{"swing",m_sequencerSwing},{"patterns",patterns},{"slots",entries},
         {"lengths",lengths},{"muted",muted},{"solo",solo},{"internalBpm",m_internalBpm},
         {"fillEvery",m_fillEvery},{"fillDensity",m_fillDensity}}).toJson();
@@ -486,8 +581,8 @@ void SamplerController::restore() {
     if (!file.open(QIODevice::ReadOnly)) { fail("Cannot read sampler banks"); return; }
     const auto root = QJsonDocument::fromJson(file.readAll()).object();
     const int version = root["version"].toInt();
-    if (version != 1 && version != 2) { fail("Unsupported sampler bank format"); return; }
-    if (version == 2) {
+    if (version < 1 || version > 3) { fail("Unsupported sampler bank format"); return; }
+    if (version >= 2) {
         const auto patterns = root["patterns"].toArray();
         const auto lengths = root["lengths"].toArray(), muted = root["muted"].toArray(), solo = root["solo"].toArray();
         bool valid = patterns.size() == 32 && lengths.size() == 4 && muted.size() == 4 && solo.size() == 4;
@@ -527,7 +622,24 @@ void SamplerController::restore() {
                 m_patterns[i][step] = static_cast<std::uint8_t>(std::clamp(steps[step].toInt(), 0, 127));
         }
     }
-    if (version == 2) {
+    if (version >= 3) {
+        const auto locks = root["locks"].toArray();
+        for (int i = 0; i < std::min(32, static_cast<int>(locks.size())); ++i) {
+            const auto steps = locks[i].toArray();
+            for (int step = 0; step < std::min(64, static_cast<int>(steps.size())); ++step)
+                // Normalise through pack/unpack so a damaged file can never produce an out-of-range lock.
+                m_locks[i][step] = SamplerAudioEngine::packLock(SamplerAudioEngine::unpackLock(
+                    static_cast<std::uint32_t>(std::clamp(steps[step].toDouble(), 0.0, 4294967295.0))));
+        }
+        const auto motion = root["motion"].toArray();
+        for (int lane = 0; lane < std::min(4 * SamplerAudioEngine::kMotionParams, static_cast<int>(motion.size())); ++lane) {
+            const auto steps = motion[lane].toArray();
+            for (int step = 0; step < std::min(64, static_cast<int>(steps.size())); ++step)
+                m_audio.setMotionStep(lane / SamplerAudioEngine::kMotionParams, lane % SamplerAudioEngine::kMotionParams,
+                                      step, steps[step].toInt(-1));
+        }
+    }
+    if (version >= 2) {
         const auto lengths = root["lengths"].toArray(), muted = root["muted"].toArray(), solo = root["solo"].toArray();
         for (int bank = 0; bank < 4; ++bank) {
             const int length = lengths.at(bank).toInt(16);
