@@ -917,13 +917,14 @@ void TerminalUi::drawWaveform(int index, int x, int y, int w, int h, int color)
             continue;
         rms /= count; bass /= count; midBand /= count; treble /= count;
         const double top = std::max({bass, midBand, treble, 1e-6});
-        // Bright core (rms) inside a darker shell (peak), both in the colour of the sound
-        const auto colourAt = [&](double brightness) {
-            const auto level = [&](double v) { return std::clamp(static_cast<int>(std::lround(v / top * 5.0 * brightness)), 0, 5); };
-            return top < 1e-4 ? color : 16 + 36 * level(bass) + 6 * level(midBand) + level(treble);
-        };
-        const int fg = colourAt(1.0);
-        const int fgDim = colourAt(0.45);
+        // Clean look: one colour family per deck. Dark shell (peak), bright core (rms); where the
+        // highs dominate the core turns almost white, so hats and snares still stand out.
+        static const int kShell[2] = {94, 24};
+        static const int kCore[2] = {214, 75};
+        static const int kHigh[2] = {230, 159};
+        const double trebleShare = treble / std::max(bass + midBand + treble, 1e-6);
+        const int fg = (top >= 1e-4 && trebleShare > 0.42) ? kHigh[index] : kCore[index];
+        const int fgDim = kShell[index];
         const int core = std::clamp(static_cast<int>(std::lround(std::pow(std::clamp(rms * 1.6, 0.0, 1.0), 0.8) * halfRows / 2.0)), 0, halfRows / 2);
         const int n = std::clamp(static_cast<int>(std::lround(std::pow(std::clamp(peak, 0.0, 1.0), 0.8) * halfRows / 2.0)), peak > 0.01 ? 1 : 0, halfRows / 2);
         const int lo = halfRows / 2 - n;
