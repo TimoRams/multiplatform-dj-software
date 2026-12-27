@@ -2704,9 +2704,9 @@ int runApplication(int argc, char *argv[])
                                 if (deckOne->property("keylock").toBool() != keyBefore) { fail("second click on KEYLOCK did not toggle back"); return; }
                                 // Crossfader: click at the far right, right click resets
                                 const QPoint cross = tui.find(QStringLiteral("CROSSFADER"));
-                                sgrClick(cross.x() + 22, cross.y() + 1);
+                                sgrClick(cross.x() + 23, cross.y() + 1);
                                 if (runtime.parameterStore->getParameter(QStringLiteral("crossfader")) < 0.85f) { fail("click at the right of the crossfader did not move it"); return; }
-                                sgrClick(cross.x() + 22, cross.y() + 1, 2);
+                                sgrClick(cross.x() + 23, cross.y() + 1, 2);
                                 if (std::abs(runtime.parameterStore->getParameter(QStringLiteral("crossfader")) - 0.5f) > 0.01f) { fail("right click did not reset the crossfader"); return; }
                                 // Wheel over the crossfader
                                 tui.feedInput(QStringLiteral("\x1b[<65;%1;%2M").arg(cross.x() + 11).arg(cross.y() + 2).toUtf8());
@@ -2733,6 +2733,21 @@ int runApplication(int argc, char *argv[])
                                 tui.setFixedSize(60, 20);
                                 tui.renderFrame();
                                 if (tui.find(QStringLiteral("too small")).x() < 0) { fail("a small terminal did not show the size hint"); return; }
+                                // A big terminal: everything still fits and still reacts
+                                tui.setFixedSize(220, 64);
+                                tui.renderFrame();
+                                for (const char* label : {"DECK 1", "DECK 2", "MIXER", "BEAT FX", "TURNTABLE", "KEYLOCK", "DELETE"})
+                                    if (tui.find(QString::fromLatin1(label)).x() < 0) { fail(label); return; }
+                                const QPoint bigKey = tui.find(QStringLiteral("KEYLOCK"));
+                                const bool bigBefore = deckOne->property("keylock").toBool();
+                                sgrClick(bigKey.x() + 2, bigKey.y());
+                                if (deckOne->property("keylock").toBool() == bigBefore) { fail("click on KEYLOCK in a big terminal did not toggle the key lock"); return; }
+                                sgrClick(bigKey.x() + 2, bigKey.y());
+                                if (!capturePath.isEmpty()) {
+                                    QFile big(QDir(capturePath).filePath(QStringLiteral("terminal-ui-big.txt")));
+                                    if (big.open(QIODevice::WriteOnly | QIODevice::Truncate))
+                                        big.write(tui.frameString().toUtf8());
+                                }
                                 tui.setFixedSize(120, 38);
                                 tui.renderFrame();
                                 if (!capturePath.isEmpty()) {

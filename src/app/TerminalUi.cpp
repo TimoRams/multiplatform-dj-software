@@ -522,7 +522,7 @@ void TerminalUi::renderFrame()
 void TerminalUi::drawFrame()
 {
     constexpr int kMinCols = 100;
-    constexpr int kMinRows = 32;
+    constexpr int kMinRows = 38;
     drawHeader();
     if (m_cols < kMinCols || m_rows < kMinRows) {
         put(2, 3, QStringLiteral("The terminal is too small: BrockDJ needs at least %1 x %2 (now %3 x %4).")
@@ -532,10 +532,13 @@ void TerminalUi::drawFrame()
     }
     switch (m_tab) {
     case Tab::Deck: {
-        const int deckWidth = (m_cols - kMixerWidth) / 2;
+        // Both decks get exactly the same width; the mixer in the middle takes the rest.
+        const int mixerTarget = std::clamp(m_cols / 4, kMixerWidth, 44);
+        const int deckWidth = (m_cols - mixerTarget) / 2;
+        const int mixerWidth = m_cols - 2 * deckWidth;
         drawDeck(0, 0, deckWidth, 2);
-        drawMixer(deckWidth, kMixerWidth, 2);
-        drawDeck(1, deckWidth + kMixerWidth, m_cols - deckWidth - kMixerWidth, 2);
+        drawMixer(deckWidth, mixerWidth, 2);
+        drawDeck(1, deckWidth + mixerWidth, deckWidth, 2);
         break;
     }
     case Tab::Library: drawLibrary(); break;
@@ -641,67 +644,85 @@ void TerminalUi::drawDeck(int index, int x, int w, int top)
         (void)this;
     });
     ++row;
-    // Beat dots and state badges
+    // Turntable (right) with the state of the deck (left)
     const double barPhase = d->getBarPhase();
     const int beat = std::clamp(static_cast<int>(barPhase * 4.0), 0, 3);
+    // Bigger terminal = bigger turntable (twice as wide as high in cells), taller pads and more air
+    const int extraRows = std::max(0, m_rows - 38);
+    const int kPlatterH = std::clamp(8 + extraRows / 2, 8, 20);
+    const int kPlatterW = std::min(2 * kPlatterH, std::max(16, inner / 2));
+    const int padH = 2 + std::min(2, std::max(0, extraRows - 2 * (kPlatterH - 8)) / 3);
+    const int platterX = left + inner - kPlatterW;
+    const int infoW = inner - kPlatterW - 2;
     for (int i = 0; i < 4; ++i)
         put(left + i * 2, row, QString(QChar(playing && i == beat ? 0x25CF : 0x25CB)), playing && i == beat ? (i == 0 ? 196 : color) : kLine, -1, true);
-    int bx = left + 10;
-    const auto badge = [&](const QString& text, bool on, int fg) {
-        put(bx, row, text, on ? fg : kLine, -1, on);
-        bx += static_cast<int>(text.size()) + 1;
+    put(left + 9, row, QStringLiteral("BEAT"), kDim);
+    const auto lamp = [&](int col, int line, const QString& text, bool on, int fg) {
+        const int lx = left + col * (infoW / 2 + 1);
+        put(lx, row + 2 + line, QString(QChar(on ? 0x25CF : 0x25CB)), on ? fg : kLine, -1, true);
+        put(lx + 2, row + 2 + line, text, on ? 252 : kDim, -1, on);
     };
-    badge(QStringLiteral("PLAY"), playing, 46);
-    badge(QStringLiteral("SYNC"), d->property("syncEnabled").toBool(), 51);
-    badge(QStringLiteral("MASTER"), d->property("syncMaster").toBool(), 220);
-    badge(QStringLiteral("LOOP"), d->property("loopActive").toBool(), 46);
-    badge(QStringLiteral("SLIP"), d->property("slipActive").toBool(), 213);
-    ++row;
-    row += 1;
+    lamp(0, 0, QStringLiteral("PLAY"), playing, 46);
+    lamp(1, 0, QStringLiteral("SYNC"), d->property("syncEnabled").toBool(), 51);
+    lamp(0, 1, QStringLiteral("MASTER"), d->property("syncMaster").toBool(), 220);
+    lamp(1, 1, QStringLiteral("LOOP"), d->property("loopActive").toBool(), 46);
+    lamp(0, 2, QStringLiteral("SLIP"), d->property("slipActive").toBool(), 213);
+    lamp(1, 2, QStringLiteral("KEY LOCK"), d->property("keylock").toBool(), 220);
+    lamp(0, 3, QStringLiteral("QUANT"), d->property("quantizeEnabled").toBool(), 120);
+    lamp(1, 3, QStringLiteral("CUE PFL"), d->property("cueEnabled").toBool(), 220);
+    button(QStringLiteral("style%1").arg(index), left, row + 6, infoW, m_platterStyle == 0 ? QStringLiteral("TURNTABLE: VINYL") : QStringLiteral("TURNTABLE: CDJ"),
+           false, color, [this] { m_platterStyle = 1 - m_platterStyle; });
+    drawPlatter(index, platterX, row, kPlatterW, kPlatterH, color, progress);
+    addHit(QStringLiteral("platter%1").arg(index), QRect(platterX, row, kPlatterW, kPlatterH), [d, this, index](int, int, Act act) {
+        // The turntable is also a jog: wheel = one beat, click = play / pause
+        if (act == Act::WheelUp) d->beatJump(1);
+        else if (act == Act::WheelDown) d->beatJump(-1);
+        else if (act == Act::Press) togglePlay(index);
+    });
+    row += kPlatterH + 1;
 
+    // Equal grid for every row of buttons: n columns, one blank between them, the remainder spread evenly
+    const auto colX = [&](int n, int i) { return left + (inner + 1) * i / n; };
+    const auto colW = [&](int n, int i) { return colX(n, i + 1) - colX(n, i) - 1; };
+    const bool loopActive = d->property("loopActive").toBool();
     // Transport and loop buttons (the big ones of the controller), three per row
-    const int cell = inner / 3;
-    const int lastCell = inner - 2 * cell;
-    const auto at = [&](int i) { return left + i * cell; };
-    const auto widthOf = [&](int i) { return i == 2 ? lastCell : cell - 1; };
-    button(QStringLiteral("play%1").arg(index), at(0), row, widthOf(0), playing ? QStringLiteral("\u275A\u275A PAUSE") : QStringLiteral("\u25B6 PLAY"), playing, 46,
+    button(QStringLiteral("play%1").arg(index), colX(3, 0), row, colW(3, 0), playing ? QStringLiteral("\u275A\u275A PAUSE") : QStringLiteral("\u25B6 PLAY"), playing, 46,
            [this, index] { togglePlay(index); });
-    button(QStringLiteral("cue%1").arg(index), at(1), row, widthOf(1), QStringLiteral("CUE"), false, color,
+    button(QStringLiteral("cue%1").arg(index), colX(3, 1), row, colW(3, 1), QStringLiteral("CUE"), false, color,
            [d] { d->cueButtonPress(); }, [d] { d->cueButtonRelease(); });
-    button(QStringLiteral("sync%1").arg(index), at(2), row, widthOf(2), QStringLiteral("SYNC"), d->property("syncEnabled").toBool(), 51,
+    button(QStringLiteral("sync%1").arg(index), colX(3, 2), row, colW(3, 2), QStringLiteral("SYNC"), d->property("syncEnabled").toBool(), 51,
            [d] { d->setSyncEnabled(!d->property("syncEnabled").toBool()); });
     ++row;
-    button(QStringLiteral("key%1").arg(index), at(0), row, widthOf(0), QStringLiteral("KEYLOCK"), d->property("keylock").toBool(), 220,
+    button(QStringLiteral("key%1").arg(index), colX(3, 0), row, colW(3, 0), QStringLiteral("KEYLOCK"), d->property("keylock").toBool(), 220,
            [d] { d->setProperty("keylock", !d->property("keylock").toBool()); });
-    button(QStringLiteral("slip%1").arg(index), at(1), row, widthOf(1), QStringLiteral("SLIP"), d->property("slipActive").toBool(), 213,
+    button(QStringLiteral("slip%1").arg(index), colX(3, 1), row, colW(3, 1), QStringLiteral("SLIP"), d->property("slipActive").toBool(), 213,
            [d] { d->setSlip(!d->property("slipActive").toBool()); });
-    button(QStringLiteral("quant%1").arg(index), at(2), row, widthOf(2), QStringLiteral("QUANTIZE"), d->property("quantizeEnabled").toBool(), 120,
+    button(QStringLiteral("quant%1").arg(index), colX(3, 2), row, colW(3, 2), QStringLiteral("QUANTIZE"), d->property("quantizeEnabled").toBool(), 120,
            [d] { d->setQuantizeEnabled(!d->property("quantizeEnabled").toBool()); });
     ++row;
-    const bool loopActive = d->property("loopActive").toBool();
-    button(QStringLiteral("lin%1").arg(index), at(0), row, widthOf(0), QStringLiteral("LOOP IN"), false, 46, [d] { d->setLoopIn(); });
-    button(QStringLiteral("lout%1").arg(index), at(1), row, widthOf(1), QStringLiteral("LOOP OUT"), false, 46, [d] { d->setLoopOut(); });
-    button(QStringLiteral("l4%1").arg(index), at(2), row, widthOf(2), QStringLiteral("4 BEAT LOOP"), loopActive, 46, [d] { d->toggleLoop4Beats(); });
+    button(QStringLiteral("lin%1").arg(index), colX(3, 0), row, colW(3, 0), QStringLiteral("LOOP IN"), false, 46, [d] { d->setLoopIn(); });
+    button(QStringLiteral("lout%1").arg(index), colX(3, 1), row, colW(3, 1), QStringLiteral("LOOP OUT"), false, 46, [d] { d->setLoopOut(); });
+    button(QStringLiteral("l4%1").arg(index), colX(3, 2), row, colW(3, 2), QStringLiteral("4 BEAT LOOP"), loopActive, 46, [d] { d->toggleLoop4Beats(); });
     ++row;
-    button(QStringLiteral("lhalf%1").arg(index), at(0), row, widthOf(0), QStringLiteral("LOOP \u00BD"), false, 46, [d] { d->halveLoopLength(); });
-    button(QStringLiteral("ldbl%1").arg(index), at(1), row, widthOf(1), QStringLiteral("LOOP \u00D72"), false, 46, [d] { d->doubleLoopLength(); });
-    button(QStringLiteral("lexit%1").arg(index), at(2), row, widthOf(2), loopActive ? QStringLiteral("EXIT LOOP") : QStringLiteral("RELOOP"), false, 46,
+    button(QStringLiteral("lhalf%1").arg(index), colX(3, 0), row, colW(3, 0), QStringLiteral("LOOP \u00BD"), false, 46, [d] { d->halveLoopLength(); });
+    button(QStringLiteral("ldbl%1").arg(index), colX(3, 1), row, colW(3, 1), QStringLiteral("LOOP \u00D72"), false, 46, [d] { d->doubleLoopLength(); });
+    button(QStringLiteral("lexit%1").arg(index), colX(3, 2), row, colW(3, 2), loopActive ? QStringLiteral("EXIT LOOP") : QStringLiteral("RELOOP"), false, 46,
            [d, loopActive] { if (loopActive) d->deactivateLoop(); else d->reactivateLoop(); });
     row += 2;
 
-    // Performance pads
+    // Performance pads: five mode buttons, then two rows of four pads on the same grid
     static const char* kModeNames[] = {"HOT CUE", "LOOP", "JUMP", "SAMPLER"};
-    const int modeWidth = (inner - 4) / 4;
     for (int m = 0; m < 4; ++m)
-        button(QStringLiteral("mode%1_%2").arg(index).arg(m), left + m * modeWidth, row, modeWidth - 1, QLatin1String(kModeNames[m]),
-               m_padMode[si] == m, color, [this, si, m] { m_padMode[si] = m; m_deleteMode[si] = false; });
-    button(QStringLiteral("del%1").arg(index), left + 4 * modeWidth, row, inner - 4 * modeWidth, QStringLiteral("DEL"),
+        button(QStringLiteral("mode%1_%2").arg(index).arg(m), colX(5, m), row, colW(5, m), QLatin1String(kModeNames[m]),
+               m_padMode[si] == m && !m_deleteMode[si], color, [this, si, m] { m_padMode[si] = m; m_deleteMode[si] = false; });
+    button(QStringLiteral("del%1").arg(index), colX(5, 4), row, colW(5, 4), QStringLiteral("DELETE"),
            m_deleteMode[si], 196, [this, si] { m_deleteMode[si] = !m_deleteMode[si]; m_padMode[si] = HotCue; });
     ++row;
-    const int padWidth = inner / 4;
     for (int pad = 0; pad < 8; ++pad) {
-        const int px = left + (pad % 4) * padWidth;
-        const int py = row + (pad / 4) * 2;
+        const int column = pad % 4;
+        const int px = colX(4, column);
+        const int pw = colW(4, column);
+        const int py = row + (pad / 4) * padH;
         QString label;
         bool lit = false;
         int padColor = color;
@@ -709,7 +730,7 @@ void TerminalUi::drawDeck(int index, int x, int w, int top)
         case HotCue: {
             const QVariantMap cue = pad < cues.size() ? cues.at(pad).toMap() : QVariantMap{};
             lit = cue.value(QStringLiteral("set")).toBool();
-            label = lit ? QStringLiteral("%1").arg(pad + 1) : QStringLiteral("+");
+            label = lit ? QStringLiteral("CUE %1").arg(pad + 1) : QStringLiteral("+");
             if (m_deleteMode[si])
                 padColor = 196;
             break;
@@ -730,47 +751,129 @@ void TerminalUi::drawDeck(int index, int x, int w, int top)
             padColor = 213;
             break;
         }
-        for (int line = 0; line < 2; ++line) {
-            fill(px, py + line, padWidth - 1, 1, lit ? padColor : kButton);
-        }
-        const QString text = clipText(label, padWidth - 1);
-        put(px + (padWidth - 1 - static_cast<int>(text.size())) / 2, py, text, lit ? 16 : 252, lit ? padColor : kButton, true);
-        put(px + 1, py + 1, QString(QChar(u'1' + pad)), lit ? 16 : kDim, lit ? padColor : kButton);
-        addHit(QStringLiteral("pad%1_%2").arg(index).arg(pad), QRect(px, py, padWidth - 1, 2), [this, index, pad](int, int, Act act) {
+        const int bg = lit ? padColor : kButton;
+        fill(px, py, pw, padH, bg);
+        put(px + 1, py, QString(QChar(u'1' + pad)), lit ? 16 : kDim, bg);
+        const QString text = clipText(label, pw - 2);
+        put(px + (pw - static_cast<int>(text.size())) / 2, py + padH / 2, text, lit ? 16 : 252, bg, true);
+        addHit(QStringLiteral("pad%1_%2").arg(index).arg(pad), QRect(px, py, pw, padH), [this, index, pad](int, int, Act act) {
             if (act == Act::Press)
                 padPress(index, pad);
             else if (act == Act::Release)
                 padRelease(index, pad);
         });
     }
-    row += 4;
+    row += 2 * padH;
 
-    // Seek by beats (jog)
+    // Seek by beats
     const double jumps[4] = {-16, -4, 4, 16};
     const char* jumpLabels[4] = {"\u00AB 16", "\u2039 4", "4 \u203A", "16 \u00BB"};
     for (int i = 0; i < 4; ++i)
-        button(QStringLiteral("jog%1_%2").arg(index).arg(i), left + i * (inner / 4), row, inner / 4 - 1, QString::fromUtf8(jumpLabels[i]), false, color,
+        button(QStringLiteral("jog%1_%2").arg(index).arg(i), colX(4, i), row, colW(4, i), QString::fromUtf8(jumpLabels[i]), false, color,
                [d, jump = jumps[i]] { d->beatJump(jump); });
     ++row;
-    // Tempo
+    // Tempo: slider, then -, 0, + on the same grid as the buttons above
     put(left, row, QStringLiteral("TEMPO"), kDim);
     const int tempoX = left + 6;
-    const int tempoW = inner - 6 - 18;
+    const int tempoW = inner - 6 - 20;
     slider(QStringLiteral("tempo%1").arg(index), tempoX, row, tempoW, (tempo / range + 1.0) / 2.0, color,
            [d, range](double v) { d->setProperty("tempoPercent", (v * 2.0 - 1.0) * range); }, 0.5, 0.01, true);
-    button(QStringLiteral("tm%1").arg(index), tempoX + tempoW + 1, row, 3, QStringLiteral("-"), false, color,
+    const int tx = tempoX + tempoW + 1;
+    button(QStringLiteral("tm%1").arg(index), tx, row, 4, QStringLiteral("-"), false, color,
            [d, tempo] { d->setProperty("tempoPercent", tempo - 0.1); });
-    button(QStringLiteral("t0%1").arg(index), tempoX + tempoW + 5, row, 3, QStringLiteral("0"), false, color,
+    button(QStringLiteral("t0%1").arg(index), tx + 5, row, 4, QStringLiteral("0"), false, color,
            [d] { d->setProperty("tempoPercent", 0.0); });
-    button(QStringLiteral("tp%1").arg(index), tempoX + tempoW + 9, row, 3, QStringLiteral("+"), false, color,
+    button(QStringLiteral("tp%1").arg(index), tx + 10, row, 4, QStringLiteral("+"), false, color,
            [d, tempo] { d->setProperty("tempoPercent", tempo + 0.1); });
-    put(tempoX + tempoW + 13, row, QStringLiteral("\u00B1%1").arg(static_cast<int>(range)), kDim);
+    put(tx + 15, row, QStringLiteral("\u00B1%1%").arg(static_cast<int>(range)), kDim);
     ++row;
     // Load / eject
-    button(QStringLiteral("load%1").arg(index), left, row, inner / 2 - 1, QStringLiteral("LOAD SELECTED"), false, color,
+    button(QStringLiteral("load%1").arg(index), colX(2, 0), row, colW(2, 0), QStringLiteral("LOAD SELECTED"), false, color,
            [this, index] { loadSelectedTo(index); });
-    button(QStringLiteral("eject%1").arg(index), left + inner / 2, row, inner - inner / 2, QStringLiteral("EJECT"), false, 196,
+    button(QStringLiteral("eject%1").arg(index), colX(2, 1), row, colW(2, 1), QStringLiteral("EJECT"), false, 196,
            [d] { d->ejectTrack(); });
+}
+
+// A turntable drawn with Braille dots (2 x 4 dots per character cell, so a 16 x 8 cell platter is 32 x 32 dots).
+// Vinyl: grooves, coloured label, a stripe that turns. CDJ: ring with the playing position and a turning marker.
+void TerminalUi::drawPlatter(int index, int x, int y, int w, int h, int color, double progress)
+{
+    DjEngine* d = deck(index);
+    const std::size_t si = static_cast<std::size_t>(index);
+    std::vector<unsigned char> bits(static_cast<std::size_t>(w * h), 0);
+    std::vector<int> colors(static_cast<std::size_t>(w * h), kLine);
+    const int dotsW = w * 2;
+    const int dotsH = h * 4;
+    const double cx = dotsW / 2.0 - 0.5;
+    const double cy = dotsH / 2.0 - 0.5;
+    const double radius = std::min(dotsW, dotsH) / 2.0 - 0.5;
+    static const unsigned char kBit[2][4] = {{0x01, 0x02, 0x04, 0x40}, {0x08, 0x10, 0x20, 0x80}};
+    const auto dot = [&](double px, double py, int dotColor) {
+        const int ix = static_cast<int>(std::lround(px));
+        const int iy = static_cast<int>(std::lround(py));
+        if (ix < 0 || iy < 0 || ix >= dotsW || iy >= dotsH)
+            return;
+        const std::size_t cell = static_cast<std::size_t>((iy / 4) * w + ix / 2);
+        bits[cell] |= kBit[ix % 2][iy % 4];
+        colors[cell] = dotColor;
+    };
+    const auto ring = [&](double r, int ringColor, double fromAngle = 0.0, double toAngle = 2.0 * M_PI, int every = 1) {
+        const int steps = std::max(8, static_cast<int>(r * 2.0 * M_PI * 2.0));
+        for (int i = 0; i < steps; ++i) {
+            if (every > 1 && (i / 3) % every != 0)
+                continue;
+            const double a = fromAngle + (toAngle - fromAngle) * i / steps;
+            dot(cx + std::sin(a) * r, cy - std::cos(a) * r, ringColor);
+        }
+    };
+    const auto disc = [&](double r, int discColor) {
+        for (int py = 0; py < dotsH; ++py)
+            for (int px = 0; px < dotsW; ++px)
+                if (std::hypot(px - cx, py - cy) <= r)
+                    dot(px, py, discColor);
+    };
+    const auto spoke = [&](double angle, double from, double to, int spokeColor) {
+        for (double r = from; r <= to; r += 0.5)
+            dot(cx + std::sin(angle) * r, cy - std::cos(angle) * r, spokeColor);
+    };
+
+    const double angle = m_angle[si];
+    if (m_platterStyle == 0) {
+        ring(radius, 250);
+        ring(radius - 1.0, 245);
+        for (double r = radius - 4.0; r > radius * 0.42; r -= 2.5)
+            ring(r, 238, 0.0, 2.0 * M_PI, 3);
+        disc(radius * 0.36, color);
+        ring(radius * 0.36, 231);
+        spoke(angle, radius * 0.40, radius - 2.0, 252);           // the stripe that shows the rotation
+        spoke(angle + M_PI, radius * 0.40, radius - 2.0, 240);
+        spoke(angle, 0.0, radius * 0.30, 16);                     // dark marker on the label
+        dot(cx, cy, 231);
+    } else {
+        ring(radius, color);
+        ring(radius - 1.0, color);
+        ring(radius - 3.0, kLine);
+        const double end = 2.0 * M_PI * std::clamp(progress, 0.0, 1.0);
+        if (end > 0.0) {
+            ring(radius - 3.0, 231, 0.0, end);
+            ring(radius - 2.0, 231, 0.0, end);
+        }
+        for (double r = radius * 0.62; r > radius * 0.22; r -= 3.0)
+            ring(r, 238);
+        spoke(angle, radius * 0.22, radius * 0.60, color);          // marker that turns
+        for (int dx = -1; dx <= 1; ++dx)
+            for (int dy = -1; dy <= 1; ++dy)
+                dot(cx + std::sin(angle) * radius * 0.60 + dx, cy - std::cos(angle) * radius * 0.60 + dy, 231);
+        dot(cx, cy, 231);
+    }
+    (void)d;
+    for (int row = 0; row < h; ++row)
+        for (int col = 0; col < w; ++col) {
+            const std::size_t cell = static_cast<std::size_t>(row * w + col);
+            if (bits[cell] == 0)
+                continue;
+            put(x + col, y + row, QString(QChar(static_cast<char16_t>(0x2800 + bits[cell]))), colors[cell]);
+        }
 }
 
 void TerminalUi::drawMixer(int x, int w, int top)
@@ -778,7 +881,7 @@ void TerminalUi::drawMixer(int x, int w, int top)
     const int left = x + 1;
     panelTitle(x, top, w, QStringLiteral("MIXER"), 252);
     // The deck columns (deck 1 left, deck 2 right) of the channel strips.
-    const int barW = 9;
+    const int barW = std::clamp((w - 7) / 2, 9, 18);
     const int col1 = left + 4;
     const int col2 = col1 + barW + 1;
     put(col1, top + 1, QStringLiteral("DECK 1"), kDeckColor[0], -1, true);
@@ -786,6 +889,7 @@ void TerminalUi::drawMixer(int x, int w, int top)
     struct Row { const char* label; const char* suffix; double reset; bool centered; };
     const Row rows[] = {{"TRIM", "gain", 0.5, true}, {"HI", "eqHigh", 0.5, true}, {"MID", "eqMid", 0.5, true},
                         {"LOW", "eqLow", 0.5, true}, {"FILT", "filter", 0.5, true}, {"FADE", "vol", 1.0, false}};
+    const int rowStep = m_rows >= 48 ? 2 : 1;
     int row = top + 2;
     for (const Row& r : rows) {
         put(left, row, QLatin1String(r.label), kDim);
@@ -794,7 +898,7 @@ void TerminalUi::drawMixer(int x, int w, int top)
             slider(QStringLiteral("mx_%1").arg(id), index == 0 ? col1 : col2, row, barW, param(id), kDeckColor[index],
                    [this, id](double v) { setParam(id, v); }, r.reset, 0.04, r.centered);
         }
-        ++row;
+        row += rowStep;
     }
     // Headphone cue buttons and channel meters
     put(left, row, QStringLiteral("PFL"), kDim);
@@ -1102,6 +1206,19 @@ void TerminalUi::clickAt(int column, int row, int button)
 
 void TerminalUi::tick()
 {
+    // Turntables: 33 1/3 rpm at +0 %, they speed up with the pitch and run down when paused.
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    const double dt = m_lastTick > 0 ? std::min(0.2, (now - m_lastTick) / 1000.0) : 0.0;
+    m_lastTick = now;
+    for (int i = 0; i < 2; ++i) {
+        DjEngine* d = deck(i);
+        const std::size_t si = static_cast<std::size_t>(i);
+        const bool playing = d && d->property("isPlaying").toBool();
+        const double target = playing ? (100.0 / 180.0) * (1.0 + d->property("tempoPercent").toDouble() / 100.0)
+                                        * (d->property("isReverse").toBool() ? -1.0 : 1.0) : 0.0;
+        m_speed[si] += (target - m_speed[si]) * std::min(1.0, dt * (playing ? 6.0 : 3.0));
+        m_angle[si] = std::fmod(m_angle[si] + m_speed[si] * dt * 2.0 * M_PI, 2.0 * M_PI);
+    }
     renderFrame();
 }
 
