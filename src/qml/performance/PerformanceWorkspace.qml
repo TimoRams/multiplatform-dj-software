@@ -154,7 +154,10 @@ Item {
             owner: controls
             objectName: "aioMaster"
             iconKind: "master"
+            badgeText: qsTr("MASTER")
             actionText: qsTr("MASTER")
+            Layout.minimumWidth: 76
+            Layout.maximumWidth: 96
             accentColor: UiTheme.cue
             checked: !!controls.engine && controls.engine.syncMaster === true
             emphasized: checked

@@ -341,7 +341,10 @@ Item {
         readonly property int verticalPadding: 4
         readonly property real contentScale: Math.min(1, Math.max(1, deckScroll.height - 2 * verticalPadding)
                                                         / Math.max(1, deckContent.implicitHeight))
-        readonly property int rowSpacing: 2
+        // Short columns (two decks per window) drop the least useful row and tighten the others, so the
+        // text stays at its real size instead of being scaled down to fit.
+        readonly property bool compact: deckScroll.height < 200
+        readonly property int rowSpacing: compact ? 1 : 2
         readonly property int bpmTenths: engine && engine.currentBpm > 0
                                         ? Math.round(engine.currentBpm * 10) : 0
         readonly property color panelText: UiTheme.textPrimary
@@ -408,8 +411,8 @@ Item {
             // ── Deck header ─────────────────────────────────────────────────────
             Rectangle {
                 Layout.fillWidth: true
-                Layout.preferredHeight: 24
-                Layout.minimumHeight: 24
+                Layout.preferredHeight: root.compact ? 22 : 24
+                Layout.minimumHeight: root.compact ? 22 : 24
                 color: "transparent"
 
                 Rectangle {
@@ -428,7 +431,7 @@ Item {
                     anchors.verticalCenter: parent.verticalCenter
                     text: "DECK " + root.deckName
                     color: root.panelText
-                    font.pixelSize: 12; font.weight: Font.DemiBold; font.letterSpacing: 0.8
+                    font.pixelSize: 13; font.weight: Font.DemiBold; font.letterSpacing: 0.8
                 }
 
                 PerformanceText {
@@ -438,7 +441,7 @@ Item {
                     anchors.verticalCenter: parent.verticalCenter
                     text: root.engine && root.engine.isPlaying ? "PLAYING" : "READY"
                     color: root.engine && root.engine.isPlaying ? root.playingColor : root.mutedText
-                    font.pixelSize: 10; font.weight: Font.DemiBold; font.letterSpacing: 0.6
+                    font.pixelSize: 11; font.weight: Font.DemiBold; font.letterSpacing: 0.6
                 }
 
                 // Eject sits directly beside the state caption, where the player is
@@ -496,8 +499,8 @@ Item {
                 objectName: "sidebarTrackDisplay"
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                Layout.preferredHeight: 42
-                Layout.minimumHeight: 42
+                Layout.preferredHeight: root.compact ? 38 : 42
+                Layout.minimumHeight: root.compact ? 38 : 42
                 color: "transparent"
                 Column {
                     anchors.left: parent.left; anchors.right: parent.right
@@ -538,7 +541,7 @@ Item {
                         text: root.engine && root.engine.hasTrack
                               ? (root.engine.trackTitle || "Untitled track") : "No track loaded"
                         color: root.panelText
-                        font.pixelSize: 14; font.weight: Font.DemiBold
+                        font.pixelSize: root.compact ? 13 : 14; font.weight: Font.DemiBold
                         wrapMode: Text.Wrap
                         maximumLineCount: trackDisplay.height >= 124 ? 2 : 1
                         elide: Text.ElideRight
@@ -556,6 +559,7 @@ Item {
                     PerformanceText {
                         width: parent.width
                         objectName: "deckTrackSource"
+                        visible: !root.compact
                         text: root.loadedSourceLabel()
                         color: root.usbPathRecovery ? UiTheme.warning : UiTheme.textLabel
                         font.pixelSize: 10
@@ -576,25 +580,26 @@ Item {
 
             // ── BPM ─────────────────────────────────────────────────────────────
             Rectangle {
-                Layout.fillWidth: true; Layout.preferredHeight: Math.min(52, Math.max(32, root.height * 0.13))
-                Layout.minimumHeight: 32
+                Layout.fillWidth: true
+                Layout.preferredHeight: root.compact ? 38 : Math.min(52, Math.max(32, root.height * 0.13))
+                Layout.minimumHeight: root.compact ? 38 : 32
                 color: root.rowColor
                 PerformanceText {
                     anchors.left: parent.left; anchors.leftMargin: 9
                     anchors.verticalCenter: parent.verticalCenter
                     anchors.verticalCenterOffset: -7
                     text: "BPM"; color: UiTheme.textLabel
-                    font.pixelSize: 10; font.weight: Font.DemiBold; font.letterSpacing: 0.6
+                    font.pixelSize: 11; font.weight: Font.DemiBold; font.letterSpacing: 0.6
                 }
                 PerformanceText {
                     anchors.left: parent.left; anchors.leftMargin: 9
                     anchors.verticalCenter: parent.verticalCenter
                     anchors.verticalCenterOffset: 7
-                    width: 65
+                    width: 80
                     textFormat: Text.StyledText
                     text: "KEY  " + (root.engine && root.engine.trackKey
-                          ? "<font color='" + UiTheme.camelotColor(root.engine.trackKey) + "'>" + root.engine.trackKey + "</font>" : "—")
-                    color: root.mutedText; font.pixelSize: 11
+                          ? "<b><font color='" + UiTheme.camelotColor(root.engine.trackKey) + "'>" + root.engine.trackKey + "</font></b>" : "—")
+                    color: root.mutedText; font.pixelSize: 12
                     elide: Text.ElideRight
                 }
                 // Split so the decimal stays small, the way a player prints a tempo.
@@ -604,7 +609,7 @@ Item {
                     anchors.right: parent.right; anchors.rightMargin: 9
                     anchors.baseline: bpmWhole.baseline
                     text: root.bpmTenths > 0 ? "." + (root.bpmTenths % 10) : ".-"
-                    color: root.panelText; font.pixelSize: 12
+                    color: root.panelText; font.pixelSize: 14
                 }
                 PerformanceText {
                     id: bpmWhole
@@ -612,7 +617,7 @@ Item {
                     anchors.right: bpmDecimals.left
                     anchors.verticalCenter: parent.verticalCenter
                     text: root.bpmTenths > 0 ? Math.floor(root.bpmTenths / 10).toString() : "---"
-                    color: root.panelText; font.pixelSize: 22; font.weight: Font.Medium
+                    color: root.panelText; font.pixelSize: 26; font.weight: Font.DemiBold
                 }
                 MouseArea { anchors.fill: parent; onClicked: root.selectedRequested() }
             }
@@ -636,7 +641,7 @@ Item {
                     anchors.verticalCenter: parent.verticalCenter
                     anchors.right: jumpMinus.left; anchors.rightMargin: 6
                     text: "JUMP"; color: UiTheme.textLabel; lineHeight: 0.95
-                    font.pixelSize: 10; font.weight: Font.DemiBold; font.letterSpacing: 0.6
+                    font.pixelSize: 11; font.weight: Font.DemiBold; font.letterSpacing: 0.6
                     elide: Text.ElideRight
                 }
                 Rectangle {
@@ -691,9 +696,10 @@ Item {
                         Layout.fillWidth: true
                         Layout.minimumWidth: 0
                         Layout.preferredWidth: 1
-                        Layout.preferredHeight: 32
-                        Layout.maximumHeight: 32
+                        Layout.preferredHeight: root.compact ? 28 : 32
+                        Layout.maximumHeight: root.compact ? 28 : 32
                         text: modelData.label
+                        leftPadding: 2; rightPadding: 2
                         labelSize: 11
                         enabled: root.engine && root.engine.hasTrack
                         Accessible.name: modelData.action === 0 ? "Store memory cue" : (modelData.action < 0 ? "Previous memory cue" : "Next memory cue")
@@ -708,10 +714,11 @@ Item {
                     Layout.fillWidth: true
                     Layout.minimumWidth: 0
                     Layout.preferredWidth: 1
-                    Layout.preferredHeight: 32
-                    Layout.maximumHeight: 32
+                    Layout.preferredHeight: root.compact ? 28 : 32
+                    Layout.maximumHeight: root.compact ? 28 : 32
                     text: qsTr("Grid")
-                    labelSize: 10
+                    leftPadding: 2; rightPadding: 2
+                    labelSize: 11
                     enabled: root.engine && root.engine.hasTrack
                     Accessible.name: qsTr("Edit beatgrid")
                     onClicked: root.gridRequested()
@@ -719,6 +726,8 @@ Item {
             }
             Rectangle {
                 objectName: "quantizeRow"
+                // The transport bar has a quantize button; short columns spend the space on bigger text instead.
+                visible: !root.compact
                 Layout.fillWidth: true; Layout.preferredHeight: 26
                 Layout.minimumHeight: 26
                 color: root.rowColor
