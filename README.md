@@ -5,7 +5,7 @@
 **Open-source DJ software for Windows (x64 and ARM64), macOS (Intel and Apple Silicon), and Linux (x64 and ARM64), built with C++23, JUCE and Qt 6.**
 
 Four decks, CDJ-style performance tools, stem separation, a sampler with a step
-sequencer and Pioneer DDJ-FLX10 support.
+sequencer, a terminal UI and Pioneer DDJ-FLX10 support.
 
 [![Build](https://github.com/TimoRams/multiplatform-dj-software/actions/workflows/cross-platform-build.yml/badge.svg?branch=main)](https://github.com/TimoRams/multiplatform-dj-software/actions/workflows/cross-platform-build.yml)
 ![License](https://img.shields.io/badge/license-AGPL--3.0-blue?style=flat-square)
@@ -23,13 +23,20 @@ sequencer and Pioneer DDJ-FLX10 support.
 
 - **Four-deck mixing** with EQ, filters, effects, key lock and sync.
 - **Performance tools:** hot cues, loops, slip mode, quantize and vinyl-style scratching.
-- **Waveforms and analysis:** GPU-rendered waveforms, BPM, key, beat grids and song parts. Release packages include Beat This! Small for offline beat and downbeat analysis. [Track analysis settings and models](docs/architecture/beat-this.md)
+- **Waveforms and analysis:** GPU-rendered waveforms with BPM, key, beat grids and DJ-style song parts
+  (Intro, Build, Drop, Breakdown, Outro) snapped to the phrase grid.
+  [Track analysis settings and models](docs/architecture/beat-this.md)
 - **Local stems:** separate vocals, melody, bass and drums, with cached preanalysis.
 - **Sampler and sequencer:** four sample banks and patterns of up to 64 steps.
-- **Library and live use:** playlists, advanced search, [USB library compatibility](docs/usb.md)
-  with exports from rekordbox™, automix, set recording and Pioneer DDJ-FLX10 integration.
-- **[DJ Link](docs/dj-link.md):** network deck monitoring and experimental LINK Export for local tracks and playlists.
-- **M4A support:** import, preview, play and analyze unencrypted AAC and Apple Lossless files on Linux, Windows and macOS.
+- **Library:** playlists, advanced search, a track editor, optional folder auto-import that re-finds
+  moved files, [USB library compatibility](docs/usb.md) with exports from rekordbox™, automix and set recording.
+- **Two windows, two players:** switch to a second window in the View menu. Both windows share the
+  library and behave like two linked players; the select wheel follows the window you used last.
+- **[Terminal UI](docs/terminal-ui.md):** `BrockDJ --tui` runs a lite version in the terminal with
+  scrolling waveforms, turntables, mixer, Beat FX and library, controlled by mouse, keyboard or controller.
+- **Controllers:** Pioneer DDJ-FLX10 integration and MIDI mapping.
+- **[DJ Link](docs/dj-link.md) and BrockDJ Link:** network deck monitoring, experimental LINK Export
+  and several computers playing as one set.
 
 Explore the [full feature overview](docs/features.md).
 

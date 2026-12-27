@@ -10,6 +10,7 @@ development and is not yet as stable as Linux or macOS.
 | Guide | Contents |
 | --- | --- |
 | [Installation](installation.md) | Linux, macOS and Windows dependencies, build commands, updates and tests |
+| [Terminal UI](terminal-ui.md) | The lite BrockDJ in the terminal: layout, mouse and keys |
 | [Features](features.md) | Decks, mixing, performance, library, sampler and hardware |
 | [USB compatibility](usb.md) | Export-library reading, optional cue updates and safe grid shifts |
 | [Stems](stems.md) | Model setup, stem toggles and FX pads, preanalysis and experimental GPU support |
