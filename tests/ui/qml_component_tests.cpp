@@ -3935,14 +3935,20 @@ bool qmlMergeRuntimeTests()
                                       - performance->property("deckBY").toDouble()) < 0.5,
                           "quick panels remain aligned with both waveform boundaries");
             auto* quantize = quickB->findChild<QQuickItem*>(QStringLiteral("quantizeRow"));
-            const QRectF quantizeBounds = quantize->mapRectToItem(qobject_cast<QQuickItem*>(quickB), quantize->boundingRect());
-            ok &= require(quantizeBounds.bottom() >= quickB->property("height").toDouble() - 12,
-                          "deck controls stay anchored to the bottom of each full-height deck area");
-            const bool previousQuantize = deckB->property("quantizeEnabled").toBool();
-            ok &= revealAction(quickB, quantize)
-                && clickItem(performanceWindow, quantize, "scrolled deck B quantize is clickable");
-            ok &= require(deckB->property("quantizeEnabled").toBool() != previousQuantize,
-                          "deck B bottom action stays functional after resizing");
+            if (quickB->property("compact").toBool()) {
+                // Short deck columns hand that row's space to bigger text; quantize stays on the transport bar.
+                ok &= require(quantize && !quantize->isVisible(),
+                              "compact deck columns drop the quantize row instead of shrinking their text");
+            } else {
+                const QRectF quantizeBounds = quantize->mapRectToItem(qobject_cast<QQuickItem*>(quickB), quantize->boundingRect());
+                ok &= require(quantizeBounds.bottom() >= quickB->property("height").toDouble() - 12,
+                              "deck controls stay anchored to the bottom of each full-height deck area");
+                const bool previousQuantize = deckB->property("quantizeEnabled").toBool();
+                ok &= revealAction(quickB, quantize)
+                    && clickItem(performanceWindow, quantize, "scrolled deck B quantize is clickable");
+                ok &= require(deckB->property("quantizeEnabled").toBool() != previousQuantize,
+                              "deck B bottom action stays functional after resizing");
+            }
             auto* fxQuantize = beatFxPanel->findChild<QQuickItem*>(QStringLiteral("fxQuantizeRow"));
             const bool previousFxQuantize = fxManager->property("quantizeEnabled1").toBool();
             const bool otherFxQuantize = fxManager->property("quantizeEnabled2").toBool();

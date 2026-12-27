@@ -411,8 +411,8 @@ Item {
             // ── Deck header ─────────────────────────────────────────────────────
             Rectangle {
                 Layout.fillWidth: true
-                Layout.preferredHeight: root.compact ? 22 : 24
-                Layout.minimumHeight: root.compact ? 22 : 24
+                Layout.preferredHeight: 24
+                Layout.minimumHeight: 24
                 color: "transparent"
 
                 Rectangle {
