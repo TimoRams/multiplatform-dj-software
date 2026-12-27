@@ -4,6 +4,7 @@ import QtQuick.Layouts
 import QtQuick.Window
 import DJSoftware
 import "../components" as Kit
+import "." as Local
 
 Rectangle {
     id: root
@@ -11,6 +12,8 @@ Rectangle {
     property var manager: typeof fxManager !== "undefined" ? fxManager : null
     property int selectedUnit: 1
     property int section: 0
+    // RMX: tap an effect and play the X/Y pad. The classic page below keeps every detailed setting.
+    property bool rmxMode: true
     property bool touching: false
     property real touchX: 0
     property real touchY: 0.5
@@ -127,6 +130,10 @@ Rectangle {
                         }
                     }
                 }
+                Kit.SegmentedGroup {
+                    Button { objectName: "fxModeRmx"; text: qsTr("RMX"); variant: "segment"; density: "compact"; checked: root.rmxMode; onClicked: { root.endTouch(); root.rmxMode = true } }
+                    Button { objectName: "fxModeBeat"; text: qsTr("Beat FX"); variant: "segment"; density: "compact"; checked: !root.rmxMode; onClicked: root.rmxMode = false }
+                }
                 Button {
                     objectName: "fxPageEnabled"
                     text: root.effectEnabled ? qsTr("FX on") : qsTr("FX off")
@@ -136,7 +143,16 @@ Rectangle {
                     onClicked: root.manager.setUnitEnabled(root.selectedUnit, !root.effectEnabled)
                 }
             }
+            Local.RmxPanel {
+                visible: root.rmxMode
+                Layout.fillWidth: true
+                Layout.preferredHeight: Math.max(UiTheme.px(420), root.height - UiTheme.px(120))
+                manager: root.manager
+                unit: root.selectedUnit
+                availableHeight: root.height
+            }
             RowLayout {
+                visible: !root.rmxMode
                 Layout.fillWidth: true
                 spacing: UiTheme.space4
                 ComboBox {
@@ -173,6 +189,7 @@ Rectangle {
                 Text { text: root.bpm > 0 ? root.bpm.toFixed(1) + " BPM" : "— BPM"; color: UiTheme.textSecondary; font.family: UiTheme.numericFontFamily; font.pixelSize: 12 }
             }
             RowLayout {
+                visible: !root.rmxMode
                 Layout.fillWidth: true
                 spacing: UiTheme.space2
                 Repeater {
@@ -205,12 +222,13 @@ Rectangle {
                 }
             }
             Kit.SegmentedGroup {
+                visible: !root.rmxMode
                 Layout.alignment: Qt.AlignLeft
                 Button { objectName: "touchFxSection"; text: qsTr("Touch FX"); variant: "segment"; density: "compact"; checked: root.section === 0; onClicked: root.section = 0 }
                 Button { objectName: "fxSettingsSection"; text: qsTr("FX settings"); variant: "segment"; density: "compact"; checked: root.section === 1; onClicked: root.section = 1 }
             }
             ColumnLayout {
-                visible: root.section === 0
+                visible: !root.rmxMode && root.section === 0
                 Layout.fillWidth: true
                 spacing: 8
                 Rectangle {
@@ -255,7 +273,7 @@ Rectangle {
                 Text { Layout.fillWidth: true; text: "Hold to apply. Release restores the selected FX unit's previous settings."; color: UiTheme.textSecondary; wrapMode: Text.Wrap; font.pixelSize: 12 }
             }
             ColumnLayout {
-                visible: root.section === 1
+                visible: !root.rmxMode && root.section === 1
                 Layout.fillWidth: true
                 spacing: UiTheme.px(14)
                 Text { text: "FX " + root.selectedUnit + " · " + root.effect; color: UiTheme.textPrimary; font.pixelSize: 16 }

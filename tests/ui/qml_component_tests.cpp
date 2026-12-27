@@ -5741,6 +5741,7 @@ bool effectsPageRuntimeTests(const std::string& main)
     std::unique_ptr<QObject> page(component.create());
     if (!require(page != nullptr,"full effects page instantiates")) { std::cerr << component.errorString().toStdString(); return false; }
     auto* item = qobject_cast<QQuickItem*>(page.get());
+    page->setProperty("rmxMode",false);   // these checks cover the classic Beat FX page
     QQuickWindow window; window.resize(1280,800); item->setParentItem(window.contentItem()); item->setSize(QSizeF(1280,740));
     window.show(); QCoreApplication::processEvents();
     auto* pad = findVisualItem(item,"touchFxPad");
@@ -5772,6 +5773,33 @@ bool effectsPageRuntimeTests(const std::string& main)
     if (!qEnvironmentVariableIsEmpty("BROCKDJ_TEST_CAPTURE_DIR")) {
         manager->setProperty("deck2B",true); QTest::qWait(40);
         window.grabWindow().save(QDir(qEnvironmentVariable("BROCKDJ_TEST_CAPTURE_DIR")).filePath("effects-page.png"));
+    }
+    {   // RMX mode: tap an effect, play the pad, HOLD latches it
+        page->setProperty("selectedUnit",1); manager->setProperty("deck1A",true); manager->setProperty("effectType1",QStringLiteral("---"));
+        manager->setProperty("enabled1",false); manager->setProperty("wetDry1",0.2);
+        page->setProperty("rmxMode",true); QCoreApplication::processEvents();
+        ok &= clickItem(window,findVisualItem(item,"rmxEffect_Echo"),"RMX effect pad is tappable");
+        ok &= require(manager->property("effectType1").toString() == "Echo","tapping an RMX effect pad selects the effect");
+        auto* rmxPad = findVisualItem(item,"rmxPad");
+        ok &= require(rmxPad && rmxPad->height() >= 280,"RMX provides a large X/Y pad");
+        if (rmxPad) {
+            const QPoint rmxPoint = rmxPad->mapToScene(QPointF(rmxPad->width()*0.6,rmxPad->height()*0.1)).toPoint();
+            QTest::mousePress(&window,Qt::LeftButton,Qt::NoModifier,rmxPoint);
+            ok &= require(manager->property("enabled1").toBool() && std::abs(manager->property("wetDry1").toDouble()-0.6) < 0.02
+                && manager->property("beatDiv1").toDouble() >= 2,"RMX pad engages the effect: X is wet, high Y is a long beat length");
+            QTest::mouseRelease(&window,Qt::LeftButton,Qt::NoModifier,rmxPoint);
+            ok &= require(!manager->property("enabled1").toBool() && std::abs(manager->property("wetDry1").toDouble()-0.2) < 0.001,
+                "without HOLD the RMX pad restores the previous state on release");
+            ok &= clickItem(window,findVisualItem(item,"rmxHold"),"RMX HOLD is a button");
+            QTest::mousePress(&window,Qt::LeftButton,Qt::NoModifier,rmxPoint);
+            QTest::mouseRelease(&window,Qt::LeftButton,Qt::NoModifier,rmxPoint);
+            ok &= require(manager->property("enabled1").toBool() && std::abs(manager->property("wetDry1").toDouble()-0.6) < 0.02,
+                "with HOLD the effect keeps running after the pad is released");
+            ok &= clickItem(window,findVisualItem(item,"rmxHold"),"RMX HOLD can be switched off");
+            ok &= require(!manager->property("enabled1").toBool() && std::abs(manager->property("wetDry1").toDouble()-0.2) < 0.001,
+                "switching HOLD off releases the latched effect");
+        }
+        page->setProperty("rmxMode",false);
     }
     QString methods;
     if (!extractFunctions(main,{"openMainPage"},methods)) return false;

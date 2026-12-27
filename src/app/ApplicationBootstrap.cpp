@@ -2677,6 +2677,14 @@ int runApplication(int argc, char *argv[])
                             }
                             window->setProperty("activeMainTab", QStringLiteral("fx"));
                             capture(QStringLiteral("effects"));
+                            if (!capturePath.isEmpty()) {
+                                runtime.fxManager->setEffectType(1, QStringLiteral("Echo"));
+                                runtime.fxManager->setWetDry(1, 0.5f);
+                                runtime.fxManager->setBeatDivision(1, 0.5f);
+                                runtime.fxManager->setUnitEnabled(1, true);
+                                capture(QStringLiteral("effects-rmx-echo"));
+                                runtime.fxManager->setUnitEnabled(1, false);
+                            }
                             window->setProperty("activeMainTab", QStringLiteral("performance"));
                             window->setProperty("fourDeckMode", true);
                             capture(QStringLiteral("performance-four-decks"));
