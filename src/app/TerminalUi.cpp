@@ -508,7 +508,10 @@ void TerminalUi::renderFrame()
     if (!m_fixedSize) {
 #if defined(Q_OS_UNIX)
         winsize size{};
-        if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &size) == 0 && size.ws_col > 0 && size.ws_row > 0) {
+        // stdout is redirected to the log file in terminal mode: ask the terminal itself.
+        const bool known = (m_ttyFd >= 0 && ioctl(m_ttyFd, TIOCGWINSZ, &size) == 0)
+            || ioctl(STDIN_FILENO, TIOCGWINSZ, &size) == 0;
+        if (known && size.ws_col > 0 && size.ws_row > 0) {
             m_cols = size.ws_col;
             m_rows = size.ws_row;
         }
@@ -1153,7 +1156,8 @@ void TerminalUi::flush()
         return;
 #if defined(Q_OS_UNIX)
     QByteArray out;
-    if (m_previousRows.size() != static_cast<std::size_t>(m_rows)) {
+    if (m_previousRows.size() != static_cast<std::size_t>(m_rows) || m_previousCols != m_cols) {
+        m_previousCols = m_cols;
         m_previousRows.assign(static_cast<std::size_t>(m_rows), QString());
         out += "\x1b[0m\x1b[2J";
     }

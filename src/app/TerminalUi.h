@@ -152,6 +152,7 @@ private:
 
     std::vector<Cell> m_cells;
     std::vector<QString> m_previousRows;
+    int m_previousCols = 0;
     std::vector<Hit> m_hits;
     QString m_capturedKey;
     std::function<void(int, int, Act)> m_capturedFn;
