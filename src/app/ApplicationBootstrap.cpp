@@ -813,7 +813,7 @@ int runApplication(int argc, char *argv[])
             ApplicationLifecycle::setQmlContextProperty(
                 engine, QmlContextProperty::DeckD, runtime.deckD.get());
             if (runtime.dualScreen)
-                runtime.dualScreen->setDecks(runtime.deckA.get(), runtime.deckB.get());
+                runtime.dualScreen->setDecks(runtime.deckA.get(), runtime.deckB.get(), runtime.deckC.get(), runtime.deckD.get());
 
             if (runtime.brockLink && runtime.settingsManager) {
                 auto* link = runtime.brockLink.get();
@@ -2792,6 +2792,36 @@ int runApplication(int argc, char *argv[])
                                     qCritical() << "[startup-smoke] Dual-screen window titles are wrong:" << firstTitle << secondTitle;
                                     app.exit(2);
                                     return;
+                                }
+                                // Two players per screen: window 1 = A + C, window 2 = B + D, and each window talks to
+                                // its own decks under the names deckA / deckB.
+                                {
+                                    const auto letters = [](QObject* w) { return w->property("localLetters").toStringList().mid(0, 2).join(QString()); };
+                                    const auto engineNamed = [](QObject* w, const char* name) {
+                                        return qvariant_cast<QObject*>(QQmlEngine::contextForObject(w)->contextProperty(QString::fromLatin1(name)));
+                                    };
+                                    if (letters(window) != QStringLiteral("AC") || letters(second) != QStringLiteral("BD")
+                                        || !firstTitle.contains(QStringLiteral("A + C")) || !secondTitle.contains(QStringLiteral("B + D"))) {
+                                        qCritical() << "[startup-smoke] Two players per screen: wrong decks" << letters(window) << letters(second) << firstTitle << secondTitle;
+                                        app.exit(2);
+                                        return;
+                                    }
+                                    if (engineNamed(window, "deckA") != runtime.deckA.get() || engineNamed(window, "deckB") != runtime.deckC.get()
+                                        || engineNamed(second, "deckA") != runtime.deckB.get() || engineNamed(second, "deckB") != runtime.deckD.get()) {
+                                        qCritical() << "[startup-smoke] Two players per screen: windows are wired to the wrong engines";
+                                        app.exit(2);
+                                        return;
+                                    }
+                                    runtime.dualScreen->setPlayersPerScreen(1);
+                                    QCoreApplication::processEvents();
+                                    if (letters(window) != QStringLiteral("AB") || letters(second) != QStringLiteral("BA")
+                                        || engineNamed(window, "deckB") != runtime.deckB.get() || engineNamed(second, "deckB") != runtime.deckA.get()) {
+                                        qCritical() << "[startup-smoke] One player per screen: wrong decks" << letters(window) << letters(second);
+                                        app.exit(2);
+                                        return;
+                                    }
+                                    runtime.dualScreen->setPlayersPerScreen(2);
+                                    QCoreApplication::processEvents();
                                 }
                                 // A click makes a window the screen the select wheel drives.
                                 const auto click = [](QQuickWindow* target) {

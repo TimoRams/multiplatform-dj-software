@@ -35,15 +35,47 @@ DualScreenController::~DualScreenController()
     shutdown();
 }
 
-void DualScreenController::setDecks(DjEngine* first, DjEngine* second)
+void DualScreenController::setDecks(DjEngine* a, DjEngine* b, DjEngine* c, DjEngine* d)
 {
     const bool was = available();
-    m_first = first;
-    m_second = second;
+    m_decks = {a, b, c, d};
     if (was != available())
         emit availableChanged();
     if (m_enabled)
         openWindow();
+}
+
+QObject* DualScreenController::engineAt(int index) const
+{
+    return index >= 0 && index < 4 ? static_cast<QObject*>(m_decks[static_cast<std::size_t>(index)]) : nullptr;
+}
+
+void DualScreenController::setPlayersPerScreen(int count)
+{
+    count = count >= 2 ? 2 : 1;
+    if (m_playersPerScreen == count)
+        return;
+    m_playersPerScreen = count;
+    applyMapping();
+    emit playersPerScreenChanged();
+}
+
+// Every window talks to "deckA" and "deckB" (the UI is written for two decks). Window 1 keeps deck A and,
+// with two players per screen, sees deck C as its "deckB". Window 2 sees deck B as "deckA" and deck D
+// (or, with one player per screen, deck A) as "deckB".
+void DualScreenController::applyMapping()
+{
+    if (!m_engine)
+        return;
+    const bool two = m_enabled && m_playersPerScreen == 2;
+    if (m_decks[1])
+        m_engine->rootContext()->setContextProperty(QStringLiteral("deckB"),
+                                                    static_cast<QObject*>(two && m_decks[2] ? m_decks[2] : m_decks[1]));
+    if (m_context) {
+        m_context->setContextProperty(QStringLiteral("deckA"), static_cast<QObject*>(m_decks[1]));
+        m_context->setContextProperty(QStringLiteral("deckB"),
+                                      static_cast<QObject*>(two && m_decks[3] ? m_decks[3] : m_decks[0]));
+    }
 }
 
 void DualScreenController::primaryReady(QObject* primaryWindow)
@@ -64,6 +96,7 @@ void DualScreenController::setEnabled(bool enabled)
         return;
     m_enabled = enabled;
     persist();
+    applyMapping();
     emit enabledChanged();
     if (m_enabled)
         openWindow();
@@ -87,10 +120,8 @@ void DualScreenController::openWindow()
     struct Reset { bool& flag; ~Reset() { flag = false; } } reset{m_opening};
 
     auto* context = new QQmlContext(m_engine->rootContext(), this);
-    // The second window sees deck B as its only player: every component that talks to "deckA"
-    // (waveform, transport, library loading) drives the second player there.
-    context->setContextProperty(QStringLiteral("deckA"), m_second);
-    context->setContextProperty(QStringLiteral("deckB"), m_first);
+    m_context = context;
+    applyMapping();
 
     auto* component = new QQmlComponent(m_engine, m_url, QQmlComponent::PreferSynchronous, this);
     // The role must be known before anything else: initial properties are applied in no
@@ -103,6 +134,7 @@ void DualScreenController::openWindow()
         delete object;
         delete component;
         delete context;
+        m_context = nullptr;
         m_enabled = false;
         persist();
         emit enabledChanged();
@@ -159,6 +191,9 @@ void DualScreenController::closeWindow()
 {
     QQuickWindow* window = m_window;
     m_window = nullptr;
+    m_context = nullptr;
+    if (!m_shuttingDown)
+        applyMapping();                    // window 1 gets its own deck B back
     if (!window)
         return;
     window->removeEventFilter(this);

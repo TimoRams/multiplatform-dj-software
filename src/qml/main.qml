@@ -11,7 +11,8 @@ ApplicationWindow {
     minimumHeight: 600
     visible: true
     // Dual-screen mode: the window bar says which player this window is.
-    title: window.dualScreen ? "BrockDJ \u2014 Screen " + window.screenNumber + " \u00b7 Player " + window.localLetters[0]
+    title: window.dualScreen ? "BrockDJ \u2014 Screen " + window.screenNumber + " \u00b7 Player "
+                                 + (window.singlePlayerMode ? window.localLetters[0] : window.localLetters[0] + " + " + window.localLetters[1])
                              : "BrockDJ"
     color: UiTheme.background
     palette: ControlPalette {}
@@ -33,8 +34,13 @@ ApplicationWindow {
     readonly property bool dualScreen: dualController !== null && dualController.enabled
     // Mirrors the controller so the view menu can switch the mode like every other view option.
     property bool dualScreenEnabled: dualController !== null && dualController.enabled
-    onDualScreenEnabledChanged: if (dualController && dualController.enabled !== dualScreenEnabled)
-        dualController.enabled = dualScreenEnabled
+    onDualScreenEnabledChanged: {
+        // Switching on: the second window starts like this one (single player or two decks per screen).
+        if (!window.secondaryScreen && dualController && dualScreenEnabled)
+            dualController.playersPerScreen = window.singlePlayerMode ? 1 : 2
+        if (dualController && dualController.enabled !== dualScreenEnabled)
+            dualController.enabled = dualScreenEnabled
+    }
     // Controller input meant for "the screen" (select wheel, library shortcuts) goes to one window.
     // Terminal mode (--tui): the window stays hidden and the terminal interface owns the controller input.
     property bool headless: false
@@ -81,7 +87,21 @@ ApplicationWindow {
     property bool showBeatStrips: true
     // One player only (like a single CDJ): one waveform, one beat strip, pads in one row.
     property bool singlePlayerMode: false
-    readonly property bool singlePlayerActive: (singlePlayerMode || dualScreen) && !fourDeckMode
+    readonly property bool singlePlayerActive: singlePlayerMode && !fourDeckMode
+    // Which real deck each of the two local players of this window is (0 = A ... 3 = D). Normally A and B.
+    // Dual screen: with two players per screen window 1 plays A + C and window 2 plays B + D; with single
+    // players window 1 is A and window 2 is B (the other deck is its second beat strip).
+    readonly property var deckMap: !window.dualScreen ? [0, 1]
+        : window.singlePlayerMode ? (window.secondaryScreen ? [1, 0] : [0, 1])
+        : (window.secondaryScreen ? [1, 3] : [0, 2])
+    readonly property string firstChannelId: "deck" + String.fromCharCode(65 + window.deckMap[0])
+    readonly property string secondChannelId: "deck" + String.fromCharCode(65 + window.deckMap[1])
+    // The real engine of a deck index; in dual screen the window context renames decks, so ask the controller.
+    function engineAtReal(index) {
+        if (window.dualScreen && window.dualController)
+            return window.dualController.engineAt(index)
+        return [deckA, deckB, deckC, deckD][index]
+    }
     // The local decks are always engines A, B (C, D in 4-deck mode). The
     // player slot letters that are *shown* come from the link (A+C / B+D when
     // two players are linked, B for a single player that is deck B, ...).
@@ -99,9 +119,9 @@ ApplicationWindow {
         }
         return out
     }
-    // The second window of the dual-screen mode shows deck B as its deck A (and the other way round).
+    // Dual screen: the decks this window shows (see deckMap).
     function realDeckIndex(index) {
-        return window.secondaryScreen && index < 2 ? 1 - index : index
+        return index < 2 ? window.deckMap[index] : index
     }
     readonly property string singlePlayerDeckName: singlePlayerActive ? localLetters[0] : ""
     readonly property var singlePlayerEngine: deckA
@@ -377,7 +397,19 @@ ApplicationWindow {
     onDualScreenChanged: if (window.dualScreen && window.fourDeckMode) window.fourDeckMode = false
     onShowWaveformsChanged: _scheduleUiPersist()
     onShowBeatStripsChanged: _scheduleUiPersist()
-    onSinglePlayerModeChanged: _scheduleUiPersist()
+    onSinglePlayerModeChanged: {
+        // Dual screen: both windows are single players or two-deck players together.
+        if (window.dualScreen && window.dualController)
+            window.dualController.playersPerScreen = window.singlePlayerMode ? 1 : 2
+        _scheduleUiPersist()
+    }
+    Connections {
+        target: window.dualController
+        function onPlayersPerScreenChanged() {
+            if (window.dualScreen)
+                window.singlePlayerMode = window.dualController.playersPerScreen === 1
+        }
+    }
     onShowDeckAChanged:     _scheduleUiPersist()
     onShowDeckBChanged:     _scheduleUiPersist()
     onShowMixerChanged:     _scheduleUiPersist()
@@ -538,7 +570,7 @@ ApplicationWindow {
     Component.onCompleted: {
         window._restoreUiState()
         if (window.secondaryScreen) {
-            window.singlePlayerMode = false
+            window.singlePlayerMode = window.dualController ? window.dualController.playersPerScreen === 1 : false
             window.fourDeckMode = false
             window.workspaceMode = "performance"
             window.workspaceChoicePending = false
@@ -922,7 +954,7 @@ ApplicationWindow {
     Binding {
         target: window.brockLinkRef
         property: "deckCount"
-        value: window.fourDeckMode ? 4 : (window.singlePlayerMode && !window.dualScreen) ? 1 : 2
+        value: window.fourDeckMode ? 4 : window.dualScreen ? (window.singlePlayerMode ? 2 : 4) : window.singlePlayerMode ? 1 : 2
         when: window.brockLinkRef !== null && !window.secondaryScreen
     }
     readonly property var brockLinkRef: typeof brockLink !== "undefined" ? brockLink : null
@@ -937,20 +969,22 @@ ApplicationWindow {
         var linked = link && link.enabled
         var localSlots = link ? link.localSlots : []
         var remotes = linked ? link.remoteDecks : []
-        var engines = [deckA, deckB, deckC, deckD]
+        // Real deck indices that get a strip. Dual screen: this window's decks first; with two players per
+        // screen the other window's decks follow, so all four beats can be compared in both windows.
         var picks = window.controllerOnlyActive ? []
-                  : window.dualScreen ? [0, 1]
+                  : window.dualScreen ? (window.singlePlayerMode ? window.deckMap
+                        : window.deckMap.concat([0, 1, 2, 3].filter(function(n) { return window.deckMap.indexOf(n) < 0 })))
                   : window.singlePlayerActive ? [0]
                   : window.fourDeckMode ? [0, 1, 2, 3] : [0, 1]
         var entries = []
         for (var i = 0; i < picks.length; ++i) {
-            var idx = picks[i]
-            var slot = localSlots[window.realDeckIndex(idx)]
+            var real = picks[i]
+            var slot = localSlots[real]
             if (slot === undefined || slot < 0)
-                slot = window.realDeckIndex(idx)
+                slot = real
             var letter = String.fromCharCode(65 + slot)
-            entries.push({ name: letter, slot: slot, engine: engines[idx], remote: null,
-                           localLetter: String.fromCharCode(65 + idx) })
+            entries.push({ name: letter, slot: slot, engine: window.engineAtReal(real), remote: null,
+                           localLetter: String.fromCharCode(65 + i) })
         }
         for (var r = 0; r < remotes.length; ++r)
             entries.push({ name: remotes[r].name, slot: remotes[r].slot, engine: null, remote: remotes[r].deck,
@@ -1033,7 +1067,7 @@ ApplicationWindow {
         target: window.brockLinkRef
         enabled: !window.secondaryScreen
         function onLoadRequested(engineIndex, path, fromPeer) {
-            var engine = [deckA, deckB, deckC, deckD][engineIndex]
+            var engine = window.engineAtReal(engineIndex)
             if (engine && !engine.isPlaying)
                 engine.loadTrack(path)
         }

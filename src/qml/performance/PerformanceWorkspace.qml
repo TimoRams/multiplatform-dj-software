@@ -507,7 +507,7 @@ Item {
                         beatmatchPeer: window.showDeckB && !window.singlePlayerActive ? deckB : null
                         hostWindow: window
                         mixerControl: root.mixerContext
-                        channelId: "deckA"
+                        channelId: window.firstChannelId
                     }
 
                     DeckControl {
@@ -519,7 +519,7 @@ Item {
                         beatmatchPeer: window.showDeckA ? deckA : null
                         hostWindow: window
                         mixerControl: root.mixerContext
-                        channelId: "deckB"
+                        channelId: window.secondChannelId
                     }
                 }
             }
