@@ -1385,18 +1385,15 @@ void TerminalUi::clickAt(int column, int row, int button)
 
 void TerminalUi::tick()
 {
-    // Turntables: 33 1/3 rpm at +0 %, they speed up with the pitch and run down when paused.
-    const qint64 now = QDateTime::currentMSecsSinceEpoch();
-    const double dt = m_lastTick > 0 ? std::min(0.2, (now - m_lastTick) / 1000.0) : 0.0;
-    m_lastTick = now;
+    // Turntables turn with the song: the angle is a function of the playhead (33 1/3 rpm = one turn per
+    // 1.8 s of music). So it stands still when paused, follows tempo, seeks, jumps and scratches, and
+    // turns backwards in reverse - it can never drift from the music.
     for (int i = 0; i < 2; ++i) {
         DjEngine* d = deck(i);
-        const std::size_t si = static_cast<std::size_t>(i);
-        const bool playing = d && d->property("isPlaying").toBool();
-        const double target = playing ? (100.0 / 180.0) * (1.0 + d->property("tempoPercent").toDouble() / 100.0)
-                                        * (d->property("isReverse").toBool() ? -1.0 : 1.0) : 0.0;
-        m_speed[si] += (target - m_speed[si]) * std::min(1.0, dt * (playing ? 6.0 : 3.0));
-        m_angle[si] = std::fmod(m_angle[si] + m_speed[si] * dt * 2.0 * M_PI, 2.0 * M_PI);
+        if (!d || !d->property("hasTrack").toBool())
+            continue;
+        const double turns = d->getVisualPosition() * (100.0 / 180.0);
+        m_angle[static_cast<std::size_t>(i)] = (turns - std::floor(turns)) * 2.0 * M_PI;
     }
     renderFrame();
     // Developer aid: BROCKDJ_TUI_DUMP=<file> keeps a plain-text copy of the screen

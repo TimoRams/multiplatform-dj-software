@@ -187,7 +187,5 @@ private:
     int m_waveZoom = 3;                  // index into the list of window lengths (12 s)
     int m_platterStyle = 0;              // 0 vinyl, 1 CDJ
     std::array<double, 2> m_angle{0.0, 0.0};
-    std::array<double, 2> m_speed{0.0, 0.0};
-    qint64 m_lastTick = 0;
     int m_dumpCounter = 0;
 };
