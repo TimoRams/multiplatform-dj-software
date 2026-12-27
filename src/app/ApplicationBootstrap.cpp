@@ -2782,8 +2782,32 @@ int runApplication(int argc, char *argv[])
                                     return;
                                 }
                                 second->resize(1280, 800);
+                                if (!capturePath.isEmpty()) {
+                                    // Every deck gets the same track and deck C is the tempo master: how do both windows look?
+                                    const QString file = runtime.deckA->property("trackFilePath").toString();
+                                    for (DjEngine* other : {runtime.deckB.get(), runtime.deckC.get(), runtime.deckD.get()})
+                                        other->loadTrack(file);
+                                    QEventLoop settle;
+                                    QTimer::singleShot(2500, &settle, &QEventLoop::quit);
+                                    settle.exec();
+                                    runtime.deckC->makeSyncMaster();
+                                    runtime.deckA->play();
+                                    runtime.deckC->play();
+                                    QTimer::singleShot(600, &settle, &QEventLoop::quit);
+                                    settle.exec();
+                                }
                                 capture(QStringLiteral("dual-screen-1"));
                                 capture(QStringLiteral("dual-screen-2"), second, 600);
+                                if (!capturePath.isEmpty()) {
+                                    window->setProperty("masterViewActive", true);
+                                    second->setProperty("masterViewActive", true);
+                                    capture(QStringLiteral("dual-master-1"));
+                                    capture(QStringLiteral("dual-master-2"), second, 600);
+                                    window->setProperty("masterViewActive", false);
+                                    second->setProperty("masterViewActive", false);
+                                    runtime.deckA->pause();
+                                    runtime.deckC->pause();
+                                }
                                 const QString firstTitle = window->title();
                                 const QString secondTitle = second->title();
                                 if (!firstTitle.contains(QStringLiteral("Screen 1")) || !firstTitle.contains(QStringLiteral("Player A"))

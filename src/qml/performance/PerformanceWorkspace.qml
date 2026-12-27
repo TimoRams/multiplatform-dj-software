@@ -257,6 +257,9 @@ Item {
                 visible: window.masterViewActive
                 readonly property var entry: window.masterEntry
                 readonly property bool remoteMaster: !!entry && !entry.engine && !!entry.remote
+                // Dual screen: the master plays in the other window, so its waveform is not below - show it here.
+                readonly property bool otherWindowMaster: window.dualScreen && !!entry && !!entry.engine
+                    && entry.engine !== deckA && entry.engine !== deckB
                 readonly property color deckTone: entry ? UiTheme.deckColor(entry.name) : UiTheme.textMuted
 
                 Rectangle {
@@ -266,12 +269,37 @@ Item {
                 // The master deck plays on this computer: its waveform is shown below anyway.
                 Text {
                     anchors.centerIn: parent
-                    visible: !masterView.remoteMaster
+                    visible: !masterView.remoteMaster && !masterView.otherWindowMaster
                     text: masterView.entry ? qsTr("MASTER DECK") : qsTr("NO MASTER DECK")
                     color: masterView.deckTone
                     font.pixelSize: Math.round(Math.max(parent.height * 0.4, 12))
                     font.bold: true
                     font.letterSpacing: 2
+                }
+                EnlargedWaveform {
+                    objectName: "beatStripMasterWaveform"
+                    x: window.beatStripLabelWidth
+                    width: parent.width - window.beatStripLabelWidth
+                    height: parent.height
+                    visible: masterView.otherWindowMaster
+                    engine: masterView.otherWindowMaster ? masterView.entry.engine : null
+                    deckName: masterView.entry ? masterView.entry.name : "A"
+                    backgroundColor: UiTheme.displayBackground
+                    waveformZoom: window.waveformZoom
+                    showBeatgridEditor: false
+                }
+                Rectangle {
+                    visible: masterView.otherWindowMaster
+                    width: window.beatStripLabelWidth
+                    height: parent.height
+                    color: masterView.deckTone
+                    Text {
+                        anchors.centerIn: parent
+                        text: masterView.entry ? masterView.entry.name : ""
+                        color: UiTheme.displayBackground
+                        font.pixelSize: Math.round(Math.max(parent.height, 24) * 0.5)
+                        font.bold: true
+                    }
                 }
                 LinkWaveformItem {
                     id: linkWave
