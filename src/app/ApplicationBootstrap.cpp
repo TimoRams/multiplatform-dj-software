@@ -2719,6 +2719,16 @@ int runApplication(int argc, char *argv[])
                                 tui.feedInput("k");
                                 if (!runtime.deckB->property("keylock").toBool()) { fail("Tab then k did not change the key lock of deck 2"); return; }
                                 tui.feedInput("k");
+                                // Waveform zoom: "+" shows less time, the label follows
+                                {
+                                    const QPoint label = tui.find(QStringLiteral("12s"));
+                                    if (label.x() < 0) { fail("the waveform window length is not shown"); return; }
+                                    sgrClick(label.x() + 6, label.y());
+                                    if (tui.find(QStringLiteral("8s ")).x() < 0) { fail("the + button did not zoom the waveform in"); return; }
+                                    const QPoint again = tui.find(QStringLiteral("8s "));
+                                    sgrClick(again.x() - 3, again.y());
+                                    if (tui.find(QStringLiteral("12s")).x() < 0) { fail("the - button did not zoom the waveform back out"); return; }
+                                }
                                 // Tabs
                                 tui.feedInput("\x1bOR");
                                 if (tui.find(QStringLiteral("Audio driver")).x() < 0) { fail("F3 did not open the settings"); return; }

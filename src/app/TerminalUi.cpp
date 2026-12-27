@@ -6,9 +6,11 @@
 #include "controllers/midi/ParameterStore.h"
 #include "deck/DjEngine.h"
 #include "fx/FxManager.h"
+#include "domain/TrackData.h"
 #include "library/LibraryTableModel.h"
 
 #include <QDateTime>
+#include <QFile>
 #include <QSocketNotifier>
 #include <QVariantMap>
 
@@ -45,6 +47,7 @@ const double kBeatJumps[8] = {-16, -8, -4, -1, 1, 4, 8, 16};
 const int kRates[] = {44100, 48000, 88200, 96000};
 const int kBuffers[] = {64, 128, 256, 512, 1024, 2048};
 const double kRanges[] = {6, 8, 10, 16, 25, 50};
+const int kWaveSeconds[] = {4, 6, 8, 12, 16, 24, 32, 48, 64};
 
 QString clipText(const QString& s, int width)
 {
@@ -611,7 +614,14 @@ void TerminalUi::drawDeck(int index, int x, int w, int top)
     ++row;
     const QString meta = has ? QStringLiteral("%1   key %2").arg(d->property("trackArtist").toString(), d->property("trackKey").toString())
                              : QStringLiteral("Open the LIBRARY tab and load a track");
-    put(left, row, clipText(meta, inner), kDim);
+    put(left, row, clipText(meta, inner - 15), kDim);
+    // Zoom of the scrolling waveform below
+    {
+        const int zx = left + inner - 13;
+        button(QStringLiteral("wzo%1").arg(index), zx, row, 3, QStringLiteral("-"), false, color, [this] { m_waveZoom = std::min(m_waveZoom + 1, 8); });
+        put(zx + 4, row, QStringLiteral("%1s").arg(kWaveSeconds[m_waveZoom]).leftJustified(4), 231, -1, true);
+        button(QStringLiteral("wzi%1").arg(index), zx + 9, row, 3, QStringLiteral("+"), false, color, [this] { m_waveZoom = std::max(m_waveZoom - 1, 0); });
+    }
     ++row;
     // Time, BPM
     put(left, row, formatTime(position), playing ? color : 252, -1, true);
@@ -619,6 +629,11 @@ void TerminalUi::drawDeck(int index, int x, int w, int top)
     put(left + inner - 22, row, QStringLiteral("%1 BPM").arg(bpm > 0 ? QString::number(bpm, 'f', 1) : QStringLiteral("---.-")), 231, -1, true);
     put(left + inner - 8, row, QStringLiteral("%1%2%").arg(tempo >= 0 ? QStringLiteral("+") : QString()).arg(tempo, 0, 'f', 1), kDim);
     ++row;
+    // Scrolling waveform (the playhead stays in the middle)
+    const int extraRowsForWave = std::max(0, m_rows - 38);
+    const int waveRows = std::clamp(6 + extraRowsForWave / 3, 6, 20);
+    drawWaveform(index, left, row, inner, waveRows, color);
+    row += waveRows;
     // Hot cue markers and progress bar
     const QVariantList cues = d->property("hotCues").toList();
     QString markers(inner, QLatin1Char(' '));
@@ -652,9 +667,9 @@ void TerminalUi::drawDeck(int index, int x, int w, int top)
     const int beat = std::clamp(static_cast<int>(barPhase * 4.0), 0, 3);
     // Bigger terminal = bigger turntable (twice as wide as high in cells), taller pads and more air
     const int extraRows = std::max(0, m_rows - 38);
-    const int kPlatterH = std::clamp(8 + extraRows / 2, 8, 20);
+    const int kPlatterH = std::clamp(8 + extraRows / 3, 8, 20);
     const int kPlatterW = std::min(2 * kPlatterH, std::max(16, inner / 2));
-    const int padH = 2 + std::min(2, std::max(0, extraRows - 2 * (kPlatterH - 8)) / 3);
+    const int padH = 2 + std::min(2, extraRows / 8);
     const int platterX = left + inner - kPlatterW;
     const int infoW = inner - kPlatterW - 2;
     for (int i = 0; i < 4; ++i)
@@ -795,6 +810,160 @@ void TerminalUi::drawDeck(int index, int x, int w, int top)
            [this, index] { loadSelectedTo(index); });
     button(QStringLiteral("eject%1").arg(index), colX(2, 1), row, colW(2, 1), QStringLiteral("EJECT"), false, 196,
            [d] { d->ejectTrack(); });
+}
+
+// Scrolling waveform: half-block characters give two rows of resolution per character row. The colour
+// of a column is its sound (bass red, mids green, highs blue, as in the window), the playhead stays in
+// the middle, beat lines and bars run through, hot cues and the loop are marked.
+void TerminalUi::drawWaveform(int index, int x, int y, int w, int h, int color)
+{
+    DjEngine* d = deck(index);
+    fill(x, y, w, h, 233);
+    const int mid = x + w / 2;
+    const auto finish = [&] {
+        for (int row = 0; row < h; ++row) {
+            Cell& cell = m_cells[static_cast<std::size_t>((y + row) * m_cols + mid)];
+            if (cell.ch == U' ')
+                cell.ch = U'\u2502';
+            cell.fg = 231;
+        }
+    };
+    const double windowSec = kWaveSeconds[m_waveZoom];
+    const double duration = d ? d->property("trackDurationSec").toDouble() : 0.0;
+    const bool has = d && d->property("hasTrack").toBool() && duration > 0.0;
+    if (!has) {
+        put(x + w / 2 - 8, y + h / 2, QStringLiteral("no waveform"), kDim, 233);
+        finish();
+        return;
+    }
+    const double position = d->getVisualPosition();
+    const double startSec = position - windowSec / 2.0;
+    const double perColumn = windowSec / w;
+    TrackData* track = d->getTrackData();
+
+    // Beat grid lines behind the waveform
+    if (track) {
+        const auto grid = track->getBeatGridSnapshot();
+        if (grid) {
+            for (const auto& marker : *grid) {
+                if (marker.positionSec < startSec || marker.positionSec > startSec + windowSec)
+                    continue;
+                const int col = static_cast<int>((marker.positionSec - startSec) / perColumn);
+                if (col < 0 || col >= w)
+                    continue;
+                for (int row = 0; row < h; ++row)
+                    put(x + col, y + row, QString(QChar(marker.isDownbeat ? 0x2503 : 0x2502)), marker.isDownbeat ? 244 : 238, 233);
+                if (marker.isDownbeat)
+                    put(x + col + 1, y, QString::number(marker.barNumber), 244, 233);
+            }
+        }
+    }
+    // Loop region
+    const bool loopSet = d->property("loopInSet").toBool();
+    if (loopSet) {
+        const double loopIn = d->property("loopInPosition").toDouble();
+        const double loopOut = d->property("loopOutPosition").toDouble();
+        for (int col = 0; col < w; ++col) {
+            const double t = startSec + (col + 0.5) * perColumn;
+            if (t >= loopIn && t <= loopOut)
+                for (int row = 0; row < h; ++row)
+                    m_cells[static_cast<std::size_t>((y + row) * m_cols + x + col)].bg = d->property("loopActive").toBool() ? 22 : 235;
+        }
+    }
+    // Waveform columns: the canonical line store (1200 lines per second) that the window also draws from
+    const auto store = track ? track->getWaveformLineStoreSnapshot() : nullptr;
+    if (!store || store->totalLineCount == 0 || !store->chunks) {
+        put(x + w / 2 - 9, y + h / 2, QStringLiteral("waveform not ready"), kDim, 233);
+        finish();
+        return;
+    }
+    const double lps = std::max<std::uint32_t>(1, store->linesPerSecond);
+    const auto lineAt = [&](std::int64_t i) -> const WaveformLine* {
+        if (i < 0 || i >= static_cast<std::int64_t>(store->totalLineCount))
+            return nullptr;
+        const auto chunk = store->chunkAt(static_cast<std::uint32_t>(i / store->chunkSize));
+        if (!chunk || !chunk->lines)
+            return nullptr;
+        const std::int64_t local = i - static_cast<std::int64_t>(chunk->firstLineIndex);
+        if (local < 0 || local >= static_cast<std::int64_t>(chunk->lines->size()))
+            return nullptr;
+        const WaveformLine& line = (*chunk->lines)[static_cast<std::size_t>(local)];
+        return (line.flags & waveform_line_flags::kAvailable) ? &line : nullptr;
+    };
+    const int halfRows = h * 2;
+    for (int col = 0; col < w; ++col) {
+        const double t0 = startSec + col * perColumn;
+        const double t1 = t0 + perColumn;
+        if (t1 < 0.0 || t0 > duration)
+            continue;
+        const std::int64_t i0 = static_cast<std::int64_t>(std::floor(std::max(0.0, t0) * lps));
+        const std::int64_t i1 = std::max(i0, static_cast<std::int64_t>(std::ceil(t1 * lps)) - 1);
+        // Sample at most ~32 lines per column; the window can hold tens of thousands.
+        const std::int64_t stride = std::max<std::int64_t>(1, (i1 - i0 + 1) / 32);
+        double peak = 0.0, rms = 0.0, bass = 0.0, midBand = 0.0, treble = 0.0;
+        int count = 0;
+        for (std::int64_t i = i0; i <= i1; i += stride) {
+            const WaveformLine* line = lineAt(i);
+            if (!line)
+                continue;
+            peak = std::max(peak, std::max(std::abs(static_cast<double>(line->minimum)), std::abs(static_cast<double>(line->maximum))) / 32767.0);
+            rms += line->rms / 255.0;
+            bass += line->bass / 255.0;
+            midBand += line->mid / 255.0;
+            treble += line->treble / 255.0;
+            ++count;
+        }
+        if (count == 0)
+            continue;
+        rms /= count; bass /= count; midBand /= count; treble /= count;
+        const double top = std::max({bass, midBand, treble, 1e-6});
+        // Bright core (rms) inside a darker shell (peak), both in the colour of the sound
+        const auto colourAt = [&](double brightness) {
+            const auto level = [&](double v) { return std::clamp(static_cast<int>(std::lround(v / top * 5.0 * brightness)), 0, 5); };
+            return top < 1e-4 ? color : 16 + 36 * level(bass) + 6 * level(midBand) + level(treble);
+        };
+        const int fg = colourAt(1.0);
+        const int fgDim = colourAt(0.45);
+        const int core = std::clamp(static_cast<int>(std::lround(std::pow(std::clamp(rms * 1.6, 0.0, 1.0), 0.8) * halfRows / 2.0)), 0, halfRows / 2);
+        const int n = std::clamp(static_cast<int>(std::lround(std::pow(std::clamp(peak, 0.0, 1.0), 0.8) * halfRows / 2.0)), peak > 0.01 ? 1 : 0, halfRows / 2);
+        const int lo = halfRows / 2 - n;
+        const int hi = halfRows / 2 + n;       // [lo, hi) are filled half rows
+        for (int row = 0; row < h; ++row) {
+            const bool upper = 2 * row >= lo && 2 * row < hi;
+            const bool lower = 2 * row + 1 >= lo && 2 * row + 1 < hi;
+            if (!upper && !lower)
+                continue;
+            Cell& cell = m_cells[static_cast<std::size_t>((y + row) * m_cols + x + col)];
+            cell.ch = upper && lower ? U'\u2588' : upper ? U'\u2580' : U'\u2584';
+            const auto inCore = [&](int half) { return half >= halfRows / 2 - core && half < halfRows / 2 + core; };
+            const bool bright = (!upper || inCore(2 * row)) && (!lower || inCore(2 * row + 1));
+            cell.fg = static_cast<std::int16_t>(bright ? fg : fgDim);
+        }
+    }
+    // Hot cues on the top row, as numbers in the colour of the deck
+    const QVariantList cues = d->property("hotCues").toList();
+    for (const QVariant& c : cues) {
+        const QVariantMap cue = c.toMap();
+        if (!cue.value(QStringLiteral("set")).toBool())
+            continue;
+        const double at = cue.value(QStringLiteral("positionSec")).toDouble();
+        const int col = static_cast<int>((at - startSec) / perColumn);
+        if (col >= 0 && col < w)
+            put(x + col, y + h - 1, QString(QChar(u'1' + cue.value(QStringLiteral("index")).toInt())), 16, 220, true);
+    }
+    finish();
+    // Click or drag jumps; the wheel zooms
+    addHit(QStringLiteral("wave%1").arg(index), QRect(x, y, w, h), [this, d, x, w, startSec, perColumn, duration](int mx, int, Act act) {
+        if (act == Act::Press || act == Act::Drag) {
+            const double t = std::clamp(startSec + (mx - x + 0.5) * perColumn, 0.0, duration);
+            d->setPosition(static_cast<float>(t / duration));
+            (void)w;
+        } else if (act == Act::WheelUp) {
+            m_waveZoom = std::max(m_waveZoom - 1, 0);
+        } else if (act == Act::WheelDown) {
+            m_waveZoom = std::min(m_waveZoom + 1, 8);
+        }
+    });
 }
 
 // A turntable drawn with Braille dots (2 x 4 dots per character cell, so a 16 x 8 cell platter is 32 x 32 dots).
@@ -1224,6 +1393,13 @@ void TerminalUi::tick()
         m_angle[si] = std::fmod(m_angle[si] + m_speed[si] * dt * 2.0 * M_PI, 2.0 * M_PI);
     }
     renderFrame();
+    // Developer aid: BROCKDJ_TUI_DUMP=<file> keeps a plain-text copy of the screen
+    static const QByteArray dumpPath = qgetenv("BROCKDJ_TUI_DUMP");
+    if (!dumpPath.isEmpty() && ++m_dumpCounter % 10 == 0) {
+        QFile file(QString::fromLocal8Bit(dumpPath));
+        if (file.open(QIODevice::WriteOnly | QIODevice::Truncate))
+            file.write(frameString().toUtf8());
+    }
 }
 
 // ───────────────────────────── input ─────────────────────────────

@@ -106,6 +106,7 @@ private:
     void drawFrame();
     void drawHeader();
     void drawDeck(int deckIndex, int x, int w, int top);
+    void drawWaveform(int index, int x, int y, int w, int h, int color);
     void drawPlatter(int index, int x, int y, int w, int h, int color, double progress);
     void drawMixer(int x, int w, int top);
     void drawLibrary();
@@ -183,8 +184,10 @@ private:
     int m_settingsRow = 0;
 
     // Turntables
+    int m_waveZoom = 3;                  // index into the list of window lengths (12 s)
     int m_platterStyle = 0;              // 0 vinyl, 1 CDJ
     std::array<double, 2> m_angle{0.0, 0.0};
     std::array<double, 2> m_speed{0.0, 0.0};
     qint64 m_lastTick = 0;
+    int m_dumpCounter = 0;
 };
