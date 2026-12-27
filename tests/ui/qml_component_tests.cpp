@@ -1470,6 +1470,7 @@ bool aioDeckControlTests(const std::string& workspace)
     QQmlComponent component(&engine);
     component.setData((QStringLiteral(R"(
         import QtQuick
+        import QtQuick.Controls as Controls
         import QtQuick.Layouts
         import DJSoftware
         Item {

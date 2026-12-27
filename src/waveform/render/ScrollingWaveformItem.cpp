@@ -2344,7 +2344,13 @@ QSGNode* ScrollingWaveformItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNod
                 cueLines.push_back({linePosition, color, 0.0f, height,
                                     verticalLayout.cueLinePhysicalWidth,
                                     waveform_render::mainCueCaps(height, kCueBadgeHeight)});
-                cueLabels.push_back({linePosition, color, QStringLiteral("CUE"), 0, m_numberedCues});
+                // A hot cue stored on the main cue point already carries a badge there; a second one on top
+                // of it only produces an unreadable pile of letters.
+                const bool coveredByHotCue = std::any_of(cueLabels.begin(), cueLabels.end(), [&](const CueLabel& other) {
+                    return std::abs(other.linePosition - linePosition) * pixelsPerLine < 48.0;
+                });
+                if (!coveredByHotCue)
+                    cueLabels.push_back({linePosition, color, QStringLiteral("CUE"), 0, m_numberedCues});
             }
             writeMarkerGeometry(scene->cueLines, cueLines,
                                 scene->renderOriginLine, pixelsPerLine, dpr);

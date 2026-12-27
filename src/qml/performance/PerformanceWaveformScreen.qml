@@ -550,7 +550,7 @@ Item {
                         text: reloadNotice || (root.engine && root.engine.hasTrack
                               ? (root.engine.trackArtist || "Unknown artist") : "Load a track to begin")
                         color: reloadNotice ? UiTheme.warning : root.mutedText
-                        font.pixelSize: 10
+                        font.pixelSize: 11
                         elide: Text.ElideRight
                     }
                     PerformanceText {
@@ -558,7 +558,8 @@ Item {
                         objectName: "deckTrackSource"
                         text: root.loadedSourceLabel()
                         color: root.usbPathRecovery ? UiTheme.warning : UiTheme.textLabel
-                        font.pixelSize: 8; font.letterSpacing: 0.5
+                        font.pixelSize: 10
+                        font.capitalization: Font.AllUppercase
                         elide: Text.ElideRight
                         Accessible.description: root.usbPathRecovery
                     }
@@ -583,7 +584,7 @@ Item {
                     anchors.verticalCenter: parent.verticalCenter
                     anchors.verticalCenterOffset: -7
                     text: "BPM"; color: UiTheme.textLabel
-                    font.pixelSize: 9; font.weight: Font.DemiBold; font.letterSpacing: 0.6
+                    font.pixelSize: 10; font.weight: Font.DemiBold; font.letterSpacing: 0.6
                 }
                 PerformanceText {
                     anchors.left: parent.left; anchors.leftMargin: 9
@@ -593,7 +594,7 @@ Item {
                     textFormat: Text.StyledText
                     text: "KEY  " + (root.engine && root.engine.trackKey
                           ? "<font color='" + UiTheme.camelotColor(root.engine.trackKey) + "'>" + root.engine.trackKey + "</font>" : "—")
-                    color: root.mutedText; font.pixelSize: 10
+                    color: root.mutedText; font.pixelSize: 11
                     elide: Text.ElideRight
                 }
                 // Split so the decimal stays small, the way a player prints a tempo.
@@ -693,7 +694,7 @@ Item {
                         Layout.preferredHeight: 32
                         Layout.maximumHeight: 32
                         text: modelData.label
-                        labelSize: 10
+                        labelSize: 11
                         enabled: root.engine && root.engine.hasTrack
                         Accessible.name: modelData.action === 0 ? "Store memory cue" : (modelData.action < 0 ? "Previous memory cue" : "Next memory cue")
                         onClicked: {
@@ -1264,11 +1265,14 @@ Item {
         }
     }
 
+    // Zoom sits in the bottom-right corner, out of the way of both playheads.
     Row {
-        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.right: parent.right
+        anchors.rightMargin: UiTheme.space6
         anchors.bottom: parent.bottom
         anchors.bottomMargin: UiTheme.space4
         spacing: UiTheme.space2
+        opacity: 0.92
         z: 20
 
         IconButton {

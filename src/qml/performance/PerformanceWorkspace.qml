@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Controls as Controls
 import QtQuick.Layouts
 import DJSoftware
 
@@ -32,22 +33,65 @@ Item {
     }
     function openSamplerEditor(pad, path) { samplerPage.openEditor(pad, path) }
 
+    // Transport buttons of the all-in-one bar: an icon (plus an optional small value) instead of a word, so
+    // nine of them fit a half-width deck without crowding. The text stays as accessible name and tooltip.
     component AioActionButton: Button {
+        id: aioButton
         required property var owner
         property string actionText: ""
+        property string iconKind: ""
+        property string badgeText: ""
 
         text: actionText
-        leftPadding: 4
-        rightPadding: 4
+        Accessible.name: actionText
+        leftPadding: 2
+        rightPadding: 2
         labelSize: 11
         accentColor: owner.accent
         enabled: owner.engine && owner.engine.hasTrack
         Layout.fillWidth: true
-        Layout.minimumWidth: 40
+        Layout.minimumWidth: 30
+        Layout.maximumWidth: 56
         Layout.preferredWidth: 1
         Layout.minimumHeight: 32
         Layout.preferredHeight: 32
         Layout.maximumHeight: 32
+        Controls.ToolTip.visible: hovered && iconKind !== ""
+        Controls.ToolTip.delay: 500
+        Controls.ToolTip.text: actionText
+        contentItem: iconKind === "" ? textLabel : iconLabel
+        Text {
+            id: textLabel
+            visible: aioButton.iconKind === ""
+            text: aioButton.text
+            color: aioButton.labelColor
+            font.pixelSize: aioButton.labelSize
+            font.family: UiTheme.uiFontFamily
+            font.weight: aioButton.emphasized ? Font.DemiBold : Font.Medium
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+            elide: Text.ElideRight
+        }
+        Row {
+            id: iconLabel
+            visible: aioButton.iconKind !== ""
+            spacing: 2
+            UiIcon {
+                kind: aioButton.iconKind
+                ink: aioButton.labelColor
+                width: 18; height: 18
+                anchors.verticalCenter: parent.verticalCenter
+            }
+            Text {
+                visible: aioButton.badgeText !== ""
+                anchors.verticalCenter: parent.verticalCenter
+                text: aioButton.badgeText
+                color: aioButton.labelColor
+                font.pixelSize: 10
+                font.family: UiTheme.numericFontFamily
+                font.weight: Font.DemiBold
+            }
+        }
     }
 
     component AioDeckControls: RowLayout {
@@ -77,14 +121,16 @@ Item {
         Text {
             text: controls.deckLabel
             color: controls.accent
-            font.pixelSize: 11
+            font.pixelSize: 12
             font.bold: true
-            Layout.leftMargin: 4
+            Layout.leftMargin: 6
             Layout.rightMargin: 4
         }
+        Item { Layout.fillWidth: true; Layout.preferredWidth: 1 }
         AioActionButton {
             owner: controls
             objectName: "aioPlay"
+            iconKind: controls.engine && controls.engine.isPlaying ? "pause" : "play"
             variant: "accent"
             accentColor: UiTheme.play
             emphasized: !!controls.engine && controls.engine.isPlaying
@@ -94,6 +140,7 @@ Item {
         AioActionButton {
             owner: controls
             objectName: "aioCue"
+            iconKind: "cue"
             actionText: "CUE"
             onPressed: {
                 controls.heldCueEngine = controls.engine
@@ -106,8 +153,8 @@ Item {
         AioActionButton {
             owner: controls
             objectName: "aioMaster"
+            iconKind: "master"
             actionText: qsTr("MASTER")
-            Layout.minimumWidth: 52
             accentColor: UiTheme.cue
             checked: !!controls.engine && controls.engine.syncMaster === true
             emphasized: checked
@@ -118,9 +165,8 @@ Item {
             objectName: "aioSync"
             // One tap turns sync on, the next turns it off. Tempo and phase then
             // follow the network's tempo master (on this or another computer).
+            iconKind: "sync"
             actionText: "SYNC"
-            Accessible.name: "Sync"
-            Layout.minimumWidth: 44
             accentColor: UiTheme.sync
             checked: !!controls.engine && controls.engine.syncEnabled
             emphasized: checked
@@ -129,18 +175,23 @@ Item {
         AioActionButton {
             owner: controls
             objectName: "aioJumpBack"
+            iconKind: "jumpBack"
+            badgeText: String(controls.engine ? controls.engine.beatJumpBeats : 4)
             actionText: "-" + (controls.engine ? controls.engine.beatJumpBeats : 4)
             onClicked: controls.engine.beatJump(-controls.engine.beatJumpBeats)
         }
         AioActionButton {
             owner: controls
             objectName: "aioJumpForward"
+            iconKind: "jumpForward"
+            badgeText: String(controls.engine ? controls.engine.beatJumpBeats : 4)
             actionText: "+" + (controls.engine ? controls.engine.beatJumpBeats : 4)
             onClicked: controls.engine.beatJump(controls.engine.beatJumpBeats)
         }
         AioActionButton {
             owner: controls
             objectName: "aioKeylock"
+            iconKind: "keyLock"
             actionText: "KEY"
             Accessible.name: "Key Lock"
             checked: controls.engine ? controls.engine.keylock : false
@@ -149,6 +200,7 @@ Item {
         AioActionButton {
             owner: controls
             objectName: "aioSlip"
+            iconKind: "slip"
             actionText: "SLIP"
             Accessible.name: "Slip Mode"
             checked: controls.engine ? controls.engine.slipActive : false
@@ -157,11 +209,13 @@ Item {
         AioActionButton {
             owner: controls
             objectName: "aioQuantize"
+            iconKind: "quantize"
             actionText: "QNT"
             Accessible.name: "Quantize"
             checked: controls.engine ? controls.engine.quantizeEnabled : false
             onClicked: controls.engine.quantizeEnabled = !controls.engine.quantizeEnabled
         }
+        Item { Layout.fillWidth: true; Layout.preferredWidth: 1 }
     }
 
     ColumnLayout {
