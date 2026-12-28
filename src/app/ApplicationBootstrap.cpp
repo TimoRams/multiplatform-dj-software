@@ -33,8 +33,11 @@
 #include <QQuickItem>
 #include <QSize>
 #include <QElapsedTimer>
+#include <QTcpServer>
+#include <QTcpSocket>
 #include <QTemporaryDir>
 #include "audio/DrumKit.h"
+#include "requests/SongRequestController.h"
 #include "app/DragEnterPosition.h"
 #include <QDropEvent>
 #include <QEvent>
@@ -743,6 +746,15 @@ int runApplication(int argc, char *argv[])
     runtime.dualScreen = std::make_unique<DualScreenController>(&engine, url, &settingsManager);
     ApplicationLifecycle::setQmlContextProperty(
         engine, QmlContextProperty::DualScreen, runtime.dualScreen.get());
+    {
+        // Song requests from guests (off until the DJ switches it on in the settings).
+        const QString configDir = QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation);
+        QDir().mkpath(configDir);
+        runtime.songRequests = std::make_unique<SongRequestController>(
+            &settingsManager, QDir(configDir).filePath(QStringLiteral("song-requests.json")));
+        ApplicationLifecycle::setQmlContextProperty(
+            engine, QmlContextProperty::SongRequests, runtime.songRequests.get());
+    }
     bool startupSmokeReady = false;
     std::atomic_bool startupSoftwareFrameRendered{false};
     QObject::connect(&engine, &QQmlApplicationEngine::objectCreated,
@@ -2862,6 +2874,51 @@ int runApplication(int argc, char *argv[])
                                         dump.write(tui.frameString().toUtf8());
                                 }
                                 tui.stop();
+                            }
+                            // Song requests: switched on, a guest's POST over the network lands in the wish list.
+                            {
+                                QTcpServer probe;
+                                probe.listen(QHostAddress::Any, 0);
+                                const quint16 requestPort = probe.serverPort();
+                                probe.close();
+                                auto& requests = *runtime.songRequests;
+                                requests.setPort(requestPort);
+                                requests.setEnabled(true);
+                                if (!requests.running()) {
+                                    std::fprintf(stderr, "[startup-smoke] Song requests did not start: %s\n", qPrintable(requests.lastError()));
+                                    app.exit(2);
+                                    return;
+                                }
+                                QTcpSocket guest;
+                                guest.connectToHost(QHostAddress::LocalHost, requestPort);
+                                const QByteArray form = "text=Daft+Punk+-+One+More+Time&name=Anna";
+                                if (guest.waitForConnected(2000)) {
+                                    guest.write("POST /request HTTP/1.1\r\nHost: x\r\nContent-Length: " + QByteArray::number(form.size())
+                                                + "\r\n\r\n" + form);
+                                    guest.waitForReadyRead(3000);
+                                }
+                                QElapsedTimer wishWait;
+                                wishWait.start();
+                                while (requests.store().rowCount() < 1 && wishWait.elapsed() < 4000)
+                                    QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                                if (requests.store().rowCount() != 1
+                                    || requests.store().textAt(0) != QStringLiteral("Daft Punk - One More Time")) {
+                                    std::fprintf(stderr, "[startup-smoke] A request sent over the network did not reach the wish list\n");
+                                    app.exit(2);
+                                    return;
+                                }
+                                requests.store().submit(QStringLiteral("Robyn - Dancing On My Own"), QStringLiteral("Eva"), QStringLiteral("other"));
+                                requests.store().setStatus(requests.store().data(requests.store().index(1), SongRequestStore::IdRole).toInt(), 2);
+                                if (auto* panel = window->findChild<QObject*>(QStringLiteral("songRequestsPanel"))) {
+                                    QMetaObject::invokeMethod(panel, "open");
+                                    capture(QStringLiteral("song-requests"), nullptr, 400);
+                                    QMetaObject::invokeMethod(panel, "close");
+                                } else {
+                                    std::fprintf(stderr, "[startup-smoke] The song requests panel is missing\n");
+                                    app.exit(2);
+                                    return;
+                                }
+                                requests.setEnabled(false);
                             }
                             // Dual-screen mode: a second window is the second player; the select
                             // wheel follows the window that was used last.

@@ -3,6 +3,7 @@ import QtQuick.Layouts
 import QtQuick.Controls
 import QtQuick.Window
 import DJSoftware
+import "." as Local
 
 Rectangle {
     id: root
@@ -544,6 +545,8 @@ Rectangle {
             }
         }
     }
+
+    Local.SongRequestsPanel { id: songRequestsPanel }
 
     // ── View menu popup ──────────────────────────────────────────────────────
     Popup {
@@ -1423,6 +1426,15 @@ Rectangle {
                     onClicked: recorder.toggleRecording()
                     ToolTip.visible: hovered && !!recorder && !!recorder.error
                     ToolTip.text: recorder ? recorder.error : ""
+                }
+
+                TrayButton {
+                    objectName: "quickRequests"
+                    readonly property var requests: typeof songRequests !== "undefined" ? songRequests : null
+                    visible: !!requests
+                    checked: !!requests && requests.running
+                    text: requests && requests.pendingCount > 0 ? qsTr("Requests (%1)").arg(requests.pendingCount) : qsTr("Requests")
+                    onClicked: songRequestsPanel.open()
                 }
 
                 TrayButton {

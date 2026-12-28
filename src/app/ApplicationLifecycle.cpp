@@ -9,6 +9,7 @@
 #include "audio/AudioEngine.h"
 #include "SettingsManager.h"
 #include "DualScreenController.h"
+#include "requests/SongRequestController.h"
 #include "TerminalUi.h"
 #include "MixerControl.h"
 #include "controllers/ControllerIntegrationManager.h"
@@ -102,6 +103,9 @@ void performExitTeardown(ApplicationRuntime& runtime, bool manualBackup)
         runtime.terminalUi->stop();
     if (runtime.dualScreen)
         runtime.dualScreen->shutdown();
+    // The request page stops listening before anything else is torn down.
+    if (runtime.songRequests)
+        runtime.songRequests->shutdown();
 
     for (DjEngine* deck : {runtime.deckA.get(), runtime.deckB.get(),
                            runtime.deckC.get(), runtime.deckD.get()}) {
@@ -190,6 +194,7 @@ void shutdownApplication(ApplicationRuntime& runtime)
     if (runtime.engine) {
         Q_ASSERT(QThread::currentThread() == runtime.engine->thread());
         runtime.dualScreen.reset();
+        runtime.songRequests.reset();
         clearQmlContextProperties(*runtime.engine);
         runtime.engine->clearComponentCache();
         const auto qmlRoots = runtime.engine->rootObjects();

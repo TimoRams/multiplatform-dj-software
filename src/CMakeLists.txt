@@ -19,6 +19,14 @@ target_sources(${PROJECT_NAME} PRIVATE
     app/ApplicationBootstrap.cpp
     app/CiSmokeTest.cpp
     app/ApplicationLifecycle.cpp
+    requests/SongRequestStore.h
+    requests/SongRequestStore.cpp
+    requests/SongRequestEndpoint.h
+    requests/SongRequestEndpoint.cpp
+    requests/SongRequestServer.h
+    requests/SongRequestServer.cpp
+    requests/SongRequestController.h
+    requests/SongRequestController.cpp
     app/DualScreenController.h
     app/DualScreenController.cpp
     app/TerminalUi.h
@@ -343,6 +351,7 @@ set(BROCKDJ_QML_FILES
     src/qml/settings/MappingEditorWindow.qml
     src/qml/shell/AppOverlays.qml
     src/qml/shell/TopHeader.qml
+    src/qml/shell/SongRequestsPanel.qml
     src/qml/development/DevelopmentControlsWindow.qml
     src/qml/development/Flx10BeatFxDiagnostics.qml
     src/qml/development/ComponentGallery.qml

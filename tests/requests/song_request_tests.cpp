@@ -1,0 +1,248 @@
+#include <QSignalSpy>
+#include <QTcpServer>
+#include <QTcpSocket>
+#include <QTemporaryDir>
+#include <QtTest>
+
+#include "requests/SongRequestEndpoint.h"
+#include "requests/SongRequestServer.h"
+#include "requests/SongRequestStore.h"
+
+namespace {
+quint16 freePort()
+{
+    QTcpServer probe;
+    probe.listen(QHostAddress::Any, 0);
+    return probe.serverPort();
+}
+
+QByteArray exchange(quint16 port, const QByteArray& request, int waitMs = 3000)
+{
+    QTcpSocket socket;
+    socket.connectToHost(QHostAddress::LocalHost, port);
+    if (!socket.waitForConnected(2000))
+        return "no connection";
+    socket.write(request);
+    QByteArray answer;
+    while (socket.state() != QAbstractSocket::UnconnectedState || socket.bytesAvailable()) {
+        if (!socket.waitForReadyRead(waitMs))
+            break;
+        answer += socket.readAll();
+    }
+    return answer;
+}
+}
+
+class SongRequestTests : public QObject {
+    Q_OBJECT
+private slots:
+    void cleansText()
+    {
+        QCOMPARE(SongRequestStore::cleanText("  Daft \n Punk\t- One   More Time  ", 120), QString("Daft Punk - One More Time"));
+        // Control characters and bidi overrides (text that pretends to be something else) disappear.
+        QCOMPARE(SongRequestStore::cleanText(QString("a") + QChar(0x202E) + "b" + QChar(0x0007) + "c", 120), QString("abc"));
+        QCOMPARE(SongRequestStore::cleanText(QString(500, 'x'), 120).size(), 120);
+        // A cut through an emoji never leaves half of it.
+        const QString cut = SongRequestStore::cleanText(QString(9, 'a') + QString::fromUtf8("\xF0\x9F\x8E\xB5"), 10);
+        QVERIFY(!cut.endsWith(QChar(0xD83C)));
+    }
+
+    void storeLimits()
+    {
+        SongRequestStore store;
+        qint64 now = 1'000'000;
+        store.setClock([&] { return now; });
+        QCOMPARE(store.submit("x", "", "a"), SongRequestStore::Result::Rejected);
+        QCOMPARE(store.submit("Song One", "Anna", "a"), SongRequestStore::Result::Accepted);
+        QCOMPARE(store.rowCount(), 1);
+        // Too soon from the same guest.
+        QCOMPARE(store.submit("Song Two", "", "a"), SongRequestStore::Result::TooFast);
+        now += SongRequestStore::kMinIntervalMs + 1;
+        QCOMPARE(store.submit("song   one", "", "a"), SongRequestStore::Result::Duplicate);
+        QCOMPARE(store.rowCount(), 1);
+        // Another guest wanting the same raises the votes instead of adding a line.
+        QCOMPARE(store.submit("SONG ONE", "", "b"), SongRequestStore::Result::Duplicate);
+        QCOMPARE(store.data(store.index(0), SongRequestStore::VotesRole).toInt(), 2);
+        // At most three open wishes per guest.
+        for (const char* t : {"Two", "Three", "Four"}) {
+            now += SongRequestStore::kMinIntervalMs + 1;
+            const auto result = store.submit(t, "", "a");
+            if (QByteArray(t) == "Four")
+                QCOMPARE(result, SongRequestStore::Result::TooMany);
+            else
+                QCOMPARE(result, SongRequestStore::Result::Accepted);
+        }
+    }
+
+    void storeFillsUpAndFinishedMakeRoom()
+    {
+        SongRequestStore store;
+        qint64 now = 0;
+        store.setClock([&] { return now; });
+        for (int i = 0; i < SongRequestStore::kMaxEntries; ++i) {
+            now += 1;
+            QCOMPARE(store.submit(QString("Song %1").arg(i), "", QString("client%1").arg(i)), SongRequestStore::Result::Accepted);
+        }
+        QCOMPARE(store.submit("One too many", "", "late"), SongRequestStore::Result::QueueFull);
+        store.setStatus(store.data(store.index(0), SongRequestStore::IdRole).toInt(), 3); // played
+        QCOMPARE(store.submit("One too many", "", "late"), SongRequestStore::Result::Accepted);
+        QCOMPARE(store.rowCount(), SongRequestStore::kMaxEntries);
+    }
+
+    void storeKeepsListBetweenRuns()
+    {
+        QTemporaryDir dir;
+        const QString file = dir.filePath("requests.json");
+        {
+            SongRequestStore store;
+            store.setStorageFile(file);
+            QCOMPARE(store.submit("Keep me", "Bo", "a"), SongRequestStore::Result::Accepted);
+            store.setStatus(store.data(store.index(0), SongRequestStore::IdRole).toInt(), 2); // missing
+            QTRY_VERIFY_WITH_TIMEOUT(QFile::exists(file), 4000);
+        }
+        SongRequestStore again;
+        again.setStorageFile(file);
+        QCOMPARE(again.rowCount(), 1);
+        QCOMPARE(again.data(again.index(0), SongRequestStore::StatusRole).toString(), QString("missing"));
+        QCOMPARE(again.pendingCount(), 0);
+        // Client addresses are never written down.
+        QFile f(file);
+        QVERIFY(f.open(QIODevice::ReadOnly));
+        QVERIFY(!f.readAll().contains("client"));
+    }
+
+    void storeDistrustsItsFile()
+    {
+        QTemporaryDir dir;
+        const QString file = dir.filePath("requests.json");
+        QFile f(file);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write(R"({"requests":[{"id":5,"text":"ok\u0007\u202e song","votes":99999999,"status":77},{"id":-3,"text":"bad id"},{"id":6,"text":""}]})");
+        f.close();
+        SongRequestStore store;
+        store.setStorageFile(file);
+        QCOMPARE(store.rowCount(), 1);
+        QCOMPARE(store.data(store.index(0), SongRequestStore::TextRole).toString(), QString("ok song"));
+        QCOMPARE(store.data(store.index(0), SongRequestStore::VotesRole).toInt(), 100000);
+        QCOMPARE(store.data(store.index(0), SongRequestStore::StatusRole).toString(), QString("pending"));
+    }
+
+    void endpointServesPageAndTakesWishes()
+    {
+        qint64 now = 100'000;
+        QStringList got;
+        SongRequestEndpoint endpoint([&](const QString& t, const QString& n, const QString& c) { got << t + "|" + n + "|" + c; },
+                                     [&] { return now; });
+        endpoint.setEventName("<b>Party</b> & Co");
+        auto page = endpoint.handle("GET", "/", {}, "1.2.3.4", "de-DE,de;q=0.9");
+        QCOMPARE(page.status, 200);
+        QVERIFY(page.body.contains("&lt;b&gt;Party&lt;/b&gt; &amp; Co"));
+        QVERIFY(!page.body.contains("<b>Party"));
+        QVERIFY(!page.body.contains("<script"));
+        QVERIFY(!page.body.contains("http://") && !page.body.contains("https://")); // nothing is loaded from outside
+        QVERIFY(page.body.contains("Wunsch senden"));
+
+        auto ok = endpoint.handle("POST", "/request", "text=Daft+Punk+%26+Co&name=Anna", "1.2.3.4");
+        QCOMPARE(ok.status, 303);
+        QCOMPARE(ok.location, QByteArray("/?ok=1"));
+        QCOMPARE(got, QStringList{"Daft Punk & Co|Anna|1.2.3.4"});
+
+        auto fast = endpoint.handle("POST", "/request", "text=Again", "1.2.3.4");
+        QCOMPARE(fast.location, QByteArray("/?wait=1"));
+        QCOMPARE(got.size(), 1);
+        // Another guest is not held back by the first.
+        QCOMPARE(endpoint.handle("POST", "/request", "text=Other+song", "5.6.7.8").location, QByteArray("/?ok=1"));
+        now += SongRequestEndpoint::kMinIntervalMs + 1;
+        QCOMPARE(endpoint.handle("POST", "/request", "text=Again", "1.2.3.4").location, QByteArray("/?ok=1"));
+
+        QCOMPARE(endpoint.handle("POST", "/request", "text=a", "9.9.9.9").location, QByteArray("/?bad=1"));
+        QCOMPARE(endpoint.handle("POST", "/request", QByteArray(5000, 'a'), "9.9.9.9").location, QByteArray("/?bad=1"));
+        QCOMPARE(endpoint.handle("GET", "/request", {}, "9.9.9.9").status, 405);
+        QCOMPARE(endpoint.handle("DELETE", "/", {}, "9.9.9.9").status, 405);
+        QCOMPARE(endpoint.handle("GET", "/../../etc/passwd", {}, "9.9.9.9").status, 404);
+        QCOMPARE(got.size(), 3);
+    }
+
+    void endpointClosed()
+    {
+        int taken = 0;
+        SongRequestEndpoint endpoint([&](const QString&, const QString&, const QString&) { ++taken; }, [] { return qint64(0); });
+        endpoint.setClosedMessage("Closed <now>");
+        const auto page = endpoint.handle("GET", "/", {}, "c");
+        QVERIFY(page.body.contains("Closed &lt;now&gt;"));
+        QVERIFY(!page.body.contains("<form"));
+        QCOMPARE(endpoint.handle("POST", "/request", "text=Song+Name", "c").location, QByteArray("/?bad=1"));
+        QCOMPARE(taken, 0);
+    }
+
+    void serverAnswersOverTheNetworkAndStaysStrict()
+    {
+        SongRequestServer server;
+        QSignalSpy wishes(&server, &SongRequestServer::wishReceived);
+        const quint16 port = freePort();
+        QString error;
+        QVERIFY2(server.start(port, &error), qPrintable(error));
+        QVERIFY(server.running());
+
+        const auto page = exchange(port, "GET / HTTP/1.1\r\nHost: x\r\n\r\n");
+        QVERIFY(page.startsWith("HTTP/1.1 200"));
+        QVERIFY(page.contains("Content-Security-Policy"));
+
+        const QByteArray body = "text=Test+Song&name=Eva";
+        const auto sent = exchange(port, "POST /request HTTP/1.1\r\nHost: x\r\nContent-Length: "
+                                         + QByteArray::number(body.size()) + "\r\n\r\n" + body);
+        QVERIFY(sent.startsWith("HTTP/1.1 303"));
+        QTRY_COMPARE_WITH_TIMEOUT(wishes.count(), 1, 3000);
+        QCOMPARE(wishes.first().at(0).toString(), QString("Test Song"));
+        QCOMPARE(wishes.first().at(1).toString(), QString("Eva"));
+
+        QVERIFY(exchange(port, QByteArray("GET / HTTP/1.1\r\nX: ") + QByteArray(9000, 'a') + "\r\n\r\n").startsWith("HTTP/1.1 431"));
+        QVERIFY(exchange(port, "POST /request HTTP/1.1\r\nContent-Length: 99999\r\n\r\n").startsWith("HTTP/1.1 413"));
+        QVERIFY(exchange(port, "POST /request HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n").startsWith("HTTP/1.1 501"));
+        QVERIFY(exchange(port, "garbage\r\n\r\n").startsWith("HTTP/1.1 400"));
+
+        // A client that says nothing is cut off after a few seconds instead of holding a slot forever.
+        QElapsedTimer timer;
+        timer.start();
+        QTcpSocket idle;
+        idle.connectToHost(QHostAddress::LocalHost, port);
+        QVERIFY(idle.waitForConnected(2000));
+        QVERIFY(idle.waitForDisconnected(8000));
+        QVERIFY(timer.elapsed() < 7500);
+        server.stop();
+        QVERIFY(!server.running());
+        QVERIFY(exchange(port, "GET / HTTP/1.1\r\n\r\n", 500) == "no connection");
+    }
+
+    void serverFlooded()
+    {
+        SongRequestServer server;
+        const quint16 port = freePort();
+        QVERIFY(server.start(port));
+        QList<QTcpSocket*> sockets;
+        for (int i = 0; i < 60; ++i) {
+            auto* s = new QTcpSocket;
+            s->connectToHost(QHostAddress::LocalHost, port);
+            sockets << s;
+        }
+        QTest::qWait(300);
+        // Still answers after a flood of silent connections is dropped.
+        qDeleteAll(sockets);
+        QVERIFY(exchange(port, "GET / HTTP/1.1\r\n\r\n").startsWith("HTTP/1.1 200"));
+        server.stop();
+    }
+
+    void portInUseIsReported()
+    {
+        QTcpServer taken;
+        QVERIFY(taken.listen(QHostAddress::Any, 0));
+        SongRequestServer server;
+        QString error;
+        QVERIFY(!server.start(taken.serverPort(), &error));
+        QVERIFY(!error.isEmpty());
+        QVERIFY(!server.running());
+    }
+};
+
+QTEST_MAIN(SongRequestTests)
+#include "song_request_tests.moc"
