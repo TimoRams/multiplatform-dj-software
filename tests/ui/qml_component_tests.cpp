@@ -5699,7 +5699,7 @@ bool mainNavigationRuntimeTests()
 
 bool trackEditorTests()
 {
-    for (const char* name : {"UiMenu", "MenuEntry", "UiMenuSeparator"})
+    for (const char* name : {"UiMenu", "MenuEntry", "UiMenuSeparator", "OutsidePress"})
         qmlRegisterType(QUrl::fromLocalFile(QString::fromUtf8(BROCKDJ_SOURCE_DIR) + "/src/qml/components/" + name + ".qml"),
                         "DJSoftware", 1, 0, name);
     QQmlEngine engine;
@@ -5799,6 +5799,58 @@ bool trackEditorTests()
     QTest::keyClick(&window, Qt::Key_Escape);
     QCoreApplication::processEvents();
     ok &= require(!notesInput->isVisible() && db->property("savedNotes").toString() == "unchanged", "Escape drops a note edit");
+
+    // A press anywhere else saves and closes the line that is being edited, like clicking away from a menu.
+    QQmlComponent outsideComponent(&engine);
+    outsideComponent.setData("import QtQuick\nimport DJSoftware\nItem { anchors.fill: parent; OutsidePress {} }", QUrl());
+    std::unique_ptr<QObject> outside(outsideComponent.create());
+    if (!require(outside != nullptr, "outside press handler instantiates")) {
+        std::cerr << outsideComponent.errorString().toStdString() << '\n';
+        return false;
+    }
+    // Like in the application, the handler sits on an ancestor of the content, not on top of it.
+    auto* area = qobject_cast<QQuickItem*>(outside.get());
+    area->setParentItem(window.contentItem());
+    area->setSize(QSizeF(window.width(), window.height()));
+    editor->setParentItem(area);
+    QCoreApplication::processEvents();
+    const QPoint empty(305, 660); // nothing of the editor is there
+    const int savedBefore = saved().size();
+    doubleClick(row("artist"));
+    type("Other Artist");
+    QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier, empty);
+    QCoreApplication::processEvents();
+    ok &= require(!input("artist")->isVisible() && saved().size() == savedBefore + 1
+                      && saved().last().toMap().value("artist").toString() == "Other Artist",
+                  "clicking elsewhere saves and closes the edited line");
+    doubleClick(row("genre"));
+    type("Techno");
+    // A press inside the field being edited keeps it open.
+    QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                      input("genre")->mapToScene(QPointF(input("genre")->width() * 0.5, input("genre")->height() / 2)).toPoint());
+    QCoreApplication::processEvents();
+    ok &= require(input("genre")->isVisible() && saved().size() == savedBefore + 1, "a press inside the edited line keeps it open");
+    QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier, empty);
+    QCoreApplication::processEvents();
+    ok &= require(!input("genre")->isVisible() && saved().last().toMap().value("genre").toString() == "Techno",
+                  "the next press elsewhere saves it");
+    doubleClick(notes);
+    type("a new note");
+    QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier, empty);
+    QCoreApplication::processEvents();
+    ok &= require(!notesInput->isVisible() && db->property("savedNotes").toString() == "a new note",
+                  "clicking elsewhere saves and closes the notes");
+
+    // Every menu closes on a press outside, not only on one outside its parent.
+    auto menu = createQmlObject(engine, QStringLiteral("import QtQuick\nimport QtQuick.Controls\nimport DJSoftware\nUiMenu {}"),
+                                "shared menu instantiates");
+    if (menu) {
+        const int policy = menu->property("closePolicy").toInt();
+        ok &= require((policy & 0x1 /* CloseOnPressOutside */) && (policy & 0x10 /* CloseOnEscape */),
+                      "shared menus close on a press outside and on Escape");
+    } else {
+        ok = false;
+    }
     return ok;
 }
 

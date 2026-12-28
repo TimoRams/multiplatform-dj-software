@@ -12,7 +12,7 @@ Popup {
     parent: Overlay.overlay
     modal: false
     focus: true
-    closePolicy: Popup.CloseOnEscape
+    closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
     padding: UiTheme.space4
     width: Math.min(parent ? parent.width - UiTheme.space6 : 520, UiTheme.px(520))
     height: Math.min(parent ? parent.height - UiTheme.space6 * 2 : 600, UiTheme.px(620))

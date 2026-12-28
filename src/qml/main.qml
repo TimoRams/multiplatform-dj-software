@@ -230,6 +230,20 @@ ApplicationWindow {
         closeTopBarPullDown()
     }
 
+    // A press anywhere else ends what is open, like clicking away from a menu: a text line that is being
+    // edited is saved and closed (OutsidePress), and the pulled-down quick access tray folds back up.
+    OutsidePress {
+        objectName: "outsidePressHandler"
+        onPressedAt: (x, y) => {
+            if (window.topBarPullProgress <= 0.0)
+                return
+            const local = topHeader.mapFromItem(window.contentItem, x, y)
+            const trayBottom = topHeader.collapsedHeight + topHeader.quickTrayHeight * window.topBarPullProgress
+            if (local.y > trayBottom || local.y < 0)
+                window.closeTopBarPullDown()
+        }
+    }
+
     function closeTopBarPullDown() {
         if (topBarPullProgress !== 0.0)
             topBarPullProgress = 0.0

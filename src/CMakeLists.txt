@@ -302,6 +302,7 @@ set(BROCKDJ_QML_FILES
     src/qml/components/UiTheme.qml
     src/qml/components/ScreenFocus.qml
     src/qml/components/ControlPalette.qml
+    src/qml/components/OutsidePress.qml
     src/qml/components/ControlFrame.qml
     src/qml/components/PopupFrame.qml
     src/qml/components/MenuEntry.qml

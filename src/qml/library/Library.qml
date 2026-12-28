@@ -3216,6 +3216,7 @@ Rectangle {
 
     Menu {
         id: columnMenu
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
         Instantiator {
             model: libraryRoot.defaultColumnOrder
             delegate: MenuItem {
@@ -3268,6 +3269,15 @@ Rectangle {
 
         function scrollTo(offset) {
             libraryRoot.columnOffset = Math.max(0, Math.min(maxOffset, offset))
+        }
+
+        // A right click anywhere on the bar, also in the empty space next to the column titles, opens the
+        // menu that shows and hides columns. The column cells above handle their own clicks first.
+        MouseArea {
+            objectName: "columnHeaderBackground"
+            anchors.fill: parent
+            acceptedButtons: Qt.RightButton
+            onPressed: libraryRoot.openColumnMenu()
         }
 
         onMaxOffsetChanged: if (visible) scrollTo(libraryRoot.columnOffset)
@@ -5997,6 +6007,7 @@ Rectangle {
                             onClicked: createPlaylistMenu.popup()
                             Menu {
                                 id: createPlaylistMenu
+                                closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
                                 MenuItem {
                                     text: qsTr("New playlist")
                                     onTriggered: libraryRoot.openCreatePlaylist("", "")
