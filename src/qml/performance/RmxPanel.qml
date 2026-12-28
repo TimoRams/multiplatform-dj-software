@@ -70,6 +70,35 @@ Item {
     property var snapshot: null      // what the unit looked like before the pad took over
     property var latched: null       // the same, kept while HOLD keeps the effect running
     readonly property color accent: groupColor(canonical(effect))
+    readonly property bool quantized: manager ? manager["quantizeEnabled" + unit] === true : false
+
+    // The beat LEDs and the BPM follow the deck that is the sync master (else the first one playing).
+    property int beatLed: 0
+    readonly property var decks: [typeof deckA !== "undefined" ? deckA : null, typeof deckB !== "undefined" ? deckB : null,
+                                  typeof deckC !== "undefined" ? deckC : null, typeof deckD !== "undefined" ? deckD : null]
+    function masterDeck() {
+        for (const d of decks) if (d && d.syncMaster === true) return d
+        for (const d of decks) if (d && d.playing === true) return d
+        return decks[0]
+    }
+    function refreshBeat() {
+        if (!visible) return
+        const deck = masterDeck()
+        const info = deck && typeof deck.beatDisplayInfo === "function" ? deck.beatDisplayInfo() : null
+        const value = info && info.valid === true && deck.playing === true ? info.beatInBar : 0
+        if (value !== beatLed) beatLed = value
+    }
+    Connections {
+        target: typeof controlClock !== "undefined" ? controlClock : null
+        function onLinkTick() { root.refreshBeat() }
+    }
+    Repeater {
+        model: root.decks
+        Item {
+            required property var modelData
+            Connections { target: modelData; function onProgressChanged() { root.refreshBeat() } }
+        }
+    }
 
     function canonical(name) { return name === "MT Delay" ? "Multi-Tap Delay" : name === "Trans" ? "Tremolo" : name }
     function groupColor(name) {
@@ -176,31 +205,276 @@ Item {
         function onEffectType2Changed() { if (root.unit === 2) root.endTouch(true) }
     }
 
+    // The ring around the pad and the controls are sized from the height the page gives us.
+    readonly property real padSize: Math.max(UiTheme.px(340), Math.min(UiTheme.px(640), availableHeight - UiTheme.px(120), width * 0.46))
     implicitHeight: layout.implicitHeight
+
+    // A small hardware-style button: dark key with a lit bar on top.
+    component KeyButton: Item {
+        id: key
+        property string text
+        property bool lit: false
+        property color tone: UiTheme.play
+        property bool enabledKey: true
+        signal clicked()
+        implicitWidth: UiTheme.px(86); implicitHeight: UiTheme.px(52)
+        opacity: enabledKey ? 1 : 0.45
+        Rectangle {
+            anchors.fill: parent
+            radius: UiTheme.px(8)
+            color: keyMouse.pressed ? "#2c2f35" : "#1b1d22"
+            border.width: 1; border.color: key.lit ? key.tone : "#3a3d45"
+            Rectangle {
+                anchors.top: parent.top; anchors.topMargin: UiTheme.px(8)
+                anchors.horizontalCenter: parent.horizontalCenter
+                width: parent.width - UiTheme.px(24); height: UiTheme.px(8); radius: height / 2
+                color: key.lit ? key.tone : "#2a3a2a"
+            }
+            Text {
+                anchors.bottom: parent.bottom; anchors.bottomMargin: UiTheme.px(6)
+                anchors.horizontalCenter: parent.horizontalCenter
+                text: key.text; color: "#d6d9df"
+                font.pixelSize: 13; font.weight: Font.DemiBold; font.family: UiTheme.numericFontFamily
+            }
+        }
+        MouseArea { id: keyMouse; anchors.fill: parent; enabled: key.enabledKey; onClicked: key.clicked() }
+    }
+
+    // One knob on the metal strip, bound to a manager value of the unit.
+    component StripKnob: ColumnLayout {
+        id: cell
+        property string label
+        property real value: 0
+        property real neutral: 0.5
+        property string shown
+        signal moved(real value)
+        property bool syncing: false
+        spacing: UiTheme.px(2)
+        onValueChanged: if (Math.abs(knob.value - value) > 1e-4 && !knob.pressed) { syncing = true; knob.value = value; syncing = false }
+        Text { Layout.alignment: Qt.AlignHCenter; text: cell.label; color: "#2a2d33"; font.pixelSize: 13; font.weight: Font.DemiBold; font.letterSpacing: 1 }
+        Knob {
+            id: knob
+            objectName: "rmxKnob_" + cell.label
+            Layout.alignment: Qt.AlignHCenter
+            Layout.preferredWidth: UiTheme.px(58); Layout.preferredHeight: UiTheme.px(58)
+            from: 0; to: 1; value: 0; defaultValue: cell.neutral
+            Component.onCompleted: { cell.syncing = true; value = cell.value; cell.syncing = false }
+            accentColor: root.accent
+            enabled: !!root.manager && root.hasEffect
+            onValueChanged: if (!cell.syncing) cell.moved(value)
+        }
+        Text { Layout.alignment: Qt.AlignHCenter; text: cell.shown; color: "#3a4a6a"; font.pixelSize: 11; font.family: UiTheme.numericFontFamily }
+    }
 
     RowLayout {
         id: layout
         anchors.fill: parent
-        spacing: UiTheme.px(14)
+        spacing: UiTheme.px(18)
 
-        // ── Effect pads ────────────────────────────────────────────────
+        // ── The panel: tempo, strip with knobs, roll buttons, effects ─────
         ColumnLayout {
-            Layout.preferredWidth: UiTheme.px(330)
-            Layout.minimumWidth: UiTheme.px(240)
-            Layout.maximumWidth: UiTheme.px(380)
+            Layout.fillWidth: true
             Layout.alignment: Qt.AlignTop
             spacing: UiTheme.px(8)
+
+            // Top row: QUANTIZE, BPM display, beat LEDs and sync/tap.
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: UiTheme.px(14)
+                KeyButton {
+                    objectName: "rmxQuantize"
+                    text: qsTr("QUANTIZE"); tone: "#ff3b3b"
+                    lit: root.quantized
+                    enabledKey: !!root.manager && typeof root.manager.setQuantizeEnabled === "function"
+                    onClicked: root.manager.setQuantizeEnabled(root.unit, !root.quantized)
+                    implicitWidth: UiTheme.px(110)
+                }
+                Rectangle {
+                    objectName: "rmxBpmDisplay"
+                    implicitWidth: UiTheme.px(150); implicitHeight: UiTheme.px(56)
+                    radius: UiTheme.px(4); color: "#0b0405"; border.width: 2; border.color: "#2b2d33"
+                    Text {
+                        anchors.centerIn: parent; anchors.horizontalCenterOffset: -UiTheme.px(8)
+                        text: root.bpm > 0 ? Math.round(root.bpm).toString() : "---"
+                        color: "#ff2d2d"; font.pixelSize: UiTheme.px(46); font.family: UiTheme.numericFontFamily
+                    }
+                    Text {
+                        anchors.right: parent.right; anchors.bottom: parent.bottom; anchors.margins: UiTheme.px(6)
+                        text: "BPM"; color: "#ff2d2d"; font.pixelSize: 10
+                    }
+                }
+                ColumnLayout {
+                    spacing: UiTheme.px(4)
+                    RowLayout {
+                        spacing: UiTheme.px(6)
+                        Repeater {
+                            model: 4
+                            Rectangle {
+                                required property int index
+                                objectName: "rmxBeatLed" + index
+                                readonly property bool on: root.beatLed === index + 1
+                                width: UiTheme.px(30); height: UiTheme.px(14); radius: UiTheme.px(3)
+                                color: on ? "#4cff6a" : "#1c3a22"
+                                border.width: 1; border.color: "#0d1a10"
+                            }
+                        }
+                        Rectangle {
+                            width: UiTheme.px(18); height: width; radius: width / 2
+                            Layout.leftMargin: UiTheme.px(10)
+                            color: root.bpm > 0 ? "#38e060" : "#1c3a22"; border.width: 2; border.color: "#2b2d33"
+                        }
+                    }
+                    RowLayout {
+                        spacing: UiTheme.px(6)
+                        Text { text: qsTr("BEAT"); color: UiTheme.textSecondary; font.pixelSize: 10; Layout.preferredWidth: UiTheme.px(4 * 30 + 3 * 6) ; horizontalAlignment: Text.AlignHCenter }
+                        Text { text: root.manualBpm ? qsTr("TAP") : qsTr("MASTER"); color: UiTheme.textSecondary; font.pixelSize: 10; Layout.leftMargin: UiTheme.px(10) }
+                    }
+                }
+                Item { Layout.fillWidth: true }
+                Button {
+                    text: root.manualBpm ? qsTr("TAP ✓") : qsTr("TAP")
+                    variant: "outline"; checked: root.manualBpm
+                    enabled: !!root.manager && root.timed && !root.touching
+                    onClicked: root.manager.tapBpm(root.unit)
+                }
+                Button {
+                    text: qsTr("AUTO")
+                    variant: "outline"
+                    enabled: root.manualBpm && !root.touching
+                    onClicked: root.manager.useAutoBpm(root.unit)
+                    ToolTip.visible: hovered; ToolTip.text: qsTr("Follow the tempo of the master deck again")
+                }
+            }
+
+            // The silver strip with the effect source and the knobs.
+            Item {
+                Layout.fillWidth: true
+                Layout.preferredHeight: UiTheme.px(124)
+                Rectangle {
+                    id: strip
+                    anchors.fill: parent
+                    anchors.rightMargin: UiTheme.px(42)
+                    radius: UiTheme.px(4)
+                    gradient: Gradient {
+                        GradientStop { position: 0; color: "#d8dadf" }
+                        GradientStop { position: 1; color: "#9ea1a8" }
+                    }
+                }
+                Rectangle {   // the pointed end of the strip
+                    width: parent.height * 0.707; height: width; rotation: 45
+                    x: parent.width - UiTheme.px(42) - width / 2 - UiTheme.px(2); anchors.verticalCenter: parent.verticalCenter
+                    gradient: Gradient {
+                        GradientStop { position: 0; color: "#c9ccd2" }
+                        GradientStop { position: 1; color: "#a2a5ac" }
+                    }
+                }
+                Rectangle {
+                    objectName: "rmxFxSource"
+                    x: 0; width: UiTheme.px(150); height: parent.height - UiTheme.px(28); y: UiTheme.px(14)
+                    radius: UiTheme.px(6); color: "#15171b"
+                    border.width: 2; border.color: root.engaged ? root.accent : "#33363d"
+                    Text {
+                        anchors.fill: parent; anchors.margins: UiTheme.px(8)
+                        text: root.hasEffect ? root.canonical(root.effect).toUpperCase() : qsTr("FX\nSRC")
+                        horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                        wrapMode: Text.WordWrap
+                        color: root.hasEffect ? root.accent : "#d6d9df"
+                        font.pixelSize: 16; font.weight: Font.DemiBold; font.letterSpacing: 1
+                    }
+                }
+                RowLayout {
+                    anchors.left: parent.left; anchors.leftMargin: UiTheme.px(170)
+                    anchors.right: parent.right; anchors.rightMargin: UiTheme.px(84)
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: UiTheme.px(10)
+                    Item { Layout.fillWidth: true }
+                    StripKnob {
+                        label: qsTr("MASTER"); neutral: 0.5
+                        value: root.mix; shown: Math.round(root.mix * 100) + "%"
+                        onMoved: v => { if (!root.touching) root.manager.setWetDry(root.unit, v) }
+                    }
+                    Item { Layout.fillWidth: true }
+                    StripKnob {
+                        label: root.padUsesDivision ? qsTr("FEEDBACK") : qsTr("AMOUNT"); neutral: 0.5
+                        value: root.parameter; shown: Math.round(root.parameter * 100) + "%"
+                        onMoved: v => { if (!root.touching) root.manager.setPrimaryParam(root.unit, Math.max(0.01, v)) }
+                    }
+                    Item { Layout.fillWidth: true }
+                    // The three bands play the part of the filter of the hardware: low, mid and high.
+                    ColumnLayout {
+                        spacing: UiTheme.px(4)
+                        Text { Layout.alignment: Qt.AlignHCenter; text: qsTr("BANDS"); color: "#2a2d33"; font.pixelSize: 13; font.weight: Font.DemiBold; font.letterSpacing: 1 }
+                        RowLayout {
+                            spacing: UiTheme.px(4)
+                            Repeater {
+                                model: ["L", "M", "H"]
+                                Button {
+                                    required property string modelData
+                                    required property int index
+                                    objectName: "rmxBand" + index
+                                    Layout.preferredWidth: UiTheme.px(40)
+                                    Layout.minimumWidth: 0
+                                    text: modelData
+                                    variant: "outline"
+                                    checked: (root.bandMask & (1 << index)) !== 0
+                                    enabled: !!root.manager && !root.touching
+                                    onClicked: root.manager.toggleBand(root.unit, index)
+                                }
+                            }
+                        }
+                    }
+                    Item { Layout.fillWidth: true }
+                }
+            }
+
+            // ROLL FX: the beat lengths as big keys with a lit bar.
+            Text {
+                visible: root.padUsesDivision
+                text: qsTr("ROLL FX"); color: UiTheme.textSecondary; font.pixelSize: 12; font.weight: Font.DemiBold; font.letterSpacing: 1
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: UiTheme.px(8)
+                visible: root.padUsesDivision
+                Repeater {
+                    model: root.divisions
+                    KeyButton {
+                        required property var modelData
+                        required property int index
+                        objectName: "rmxBeat" + index
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: UiTheme.px(60)
+                        Layout.minimumWidth: UiTheme.px(28)
+                        Layout.preferredHeight: UiTheme.px(56)
+                        implicitWidth: UiTheme.px(60)
+                        text: modelData.label
+                        tone: "#7dff4a"
+                        lit: root.nearestDivision(root.division) === index
+                        enabledKey: !!root.manager && root.hasEffect && !root.touching
+                        onClicked: {
+                            root.manager.setBeatDivision(root.unit, modelData.value)
+                            root.manager.setSyncEnabled(root.unit, true)
+                        }
+                    }
+                }
+            }
+
+            // Effect pads, by group, two groups side by side.
+            GridLayout {
+                Layout.fillWidth: true
+                columns: 2
+                columnSpacing: UiTheme.px(14); rowSpacing: UiTheme.px(6)
             Repeater {
                 model: root.groups
                 ColumnLayout {
                     required property var modelData
                     Layout.fillWidth: true
-                    spacing: UiTheme.px(4)
+                    Layout.alignment: Qt.AlignTop
+                    spacing: UiTheme.px(3)
                     Text { text: modelData.title; color: modelData.color; font.pixelSize: 11; font.weight: Font.DemiBold; font.letterSpacing: 1 }
-                    GridLayout {
+                    RowLayout {
                         Layout.fillWidth: true
-                        columns: 3
-                        columnSpacing: UiTheme.px(6); rowSpacing: UiTheme.px(6)
+                        spacing: UiTheme.px(6)
                         Repeater {
                             model: modelData.effects
                             Rectangle {
@@ -210,19 +484,21 @@ Item {
                                 readonly property bool selected: root.canonical(root.effect) === modelData
                                 objectName: "rmxEffect_" + modelData.replace(/ /g, "")
                                 Layout.fillWidth: true
-                                Layout.preferredHeight: Math.max(UiTheme.touchTarget, UiTheme.px(46))
-                                radius: UiTheme.controlRadius
+                                Layout.preferredWidth: UiTheme.px(60)
+                                Layout.minimumWidth: UiTheme.px(30)
+                                Layout.preferredHeight: UiTheme.px(38)
+                                radius: UiTheme.px(8)
                                 color: selected ? Qt.rgba(tone.r, tone.g, tone.b, root.engaged ? 0.55 : 0.30)
-                                    : (padMouse.pressed ? UiTheme.controlPressed : UiTheme.panelDeep)
+                                    : (padMouse.pressed ? UiTheme.controlPressed : "#1b1d22")
                                 border.width: selected ? 2 : 1
-                                border.color: selected ? tone : UiTheme.borderSubtle
+                                border.color: selected ? tone : "#3a3d45"
                                 Text {
                                     anchors.fill: parent; anchors.margins: UiTheme.px(3)
                                     text: modelData
                                     horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
                                     wrapMode: Text.WordWrap; elide: Text.ElideRight
                                     color: effectPad.selected ? UiTheme.textPrimary : UiTheme.textSecondary
-                                    font.pixelSize: 12; font.weight: effectPad.selected ? Font.DemiBold : Font.Normal
+                                    font.pixelSize: 11; font.weight: effectPad.selected ? Font.DemiBold : Font.Normal
                                 }
                                 MouseArea { id: padMouse; anchors.fill: parent; onClicked: root.pick(modelData) }
                             }
@@ -230,137 +506,78 @@ Item {
                     }
                 }
             }
-        }
-
-        // ── X/Y pad and beat lengths ───────────────────────────────────
-        ColumnLayout {
-            Layout.fillWidth: true
-            Layout.alignment: Qt.AlignTop
-            spacing: UiTheme.px(8)
-            Rectangle {
-                id: xyPad
-                objectName: "rmxPad"
-                Layout.fillWidth: true
-                Layout.preferredHeight: Math.max(UiTheme.px(200), Math.min(UiTheme.px(760), root.availableHeight - UiTheme.px(440)))
-                color: UiTheme.displayBackground
-                radius: UiTheme.controlRadius
-                border.width: root.engaged || root.touching ? 2 : 1
-                border.color: root.engaged || root.touching ? root.accent : UiTheme.borderSubtle
-                clip: true
-                // Beat length bands (timed effects) or an amount scale (the others).
-                Repeater {
-                    model: root.padUsesDivision ? root.divisions.length : 4
-                    Item {
-                        required property int index
-                        readonly property int count: root.padUsesDivision ? root.divisions.length : 4
-                        readonly property bool active: root.padUsesDivision
-                            && root.divisionIndexAt(root.touching ? root.touchY : 0) === index && root.touching
-                            || (!root.touching && root.padUsesDivision && root.nearestDivision(root.division) === index && root.engaged)
-                        y: xyPad.height - (index + 1) * xyPad.height / count
-                        width: xyPad.width; height: xyPad.height / count
-                        Rectangle { anchors.fill: parent; color: root.accent; opacity: parent.active ? 0.20 : (index % 2 ? 0.05 : 0) }
-                        Rectangle { width: parent.width; height: 1; color: UiTheme.borderSubtle; opacity: 0.6 }
-                        Text {
-                            visible: root.padUsesDivision
-                            anchors.left: parent.left; anchors.verticalCenter: parent.verticalCenter; anchors.leftMargin: UiTheme.px(10)
-                            text: root.padUsesDivision ? root.divisions[index].label : ""
-                            color: parent.active ? root.accent : UiTheme.textSubtle
-                            font.pixelSize: 13; font.family: UiTheme.numericFontFamily
-                        }
-                    }
-                }
-                // Wet level fills from the left.
-                Rectangle {
-                    height: parent.height
-                    width: (root.touching ? root.touchX : (root.engaged ? root.mix : 0)) * parent.width
-                    color: root.accent; opacity: 0.12
-                }
-                Rectangle { visible: root.touching; x: root.touchX * (parent.width - 1); width: 1; height: parent.height; color: root.accent }
-                Rectangle { visible: root.touching; y: (1 - root.touchY) * (parent.height - 1); height: 1; width: parent.width; color: root.accent }
-                Rectangle {
-                    visible: root.touching || (root.engaged && root.hold)
-                    readonly property real px: root.touching ? root.touchX : root.mix
-                    readonly property real py: root.touching ? root.touchY : 0.5
-                    width: UiTheme.px(34); height: width; radius: width / 2
-                    x: px * (parent.width - 1) - width / 2; y: (1 - py) * (parent.height - 1) - height / 2
-                    color: "transparent"; border.width: 3; border.color: root.accent
-                    Rectangle { anchors.centerIn: parent; width: parent.width * 0.4; height: width; radius: width / 2; color: root.accent }
-                }
-                Text {
-                    anchors.centerIn: parent
-                    visible: !root.touching
-                    horizontalAlignment: Text.AlignHCenter
-                    text: !root.hasEffect ? qsTr("PICK AN EFFECT")
-                        : root.timed && root.bpm <= 0 ? qsTr("PLAY A TRACK OR TAP THE TEMPO")
-                        : root.engaged ? root.canonical(root.effect).toUpperCase() + qsTr("  ·  ON") : qsTr("TOUCH AND DRAG")
-                    color: root.hasEffect ? UiTheme.textSecondary : UiTheme.textSubtle
-                    font.pixelSize: 20; font.letterSpacing: 2
-                }
-                Text {
-                    anchors.horizontalCenter: parent.horizontalCenter; anchors.bottom: parent.bottom; anchors.margins: UiTheme.px(10)
-                    text: qsTr("DRY  →  WET"); color: UiTheme.textSubtle; font.pixelSize: 11
-                }
-                Text {
-                    anchors.right: parent.right; anchors.top: parent.top; anchors.margins: UiTheme.px(10)
-                    text: root.padUsesDivision ? qsTr("BEAT LENGTH ↑") : qsTr("AMOUNT ↑")
-                    color: UiTheme.textSubtle; font.pixelSize: 11
-                }
-                Text {
-                    anchors.right: parent.right; anchors.bottom: parent.bottom; anchors.margins: UiTheme.px(10)
-                    visible: root.touching
-                    text: Math.round(root.touchX * 100) + "%  ·  " + (root.padUsesDivision
-                        ? root.divisions[root.divisionIndexAt(root.touchY)].label : Math.round(root.touchY * 100) + "%")
-                    color: root.accent; font.pixelSize: 16; font.family: UiTheme.numericFontFamily
-                }
-                MouseArea {
-                    anchors.fill: parent
-                    enabled: root.padReady
-                    preventStealing: true
-                    onPressed: mouse => root.beginTouch(mouse.x / width, 1 - mouse.y / height)
-                    onPositionChanged: mouse => { if (pressed) root.moveTouch(mouse.x / width, 1 - mouse.y / height) }
-                    onReleased: root.endTouch(false)
-                    onCanceled: root.endTouch(false)
-                }
             }
-            // Beat length buttons: pick the length without touching the pad.
+
+            // FX ON / HOLD / MORE.
             RowLayout {
                 Layout.fillWidth: true
-                spacing: UiTheme.px(6)
-                visible: root.padUsesDivision
-                Text { text: qsTr("BEAT"); color: UiTheme.textSecondary; font.pixelSize: 11 }
+                spacing: UiTheme.px(8)
+                Button {
+                    objectName: "rmxOn"
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: UiTheme.px(56)
+                    text: root.engaged ? qsTr("FX ON") : qsTr("FX OFF")
+                    variant: root.engaged ? "accent" : "outline"
+                    accentColor: root.accent
+                    checked: root.engaged
+                    enabled: !!root.manager && root.hasEffect && root.routed && !root.touching
+                    onClicked: {
+                        root.latched = null
+                        root.manager.setUnitEnabled(root.unit, !root.engaged)
+                    }
+                }
+                Button {
+                    objectName: "rmxHold"
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: UiTheme.px(56)
+                    text: qsTr("HOLD")
+                    variant: root.hold ? "accent" : "outline"
+                    accentColor: UiTheme.cue
+                    checked: root.hold
+                    onClicked: root.setHold(!root.hold)
+                    ToolTip.visible: hovered
+                    ToolTip.text: qsTr("Keeps the effect running when you let go of the pad")
+                }
+                Button {
+                    objectName: "rmxMore"
+                    Layout.preferredHeight: UiTheme.px(56)
+                    text: root.more ? qsTr("LESS") : qsTr("MORE")
+                    variant: "outline"
+                    checked: root.more
+                    onClicked: root.more = !root.more
+                    ToolTip.visible: hovered
+                    ToolTip.text: qsTr("Scenes and drums")
+                }
+            }
+
+            // MORE: scenes and drums.
+            RowLayout {
+                visible: root.more
+                Layout.fillWidth: true
+                spacing: UiTheme.px(8)
+                Text { text: qsTr("SCENES"); color: UiTheme.textSecondary; font.pixelSize: 11 }
+                Button {
+                    objectName: "rmxSceneSave"
+                    text: qsTr("SAVE")
+                    variant: root.saveMode ? "accent" : "outline"
+                    checked: root.saveMode
+                    enabled: root.hasEffect
+                    onClicked: root.saveMode = !root.saveMode
+                    ToolTip.visible: hovered
+                    ToolTip.text: qsTr("Press SAVE, then a slot, to store the current effect, mix and beat length")
+                }
                 Repeater {
-                    model: root.divisions
-                    Rectangle {
-                        required property var modelData
+                    model: 4
+                    Button {
                         required property int index
-                        objectName: "rmxBeat" + index
-                        readonly property bool selected: root.nearestDivision(root.division) === index
-                        readonly property bool usable: !!root.manager && root.hasEffect && !root.touching
-                        Layout.fillWidth: true
-                        Layout.preferredWidth: UiTheme.px(48)
-                        Layout.minimumWidth: UiTheme.px(28)
-                        Layout.preferredHeight: UiTheme.touchTarget
-                        radius: UiTheme.controlRadius
-                        color: selected ? Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.30)
-                            : (beatMouse.pressed ? UiTheme.controlPressed : UiTheme.panelDeep)
-                        border.width: selected ? 2 : 1
-                        border.color: selected ? root.accent : UiTheme.borderSubtle
-                        opacity: usable ? 1 : 0.5
-                        Text {
-                            anchors.centerIn: parent
-                            text: modelData.label
-                            color: parent.selected ? UiTheme.textPrimary : UiTheme.textSecondary
-                            font.pixelSize: 12; font.family: UiTheme.numericFontFamily
-                        }
-                        MouseArea {
-                            id: beatMouse
-                            anchors.fill: parent
-                            enabled: parent.usable
-                            onClicked: {
-                                root.manager.setBeatDivision(root.unit, modelData.value)
-                                root.manager.setSyncEnabled(root.unit, true)
-                            }
-                        }
+                        objectName: "rmxScene" + index
+                        Layout.fillWidth: true; Layout.minimumWidth: 0
+                        readonly property var scene: root.scenes[index]
+                        text: scene ? String(index + 1) + " · " + root.canonical(scene.effect).split(" ")[0] : String(index + 1)
+                        variant: "outline"
+                        accentColor: scene ? root.groupColor(root.canonical(scene.effect)) : UiTheme.sync
+                        enabled: root.saveMode ? root.hasEffect : !!scene
+                        onClicked: root.saveMode ? root.saveScene(index) : root.recallScene(index)
                     }
                 }
             }
@@ -479,127 +696,119 @@ Item {
             }
         }
 
-        // ── Big switches ───────────────────────────────────────────────
-        ColumnLayout {
-            Layout.preferredWidth: UiTheme.px(130)
-            Layout.minimumWidth: UiTheme.px(96)
+        // ── The X-pad with its beat ring ─────────────────────────────────
+        Item {
+            Layout.preferredWidth: root.padSize
+            Layout.preferredHeight: root.padSize
             Layout.alignment: Qt.AlignTop
-            spacing: UiTheme.px(8)
-            Button {
-                objectName: "rmxOn"
-                Layout.fillWidth: true
-                Layout.preferredHeight: UiTheme.px(72)
-                text: root.engaged ? qsTr("FX ON") : qsTr("FX OFF")
-                variant: root.engaged ? "accent" : "outline"
-                accentColor: root.accent
-                checked: root.engaged
-                enabled: !!root.manager && root.hasEffect && root.routed && !root.touching
-                onClicked: {
-                    root.latched = null
-                    root.manager.setUnitEnabled(root.unit, !root.engaged)
-                }
+            Rectangle {   // dark disc under everything
+                anchors.fill: parent; radius: width / 2
+                color: "#17191d"; border.width: 2; border.color: "#2b2d33"
             }
-            Button {
-                objectName: "rmxHold"
-                Layout.fillWidth: true
-                Layout.preferredHeight: UiTheme.px(56)
-                text: qsTr("HOLD")
-                variant: root.hold ? "accent" : "outline"
-                accentColor: UiTheme.cue
-                checked: root.hold
-                onClicked: root.setHold(!root.hold)
-                ToolTip.visible: hovered
-                ToolTip.text: qsTr("Keeps the effect running when you let go of the pad")
-            }
-            Button {
-                objectName: "rmxMore"
-                Layout.fillWidth: true
-                text: root.more ? qsTr("LESS") : qsTr("MORE")
-                variant: "outline"
-                checked: root.more
-                onClicked: root.more = !root.more
-                ToolTip.visible: hovered
-                ToolTip.text: qsTr("Bands, tempo, scenes and drums")
-            }
-            Text { visible: root.more; text: qsTr("BANDS"); color: UiTheme.textSecondary; font.pixelSize: 11 }
-            RowLayout {
-                visible: root.more
-                Layout.fillWidth: true
-                spacing: UiTheme.px(4)
-                Repeater {
-                    model: ["L", "M", "H"]
-                    Button {
-                        required property string modelData
-                        required property int index
-                        objectName: "rmxBand" + index
-                        Layout.fillWidth: true
-                        Layout.minimumWidth: 0
-                        text: modelData
-                        variant: "outline"
-                        checked: (root.bandMask & (1 << index)) !== 0
-                        enabled: !!root.manager && !root.touching
-                        onClicked: root.manager.toggleBand(root.unit, index)
+            // 16 segments: they fill with the beats of the bar, the rest stays dim.
+            Repeater {
+                model: 16
+                Item {
+                    required property int index
+                    anchors.centerIn: parent
+                    width: parent.width; height: parent.height
+                    rotation: -90 + 11.25 + index * 22.5
+                    readonly property bool lit: root.beatLed > 0 && index < root.beatLed * 4 && index >= (root.beatLed - 1) * 4
+                    readonly property bool past: root.beatLed > 0 && index < (root.beatLed - 1) * 4
+                    Rectangle {
+                        x: parent.width - root.padSize * 0.055
+                        y: parent.height / 2 - height / 2
+                        width: root.padSize * 0.045; height: root.padSize * 0.11
+                        radius: UiTheme.px(3)
+                        color: parent.lit ? "#ff4a3a" : parent.past ? "#7c2220" : (index < 8 ? "#4a1a1c" : "#1a2a4a")
                     }
                 }
             }
-            Text {
-                visible: root.more
-                text: root.bpm > 0 ? root.bpm.toFixed(1) + " BPM" : "— BPM"
-                color: UiTheme.textSecondary; font.pixelSize: 12; font.family: UiTheme.numericFontFamily
-            }
-            RowLayout {
-                visible: root.more
-                Layout.fillWidth: true
-                spacing: UiTheme.px(4)
-                Button {
-                    Layout.fillWidth: true; Layout.minimumWidth: 0
-                    text: root.manualBpm ? qsTr("TAP ✓") : qsTr("TAP")
-                    variant: "outline"; checked: root.manualBpm
-                    enabled: !!root.manager && root.timed && !root.touching
-                    onClicked: root.manager.tapBpm(root.unit)
-                }
-                Button {
-                    Layout.fillWidth: true; Layout.minimumWidth: 0
-                    text: qsTr("AUTO")
-                    variant: "outline"
-                    enabled: root.manualBpm && !root.touching
-                    onClicked: root.manager.useAutoBpm(root.unit)
-                }
-            }
-            Rectangle { visible: root.more; Layout.fillWidth: true; implicitHeight: 1; color: UiTheme.borderSubtle }
-            RowLayout {
-                visible: root.more
-                Layout.fillWidth: true
-                Text { text: qsTr("SCENES"); color: UiTheme.textSecondary; font.pixelSize: 11; Layout.fillWidth: true }
-                Button {
-                    objectName: "rmxSceneSave"
-                    text: qsTr("SAVE")
-                    variant: root.saveMode ? "accent" : "outline"
-                    checked: root.saveMode
-                    enabled: root.hasEffect
-                    onClicked: root.saveMode = !root.saveMode
-                    ToolTip.visible: hovered
-                    ToolTip.text: qsTr("Press SAVE, then a slot, to store the current effect, mix and beat length")
-                }
-            }
-            GridLayout {
-                visible: root.more
-                Layout.fillWidth: true
-                columns: 2
-                columnSpacing: UiTheme.px(4); rowSpacing: UiTheme.px(4)
+            Rectangle {
+                id: xyPad
+                objectName: "rmxPad"
+                anchors.centerIn: parent
+                width: parent.width * 0.6; height: width; radius: UiTheme.px(16)
+                color: UiTheme.displayBackground
+                border.width: root.engaged || root.touching ? 3 : 1
+                border.color: root.engaged || root.touching ? root.accent : UiTheme.borderSubtle
+                clip: true
+                // Beat length bands (timed effects) or an amount scale (the others).
                 Repeater {
-                    model: 4
-                    Button {
+                    model: root.padUsesDivision ? root.divisions.length : 4
+                    Item {
                         required property int index
-                        objectName: "rmxScene" + index
-                        Layout.fillWidth: true; Layout.minimumWidth: 0
-                        readonly property var scene: root.scenes[index]
-                        text: scene ? String(index + 1) + " · " + root.canonical(scene.effect).split(" ")[0] : String(index + 1)
-                        variant: "outline"
-                        accentColor: scene ? root.groupColor(root.canonical(scene.effect)) : UiTheme.sync
-                        enabled: root.saveMode ? root.hasEffect : !!scene
-                        onClicked: root.saveMode ? root.saveScene(index) : root.recallScene(index)
+                        readonly property int count: root.padUsesDivision ? root.divisions.length : 4
+                        readonly property bool active: root.padUsesDivision
+                            && root.divisionIndexAt(root.touching ? root.touchY : 0) === index && root.touching
+                            || (!root.touching && root.padUsesDivision && root.nearestDivision(root.division) === index && root.engaged)
+                        y: xyPad.height - (index + 1) * xyPad.height / count
+                        width: xyPad.width; height: xyPad.height / count
+                        Rectangle { anchors.fill: parent; color: root.accent; opacity: parent.active ? 0.20 : (index % 2 ? 0.05 : 0) }
+                        Rectangle { width: parent.width; height: 1; color: UiTheme.borderSubtle; opacity: 0.6 }
+                        Text {
+                            visible: root.padUsesDivision
+                            anchors.horizontalCenter: parent.horizontalCenter; anchors.verticalCenter: parent.verticalCenter
+                            text: root.padUsesDivision ? root.divisions[index].label : ""
+                            color: parent.active ? root.accent : UiTheme.textSubtle
+                            font.pixelSize: 13; font.family: UiTheme.numericFontFamily
+                        }
                     }
+                }
+                // Wet level fills from the left.
+                Rectangle {
+                    height: parent.height
+                    width: (root.touching ? root.touchX : (root.engaged ? root.mix : 0)) * parent.width
+                    color: root.accent; opacity: 0.12
+                }
+                Rectangle { visible: root.touching; x: root.touchX * (parent.width - 1); width: 1; height: parent.height; color: root.accent }
+                Rectangle { visible: root.touching; y: (1 - root.touchY) * (parent.height - 1); height: 1; width: parent.width; color: root.accent }
+                Rectangle {
+                    visible: root.touching || (root.engaged && root.hold)
+                    readonly property real px: root.touching ? root.touchX : root.mix
+                    readonly property real py: root.touching ? root.touchY : 0.5
+                    width: UiTheme.px(34); height: width; radius: width / 2
+                    x: px * (parent.width - 1) - width / 2; y: (1 - py) * (parent.height - 1) - height / 2
+                    color: "transparent"; border.width: 3; border.color: root.accent
+                    Rectangle { anchors.centerIn: parent; width: parent.width * 0.4; height: width; radius: width / 2; color: root.accent }
+                }
+                Rectangle {
+                    visible: !root.touching
+                    anchors.horizontalCenter: parent.horizontalCenter; y: parent.height * 0.12 - UiTheme.px(4)
+                    width: statusText.contentWidth + UiTheme.px(20); height: statusText.contentHeight + UiTheme.px(8)
+                    radius: UiTheme.px(6); color: UiTheme.displayBackground; opacity: 0.92
+                }
+                Text {
+                    id: statusText
+                    anchors.horizontalCenter: parent.horizontalCenter; anchors.top: parent.top; anchors.topMargin: parent.height * 0.12
+                    visible: !root.touching
+                    width: parent.width * 0.7
+                    horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap
+                    text: !root.hasEffect ? qsTr("PICK AN EFFECT")
+                        : root.timed && root.bpm <= 0 ? qsTr("PLAY A TRACK OR TAP THE TEMPO")
+                        : root.engaged ? root.canonical(root.effect).toUpperCase() + qsTr("  ·  ON") : qsTr("TOUCH AND DRAG")
+                    color: root.hasEffect ? UiTheme.textSecondary : UiTheme.textSubtle
+                    font.pixelSize: 15; font.letterSpacing: 2
+                }
+                Text {
+                    anchors.horizontalCenter: parent.horizontalCenter; anchors.bottom: parent.bottom; anchors.bottomMargin: parent.height * 0.1
+                    text: qsTr("DRY  →  WET"); color: UiTheme.textSubtle; font.pixelSize: 11
+                }
+                Text {
+                    anchors.horizontalCenter: parent.horizontalCenter; anchors.bottom: parent.bottom; anchors.bottomMargin: parent.height * 0.2
+                    visible: root.touching
+                    text: Math.round(root.touchX * 100) + "%  ·  " + (root.padUsesDivision
+                        ? root.divisions[root.divisionIndexAt(root.touchY)].label : Math.round(root.touchY * 100) + "%")
+                    color: root.accent; font.pixelSize: 18; font.family: UiTheme.numericFontFamily
+                }
+                MouseArea {
+                    anchors.fill: parent
+                    enabled: root.padReady
+                    preventStealing: true
+                    onPressed: mouse => root.beginTouch(mouse.x / width, 1 - mouse.y / height)
+                    onPositionChanged: mouse => { if (pressed) root.moveTouch(mouse.x / width, 1 - mouse.y / height) }
+                    onReleased: root.endTouch(false)
+                    onCanceled: root.endTouch(false)
                 }
             }
         }
