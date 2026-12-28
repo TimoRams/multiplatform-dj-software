@@ -1,5 +1,7 @@
 #include "DeckCueLoopController.h"
 
+#include "domain/DomainTypes.h"
+
 #include <algorithm>
 #include <cmath>
 #include <utility>
@@ -200,7 +202,13 @@ double DeckCueLoopController::quantizedBeatAt(double sec, const BeatGridSnapshot
 {
     if (!grid.beats.empty()) {
         const auto it = std::upper_bound(grid.beats.begin(), grid.beats.end(), sec);
-        if (it == grid.beats.begin()) return grid.beats.front();
+        if (it == grid.beats.begin()) {
+            // Before the first beat (the count-in): keep counting with the first beat length.
+            const double step = grid.beats.size() >= 2 ? grid.beats[1] - grid.beats[0] : 0.0;
+            if (step <= 1e-4) return grid.beats.front();
+            const double snapped = grid.beats.front() + std::round((sec - grid.beats.front()) / step) * step;
+            return std::clamp(snapped, -TransportLimits::kPreRollSeconds, grid.beats.front());
+        }
         if (it == grid.beats.end()) return grid.beats.back();
         const auto prev = std::prev(it);
         return sec - *prev <= *it - sec ? *prev : *it;
@@ -215,6 +223,15 @@ double DeckCueLoopController::nextBeatBoundaryAfter(double sec, const BeatGridSn
     constexpr double epsilon = 1e-4;
     if (!grid.beats.empty()) {
         const auto it = std::upper_bound(grid.beats.begin(), grid.beats.end(), sec + epsilon);
+        if (it == grid.beats.begin() && grid.beats.size() >= 2) {
+            // In the count-in: the next beat of the continued grid, never later than the first real beat.
+            const double step = grid.beats[1] - grid.beats[0];
+            if (step > 1e-4) {
+                const double next = grid.beats.front()
+                    + (std::floor((sec + epsilon - grid.beats.front()) / step) + 1.0) * step;
+                return std::min(next, grid.beats.front());
+            }
+        }
         if (it != grid.beats.end()) return *it;
         const double duration = beatDurationAround(sec, grid);
         if (duration > 1e-4)
@@ -283,7 +300,7 @@ std::optional<DeckCueLoopController::ActiveLoopState> DeckCueLoopController::shi
     destination.inSec = beatJumpTarget(loop.inSec, beats, grid);
     destination.outSec = beatJumpTarget(loop.outSec, beats, grid);
     if (!std::isfinite(destination.inSec) || !std::isfinite(destination.outSec)
-        || destination.inSec < 0.0 || destination.outSec > trackLength
+        || destination.inSec < -TransportLimits::kPreRollSeconds || destination.outSec > trackLength
         || destination.outSec - destination.inSec < kMinLoopSeconds
         || destination.inSec == loop.inSec)
         return std::nullopt;

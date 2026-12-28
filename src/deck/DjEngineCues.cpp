@@ -161,8 +161,18 @@ double DjEngine::quantizedBeatAt(double sec) const
         // Binary search: first marker strictly after sec.
         const auto it = std::upper_bound(grid.begin(), grid.end(), sec,
             [](double v, const TrackData::BeatMarker& m) { return v < m.positionSec; });
-        if (it == grid.begin())
-            return grid.front().positionSec;
+        if (it == grid.begin()) {
+            // Before the first beat (the count-in): keep counting with the first beat length.
+            if (grid.size() < 2)
+                return grid.front().positionSec;
+            const double beat = grid[1].positionSec - grid[0].positionSec;
+            const double step = beat * (m_quantizeBeats < 1.0 ? m_quantizeBeats : 1.0);
+            if (step <= 1e-4)
+                return grid.front().positionSec;
+            const double snapped = grid.front().positionSec
+                + std::round((sec - grid.front().positionSec) / step) * step;
+            return std::clamp(snapped, -PRE_ROLL_SECONDS, grid.front().positionSec);
+        }
         if (it == grid.end())
             return grid.back().positionSec;
         const auto prev  = std::prev(it);
@@ -199,6 +209,15 @@ double DjEngine::nextBeatBoundaryAfter(double sec) const
     if (!grid.empty()) {
         const auto it = std::upper_bound(grid.begin(), grid.end(), sec + kEps,
             [](double v, const TrackData::BeatMarker& m) { return v < m.positionSec; });
+        if (it == grid.begin() && grid.size() >= 2) {
+            // In the count-in: the next beat of the continued grid, never later than the first real beat.
+            const double step = (grid[1].positionSec - grid[0].positionSec)
+                * (m_quantizeBeats < 1.0 ? m_quantizeBeats : 1.0);
+            if (step > kEps) {
+                const double first = grid.front().positionSec;
+                return std::min(first, first + (std::floor((sec + kEps - first) / step) + 1.0) * step);
+            }
+        }
         if (it != grid.end()) {
             if (m_quantizeBeats < 1.0 && it != grid.begin()) {
                 const double previous = std::prev(it)->positionSec;

@@ -119,9 +119,23 @@ int main()
                       "moving back restores both endpoints");
     }
     ok &= require(!DeckCueLoopController::shiftedLoop(loop, 2.0, 1.5, dynamicGrid)
-                      && !DeckCueLoopController::shiftedLoop(loop, -2.0, 2.5, dynamicGrid)
+                      && !DeckCueLoopController::shiftedLoop(loop, -200.0, 2.5, dynamicGrid)
                       && !DeckCueLoopController::shiftedLoop(loop, 2.0, 2.5, {}),
                   "loop move rejects out-of-track endpoints and missing grids");
+    // The count-in before the first beat counts like the rest of the grid.
+    const auto intoPreRoll = DeckCueLoopController::shiftedLoop(loop, -2.0, 2.5, dynamicGrid);
+    ok &= require(intoPreRoll && near(intoPreRoll->inSec, -1.0) && near(intoPreRoll->outSec, -0.5),
+                  "a loop can be moved back into the pre-roll");
+    ok &= require(near(DeckCueLoopController::quantizedBeatAt(-0.6, dynamicGrid), -0.5)
+                      && near(DeckCueLoopController::quantizedBeatAt(-0.8, dynamicGrid), -1.0)
+                      && near(DeckCueLoopController::quantizedBeatAt(-100.0, dynamicGrid), -32.0),
+                  "quantize snaps to the continued beats in the pre-roll");
+    ok &= require(near(DeckCueLoopController::nextBeatBoundaryAfter(-0.6, dynamicGrid), -0.5)
+                      && near(DeckCueLoopController::nextBeatBoundaryAfter(-0.2, dynamicGrid), 0.0),
+                  "the next quantize boundary in the pre-roll is the next count-in beat");
+    ok &= require(near(DeckCueLoopController::beatJumpTarget(-0.5, 2.0, dynamicGrid), 0.5)
+                      && near(DeckCueLoopController::beatJumpTarget(0.0, -4.0, dynamicGrid), -2.0),
+                  "beat jumps cross the first beat in both directions");
     const double dynamicJump = DeckCueLoopController::beatJumpTarget(0.25, 2.0, dynamicGrid);
     ok &= require(near(dynamicJump, 1.45),
                   "beat jump preserves phase across non-uniform grid intervals");

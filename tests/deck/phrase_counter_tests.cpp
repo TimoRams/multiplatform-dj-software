@@ -30,6 +30,17 @@ int main()
     for (int i = 0; i < 80; ++i) grid.push_back({i * .5, i % 4 + 1, i / 4 + 1});
     expect("zero", at(0,1,1));
     expect("pre-roll", at(-.000001,4,-1) && at(-2,1,-1) && at(-4,1,-2));
+    {
+        // The count-in shows every beat, not only the bar lines.
+        const auto beats = countInBeats(grid, -4.0, 0.0, -32.0);
+        expect("count-in has all beats", beats.size() == 8 && beats.front().positionSec == -4.0
+            && beats.front().beatInBar == 1 && beats[1].beatInBar == 2 && beats[3].beatInBar == 4
+            && beats[4].beatInBar == 1 && beats.back().positionSec == -0.5 && beats.back().beatInBar == 4);
+        expect("count-in bars count back", beats.front().bar == -2 && beats[4].bar == -1);
+        const auto limited = countInBeats(grid, -100.0, 0.0, -2.0);
+        expect("count-in stops at the pre-roll length", limited.size() == 4 && limited.front().positionSec == -2.0);
+        expect("count-in is empty without a grid start", countInBeats(std::vector<Marker>{}, -4.0, 0.0, -32.0).empty());
+    }
     expect("half sample tolerance", at(.5 - 1e-11,2,1) && at(.5 - 1./48000,1,1));
     expect("seek, loop, scratch, reverse", at(17,3,9) && at(2,1,2) && at(1.99,4,1) && at(0,1,1));
     for (auto& marker : grid) marker.positionSec += 2;

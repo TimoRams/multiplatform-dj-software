@@ -1048,21 +1048,17 @@ std::vector<TrackData::BeatMarker> visibleBeatGrid(const TrackData& trackData,
             });
         std::vector<TrackData::BeatMarker> visible;
         if (leftSec < 0 && first == grid.cbegin()) {
-            const double period = brockdj::phrase::countInPeriod(grid);
-            if (period > 0) {
-                const double start = std::max(leftSec, -TransportLimits::kPreRollSeconds);
-                const double origin = grid.front().positionSec;
-                const int firstBar = int(std::floor((start - origin) / (4 * period)));
-                for (int bar = firstBar; bar < 0; ++bar) {
-                    const double time = origin + bar * 4 * period;
-                    if (time < start || time > rightSec) continue;
-                    TrackData::BeatMarker marker;
-                    marker.positionSec = time;
-                    marker.isDownbeat = true;
-                    marker.barIndex = bar;
-                    marker.barNumber = bar + 1;
-                    visible.push_back(marker);
-                }
+            // Every beat of the count-in, not only the bars: bar line on the first beat, a thin line
+            // on the others.
+            for (const auto& beat : brockdj::phrase::countInBeats(
+                     grid, leftSec, rightSec, -TransportLimits::kPreRollSeconds)) {
+                TrackData::BeatMarker marker;
+                marker.positionSec = beat.positionSec;
+                marker.barIndex = beat.bar;
+                marker.barNumber = beat.bar + 1;
+                marker.beatInBar = beat.beatInBar;
+                marker.isDownbeat = beat.beatInBar == 1;
+                visible.push_back(marker);
             }
         }
         visible.insert(visible.end(), includeAdjacent && first != grid.cbegin() ? std::prev(first) : first,

@@ -31,6 +31,35 @@ double countInPeriod(const Grid& grid) noexcept
     return period >= .1 && period <= 3 && grid.front().positionSec < period ? period : 0;
 }
 
+// One beat of the display-only count-in before the first bar.
+struct CountInBeat {
+    double positionSec = 0;
+    int bar = 0;        // storage number, bar 0 is the bar right before the first bar
+    int beatInBar = 1;  // 1 = bar line, 2..4 = the beats in between
+};
+
+// Every beat of the count-in between `from` and `to` (seconds, `from` may be below zero), oldest first.
+// Empty when the grid has no count-in. The beats between the bar lines are part of it: a DJ counts them.
+template<class Grid>
+std::vector<CountInBeat> countInBeats(const Grid& grid, double from, double to, double earliest)
+{
+    std::vector<CountInBeat> beats;
+    const double period = countInPeriod(grid);
+    if (period <= 0)
+        return beats;
+    const double origin = grid.front().positionSec;
+    const double start = std::max(from, earliest);
+    const int firstPulse = int(std::floor((start - origin) / period));
+    for (int pulse = firstPulse; pulse < 0; ++pulse) {
+        const double time = origin + pulse * period;
+        if (time < start || time > to)
+            continue;
+        const int bar = int(std::floor(double(pulse) / kBeatsPerBar));
+        beats.push_back({time, bar, 1 + pulse - bar * kBeatsPerBar});
+    }
+    return beats;
+}
+
 struct Counter {
     int beat = 0;
     int bar = 0;
