@@ -64,6 +64,7 @@ Rectangle {
 
     Flickable {
         id: samplerFlick
+        objectName: "samplerScroll"
         anchors.fill: parent
         anchors.margins: root.pageMode ? UiTheme.px(20) : UiTheme.px(10)
         clip: true

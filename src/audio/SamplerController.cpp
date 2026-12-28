@@ -230,7 +230,7 @@ QVariantMap SamplerController::partSound(int pad) const {
     if (pad < 0 || pad >= 8) return {};
     const auto& p = m_parts[m_bank * 8 + pad];
     return {{"level", p.level}, {"pitch", p.pitch}, {"pan", p.pan}, {"filter", p.filter}, {"decay", p.decay},
-            {"reso", p.reso}, {"fx", p.fx}, {"fxAmount", p.fxAmount}, {"isDefault", p.isDefault()}};
+            {"attack", p.attack}, {"ftype", p.filterType}, {"reso", p.reso}, {"fx", p.fx}, {"fxAmount", p.fxAmount}, {"isDefault", p.isDefault()}};
 }
 void SamplerController::setPartParam(int pad, const QString& key, double value) {
     if (pad < 0 || pad >= 8 || !std::isfinite(value)) return;
@@ -240,7 +240,12 @@ void SamplerController::setPartParam(int pad, const QString& key, double value) 
     if (key == "level") p.level = std::clamp(v, 0.0f, 1.25f);
     else if (key == "pitch") p.pitch = std::clamp(v, -12.0f, 12.0f);
     else if (key == "pan") p.pan = std::clamp(v, -1.0f, 1.0f);
-    else if (key == "filter") p.filter = std::clamp(v, -1.0f, 1.0f);
+    else if (key == "filter") p.filter = std::clamp(v, 0.0f, 1.0f);
+    else if (key == "attack") p.attack = std::clamp(v, 0.0f, 1.0f);
+    else if (key == "ftype") {
+        const int type = std::clamp(static_cast<int>(std::lround(value)), 0, static_cast<int>(SamplerPartSound::FilterTypeCount) - 1);
+        if (type != p.filterType) { p.filterType = type; p.filter = SamplerPartSound::openCutoff(type); }
+    }
     else if (key == "decay") p.decay = std::clamp(v, 0.0f, 1.0f);
     else if (key == "reso") p.reso = std::clamp(v, 0.0f, 1.0f);
     else if (key == "fxAmount") p.fxAmount = std::clamp(v, 0.0f, 1.0f);
@@ -642,7 +647,8 @@ bool SamplerController::save() {
         }
     QJsonArray parts;
     for (const auto& p : m_parts) parts.append(QJsonObject{{"level",p.level},{"pitch",p.pitch},{"pan",p.pan},
-        {"filter",p.filter},{"decay",p.decay},{"reso",p.reso},{"fx",p.fx},{"fxAmount",p.fxAmount}});
+        {"filter",p.filter},{"decay",p.decay},{"reso",p.reso},{"fx",p.fx},{"fxAmount",p.fxAmount},
+        {"attack",p.attack},{"ftype",p.filterType}});
     const auto data = QJsonDocument(QJsonObject{{"version",3},{"parts",parts},{"locks",locks},{"motion",motion},{"bank",m_bank},{"gain",m_gain},
         {"quantize",m_quantize},{"swing",m_sequencerSwing},{"patterns",patterns},{"slots",entries},
         {"lengths",lengths},{"muted",muted},{"solo",solo},{"internalBpm",m_internalBpm},
@@ -733,11 +739,17 @@ void SamplerController::restore() {
         m_parts[i] = {static_cast<float>(std::clamp(o["level"].toDouble(1), 0.0, 1.25)),
                       static_cast<float>(std::clamp(o["pitch"].toDouble(0), -12.0, 12.0)),
                       static_cast<float>(std::clamp(o["pan"].toDouble(0), -1.0, 1.0)),
-                      static_cast<float>(std::clamp(o["filter"].toDouble(0), -1.0, 1.0)),
+                      // Older files stored one bipolar knob: below zero low-pass, above zero high-pass.
+                      o.contains("ftype") ? static_cast<float>(std::clamp(o["filter"].toDouble(1), 0.0, 1.0))
+                          : static_cast<float>(o["filter"].toDouble(0) > 0.02 ? std::clamp(o["filter"].toDouble(), 0.0, 1.0)
+                                : o["filter"].toDouble(0) < -0.02 ? std::clamp(1.0 + o["filter"].toDouble(), 0.0, 1.0) : 1.0),
                       static_cast<float>(std::clamp(o["decay"].toDouble(1), 0.0, 1.0)),
                       static_cast<float>(std::clamp(o["reso"].toDouble(0), 0.0, 1.0)),
                       std::clamp(o["fx"].toInt(0), 0, static_cast<int>(SamplerPartSound::FxCount) - 1),
-                      static_cast<float>(std::clamp(o["fxAmount"].toDouble(0), 0.0, 1.0))};
+                      static_cast<float>(std::clamp(o["fxAmount"].toDouble(0), 0.0, 1.0)),
+                      static_cast<float>(std::clamp(o["attack"].toDouble(0), 0.0, 1.0)),
+                      o.contains("ftype") ? std::clamp(o["ftype"].toInt(0), 0, static_cast<int>(SamplerPartSound::FilterTypeCount) - 1)
+                          : (o["filter"].toDouble(0) > 0.02 ? static_cast<int>(SamplerPartSound::HighPass) : 0)};
         m_audio.setPartSound(i, m_parts[i]);
     }
     const auto entries = root["slots"].toArray();

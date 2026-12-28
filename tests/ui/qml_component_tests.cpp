@@ -6041,7 +6041,7 @@ bool samplerAndRecordingRuntimeTests(const std::string& header)
         QtObject {
             property int bank: 0
             property int selectedSlot: 0
-            property var selectedPart: ({level:1, pitch:0, pan:0, filter:0, decay:1, reso:0, fx:0, fxAmount:0, isDefault:true})
+            property var selectedPart: ({level:1, pitch:0, pan:0, filter:1, decay:1, reso:0, attack:0, ftype:0, fx:0, fxAmount:0, isDefault:true})
             property var partCalls: []
             function setPartParam(pad, key, value) {
                 partCalls = partCalls.concat([[pad, key, value]])
@@ -6050,7 +6050,7 @@ bool samplerAndRecordingRuntimeTests(const std::string& header)
             }
             function resetPart(pad) {
                 partCalls = partCalls.concat([[pad, "reset", 0]])
-                selectedPart = {level:1, pitch:0, pan:0, filter:0, decay:1, reso:0, fx:0, fxAmount:0, isDefault:true}
+                selectedPart = {level:1, pitch:0, pan:0, filter:1, decay:1, reso:0, attack:0, ftype:0, fx:0, fxAmount:0, isDefault:true}
             }
             property real gain: 0.72
             property bool cue: false
@@ -6187,7 +6187,17 @@ bool samplerAndRecordingRuntimeTests(const std::string& header)
         auto* step = findVisualItem(panelItem,"samplerSequencerStep0_0");
         ok &= require(step && step->height() >= 44 && step->mapRectToScene(step->boundingRect()).right() <= size.width(),
             "sequencer steps retain touch targets and fit the sampler workspace");
-        if (step && size.width() == 800) ok &= clickItem(window,step,"sequencer step toggles from the grid");
+        // The page scrolls: bring the first row of steps into view, like a user would, before pressing it.
+        if (step && size.width() == 800) {
+            auto* scroll = findVisualItem(panelItem,"samplerScroll");
+            auto* content = scroll ? scroll->property("contentItem").value<QQuickItem*>() : nullptr;
+            if (content) {
+                const double y = step->mapToItem(content, QPointF(0, 0)).y();
+                scroll->setProperty("contentY", std::max(0.0, y - 120.0));
+                QTest::qWait(30);
+            }
+            ok &= clickItem(window,step,"sequencer step toggles from the grid");
+        }
         ok &= require(controller->property("sequencerPattern").toList().first().toInt() == 1,
             "sequencer step control updates the active sampler pattern");
     }
@@ -6228,22 +6238,29 @@ bool samplerAndRecordingRuntimeTests(const std::string& header)
     auto* filterKnob = findVisualItem(panelItem,"samplerPart_filter");
     ok &= require(levelKnob && levelKnob->isVisible() && filterKnob && filterKnob->isVisible(),
                   "the part knobs are part of the first sequencer view");
-    if (filterKnob) filterKnob->setProperty("value", -0.5);
+    if (filterKnob) filterKnob->setProperty("value", 0.4);
     QCoreApplication::processEvents();
     {
         const auto calls = controller->property("partCalls").toList();
         ok &= require(!calls.isEmpty() && calls.last().toList()[0].toInt() == 3
                           && calls.last().toList()[1].toString() == "filter"
-                          && std::abs(calls.last().toList()[2].toDouble() + 0.5) < 1e-9,
+                          && std::abs(calls.last().toList()[2].toDouble() - 0.4) < 1e-9,
                       "turning a knob changes the selected part only");
     }
     // A change that comes from the controller moves the knob without being sent back.
     const int callsBefore = controller->property("partCalls").toList().size();
-    controller->setProperty("selectedPart", QVariantMap{{"level",0.4},{"pitch",0.0},{"pan",0.0},{"filter",0.0},{"decay",1.0},{"isDefault",false}});
+    controller->setProperty("selectedPart", QVariantMap{{"level",0.4},{"pitch",0.0},{"pan",0.0},{"filter",1.0},{"decay",1.0},{"isDefault",false}});
     QCoreApplication::processEvents();
     ok &= require(levelKnob && std::abs(levelKnob->property("value").toDouble() - 0.4) < 1e-6
                       && controller->property("partCalls").toList().size() == callsBefore,
                   "knobs follow the selected part without echoing the value back");
+    // The filter has three modes; choosing one is sent for the selected pad.
+    ok &= clickItem(window,findVisualItem(panelItem,"samplerPartFilter1"),"a filter type can be chosen");
+    {
+        const auto calls = controller->property("partCalls").toList();
+        ok &= require(!calls.isEmpty() && calls.last().toList()[1].toString() == "ftype" && calls.last().toList()[2].toInt() == 1,
+                      "choosing the high-pass is sent for the selected pad");
+    }
     // One effect per pad: pick it, then the amount knob becomes available.
     auto* amountKnob = findVisualItem(panelItem,"samplerPart_fxAmount");
     ok &= require(amountKnob && !amountKnob->isEnabled(), "the effect amount is off while no effect is chosen");

@@ -38,14 +38,20 @@ struct SamplerPartSound {
     float level = 1;     // 0..1.25
     float pitch = 0;     // semitones, -12..12 (one-shots; synced loops keep their pitch)
     float pan = 0;       // -1 left .. 1 right
-    float filter = 0;    // -1 low-pass .. 0 off .. 1 high-pass
+    float filter = 1;    // cutoff 0..1 (20 Hz .. 20 kHz). Fully open is off: right for the low-pass, left for the high-pass
     float decay = 1;     // 1 = the whole sample, lower = shorter tail (one-shots)
     float reso = 0;      // 0..1, resonance of the filter
     int fx = 0;          // effect of this pad, see Fx
     float fxAmount = 0;  // 0..1
+    float attack = 0;    // 0 = 5 ms .. 1 = 1 s fade-in
+    int filterType = 0;  // see FilterType
     enum Fx { FxOff, FxDrive, FxCrush, FxRing, FxDelay, FxCount };
+    enum FilterType { LowPass, HighPass, BandPass, FilterTypeCount };
+    // The cutoff at which each filter type lets everything through.
+    static constexpr float openCutoff(int type) noexcept { return type == HighPass ? 0.0f : type == BandPass ? 0.5f : 1.0f; }
     bool isDefault() const noexcept {
-        return level == 1 && pitch == 0 && pan == 0 && filter == 0 && decay == 1 && reso == 0 && fx == FxOff;
+        return level == 1 && pitch == 0 && pan == 0 && filter == 1 && filterType == LowPass && decay == 1
+            && reso == 0 && attack == 0 && fx == FxOff;
     }
 };
 
@@ -174,8 +180,8 @@ private:
     int m_previewTailRemaining = 0;
     std::uint64_t m_previewGeneration = 0;
     std::array<std::atomic<std::uint64_t>, kSlots> m_generations {};
-    struct PartAtomics { std::atomic<float> level {1}, pitch {0}, pan {0}, filter {0}, decay {1}, reso {0}, fxAmount {0};
-                         std::atomic<int> fx {0}; };
+    struct PartAtomics { std::atomic<float> level {1}, pitch {0}, pan {0}, filter {1}, decay {1}, reso {0}, fxAmount {0}, attack {0};
+                         std::atomic<int> fx {0}, filterType {0}; };
     std::array<PartAtomics, kSlots> m_part;
     std::array<std::array<std::atomic<std::uint8_t>, kSequenceSteps>, kSlots> m_sequenceVelocities {};
     std::array<std::atomic<int>, 4> m_sequenceLengths;

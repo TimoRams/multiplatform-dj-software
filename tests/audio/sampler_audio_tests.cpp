@@ -629,12 +629,25 @@ int main() {
         sound = {}; sound.pan = 1;
         const auto right = run(sound, 30, 40);
         require(right.left < 0.01f && right.right > neutral.right * 1.2f, "pan hard right silences the left channel");
-        sound = {}; sound.filter = -1;
-        require(run(sound, 30, 40).left < neutral.left * 0.3f, "the low-pass side of the filter cuts a 440 Hz tone at its end stop");
-        sound = {}; sound.filter = 1;
-        require(run(sound, 30, 40).left < neutral.left * 0.2f, "the high-pass side of the filter cuts a 440 Hz tone at its end stop");
-        sound = {}; sound.filter = -0.01f;
-        require(std::abs(run(sound, 30, 40).left - neutral.left) < 0.01f, "the middle of the filter knob is off");
+        sound = {}; sound.filterType = SamplerPartSound::LowPass; sound.filter = 0;
+        require(run(sound, 30, 40).left < neutral.left * 0.3f, "the low-pass with a closed cutoff cuts a 440 Hz tone");
+        sound = {}; sound.filterType = SamplerPartSound::HighPass; sound.filter = 1;
+        require(run(sound, 30, 40).left < neutral.left * 0.2f, "the high-pass with a high cutoff cuts a 440 Hz tone");
+        sound = {}; sound.filterType = SamplerPartSound::HighPass; sound.filter = 0;
+        require(std::abs(run(sound, 30, 40).left - neutral.left) < 0.01f, "the high-pass is open at the left end stop");
+        sound = {}; sound.filterType = SamplerPartSound::LowPass; sound.filter = 1;
+        require(std::abs(run(sound, 30, 40).left - neutral.left) < 0.01f, "the low-pass is open at the right end stop");
+        // Band-pass: the cutoff picks the band. 440 Hz sits at cutoff 0.43 (20 Hz * 1000^c), far from 20 Hz and 20 kHz.
+        sound = {}; sound.filterType = SamplerPartSound::BandPass; sound.filter = 0.43f;
+        const auto inBand = run(sound, 30, 40);
+        sound.filter = 0.05f;
+        const auto belowBand = run(sound, 30, 40);
+        sound.filter = 0.95f;
+        const auto aboveBand = run(sound, 30, 40);
+        require(inBand.left > neutral.left * 0.5f && belowBand.left < neutral.left * 0.2f && aboveBand.left < neutral.left * 0.2f,
+                "the band-pass passes the band around its cutoff and cuts the rest");
+        sound = {}; sound.attack = 1;
+        require(run(sound, 0, 3).left < neutral.left * 0.2f, "a slow attack fades the sound in");
         sound = {}; sound.decay = 0;
         const auto decayed = run(sound, 60, 100);
         require(decayed.left < 0.01f && decayed.state == SamplerAudioEngine::Ready,
@@ -642,7 +655,7 @@ int main() {
         sound = {}; sound.decay = 1;
         require(run(sound, 60, 100).state == SamplerAudioEngine::Playing, "full decay plays the whole sample");
         // Resonance: a high-pass set to the pitch of the tone rings loudly when the resonance is up.
-        sound = {}; sound.filter = 0.516f;
+        sound = {}; sound.filterType = SamplerPartSound::HighPass; sound.filter = 0.43f;
         const auto plain = run(sound, 30, 40);
         sound.reso = 1;
         require(run(sound, 30, 40).left > plain.left * 3, "the resonance knob boosts the filter at its cutoff");

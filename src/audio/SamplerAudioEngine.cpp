@@ -99,7 +99,9 @@ void SamplerAudioEngine::setPartSound(int slot, const SamplerPartSound& sound) n
     part.level.store(std::clamp(sound.level, 0.0f, 1.25f), std::memory_order_relaxed);
     part.pitch.store(std::clamp(sound.pitch, -12.0f, 12.0f), std::memory_order_relaxed);
     part.pan.store(std::clamp(sound.pan, -1.0f, 1.0f), std::memory_order_relaxed);
-    part.filter.store(std::clamp(sound.filter, -1.0f, 1.0f), std::memory_order_relaxed);
+    part.filter.store(std::clamp(sound.filter, 0.0f, 1.0f), std::memory_order_relaxed);
+    part.attack.store(std::clamp(sound.attack, 0.0f, 1.0f), std::memory_order_relaxed);
+    part.filterType.store(std::clamp(sound.filterType, 0, static_cast<int>(SamplerPartSound::FilterTypeCount) - 1), std::memory_order_relaxed);
     part.decay.store(std::clamp(sound.decay, 0.0f, 1.0f), std::memory_order_relaxed);
     part.reso.store(std::clamp(sound.reso, 0.0f, 1.0f), std::memory_order_relaxed);
     part.fxAmount.store(std::clamp(sound.fxAmount, 0.0f, 1.0f), std::memory_order_relaxed);
@@ -111,7 +113,8 @@ SamplerPartSound SamplerAudioEngine::partSound(int slot) const noexcept {
     return {part.level.load(std::memory_order_relaxed), part.pitch.load(std::memory_order_relaxed),
             part.pan.load(std::memory_order_relaxed), part.filter.load(std::memory_order_relaxed),
             part.decay.load(std::memory_order_relaxed), part.reso.load(std::memory_order_relaxed),
-            part.fx.load(std::memory_order_relaxed), part.fxAmount.load(std::memory_order_relaxed)};
+            part.fx.load(std::memory_order_relaxed), part.fxAmount.load(std::memory_order_relaxed),
+            part.attack.load(std::memory_order_relaxed), part.filterType.load(std::memory_order_relaxed)};
 }
 SamplerAudioEngine::PlaybackSnapshot SamplerAudioEngine::PlaybackCell::read() const noexcept {
     for (int attempt = 0; attempt < 2; ++attempt) {
@@ -727,9 +730,9 @@ void SamplerAudioEngine::renderBlock(juce::AudioBuffer<float>& program, juce::Au
             if (!sample->loop && v.source.position.load() >= sample->pcm.getNumSamples()) v.stopping = true;
         }
         // The knobs of this pad, read once per block.
-        float partLevel = 1, panLeft = 1, panRight = 1, decayStep = 1, fxAmount = 0;
+        float partLevel = 1, panLeft = 1, panRight = 1, decayStep = 1, fxAmount = 0, riseStep = step;
         float g = 0, k = 2, a1 = 0, a2 = 0, a3 = 0;
-        bool lowPass = false, highPass = false;
+        bool lowPass = false, highPass = false, bandPass = false;
         int fx = SamplerPartSound::FxOff, crushHold = 1;
         float driveGain = 1, driveNorm = 1, crushStep = 32768.0f, ringStep = 0;
         if (v.slot >= 0 && sample) {
@@ -738,11 +741,15 @@ void SamplerAudioEngine::renderBlock(juce::AudioBuffer<float>& program, juce::Au
             const float pan = std::clamp(part.pan.load(std::memory_order_relaxed), -1.0f, 1.0f);
             const float angle = (pan + 1.0f) * 0.78539816f;
             panLeft = 1.41421356f * std::cos(angle); panRight = 1.41421356f * std::sin(angle);
-            const float filter = std::clamp(part.filter.load(std::memory_order_relaxed), -1.0f, 1.0f);
-            float cutoff = 0;
-            if (filter < -0.02f) { cutoff = 120.0f * std::pow(160.0f, 1.0f + filter); lowPass = true; }   // 19 kHz down to 120 Hz
-            else if (filter > 0.02f) { cutoff = 20.0f * std::pow(400.0f, filter); highPass = true; }      // 20 Hz up to 8 kHz
-            if (lowPass || highPass) {
+            const float knob = std::clamp(part.filter.load(std::memory_order_relaxed), 0.0f, 1.0f);
+            const int type = part.filterType.load(std::memory_order_relaxed);
+            const float cutoff = 20.0f * std::pow(1000.0f, knob);                  // 20 Hz .. 20 kHz
+            if (type == SamplerPartSound::HighPass) highPass = knob > 0.015f;
+            else if (type == SamplerPartSound::BandPass) bandPass = true;
+            else lowPass = knob < 0.985f;
+            const float attack = std::clamp(part.attack.load(std::memory_order_relaxed), 0.0f, 1.0f);
+            riseStep = 1.0f / std::max(1.0f, static_cast<float>(m_rate) * 0.005f * std::pow(200.0f, attack));
+            if (lowPass || highPass || bandPass) {
                 // State variable filter (TPT): stable up to high resonance, the same maths for both slopes.
                 const float reso = std::clamp(part.reso.load(std::memory_order_relaxed), 0.0f, 1.0f);
                 g = std::tan(3.14159265f * std::min(cutoff, 0.45f * static_cast<float>(m_rate)) / static_cast<float>(m_rate));
@@ -772,7 +779,7 @@ void SamplerAudioEngine::renderBlock(juce::AudioBuffer<float>& program, juce::Au
             }
             if (count && i >= offset && v.slot >= 0 && sample) {
                 if (v.gateRemaining > 0 && --v.gateRemaining == 0) v.stopping = true;
-                v.envelope = std::clamp(v.envelope + (v.stopping ? -step : step), 0.0f, 1.0f);
+                v.envelope = std::clamp(v.envelope + (v.stopping ? -step : riseStep), 0.0f, 1.0f);
                 v.decayGain *= decayStep;
                 if (decayStep < 1.0f && v.decayGain < 0.002f) v.stopping = true;
                 const float amount = v.envelope * sample->gain * v.velocity * partLevel * v.decayGain;
@@ -781,13 +788,13 @@ void SamplerAudioEngine::renderBlock(juce::AudioBuffer<float>& program, juce::Au
                 if (fx == SamplerPartSound::FxCrush) v.crushCount = (v.crushCount + 1) % crushHold;
                 for (int ch = 0; ch < 2; ++ch) {
                     float x = v.scratch.getSample(ch, i - offset);
-                    if (lowPass || highPass) {
+                    if (lowPass || highPass || bandPass) {
                         auto& st = v.svf[ch];
                         const float v3 = x - st[1];
                         const float v1 = a1 * st[0] + a2 * v3;
                         const float v2 = st[1] + a2 * st[0] + a3 * v3;
                         st[0] = 2.0f * v1 - st[0]; st[1] = 2.0f * v2 - st[1];
-                        x = lowPass ? v2 : x - k * v1 - v2;
+                        x = lowPass ? v2 : bandPass ? k * v1 : x - k * v1 - v2;
                     }
                     switch (fx) {
                     case SamplerPartSound::FxDrive: x = std::tanh(x * driveGain) * driveNorm; break;
