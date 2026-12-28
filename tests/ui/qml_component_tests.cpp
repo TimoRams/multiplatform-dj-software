@@ -5697,6 +5697,111 @@ bool mainNavigationRuntimeTests()
     return ok;
 }
 
+bool trackEditorTests()
+{
+    for (const char* name : {"UiMenu", "MenuEntry", "UiMenuSeparator"})
+        qmlRegisterType(QUrl::fromLocalFile(QString::fromUtf8(BROCKDJ_SOURCE_DIR) + "/src/qml/components/" + name + ".qml"),
+                        "DJSoftware", 1, 0, name);
+    QQmlEngine engine;
+    auto db = createQmlObject(engine, QStringLiteral(R"(
+        import QtQml
+        QtObject {
+            signal trackMetaChanged(string id)
+            signal tagsChanged()
+            property var saved: []
+            property string savedNotes: "unchanged"
+            property var meta: ({ title: "Song", artist: "Artist", album: "", genre: "House",
+                                  comment: "from the file tag", rating: 2, energy: 0, color: "", notes: "old note" })
+            function getTrackMeta(id) { return meta }
+            function getTagsForTrack(id) { return [] }
+            function getAllTags() { return [] }
+            function updateTrackMetadata(id, fields) { saved = saved.concat([fields]); return true }
+            function setTrackNotes(id, text) { savedNotes = text; return true }
+        }
+    )"), "track editor database stub instantiates");
+    if (!db)
+        return false;
+    QQuickWindow window;
+    window.resize(320, 700);
+    QQmlComponent component(&engine, QUrl::fromLocalFile(QString::fromUtf8(BROCKDJ_SOURCE_DIR)
+                                                         + "/src/qml/library/TrackEditorPanel.qml"));
+    std::unique_ptr<QObject> object(component.createWithInitialProperties(
+        {{"db", QVariant::fromValue(db.get())}, {"trackId", "t1"}}));
+    if (!require(object != nullptr, "track editor instantiates")) {
+        std::cerr << component.errorString().toStdString() << '\n';
+        return false;
+    }
+    auto* editor = qobject_cast<QQuickItem*>(object.get());
+    editor->setParentItem(window.contentItem());
+    editor->setWidth(280);
+    window.show();
+    QCoreApplication::processEvents();
+
+    const auto type = [&](const char* text) {
+        for (const char* c = text; *c; ++c)
+            QTest::keyClick(&window, *c, Qt::NoModifier);
+    };
+    const auto row = [&](const char* key) { return editor->findChild<QQuickItem*>(QStringLiteral("trackRow_") + key); };
+    const auto input = [&](const char* key) { return editor->findChild<QQuickItem*>(QStringLiteral("trackEdit_") + key); };
+    const auto saved = [&] { return db->property("saved").toList(); };
+    const auto doubleClick = [&](QQuickItem* item) {
+        const QPoint at = item->mapToScene(QPointF(item->width() * 0.6, item->height() / 2)).toPoint();
+        QTest::mouseDClick(&window, Qt::LeftButton, Qt::NoModifier, at);
+        QCoreApplication::processEvents();
+    };
+
+    bool ok = true;
+    ok &= require(row("title") && row("comment") && input("comment") && !input("comment")->isVisible(),
+                  "text lines are plain text until they are opened");
+    ok &= require(row("comment") && row("comment")->height() <= 28, "text lines are compact");
+    ok &= require(editor->implicitHeight() < 330, "the whole editor is compact");
+
+    // A single click and typing change nothing.
+    const QPoint at = row("comment")->mapToScene(QPointF(row("comment")->width() * 0.6, row("comment")->height() / 2)).toPoint();
+    QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier, at);
+    type("oops");
+    QCoreApplication::processEvents();
+    ok &= require(!input("comment")->isVisible() && saved().isEmpty(), "a single click and typing never edit a track");
+
+    // A double click opens the line; Enter saves.
+    doubleClick(row("comment"));
+    ok &= require(input("comment")->isVisible() && input("comment")->hasActiveFocus(), "a double click opens the line for editing");
+    type("my new comment");
+    QTest::keyClick(&window, Qt::Key_Return);
+    QCoreApplication::processEvents();
+    ok &= require(saved().size() == 1 && saved().first().toMap().value("comment").toString() == "my new comment"
+                      && !input("comment")->isVisible(),
+                  "Enter saves the edited line and closes it");
+
+    // Escape drops the edit.
+    doubleClick(row("title"));
+    type("discarded");
+    QTest::keyClick(&window, Qt::Key_Escape);
+    QCoreApplication::processEvents();
+    ok &= require(saved().size() == 1 && !input("title")->isVisible(), "Escape drops the edit");
+
+    // Leaving the line without a change saves nothing.
+    doubleClick(row("artist"));
+    QTest::keyClick(&window, Qt::Key_Return);
+    QCoreApplication::processEvents();
+    ok &= require(saved().size() == 1, "an unchanged line is not saved");
+
+    // Notes follow the same rule.
+    auto* notes = editor->findChild<QQuickItem*>("trackRow_notes");
+    auto* notesInput = editor->findChild<QQuickItem*>("trackEdit_notes");
+    ok &= require(notes && notesInput && !notesInput->isVisible(), "notes are plain text until opened");
+    QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier,
+                      notes->mapToScene(QPointF(notes->width() * 0.6, notes->height() / 2)).toPoint());
+    QCoreApplication::processEvents();
+    ok &= require(!notesInput->isVisible(), "a single click does not open the notes");
+    doubleClick(notes);
+    ok &= require(notesInput->isVisible(), "a double click opens the notes");
+    QTest::keyClick(&window, Qt::Key_Escape);
+    QCoreApplication::processEvents();
+    ok &= require(!notesInput->isVisible() && db->property("savedNotes").toString() == "unchanged", "Escape drops a note edit");
+    return ok;
+}
+
 bool effectsPageRuntimeTests(const std::string& main)
 {
     QQmlEngine engine;
@@ -6221,6 +6326,7 @@ int main(int argc, char** argv)
     ok &= appOverlaysRuntimeTests(appOverlays);
     ok &= samplerAndRecordingRuntimeTests(topHeader);
     ok &= effectsPageRuntimeTests(main);
+    ok &= trackEditorTests();
     ok &= mainNavigationRuntimeTests();
     ok &= stemsSettingsRuntimeTests();
     ok &= shortcutRuntimeTests(main);
