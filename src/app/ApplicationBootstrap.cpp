@@ -33,6 +33,8 @@
 #include <QQuickItem>
 #include <QSize>
 #include <QElapsedTimer>
+#include <QTemporaryDir>
+#include "audio/DrumKit.h"
 #include "app/DragEnterPosition.h"
 #include <QDropEvent>
 #include <QEvent>
@@ -736,6 +738,8 @@ int runApplication(int argc, char *argv[])
         engine, QmlContextProperty::LibraryCover, runtime.libraryCoverService.get());
 
     const auto url = QUrl(u"qrc:/DJSoftware/src/qml/main.qml"_s);
+    if (qEnvironmentVariableIsSet("BROCKDJ_TEST_DUAL_START"))
+        settingsManager.setInstanceState(QStringLiteral("dualScreen"), QStringLiteral("1"));
     runtime.dualScreen = std::make_unique<DualScreenController>(&engine, url, &settingsManager);
     ApplicationLifecycle::setQmlContextProperty(
         engine, QmlContextProperty::DualScreen, runtime.dualScreen.get());
@@ -1506,6 +1510,57 @@ int runApplication(int argc, char *argv[])
                             if (!quickWindow || !quickWindow->grabWindow().save(path))
                                 qWarning() << "[startup-smoke] Could not save capture" << path;
                         };
+                        if (qEnvironmentVariableIsSet("BROCKDJ_TEST_DUAL_START")) {
+                            // Dual-screen mode that was already on when the program started (window 1 is built before the decks are
+                            // known to the controller): both windows must get all four beat strips with real decks.
+                            QElapsedTimer opening; opening.start();
+                            while (!runtime.dualScreen->secondWindow() && opening.elapsed() < 6000)
+                                QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                            QQuickWindow* second = runtime.dualScreen->secondWindow();
+                            if (!second) {
+                                std::fprintf(stderr, "[startup-smoke] Dual screen at startup: no second window\n");
+                                app.exit(2);
+                                return;
+                            }
+                            QTemporaryDir probeDir;
+                            std::vector<float> loop;
+                            const auto kick = brockdj::drums::render(0, 0);
+                            for (int beat = 0; beat < 8; ++beat) {
+                                const std::size_t at = static_cast<std::size_t>(beat * 44100 * 60 / 128);
+                                if (loop.size() < at) loop.resize(at, 0.f);
+                                loop.insert(loop.end(), kick.begin(), kick.end());
+                            }
+                            const QString wav = probeDir.filePath(QStringLiteral("probe.wav"));
+                            brockdj::drums::writeWav(wav.toStdString(), loop);
+                            for (DjEngine* deck : {runtime.deckA.get(), runtime.deckB.get(), runtime.deckC.get(), runtime.deckD.get()})
+                                deck->loadTrack(wav);
+                            { QEventLoop wait; QTimer::singleShot(4000, &wait, &QEventLoop::quit); wait.exec(); }
+                            runtime.deckC->makeSyncMaster();
+                            runtime.deckA->play();
+                            runtime.deckC->play();
+                            for (QObject* w : {static_cast<QObject*>(window), static_cast<QObject*>(second)}) {
+                                if (!w) continue;
+                                QStringList info;
+                                for (const QVariant& e : w->property("beatStripModel").toList()) {
+                                    const auto m = e.toMap();
+                                    info << m.value(QStringLiteral("name")).toString() + (m.value(QStringLiteral("engine")).value<QObject*>() ? "" : "(null)");
+                                }
+                                if (info.join(',') != QStringLiteral("C,A,B,D") || !w->property("dualScreen").toBool()) {
+                                    std::fprintf(stderr, "[startup-smoke] Dual screen at startup: beat strips are %s (expected C,A,B,D with decks)\n",
+                                                 qPrintable(info.join(',')));
+                                    app.exit(2);
+                                    return;
+                                }
+                            }
+                            capture(QStringLiteral("start-dual-1"), nullptr, 800);
+                            if (second) capture(QStringLiteral("start-dual-2"), second, 300);
+                            window->setProperty("masterViewActive", true);
+                            if (second) second->setProperty("masterViewActive", true);
+                            capture(QStringLiteral("start-master-1"), nullptr, 500);
+                            if (second) capture(QStringLiteral("start-master-2"), second, 300);
+                            app.exit(0);
+                            return;
+                        }
                         const auto selectStartupWorkspace = [window, &runtime](const QString& mode) {
                             runtime.settingsManager->setUiState(QStringLiteral("startupWorkspace"), mode);
                             return QMetaObject::invokeMethod(window, "initializeWorkspace")

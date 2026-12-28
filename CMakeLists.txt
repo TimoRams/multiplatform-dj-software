@@ -820,6 +820,9 @@ if(NOT BROCKDJ_TESTS_ONLY)
         ENVIRONMENT "BROCKDJ_CI_M4A_FIXTURES=${CMAKE_CURRENT_SOURCE_DIR}/tests/audio/fixtures/m4a")
     add_test(NAME startup_close_smoke COMMAND BrockDJ --ci-startup-smoke-test)
     set_tests_properties(startup_close_smoke PROPERTIES TIMEOUT 40)
+    add_test(NAME startup_dual_screen_smoke COMMAND BrockDJ --ci-startup-smoke-test)
+    set_tests_properties(startup_dual_screen_smoke PROPERTIES TIMEOUT 60
+        ENVIRONMENT "BROCKDJ_TEST_DUAL_START=1")
     add_test(NAME startup_early_close_smoke COMMAND BrockDJ --ci-startup-early-close-test)
     set_tests_properties(startup_early_close_smoke PROPERTIES TIMEOUT 40)
 endif()
@@ -1777,7 +1780,7 @@ set_tests_properties(qml_component rekordbox_read_only engine_usb stem_core PROP
 set(_brockdj_preflight_targets
     BrockDJ_qml_component_tests BrockDJ_rekordbox_read_only_tests BrockDJ_engine_usb_tests BrockDJ_stem_core_tests)
 if(NOT BROCKDJ_TESTS_ONLY)
-    set_tests_properties(ci_runtime_smoke startup_close_smoke startup_early_close_smoke
+    set_tests_properties(ci_runtime_smoke startup_close_smoke startup_dual_screen_smoke startup_early_close_smoke
         PROPERTIES LABELS preflight)
     list(APPEND _brockdj_preflight_targets BrockDJ)
 endif()

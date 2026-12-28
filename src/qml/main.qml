@@ -98,7 +98,10 @@ ApplicationWindow {
     readonly property string secondChannelId: "deck" + String.fromCharCode(65 + window.deckMap[1])
     // The real engine of a deck index; in dual screen the window context renames decks, so ask the controller.
     function engineAtReal(index) {
-        if (window.dualScreen && window.dualController)
+        // "available" turns true once the controller knows the decks. Reading it here makes every binding that
+        // asks for an engine (the beat strips!) run again then; at program start with dual screen already on,
+        // window 1 is built before that.
+        if (window.dualScreen && window.dualController && window.dualController.available)
             return window.dualController.engineAt(index)
         return [deckA, deckB, deckC, deckD][index]
     }
