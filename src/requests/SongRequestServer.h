@@ -4,6 +4,7 @@
 #include <QString>
 
 #include "SongMatcher.h"
+#include "SongRequestEndpoint.h"
 
 #include <atomic>
 #include <memory>
@@ -33,6 +34,9 @@ public:
     // The library as the page sees it. Swapped as a whole, so the server thread never waits for the GUI thread.
     void setIndex(std::shared_ptr<const SongIndex> index) { m_index.store(std::move(index)); }
     [[nodiscard]] std::shared_ptr<const SongIndex> index() const { return m_index.load(); }
+    // What each guest sees about their wishes; swapped as a whole like the index.
+    void setBoard(std::shared_ptr<const SongRequestEndpoint::Board> board) { m_board.store(std::move(board)); }
+    [[nodiscard]] std::shared_ptr<const SongRequestEndpoint::Board> board() const { return m_board.load(); }
     void setClosedMessage(const QString& message);
 
 signals:
@@ -44,5 +48,6 @@ private:
     SongRequestServerWorker* m_worker = nullptr;
     std::atomic<bool> m_running{false};
     std::atomic<std::shared_ptr<const SongIndex>> m_index;
+    std::atomic<std::shared_ptr<const SongRequestEndpoint::Board>> m_board;
     quint16 m_port = 0;
 };

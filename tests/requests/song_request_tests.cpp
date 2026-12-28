@@ -177,6 +177,50 @@ private slots:
         QCOMPARE(taken, 0);
     }
 
+    void guestsSeeWhatHappensToTheirWishes()
+    {
+        SongRequestStore store;
+        qint64 now = 0;
+        store.setClock([&] { return now += 30'000; });
+        QCOMPARE(store.submit("Song One", "", "anna"), SongRequestStore::Result::Accepted);
+        QCOMPARE(store.submit("Song Two", "", "ben"), SongRequestStore::Result::Accepted);
+        // Ben wants Anna's song too: he sees it as his.
+        QCOMPARE(store.submit("song one", "", "ben"), SongRequestStore::Result::Duplicate);
+        store.setMatch(store.data(store.index(0), SongRequestStore::IdRole).toInt(), SongRequestStore::Status::Available, "t1", "Real Artist \u2013 Song One");
+        store.setStatus(store.data(store.index(1), SongRequestStore::IdRole).toInt(), 3); // played
+        for (int i = 0; i < 8; ++i) {
+            QCOMPARE(store.submit(QString("<b>Many</b> %1").arg(i), "", "cara"), i < 3 ? SongRequestStore::Result::Accepted : SongRequestStore::Result::TooMany);
+            now += 30'000;
+        }
+        const auto board = store.guestBoard();
+
+        SongRequestEndpoint::Board converted;
+        for (auto it = board->constBegin(); it != board->constEnd(); ++it)
+            for (const auto& w : it.value())
+                converted[it.key()].push_back({w.label, w.status});
+        const auto shared = std::make_shared<const SongRequestEndpoint::Board>(converted);
+        SongRequestEndpoint endpoint([](const QString&, const QString&, const QString&, const QString&) {}, [] { return qint64(0); });
+        endpoint.setBoardProvider([&] { return shared; });
+
+        const auto anna = endpoint.handle("GET", "/", {}, "anna", "en").body;
+        QVERIFY(anna.contains("Real Artist \u2013 Song One") || anna.contains(QString::fromUtf8("Real Artist \u2013 Song One").toUtf8()));
+        QVERIFY(anna.contains("We have it"));
+        QVERIFY(anna.contains("http-equiv=\"refresh\"")); // something is still open: the page looks again by itself
+        QVERIFY(!anna.contains("Song Two"));            // other guests' wishes are not shown
+        const auto ben = endpoint.handle("GET", "/", {}, "ben", "de").body;
+        QVERIFY(ben.contains("Song Two") && ben.contains("Wurde gespielt"));
+        QVERIFY(ben.contains("Real Artist")); // the shared wish counts for him too
+        // Nothing for a stranger, and no refresh without open wishes.
+        QVERIFY(!endpoint.handle("GET", "/", {}, "zed", "en").body.contains("Your requests"));
+        QVERIFY(!endpoint.handle("GET", "/", {}, "zed", "en").body.contains("refresh"));
+        // At most five per guest, and what the guest typed is always escaped.
+        QVERIFY(endpoint.handle("GET", "/", {}, "cara", "en").body.count("class=\"w ") <= 5);
+        QVERIFY(!endpoint.handle("GET", "/", {}, "cara", "en").body.contains("<b>Many</b>"));
+        QVERIFY(endpoint.handle("GET", "/", {}, "cara", "en").body.contains("&lt;b&gt;Many&lt;/b&gt;"));
+        // Right after sending, the page looks once more so the new wish appears.
+        QVERIFY(endpoint.handle("GET", "/?ok=1", {}, "zed", "en").body.contains("content=\"2;url=/\""));
+    }
+
     void libraryModeTellsGuestsAtOnce()
     {
         const auto index = SongIndex::build({{"t1", "Dangerous", "David Guetta"}, {"t2", "Titanium", "David Guetta"},

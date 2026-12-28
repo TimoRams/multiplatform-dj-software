@@ -41,7 +41,40 @@ QHash<QString, QString> SongRequestEndpoint::parseForm(const QByteArray& body, i
     return fields;
 }
 
-QByteArray SongRequestEndpoint::page(const QString& message, bool german, const QString& extraHtml) const
+QString SongRequestEndpoint::wishListHtml(const QString& client, bool german, bool* open) const
+{
+    *open = false;
+    const auto board = m_board ? m_board() : nullptr;
+    if (!board)
+        return {};
+    const auto it = board->constFind(client);
+    if (it == board->constEnd() || it->isEmpty())
+        return {};
+    const auto text = [&](const QString& status) -> QString {
+        if (status == QLatin1String("available"))
+            return german ? QStringLiteral("\u2713 Haben wir! Der DJ kann ihn spielen.") : QStringLiteral("\u2713 We have it! The DJ can play it.");
+        if (status == QLatin1String("missing"))
+            return german ? QStringLiteral("Leider nicht in der Library.") : QStringLiteral("Sorry, not in the library.");
+        if (status == QLatin1String("played"))
+            return german ? QStringLiteral("\u266a Wurde gespielt!") : QStringLiteral("\u266a Has been played!");
+        if (status == QLatin1String("dismissed"))
+            return german ? QStringLiteral("Wird leider nicht gespielt.") : QStringLiteral("Will not be played, sorry.");
+        return german ? QStringLiteral("Beim DJ angekommen.") : QStringLiteral("Received by the DJ.");
+    };
+    QString html = QStringLiteral("<h2>") + (german ? QStringLiteral("Deine W\u00fcnsche") : QStringLiteral("Your requests"))
+        + QStringLiteral("</h2>");
+    for (const auto& wish : *it) {
+        const QString& status = wish.second;
+        if (status == QLatin1String("pending") || status == QLatin1String("available"))
+            *open = true;
+        html += QStringLiteral("<div class=\"w ") + escapeHtml(status) + QStringLiteral("\"><b>") + escapeHtml(wish.first)
+            + QStringLiteral("</b><span>") + escapeHtml(text(status)) + QStringLiteral("</span></div>");
+    }
+    return html;
+}
+
+QByteArray SongRequestEndpoint::page(const QString& message, bool german, const QString& client, const QString& extraHtml,
+                                     int refreshSeconds) const
 {
     const QString title = m_eventName.isEmpty() ? (german ? QStringLiteral("Musikwunsch") : QStringLiteral("Song request"))
                                                 : escapeHtml(m_eventName);
@@ -49,16 +82,26 @@ QByteArray SongRequestEndpoint::page(const QString& message, bool german, const 
     const QString songLabel = german ? QStringLiteral("Titel und K\u00fcnstler") : QStringLiteral("Title and artist");
     const QString nameLabel = german ? QStringLiteral("Dein Name (optional)") : QStringLiteral("Your name (optional)");
     const QString send = german ? QStringLiteral("Wunsch senden") : QStringLiteral("Send request");
+    bool openWishes = false;
+    const QString wishList = wishListHtml(client, german, &openWishes);
     QString html;
     html += QStringLiteral("<!doctype html><html lang=\"") + (german ? "de" : "en")
-        + QStringLiteral("\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-          "<title>") + title + QStringLiteral("</title><style>"
+        + QStringLiteral("\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">")
+        + (refreshSeconds > 0 || openWishes
+               ? QStringLiteral("<meta http-equiv=\"refresh\" content=\"") + QString::number(refreshSeconds > 0 ? refreshSeconds : 20)
+                     + QStringLiteral(";url=/\">")
+               : QString())
+        + QStringLiteral("<title>") + title + QStringLiteral("</title><style>"
           "body{margin:0;background:#101114;color:#e8e9ec;font:16px system-ui,sans-serif;display:flex;justify-content:center}"
           "main{width:100%;max-width:420px;padding:24px 18px}h1{font-size:20px;margin:0 0 4px}"
           "p{color:#9aa0a8;margin:0 0 20px}label{display:block;font-size:13px;color:#9aa0a8;margin:14px 0 6px}"
           "input{width:100%;box-sizing:border-box;padding:12px;font-size:16px;color:#fff;background:#1b1d22;border:1px solid #333840;border-radius:8px}"
           "button{margin-top:20px;width:100%;padding:13px;font-size:16px;font-weight:600;color:#101114;background:#ffb43a;border:0;border-radius:8px}"
           ".m{padding:10px 12px;border-radius:8px;background:#1b1d22;margin-bottom:16px}"
+          "h2{font-size:15px;margin:26px 0 8px;color:#9aa0a8}"
+          ".w{padding:10px 12px;border-radius:8px;background:#1b1d22;margin-bottom:8px;border-left:4px solid #555b66}"
+          ".w b{display:block;font-weight:600}.w span{font-size:13px;color:#9aa0a8}"
+          ".w.available{border-color:#3ecf72}.w.played{border-color:#ffb43a}.w.missing,.w.dismissed{border-color:#e05555}"
           ".s{margin-top:8px;background:#26292f;color:#e8e9ec;text-align:left;font-weight:500}"
           "</style></head><body><main><h1>") + title + QStringLiteral("</h1><p>") + heading + QStringLiteral("</p>");
     if (!message.isEmpty())
@@ -70,6 +113,7 @@ QByteArray SongRequestEndpoint::page(const QString& message, bool german, const 
             + QStringLiteral("</label><input id=\"n\" name=\"name\" maxlength=\"24\"><button type=\"submit\">") + send
             + QStringLiteral("</button></form>");
     }
+    html += wishList;
     html += QStringLiteral("</main></body></html>");
     return html.toUtf8();
 }
@@ -96,7 +140,8 @@ SongRequestEndpoint::Reply SongRequestEndpoint::handle(const QByteArray& method,
         else if (query == "bad=1")
             message = german ? QStringLiteral("Das konnte ich nicht lesen. Bitte Titel und K\u00fcnstler eintragen.")
                              : QStringLiteral("That did not work. Please enter title and artist.");
-        return {200, "text/html; charset=utf-8", page(message, german), {}};
+        // Right after sending, the wish reaches the list a moment later: look again once after two seconds.
+        return {200, "text/html; charset=utf-8", page(message, german, client, {}, query == "ok=1" ? 2 : 0), {}};
     }
     if (path == "/request") {
         if (method != "POST")
@@ -127,8 +172,8 @@ SongRequestEndpoint::Reply SongRequestEndpoint::handleLibraryRequest(const QHash
 {
     const qint64 now = m_now();
     const auto index = m_index();
-    const auto answer = [&](const QString& message, const QString& extra = {}) {
-        return Reply{200, "text/html; charset=utf-8", page(message, german, extra), {}};
+    const auto answer = [&](const QString& message, const QString& extra = {}, int refresh = 0) {
+        return Reply{200, "text/html; charset=utf-8", page(message, german, client, extra, refresh), {}};
     };
     const QString name = form.value(QStringLiteral("name"));
     const auto accept = [&](int track) {
@@ -142,7 +187,8 @@ SongRequestEndpoint::Reply SongRequestEndpoint::handleLibraryRequest(const QHash
         if (m_sink)
             m_sink(label, name, client, index->track(track).id);
         return answer((german ? QStringLiteral("Gute Wahl! Den haben wir: ") : QStringLiteral("Good pick! We have it: ")) + label
-                      + (german ? QStringLiteral(". Er steht auf der Wunschliste.") : QStringLiteral(". It is on the request list.")));
+                      + (german ? QStringLiteral(". Er steht auf der Wunschliste.") : QStringLiteral(". It is on the request list.")),
+                      {}, 2);
     };
 
     // One tap on a suggestion: the id must be a track of the library, nothing else is accepted.

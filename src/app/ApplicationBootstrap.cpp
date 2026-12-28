@@ -2910,6 +2910,26 @@ int runApplication(int argc, char *argv[])
                                     return;
                                 }
                                 {
+                                    // The guest's page now lists the wish (a snapshot is published a moment after a change).
+                                    QEventLoop settle;
+                                    QTimer::singleShot(700, &settle, &QEventLoop::quit);
+                                    settle.exec();
+                                    QTcpSocket again;
+                                    again.connectToHost(QHostAddress::LocalHost, requestPort);
+                                    QByteArray pageBytes;
+                                    if (again.waitForConnected(2000)) {
+                                        again.write("GET / HTTP/1.1\r\nHost: x\r\nAccept-Language: en\r\n\r\n");
+                                        while (again.state() != QAbstractSocket::UnconnectedState && again.waitForReadyRead(2000))
+                                            pageBytes += again.readAll();
+                                        pageBytes += again.readAll();
+                                    }
+                                    if (!pageBytes.contains("Your requests") || !pageBytes.contains("Daft Punk - One More Time")) {
+                                        std::fprintf(stderr, "[startup-smoke] The guest page does not show the guest's own wish\n");
+                                        app.exit(2);
+                                        return;
+                                    }
+                                }
+                                {
                                     QElapsedTimer indexWait;
                                     indexWait.start();
                                     while (requests.librarySize() == 0 && indexWait.elapsed() < 6000)

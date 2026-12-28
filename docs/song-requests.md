@@ -16,6 +16,15 @@ Default port is **8080**. Port 80 works on Windows and macOS; on Linux ports bel
 rights (`sudo setcap cap_net_bind_service=+ep <binary>` or a redirect), so the panel says so when it
 cannot bind.
 
+## What guests see
+
+The page lists "Your requests" with the state of each wish, from the moment it arrives:
+received, **We have it!** (in the library), **not in the library**, **has been played**, **will not be
+played**. It reloads itself every 20 s while something is still open (and once, two seconds after sending),
+so there is no script and no connection kept open. A guest only sees their own wishes (told apart by
+address; someone who asked for the same song sees it as theirs too). What you press in the Requests panel
+shows up on their phone within seconds.
+
 ## Matching with your library
 
 BrockDJ looks every wish up in the library, in any word order and with typos: `guetta dangerous`,

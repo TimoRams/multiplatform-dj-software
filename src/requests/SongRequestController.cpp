@@ -31,6 +31,14 @@ SongRequestController::SongRequestController(SettingsManager* settings, const QS
                 onWish(text, name, client, trackId);
             },
             Qt::QueuedConnection);
+    // Guests see the state of their wishes: a snapshot is published a moment after every change.
+    m_boardTimer.setSingleShot(true);
+    m_boardTimer.setInterval(250);
+    connect(&m_boardTimer, &QTimer::timeout, this, [this] { publishBoard(); });
+    for (auto signal : {&SongRequestStore::countChanged})
+        connect(&m_store, signal, &m_boardTimer, qOverload<>(&QTimer::start));
+    connect(&m_store, &QAbstractItemModel::dataChanged, &m_boardTimer, qOverload<>(&QTimer::start));
+    connect(&m_store, &QAbstractItemModel::rowsRemoved, &m_boardTimer, qOverload<>(&QTimer::start));
     m_indexTimer.setSingleShot(true);
     m_indexTimer.setInterval(2500);
     connect(&m_indexTimer, &QTimer::timeout, this, [this] { rebuildIndex(); });
@@ -66,6 +74,7 @@ void SongRequestController::apply()
         if (m_server.running()) {
             m_server.setEventName(m_eventName);
             m_server.setMode(m_mode);
+            publishBoard();
             if (!m_index)
                 scheduleIndexRebuild();
             m_server.setClosedMessage(m_open ? QString() : tr("Requests are closed right now."));
@@ -116,6 +125,21 @@ void SongRequestController::setLibrary(LibraryDatabase* library)
         connect(m_library, signal, this, [this](const QString&) { if (m_enabled) scheduleIndexRebuild(); });
     if (m_enabled)
         scheduleIndexRebuild();
+}
+
+void SongRequestController::publishBoard()
+{
+    if (!m_server.running())
+        return;
+    const auto board = m_store.guestBoard();
+    auto converted = std::make_shared<SongRequestEndpoint::Board>();
+    for (auto it = board->constBegin(); it != board->constEnd(); ++it) {
+        QVector<std::pair<QString, QString>> list;
+        for (const auto& wish : it.value())
+            list.push_back({wish.label, wish.status});
+        converted->insert(it.key(), std::move(list));
+    }
+    m_server.setBoard(converted);
 }
 
 void SongRequestController::scheduleIndexRebuild()

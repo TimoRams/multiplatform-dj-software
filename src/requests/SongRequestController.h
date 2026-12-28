@@ -71,6 +71,7 @@ signals:
 private:
     void apply();
     void scheduleIndexRebuild();
+    void publishBoard();
     void rebuildIndex();
     void onWish(const QString& text, const QString& name, const QString& client, const QString& trackId);
     void persist(const char* key, const QString& value) const;
@@ -84,6 +85,7 @@ private:
     LibraryDatabase* m_library = nullptr;
     std::shared_ptr<const SongIndex> m_index;
     QTimer m_indexTimer;
+    QTimer m_boardTimer;
     bool m_indexBuilding = false;
     bool m_indexStale = false;
     int m_port = kDefaultPort;

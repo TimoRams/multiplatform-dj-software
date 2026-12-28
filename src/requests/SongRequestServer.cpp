@@ -29,6 +29,7 @@ public:
           }, [] { return QDateTime::currentMSecsSinceEpoch(); })
     {
         m_endpoint.setIndexProvider([this] { return m_owner->index(); });
+        m_endpoint.setBoardProvider([this] { return m_owner->board(); });
     }
 
     // Empty string = listening, otherwise the reason it failed.

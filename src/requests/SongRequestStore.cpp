@@ -117,6 +117,8 @@ SongRequestStore::Result SongRequestStore::submit(const QString& rawText, const 
             if (m_lastByClient.value(clientKey, -kMinIntervalMs) + kMinIntervalMs > now)
                 return Result::TooFast;
             ++e.votes;
+            if (!clientKey.isEmpty() && e.otherClients.size() < 50 && !e.otherClients.contains(clientKey))
+                e.otherClients << clientKey;
             m_lastByClient.insert(clientKey, now);
             emit dataChanged(index(row), index(row), {VotesRole});
             scheduleSave();
@@ -242,6 +244,25 @@ void SongRequestStore::setStorageFile(const QString& path)
     m_file = path;
     if (!m_file.isEmpty())
         load();
+}
+
+std::shared_ptr<const SongRequestStore::GuestBoard> SongRequestStore::guestBoard() const
+{
+    auto board = std::make_shared<GuestBoard>();
+    constexpr int kPerGuest = 5;
+    for (auto it = m_entries.crbegin(); it != m_entries.crend(); ++it) { // newest first
+        const GuestWish wish{!it->suggestion.isEmpty() && it->status == Status::Available ? it->suggestion : it->text,
+                             statusName(it->status)};
+        QStringList guests = it->otherClients;
+        if (!it->clientKey.isEmpty())
+            guests.prepend(it->clientKey);
+        for (const QString& guest : std::as_const(guests)) {
+            auto& list = (*board)[guest];
+            if (list.size() < kPerGuest)
+                list.push_back(wish);
+        }
+    }
+    return board;
 }
 
 void SongRequestStore::scheduleSave()

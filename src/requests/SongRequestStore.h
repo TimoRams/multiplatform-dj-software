@@ -8,6 +8,7 @@
 #include <QVector>
 
 #include <functional>
+#include <memory>
 
 // The wish list of a party: what guests asked for through the request page. Lives on the GUI thread; the
 // web server hands requests over with a queued call, so it never blocks anything here.
@@ -57,6 +58,15 @@ public:
     Q_INVOKABLE int indexOfId(int id) const;
     Q_INVOKABLE QString textAt(int row) const;
 
+    // What each guest sees about their own wishes (newest first, at most a few per guest). Plain data, so the web
+    // server thread can read a finished snapshot without touching the store.
+    struct GuestWish {
+        QString label;  // the library title when matched, else what the guest typed
+        QString status; // pending / available / missing / played / dismissed
+    };
+    using GuestBoard = QHash<QString, QVector<GuestWish>>;
+    [[nodiscard]] std::shared_ptr<const GuestBoard> guestBoard() const;
+
     [[nodiscard]] static QString cleanText(const QString& raw, int maxLength);
     [[nodiscard]] static QString statusName(Status status);
 
@@ -74,6 +84,7 @@ private:
         Status status = Status::Pending;
         QString matchedTrackId;
         QString suggestion; // "Artist \u2013 Title" of the library track that is meant (or probably meant)
+        QStringList otherClients; // guests who asked for the same song (memory only)
         bool manual = false; // the DJ decided; the matcher leaves it alone
         QString clientKey; // memory only
     };
