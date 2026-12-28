@@ -120,6 +120,17 @@ ApplicationWindow {
         return out
     }
     // Dual screen: the decks this window shows (see deckMap).
+    // Real engines by their real letter (A-D), whatever this window calls them. Library menus that say
+    // "Load to Deck B" must mean the real deck B, not the second deck of this window.
+    function engineForLetter(letter) {
+        var index = String(letter).charCodeAt(0) - 65
+        return index >= 0 && index < 4 ? window.engineAtReal(index) : null
+    }
+    // A window-local letter (A = first deck of this window, B = second) as the real deck letter.
+    function realLetterOfLocal(letter) {
+        var index = String(letter).charCodeAt(0) - 65
+        return index >= 0 && index < 4 ? String.fromCharCode(65 + window.realDeckIndex(index)) : String(letter)
+    }
     function realDeckIndex(index) {
         return index < 2 ? window.deckMap[index] : index
     }
@@ -984,7 +995,7 @@ ApplicationWindow {
                 slot = real
             var letter = String.fromCharCode(65 + slot)
             entries.push({ name: letter, slot: slot, engine: window.engineAtReal(real), remote: null,
-                           localLetter: String.fromCharCode(65 + i) })
+                           localLetter: String.fromCharCode(65 + real) })
         }
         for (var r = 0; r < remotes.length; ++r)
             entries.push({ name: remotes[r].name, slot: remotes[r].slot, engine: null, remote: remotes[r].deck,

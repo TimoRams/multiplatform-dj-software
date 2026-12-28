@@ -874,7 +874,8 @@ Rectangle {
             brockLink.sendLoad(target.remote.instanceId, target.remote.slot, filePath)
             return
         }
-        loadTrackToDeck(target.localLetter, filePath, trackId)
+        // The target carries the real deck (its letter is the real one), whatever this window calls it.
+        loadTrackToDeck(target.localLetter, filePath, trackId, true)
     }
 
     // The same track to the decks of all other BROCKDJ players on the network (a deck that is
@@ -884,7 +885,9 @@ Rectangle {
         remoteLoadTargets.forEach(t => loadToTarget(t, filePath, trackId))
     }
 
-    function loadTrackToDeck(deckLetter, filePath, trackId) {
+    // deckLetter is the window's own name for a deck (A = first deck of this window) unless realDeck is
+    // set, in which case it is the real deck letter (dual-screen windows rename their decks).
+    function loadTrackToDeck(deckLetter, filePath, trackId, realDeck) {
         // A computer without audio: the track goes to the deck of the audio computer, which plays it.
         if (typeof brockLink !== "undefined" && brockLink && brockLink.enabled && brockLink.controllerOnly
                 && (!isExternalTrack(trackId) || (trackId && trackId.startsWith("link:")))) {
@@ -898,14 +901,17 @@ Rectangle {
         if (!filePath && !usbTrack) return
         if (typeof libraryPreview !== "undefined" && libraryPreview)
             libraryPreview.stop()
-        var deck = deckLetter === "A" ? deckA
+        const hasWindow = typeof window !== "undefined" && window
+        var deck = realDeck && hasWindow && window.engineForLetter ? window.engineForLetter(deckLetter)
+                 : deckLetter === "A" ? deckA
                  : deckLetter === "B" ? deckB
                  : deckLetter === "C" ? deckC
                  : deckLetter === "D" ? deckD : null
         if (!deck) return
         closeAllSwipes()
         if (usbTrack && typeof deviceLibraryManager !== "undefined" && deviceLibraryManager) {
-            deviceLibraryManager.requestDeckLoad(trackId, deckLetter)
+            const realLetter = !realDeck && hasWindow && window.realLetterOfLocal ? window.realLetterOfLocal(deckLetter) : deckLetter
+            deviceLibraryManager.requestDeckLoad(trackId, realLetter)
             return
         }
         if (!filePath) return
@@ -9460,7 +9466,7 @@ Rectangle {
             text: libraryRoot.workspaceMode ? qsTr("Load to player") : "Load to Deck A"
             contentItem: Text { text: parent.text; color: libraryRoot.textPrimary; font.pixelSize: window.sp(11); leftPadding: 12 }
             background: Rectangle { radius: Design.UiTheme.px(4); color: parent.highlighted ? Design.UiTheme.controlHover : "transparent" }
-            onTriggered: { libraryRoot.loadTrackToDeck("A", libraryRoot.ctxFilePath, libraryRoot.ctxTrackId) }
+            onTriggered: { libraryRoot.loadTrackToDeck("A", libraryRoot.ctxFilePath, libraryRoot.ctxTrackId, !libraryRoot.workspaceMode) }
         }
         Repeater {
             model: trackContextMenu.externalTrack && !libraryRoot.ctxTrackId.startsWith("link:") ? [] : libraryRoot.loadTargets.filter(t => !!t.remote)
@@ -9486,21 +9492,21 @@ Rectangle {
             visible: !libraryRoot.workspaceMode
             contentItem: Text { text: parent.text; color: libraryRoot.textPrimary; font.pixelSize: window.sp(11); leftPadding: 12 }
             background: Rectangle { radius: Design.UiTheme.px(4); color: parent.highlighted ? Design.UiTheme.controlHover : "transparent" }
-            onTriggered: { libraryRoot.loadTrackToDeck("B", libraryRoot.ctxFilePath, libraryRoot.ctxTrackId) }
+            onTriggered: { libraryRoot.loadTrackToDeck("B", libraryRoot.ctxFilePath, libraryRoot.ctxTrackId, true) }
         }
         MenuItem {
             text: "Load to Deck C"
             visible: !libraryRoot.workspaceMode
             contentItem: Text { text: parent.text; color: libraryRoot.textPrimary; font.pixelSize: window.sp(11); leftPadding: 12 }
             background: Rectangle { radius: Design.UiTheme.px(4); color: parent.highlighted ? Design.UiTheme.controlHover : "transparent" }
-            onTriggered: { libraryRoot.loadTrackToDeck("C", libraryRoot.ctxFilePath, libraryRoot.ctxTrackId) }
+            onTriggered: { libraryRoot.loadTrackToDeck("C", libraryRoot.ctxFilePath, libraryRoot.ctxTrackId, true) }
         }
         MenuItem {
             text: "Load to Deck D"
             visible: !libraryRoot.workspaceMode
             contentItem: Text { text: parent.text; color: libraryRoot.textPrimary; font.pixelSize: window.sp(11); leftPadding: 12 }
             background: Rectangle { radius: Design.UiTheme.px(4); color: parent.highlighted ? Design.UiTheme.controlHover : "transparent" }
-            onTriggered: { libraryRoot.loadTrackToDeck("D", libraryRoot.ctxFilePath, libraryRoot.ctxTrackId) }
+            onTriggered: { libraryRoot.loadTrackToDeck("D", libraryRoot.ctxFilePath, libraryRoot.ctxTrackId, true) }
         }
         Design.UiMenuSeparator {
             contentItem: Rectangle { height: 1; color: libraryRoot.borderSub }

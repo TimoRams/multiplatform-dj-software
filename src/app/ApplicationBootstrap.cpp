@@ -2877,6 +2877,27 @@ int runApplication(int argc, char *argv[])
                                         app.exit(2);
                                         return;
                                     }
+                                    // "Load to Deck B" means the real deck B, even though this window calls its second deck
+                                    // "deckB" while that is deck C.
+                                    auto* library = window->findChild<QObject*>(QStringLiteral("librarySection"));
+                                    // "Load to Deck B" must mean the real deck B, although this window calls its second deck
+                                    // "deckB" while that is deck C. Loading itself is covered elsewhere; here the lookup is checked.
+                                    QVariant resolvedB, resolvedC, letterOfSecond;
+                                    QMetaObject::invokeMethod(window, "engineForLetter", Q_RETURN_ARG(QVariant, resolvedB),
+                                                              Q_ARG(QVariant, QStringLiteral("B")));
+                                    QMetaObject::invokeMethod(window, "engineForLetter", Q_RETURN_ARG(QVariant, resolvedC),
+                                                              Q_ARG(QVariant, QStringLiteral("C")));
+                                    QMetaObject::invokeMethod(window, "realLetterOfLocal", Q_RETURN_ARG(QVariant, letterOfSecond),
+                                                              Q_ARG(QVariant, QStringLiteral("B")));
+                                    if (!library || resolvedB.value<QObject*>() != runtime.deckB.get()
+                                        || resolvedC.value<QObject*>() != runtime.deckC.get()
+                                        || letterOfSecond.toString() != QStringLiteral("C")) {
+                                        std::fprintf(stderr, "[startup-smoke] Dual screen: \"Load to Deck B\" does not reach the real deck B (library=%d B=%d C=%d second=%s)\n",
+                                                     library != nullptr, resolvedB.value<QObject*>() == runtime.deckB.get(),
+                                                     resolvedC.value<QObject*>() == runtime.deckC.get(), qPrintable(letterOfSecond.toString()));
+                                        app.exit(2);
+                                        return;
+                                    }
                                     runtime.dualScreen->setPlayersPerScreen(1);
                                     QCoreApplication::processEvents();
                                     if (letters(window) != QStringLiteral("AB") || letters(second) != QStringLiteral("BA")

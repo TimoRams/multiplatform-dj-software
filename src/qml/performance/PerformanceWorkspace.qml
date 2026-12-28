@@ -756,6 +756,7 @@ Item {
 
         Library {
             id: librarySection
+            objectName: "librarySection"
             Layout.fillWidth: true
             Layout.fillHeight: window.effectiveLibraryVisible && !window.sourcePageActive
             Layout.minimumHeight: window.effectiveLibraryVisible && !window.sourcePageActive ? 1 : 0
