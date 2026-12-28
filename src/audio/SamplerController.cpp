@@ -55,6 +55,8 @@ SamplerController::SamplerController(SamplerAudioEngine& audio, ControlClock& cl
     callbacks.syncApply = [this](const ControlTickContext&) { tick(); };
     callbacks.statistics = [this](const ControlTickContext&) { refreshPlayback(); };
     m_lastStates.fill(-1);
+    m_partSaveTimer.setSingleShot(true); m_partSaveTimer.setInterval(400);
+    connect(&m_partSaveTimer, &QTimer::timeout, this, [this] { save(); });
     m_gainSaveTimer.setSingleShot(true); m_gainSaveTimer.setInterval(250);
     connect(&m_gainSaveTimer, &QTimer::timeout, this, [this] { save(); });
     m_registration = clock.registerCallbacks(std::move(callbacks));
@@ -68,7 +70,7 @@ SamplerController::~SamplerController() { shutdown(); }
 void SamplerController::shutdown() {
     if (m_stopped) return;
     cancelEditor(m_editorSession);
-    if (m_gainSaveTimer.isActive()) { m_gainSaveTimer.stop(); save(); }
+    if (m_gainSaveTimer.isActive() || m_partSaveTimer.isActive()) { m_gainSaveTimer.stop(); m_partSaveTimer.stop(); save(); }
     m_stopped = true; m_registration.reset(); m_audio.setSequencerEnabled(false); m_audio.stopAll(); m_audio.stopPreview();
     for (auto* job : m_jobs) {
         disconnect(job, nullptr, this, nullptr);
@@ -221,9 +223,38 @@ void SamplerController::setBank(int bank) {
     const int previous = m_bank;
     m_bank = bank;
     if (!save()) { m_bank = previous; emit changed(); emit playbackChanged(); return; }
-    m_audio.setSequencerBank(bank); emit changed(); emit playbackChanged();
+    m_audio.setSequencerBank(bank); emit changed(); emit playbackChanged(); emit partChanged();
 }
-void SamplerController::setSelectedSlot(int index) { if (index >= 0 && index < 8) { m_selectedSlot = index; emit changed(); } }
+void SamplerController::setSelectedSlot(int index) { if (index >= 0 && index < 8 && index != m_selectedSlot) { m_selectedSlot = index; emit changed(); emit partChanged(); } }
+QVariantMap SamplerController::partSound(int pad) const {
+    if (pad < 0 || pad >= 8) return {};
+    const auto& p = m_parts[m_bank * 8 + pad];
+    return {{"level", p.level}, {"pitch", p.pitch}, {"pan", p.pan}, {"filter", p.filter}, {"decay", p.decay},
+            {"isDefault", p.isDefault()}};
+}
+void SamplerController::setPartParam(int pad, const QString& key, double value) {
+    if (pad < 0 || pad >= 8 || !std::isfinite(value)) return;
+    const int index = m_bank * 8 + pad;
+    auto& p = m_parts[index];
+    const float v = static_cast<float>(value);
+    if (key == "level") p.level = std::clamp(v, 0.0f, 1.25f);
+    else if (key == "pitch") p.pitch = std::clamp(v, -12.0f, 12.0f);
+    else if (key == "pan") p.pan = std::clamp(v, -1.0f, 1.0f);
+    else if (key == "filter") p.filter = std::clamp(v, -1.0f, 1.0f);
+    else if (key == "decay") p.decay = std::clamp(v, 0.0f, 1.0f);
+    else return;
+    m_audio.setPartSound(index, p);
+    m_partSaveTimer.start();
+    emit partChanged();
+}
+void SamplerController::resetPart(int pad) {
+    if (pad < 0 || pad >= 8) return;
+    const int index = m_bank * 8 + pad;
+    m_parts[index] = {};
+    m_audio.setPartSound(index, m_parts[index]);
+    m_partSaveTimer.start();
+    emit partChanged();
+}
 void SamplerController::setGain(double gain) {
     if (!std::isfinite(gain)) return;
     gain = std::clamp(gain, 0.0, 1.5);
@@ -606,7 +637,10 @@ bool SamplerController::save() {
             for (int step = 0; step < SamplerAudioEngine::kSequenceSteps; ++step) lane.append(m_audio.motionStep(bank, p, step));
             motion.append(lane);
         }
-    const auto data = QJsonDocument(QJsonObject{{"version",3},{"locks",locks},{"motion",motion},{"bank",m_bank},{"gain",m_gain},
+    QJsonArray parts;
+    for (const auto& p : m_parts) parts.append(QJsonObject{{"level",p.level},{"pitch",p.pitch},{"pan",p.pan},
+        {"filter",p.filter},{"decay",p.decay}});
+    const auto data = QJsonDocument(QJsonObject{{"version",3},{"parts",parts},{"locks",locks},{"motion",motion},{"bank",m_bank},{"gain",m_gain},
         {"quantize",m_quantize},{"swing",m_sequencerSwing},{"patterns",patterns},{"slots",entries},
         {"lengths",lengths},{"muted",muted},{"solo",solo},{"internalBpm",m_internalBpm},
         {"fillEvery",m_fillEvery},{"fillDensity",m_fillDensity}}).toJson();
@@ -689,6 +723,16 @@ void SamplerController::restore() {
         const int fillEvery = root["fillEvery"].toInt(0);
         m_fillEvery = fillEvery == 1 || fillEvery == 2 || fillEvery == 4 || fillEvery == 8 ? fillEvery : 0;
         m_fillDensity = std::clamp(root["fillDensity"].toInt(50), 0, 100);
+    }
+    const auto parts = root["parts"].toArray();
+    for (int i = 0; i < std::min(32, static_cast<int>(parts.size())); ++i) {
+        const auto o = parts[i].toObject();
+        m_parts[i] = {static_cast<float>(std::clamp(o["level"].toDouble(1), 0.0, 1.25)),
+                      static_cast<float>(std::clamp(o["pitch"].toDouble(0), -12.0, 12.0)),
+                      static_cast<float>(std::clamp(o["pan"].toDouble(0), -1.0, 1.0)),
+                      static_cast<float>(std::clamp(o["filter"].toDouble(0), -1.0, 1.0)),
+                      static_cast<float>(std::clamp(o["decay"].toDouble(1), 0.0, 1.0))};
+        m_audio.setPartSound(i, m_parts[i]);
     }
     const auto entries = root["slots"].toArray();
     for (int i = 0; i < std::min(32, static_cast<int>(entries.size())); ++i) {

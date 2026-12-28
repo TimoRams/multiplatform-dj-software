@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import DJSoftware
+import "." as Local
 import "../components" as Kit
 
 Rectangle {
@@ -492,6 +493,15 @@ Rectangle {
                         }
                     }
                 }
+                Local.PartKnobs {
+                    Layout.fillWidth: true
+                    controller: root.controller
+                    padName: {
+                        const entry = root.entries[root.controller ? root.controller.selectedSlot : 0] || ({})
+                        return entry.loaded ? entry.name : ""
+                    }
+                    onEditSampleRequested: pad => root.openEditor(pad)
+                }
                 Repeater {
                     model: 8
                     RowLayout {
@@ -501,16 +511,37 @@ Rectangle {
                         spacing: UiTheme.px(3)
                         readonly property var steps: root.sequenceSteps[index] || []
                         readonly property var trackState: root.sequenceTracks[index] || ({muted:false, solo:false})
-                        Text {
+                        // Click a pad name to select it: the knobs above then shape its sound.
+                        Rectangle {
+                            objectName: "samplerPartSelect" + sequenceTrack.index
+                            readonly property bool selected: !!root.controller && root.controller.selectedSlot === sequenceTrack.index
                             Layout.preferredWidth: UiTheme.px(90)
                             Layout.minimumWidth: UiTheme.px(48)
-                            text: {
-                                const entry = root.entries[sequenceTrack.index] || ({})
-                                return entry.loaded ? entry.name : "PAD " + (sequenceTrack.index + 1)
+                            Layout.preferredHeight: UiTheme.touchTarget
+                            radius: UiTheme.compactRadius
+                            color: selected ? Qt.rgba(UiTheme.orange.r, UiTheme.orange.g, UiTheme.orange.b, 0.18)
+                                : (labelMouse.containsMouse ? UiTheme.panelRaised : "transparent")
+                            border.width: selected ? 1 : 0
+                            border.color: UiTheme.orange
+                            Text {
+                                anchors.fill: parent
+                                anchors.leftMargin: UiTheme.px(6); anchors.rightMargin: UiTheme.px(4)
+                                verticalAlignment: Text.AlignVCenter
+                                text: {
+                                    const entry = root.entries[sequenceTrack.index] || ({})
+                                    return entry.loaded ? entry.name : "PAD " + (sequenceTrack.index + 1)
+                                }
+                                color: parent.selected ? UiTheme.orange : UiTheme.textPrimary
+                                font.pixelSize: 11
+                                font.weight: parent.selected ? Font.DemiBold : Font.Normal
+                                elide: Text.ElideRight
                             }
-                            color: UiTheme.textPrimary
-                            font.pixelSize: 11
-                            elide: Text.ElideRight
+                            MouseArea {
+                                id: labelMouse
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                onClicked: if (root.controller) root.controller.selectedSlot = sequenceTrack.index
+                            }
                         }
                         Button {
                             objectName: "samplerSequencerMute" + sequenceTrack.index
@@ -570,6 +601,7 @@ Rectangle {
                                 onClicked: {
                                     root.velocityTrack = sequenceTrack.index
                                     root.velocityStep = stepNumber
+                                    if (root.controller) root.controller.selectedSlot = sequenceTrack.index
                                     if (root.controller) root.controller.setSequencerStep(sequenceTrack.index, stepNumber, velocity === 0)
                                 }
                                 onPressAndHold: {

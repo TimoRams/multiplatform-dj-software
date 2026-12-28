@@ -33,6 +33,16 @@ struct SamplerStartOptions {
     bool overlap = false;      // ratchet hits: never replace the previous hit of the same pad
 };
 
+// The knobs of one pad, like the part knobs of a groovebox. Neutral values leave the sample untouched.
+struct SamplerPartSound {
+    float level = 1;     // 0..1.25
+    float pitch = 0;     // semitones, -12..12 (one-shots; synced loops keep their pitch)
+    float pan = 0;       // -1 left .. 1 right
+    float filter = 0;    // -1 low-pass .. 0 off .. 1 high-pass
+    float decay = 1;     // 1 = the whole sample, lower = shorter tail (one-shots)
+    bool isDefault() const noexcept { return level == 1 && pitch == 0 && pan == 0 && filter == 0 && decay == 1; }
+};
+
 class SamplerAudioEngine final {
 public:
     static constexpr int kSlots = 32, kVoices = 8, kSequenceSteps = 64;
@@ -106,6 +116,9 @@ public:
     }
     void publishClock(const SamplerBeatClock& clock) noexcept;
     void setGain(float gain) noexcept;
+    // Control thread. Takes effect at once, also on a pad that is playing.
+    void setPartSound(int slot, const SamplerPartSound& sound) noexcept;
+    SamplerPartSound partSound(int slot) const noexcept;
     void setCue(bool cue) noexcept { m_cue.store(cue); }
     bool cue() const noexcept { return m_cue.load(); }
     int state(int slot) const noexcept;
@@ -155,6 +168,8 @@ private:
     int m_previewTailRemaining = 0;
     std::uint64_t m_previewGeneration = 0;
     std::array<std::atomic<std::uint64_t>, kSlots> m_generations {};
+    struct PartAtomics { std::atomic<float> level {1}, pitch {0}, pan {0}, filter {0}, decay {1}; };
+    std::array<PartAtomics, kSlots> m_part;
     std::array<std::array<std::atomic<std::uint8_t>, kSequenceSteps>, kSlots> m_sequenceVelocities {};
     std::array<std::atomic<int>, 4> m_sequenceLengths;
     std::array<std::atomic<std::uint16_t>, 4> m_sequenceTracks {};

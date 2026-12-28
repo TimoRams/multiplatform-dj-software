@@ -335,6 +335,7 @@ set(BROCKDJ_QML_FILES
     src/qml/performance/PerformanceWaveformScreen.qml
     src/qml/performance/PerformanceBackdrop.qml
     src/qml/performance/PerformancePads.qml
+    src/qml/performance/PartKnobs.qml
     src/qml/performance/SamplerPanel.qml
     src/qml/performance/SamplerEditor.qml
     src/qml/performance/EffectsPage.qml

@@ -584,5 +584,62 @@ int main() {
     require(finiteOutput.load(), "concurrent sample replacement/retirement preserves finite audio output");
     engine.release();
     require(engine.state(0) == SamplerAudioEngine::Ready, "device release stops playback and retains sample");
+
+    // The knobs of one pad (level, pitch, pan, filter, decay).
+    {
+        struct Result { float left = 0, right = 0; SamplerAudioEngine::State state = SamplerAudioEngine::Empty; };
+        const auto run = [](const SamplerPartSound& sound, int warmBlocks, int totalBlocks) {
+            SamplerAudioEngine e;
+            e.prepare(256, 48000);
+            e.publishClock({120, 0, 0, 1});
+            e.install(0, sample(false));
+            e.setGain(1);
+            e.setPartSound(0, sound);
+            e.trigger(0, 0);
+            juce::AudioBuffer<float> program(2, 256), cue(2, 256);
+            double now = 0;
+            Result result;
+            for (int block = 0; block < totalBlocks; ++block) {
+                program.clear(); cue.clear();
+                e.render(program, cue, 256, now);
+                now += 256 / 48000.0;
+                if (block >= warmBlocks && block < warmBlocks + 4) {
+                    result.left = std::max(result.left, program.getMagnitude(0, 0, 256));
+                    result.right = std::max(result.right, program.getMagnitude(1, 0, 256));
+                }
+            }
+            result.state = static_cast<SamplerAudioEngine::State>(e.state(0));
+            return result;
+        };
+        const auto neutral = run({}, 30, 40);
+        require(neutral.left > 0.15f && std::abs(neutral.left - neutral.right) < 0.01f,
+                "a pad with neutral knobs plays unchanged and centred");
+        SamplerPartSound sound;
+        sound.level = 0.5f;
+        const auto quiet = run(sound, 30, 40);
+        require(std::abs(quiet.left / neutral.left - 0.5f) < 0.05f, "the level knob scales the pad");
+        sound = {}; sound.pan = -1;
+        const auto left = run(sound, 30, 40);
+        require(left.right < 0.01f && left.left > neutral.left * 1.2f, "pan hard left silences the right channel");
+        sound = {}; sound.pan = 1;
+        const auto right = run(sound, 30, 40);
+        require(right.left < 0.01f && right.right > neutral.right * 1.2f, "pan hard right silences the left channel");
+        sound = {}; sound.filter = -1;
+        require(run(sound, 30, 40).left < neutral.left * 0.3f, "the low-pass side of the filter cuts a 440 Hz tone at its end stop");
+        sound = {}; sound.filter = 1;
+        require(run(sound, 30, 40).left < neutral.left * 0.2f, "the high-pass side of the filter cuts a 440 Hz tone at its end stop");
+        sound = {}; sound.filter = -0.01f;
+        require(std::abs(run(sound, 30, 40).left - neutral.left) < 0.01f, "the middle of the filter knob is off");
+        sound = {}; sound.decay = 0;
+        const auto decayed = run(sound, 60, 100);
+        require(decayed.left < 0.01f && decayed.state == SamplerAudioEngine::Ready,
+                "a short decay ends the sound early and frees the voice");
+        sound = {}; sound.decay = 1;
+        require(run(sound, 60, 100).state == SamplerAudioEngine::Playing, "full decay plays the whole sample");
+        sound = {}; sound.pitch = 12;
+        require(run(sound, 30, 260).state == SamplerAudioEngine::Ready
+                    && run({}, 30, 260).state == SamplerAudioEngine::Playing,
+                "an octave up plays the sample in half the time");
+    }
     return ok ? 0 : 1;
 }

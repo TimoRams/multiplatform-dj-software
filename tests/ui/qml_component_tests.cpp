@@ -5980,6 +5980,8 @@ bool effectsPageRuntimeTests(const std::string& main)
 
 bool samplerAndRecordingRuntimeTests(const std::string& header)
 {
+    qmlRegisterType(QUrl::fromLocalFile(QString::fromUtf8(BROCKDJ_SOURCE_DIR) + "/src/qml/components/Knob.qml"),
+                    "DJSoftware", 1, 0, "Knob");
     const QString directory = QString::fromUtf8(BROCKDJ_SOURCE_DIR) + "/src/qml/";
     for (const QString& name : {QStringLiteral("Button"), QStringLiteral("Slider"), QStringLiteral("ComboBox")})
         qmlRegisterType(QUrl::fromLocalFile(directory + "components/" + name + ".qml"), "DJSoftware", 1, 0, name.toUtf8());
@@ -6039,6 +6041,17 @@ bool samplerAndRecordingRuntimeTests(const std::string& header)
         QtObject {
             property int bank: 0
             property int selectedSlot: 0
+            property var selectedPart: ({level:1, pitch:0, pan:0, filter:0, decay:1, isDefault:true})
+            property var partCalls: []
+            function setPartParam(pad, key, value) {
+                partCalls = partCalls.concat([[pad, key, value]])
+                const next = Object.assign({}, selectedPart); next[key] = value; next.isDefault = false
+                selectedPart = next
+            }
+            function resetPart(pad) {
+                partCalls = partCalls.concat([[pad, "reset", 0]])
+                selectedPart = {level:1, pitch:0, pan:0, filter:0, decay:1, isDefault:true}
+            }
             property real gain: 0.72
             property bool cue: false
             property int quantize: 1
@@ -6208,6 +6221,32 @@ bool samplerAndRecordingRuntimeTests(const std::string& header)
     ok &= clickItem(window,findVisualItem(panelItem,"samplerSequencerStep0_16"),"step seventeen is editable");
     ok &= require(controller->property("sequencerSteps").toList()[0].toList()[16].toInt() == 127,
         "extended step grid does not rely on truncated JavaScript bit masks");
+    // Part knobs: pick a pad by its name, then turn a knob to shape that pad's sound.
+    ok &= clickItem(window,findVisualItem(panelItem,"samplerPartSelect3"),"a pad name in the pattern can be selected");
+    ok &= require(controller->property("selectedSlot").toInt() == 3, "selecting a pad name selects that part");
+    auto* levelKnob = findVisualItem(panelItem,"samplerPart_level");
+    auto* filterKnob = findVisualItem(panelItem,"samplerPart_filter");
+    ok &= require(levelKnob && levelKnob->isVisible() && filterKnob && filterKnob->isVisible(),
+                  "the part knobs are part of the first sequencer view");
+    if (filterKnob) filterKnob->setProperty("value", -0.5);
+    QCoreApplication::processEvents();
+    {
+        const auto calls = controller->property("partCalls").toList();
+        ok &= require(!calls.isEmpty() && calls.last().toList()[0].toInt() == 3
+                          && calls.last().toList()[1].toString() == "filter"
+                          && std::abs(calls.last().toList()[2].toDouble() + 0.5) < 1e-9,
+                      "turning a knob changes the selected part only");
+    }
+    // A change that comes from the controller moves the knob without being sent back.
+    const int callsBefore = controller->property("partCalls").toList().size();
+    controller->setProperty("selectedPart", QVariantMap{{"level",0.4},{"pitch",0.0},{"pan",0.0},{"filter",0.0},{"decay",1.0},{"isDefault",false}});
+    QCoreApplication::processEvents();
+    ok &= require(levelKnob && std::abs(levelKnob->property("value").toDouble() - 0.4) < 1e-6
+                      && controller->property("partCalls").toList().size() == callsBefore,
+                  "knobs follow the selected part without echoing the value back");
+    ok &= clickItem(window,findVisualItem(panelItem,"samplerPartReset"),"a part can be reset");
+    ok &= require(controller->property("partCalls").toList().last().toList()[1].toString() == "reset",
+                  "reset sends the neutral sound to the controller");
     auto* velocity = findVisualItem(panelItem,"samplerSequencerVelocity");
     ok &= require(!velocity || !velocity->isVisible(), "the first sequencer view hides velocity, locks and rolls");
     panel->setProperty("lockEditorOpen", true); // MORE

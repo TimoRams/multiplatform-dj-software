@@ -19,6 +19,8 @@ class SamplerController final : public QObject {
     Q_PROPERTY(int bank READ bank WRITE setBank NOTIFY changed)
     Q_PROPERTY(int selectedSlot READ selectedSlot WRITE setSelectedSlot NOTIFY changed)
     Q_PROPERTY(QVariantList slots READ slotList NOTIFY changed)
+    // The knobs of the selected pad: level, pitch, pan, filter, decay.
+    Q_PROPERTY(QVariantMap selectedPart READ selectedPart NOTIFY partChanged)
     Q_PROPERTY(double gain READ gain WRITE setGain NOTIFY changed)
     Q_PROPERTY(bool cue READ cue WRITE setCue NOTIFY changed)
     Q_PROPERTY(int quantize READ quantize WRITE setQuantize NOTIFY changed)
@@ -102,6 +104,12 @@ public:
     Q_INVOKABLE void setMotionKnob(int param, double value, bool touched);
     Q_INVOKABLE QVariantList motionLane(int param) const;   // 64 values of the shown pattern, -1 = empty
     Q_INVOKABLE void clearMotion(int param = -1);
+    // Sound of one pad of the shown bank. key: level (0-1.25), pitch (-12..12 st), pan (-1..1),
+    // filter (-1 low-pass .. 1 high-pass), decay (0..1).
+    Q_INVOKABLE QVariantMap partSound(int pad) const;
+    Q_INVOKABLE void setPartParam(int pad, const QString& key, double value);
+    Q_INVOKABLE void resetPart(int pad);
+    QVariantMap selectedPart() const { return partSound(m_selectedSlot); }
     int sequencerLength() const { return m_patternLengths[m_bank]; }
     int sequencerActiveBank() const { return m_audio.sequencerBank(); }
     int sequencerPendingBank() const { return m_audio.sequencerPendingBank(); }
@@ -164,6 +172,7 @@ signals:
     void editorWaveformReady(qulonglong session, double start, double end, const QVariantList& peaks);
     void editorFinished(qulonglong session, bool success, const QString& error);
     void fileInfoChanged();
+    void partChanged();
 private:
     struct Slot {
         QString asset, name, color = "#e0a344", error;
@@ -215,6 +224,8 @@ private:
     ControlClock::Registration m_registration;
     QString m_directory, m_error, m_clockSource = "INTERNAL";
     std::array<Slot, 32> m_slots;
+    std::array<SamplerPartSound, 32> m_parts;
+    QTimer m_partSaveTimer;
     std::array<std::array<std::uint8_t, SamplerAudioEngine::kSequenceSteps>, 32> m_patterns {};
     std::array<std::array<std::uint32_t, SamplerAudioEngine::kSequenceSteps>, 32> m_locks {};
     std::array<bool, SamplerAudioEngine::kMotionParams> m_motionTouched {};

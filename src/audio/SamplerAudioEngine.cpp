@@ -86,8 +86,26 @@ struct SamplerAudioEngine::Voice {
     int tailRemaining = 0;
     double pitchRatio = 1;
     std::int64_t gateRemaining = -1;
+    std::array<float, 2> filterLow {};   // one-pole filter memory of the part filter
+    float decayGain = 1;                 // amplitude of the part decay
 };
 
+void SamplerAudioEngine::setPartSound(int slot, const SamplerPartSound& sound) noexcept {
+    if (slot < 0 || slot >= kSlots) return;
+    auto& part = m_part[slot];
+    part.level.store(std::clamp(sound.level, 0.0f, 1.25f), std::memory_order_relaxed);
+    part.pitch.store(std::clamp(sound.pitch, -12.0f, 12.0f), std::memory_order_relaxed);
+    part.pan.store(std::clamp(sound.pan, -1.0f, 1.0f), std::memory_order_relaxed);
+    part.filter.store(std::clamp(sound.filter, -1.0f, 1.0f), std::memory_order_relaxed);
+    part.decay.store(std::clamp(sound.decay, 0.0f, 1.0f), std::memory_order_relaxed);
+}
+SamplerPartSound SamplerAudioEngine::partSound(int slot) const noexcept {
+    if (slot < 0 || slot >= kSlots) return {};
+    const auto& part = m_part[slot];
+    return {part.level.load(std::memory_order_relaxed), part.pitch.load(std::memory_order_relaxed),
+            part.pan.load(std::memory_order_relaxed), part.filter.load(std::memory_order_relaxed),
+            part.decay.load(std::memory_order_relaxed)};
+}
 SamplerAudioEngine::PlaybackSnapshot SamplerAudioEngine::PlaybackCell::read() const noexcept {
     for (int attempt = 0; attempt < 2; ++attempt) {
         const auto before = sequence.load(std::memory_order_acquire);
@@ -424,6 +442,8 @@ void SamplerAudioEngine::start(int slot, int quantize, double beat, const Sample
     voice->pitchRatio = sample->sync ? 1.0 : std::clamp(options.pitchRatio, 0.25, 4.0);
     voice->gateRemaining = options.gateBeats > 0
         ? std::max<std::int64_t>(1, std::llround(options.gateBeats * 60 / std::max(20.0, clock.bpm) * m_rate)) : -1;
+    voice->filterLow = {};
+    voice->decayGain = 1;
     voice->quantize = quantize;
     voice->targetBeat = sequenced ? scheduledBeat
         : quantize > 0 ? std::ceil((beat + 1e-8) / quantize) * quantize : beat;
@@ -675,7 +695,8 @@ void SamplerAudioEngine::renderBlock(juce::AudioBuffer<float>& program, juce::Au
         if (count && sample) {
             double ratio = sample->sync && sample->bpm > 0 ? std::clamp(clock.bpm / sample->bpm, 0.25, 4.0) : 1;
             if (!sample->sync)
-                ratio = std::clamp(ratio * v.pitchRatio * std::exp2((m_motionSmoothed[1] - 0.5) * 2.0), 0.125, 8.0);
+                ratio = std::clamp(ratio * v.pitchRatio * std::exp2((m_motionSmoothed[1] - 0.5) * 2.0)
+                                   * std::exp2(m_part[v.slot].pitch.load(std::memory_order_relaxed) / 12.0), 0.125, 8.0);
             if (sample->sync && sample->loop && !v.pending && offset == 0) {
                 const double sourceBeat = v.source.position.load() / sample->sampleRate * sample->bpm / 60;
                 const double error = std::remainder(beat - v.targetBeat - sourceBeat, 1.0);
@@ -691,6 +712,31 @@ void SamplerAudioEngine::renderBlock(juce::AudioBuffer<float>& program, juce::Au
             v.stretch.getNextAudioBlock({&v.scratch, 0, count});
             if (!sample->loop && v.source.position.load() >= sample->pcm.getNumSamples()) v.stopping = true;
         }
+        // The knobs of this pad, read once per block.
+        float partLevel = 1, panLeft = 1, panRight = 1, lowCoef = 1, highCoef = 0, decayStep = 1;
+        bool lowPass = false, highPass = false;
+        if (v.slot >= 0 && sample) {
+            const auto& part = m_part[v.slot];
+            partLevel = part.level.load(std::memory_order_relaxed);
+            const float pan = std::clamp(part.pan.load(std::memory_order_relaxed), -1.0f, 1.0f);
+            const float angle = (pan + 1.0f) * 0.78539816f;
+            panLeft = 1.41421356f * std::cos(angle); panRight = 1.41421356f * std::sin(angle);
+            const float filter = std::clamp(part.filter.load(std::memory_order_relaxed), -1.0f, 1.0f);
+            if (filter < -0.02f) {          // low-pass: 19 kHz down to 120 Hz
+                const float cutoff = 120.0f * std::pow(160.0f, 1.0f + filter);
+                lowCoef = 1.0f - std::exp(-6.2831853f * cutoff / static_cast<float>(m_rate));
+                lowPass = true;
+            } else if (filter > 0.02f) {    // high-pass: 20 Hz up to 8 kHz
+                const float cutoff = 20.0f * std::pow(400.0f, filter);
+                lowCoef = 1.0f - std::exp(-6.2831853f * cutoff / static_cast<float>(m_rate));
+                highPass = true;
+            }
+            const float decay = std::clamp(part.decay.load(std::memory_order_relaxed), 0.0f, 1.0f);
+            if (decay < 0.995f && !sample->loop) {   // 30 ms up to 9 s time constant
+                const float tau = 0.03f * std::pow(300.0f, decay);
+                decayStep = std::exp(-1.0f / (tau * static_cast<float>(m_rate)));
+            }
+        }
         for (int i = 0; i < samples; ++i) {
             std::array<float, 2> value {};
             if (v.tailRemaining > 0) {
@@ -701,7 +747,17 @@ void SamplerAudioEngine::renderBlock(juce::AudioBuffer<float>& program, juce::Au
             if (count && i >= offset && v.slot >= 0 && sample) {
                 if (v.gateRemaining > 0 && --v.gateRemaining == 0) v.stopping = true;
                 v.envelope = std::clamp(v.envelope + (v.stopping ? -step : step), 0.0f, 1.0f);
-                for (int ch = 0; ch < 2; ++ch) value[ch] += v.scratch.getSample(ch, i - offset) * v.envelope * sample->gain * v.velocity;
+                v.decayGain *= decayStep;
+                if (decayStep < 1.0f && v.decayGain < 0.002f) v.stopping = true;
+                const float amount = v.envelope * sample->gain * v.velocity * partLevel * v.decayGain;
+                for (int ch = 0; ch < 2; ++ch) {
+                    float x = v.scratch.getSample(ch, i - offset);
+                    if (lowPass || highPass) {
+                        v.filterLow[ch] += lowCoef * (x - v.filterLow[ch]);
+                        x = lowPass ? v.filterLow[ch] : x - v.filterLow[ch];
+                    }
+                    value[ch] += x * amount * (ch == 0 ? panLeft : panRight);
+                }
             }
             for (int ch = 0; ch < 2; ++ch) {
                 const float finite = std::isfinite(value[ch]) ? value[ch] : 0;
