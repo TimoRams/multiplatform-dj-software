@@ -130,11 +130,16 @@ Rectangle {
                         }
                     }
                 }
-                Kit.SegmentedGroup {
-                    Button { objectName: "fxModeRmx"; text: qsTr("RMX"); variant: "segment"; density: "compact"; checked: root.rmxMode; onClicked: { root.endTouch(); root.rmxMode = true } }
-                    Button { objectName: "fxModeBeat"; text: qsTr("Beat FX"); variant: "segment"; density: "compact"; checked: !root.rmxMode; onClicked: root.rmxMode = false }
+                // The detailed settings page is a step away; the first view stays simple.
+                Button {
+                    objectName: "fxModeBeat"
+                    text: root.rmxMode ? qsTr("Detail settings") : qsTr("Back to simple view")
+                    variant: "outline"
+                    density: "compact"
+                    onClicked: { root.endTouch(); root.rmxMode = !root.rmxMode }
                 }
                 Button {
+                    visible: !root.rmxMode
                     objectName: "fxPageEnabled"
                     text: root.effectEnabled ? qsTr("FX on") : qsTr("FX off")
                     variant: checked ? "accent" : "outline"

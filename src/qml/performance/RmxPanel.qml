@@ -14,6 +14,8 @@ Item {
     property real availableHeight: 600
     property bool hold: false
     property bool saveMode: false
+    // The first view is only effects, the pad and the two big switches. Everything else is behind MORE.
+    property bool more: false
     // Built-in drums play through the sampler: its pads, sequencer, locks and motion all apply to them.
     property var drums: typeof sampler !== "undefined" ? sampler : null
     property int drumKit: 0
@@ -366,6 +368,7 @@ Item {
             ColumnLayout {
                 id: drumSection
                 objectName: "rmxDrums"
+                visible: root.more
                 Layout.fillWidth: true
                 spacing: UiTheme.px(6)
                 Flow {
@@ -508,8 +511,19 @@ Item {
                 ToolTip.visible: hovered
                 ToolTip.text: qsTr("Keeps the effect running when you let go of the pad")
             }
-            Text { text: qsTr("BANDS"); color: UiTheme.textSecondary; font.pixelSize: 11 }
+            Button {
+                objectName: "rmxMore"
+                Layout.fillWidth: true
+                text: root.more ? qsTr("LESS") : qsTr("MORE")
+                variant: "outline"
+                checked: root.more
+                onClicked: root.more = !root.more
+                ToolTip.visible: hovered
+                ToolTip.text: qsTr("Bands, tempo, scenes and drums")
+            }
+            Text { visible: root.more; text: qsTr("BANDS"); color: UiTheme.textSecondary; font.pixelSize: 11 }
             RowLayout {
+                visible: root.more
                 Layout.fillWidth: true
                 spacing: UiTheme.px(4)
                 Repeater {
@@ -529,10 +543,12 @@ Item {
                 }
             }
             Text {
+                visible: root.more
                 text: root.bpm > 0 ? root.bpm.toFixed(1) + " BPM" : "— BPM"
                 color: UiTheme.textSecondary; font.pixelSize: 12; font.family: UiTheme.numericFontFamily
             }
             RowLayout {
+                visible: root.more
                 Layout.fillWidth: true
                 spacing: UiTheme.px(4)
                 Button {
@@ -550,8 +566,9 @@ Item {
                     onClicked: root.manager.useAutoBpm(root.unit)
                 }
             }
-            Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: UiTheme.borderSubtle }
+            Rectangle { visible: root.more; Layout.fillWidth: true; implicitHeight: 1; color: UiTheme.borderSubtle }
             RowLayout {
+                visible: root.more
                 Layout.fillWidth: true
                 Text { text: qsTr("SCENES"); color: UiTheme.textSecondary; font.pixelSize: 11; Layout.fillWidth: true }
                 Button {
@@ -566,6 +583,7 @@ Item {
                 }
             }
             GridLayout {
+                visible: root.more
                 Layout.fillWidth: true
                 columns: 2
                 columnSpacing: UiTheme.px(4); rowSpacing: UiTheme.px(4)

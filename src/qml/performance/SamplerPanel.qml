@@ -10,6 +10,8 @@ Rectangle {
     property var controller: typeof sampler !== "undefined" ? sampler : null
     property bool pageMode: false
     property bool sequencerMode: false
+    // The first view is play, tempo, length, clear and the step grid. MORE adds swing, copy, velocity,
+    // step locks, motion, auto fill and rolls.
     property bool lockEditorOpen: false
     signal closeRequested()
     color: UiTheme.panel
@@ -174,9 +176,10 @@ Rectangle {
                         font.pixelSize: 12
                         elide: Text.ElideRight
                     }
-                    Text { text: "SWING"; color: UiTheme.textSecondary; font.pixelSize: 12 }
+                    Text { visible: root.lockEditorOpen; text: "SWING"; color: UiTheme.textSecondary; font.pixelSize: 12 }
                     Slider {
                         id: swingSlider
+                        visible: root.lockEditorOpen
                         objectName: "samplerSequencerSwing"
                         Layout.preferredWidth: UiTheme.px(140)
                         Layout.minimumWidth: UiTheme.px(60)
@@ -191,6 +194,7 @@ Rectangle {
                         }
                     }
                     Text {
+                        visible: root.lockEditorOpen
                         text: Math.round((root.controller ? root.controller.sequencerSwing : 0) * 100) + "%"
                         color: UiTheme.textPrimary
                         font.family: UiTheme.numericFontFamily
@@ -199,14 +203,15 @@ Rectangle {
                     Button {
                         objectName: "samplerLockEditorToggle"
                         touchTarget: true
-                        text: "LOCKS"
+                        text: root.lockEditorOpen ? "LESS" : "MORE"
                         checked: root.lockEditorOpen
                         onClicked: root.lockEditorOpen = !root.lockEditorOpen
                         ToolTip.visible: hovered
-                        ToolTip.text: "Step locks (chance, pitch, gate, ratchet) and the motion sequence"
+                        ToolTip.text: "Swing, copy, velocity, step locks, motion, auto fill and rolls"
                     }
                     Button {
                         objectName: "samplerSequencerCopy"
+                        visible: root.lockEditorOpen
                         touchTarget: true
                         text: "COPY"
                         onClicked: {
@@ -256,6 +261,7 @@ Rectangle {
                     }
                 }
                 RowLayout {
+                    visible: root.lockEditorOpen
                     Layout.fillWidth: true
                     Text {
                         text: "VELOCITY · PAD " + (root.velocityTrack + 1) + " / STEP " + (root.velocityStep + 1)
@@ -420,6 +426,7 @@ Rectangle {
                     }
                 }
                 RowLayout {
+                    visible: root.lockEditorOpen
                     Layout.fillWidth: true
                     spacing: UiTheme.px(6)
                     Rectangle {

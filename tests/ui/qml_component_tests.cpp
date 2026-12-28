@@ -6209,6 +6209,10 @@ bool samplerAndRecordingRuntimeTests(const std::string& header)
     ok &= require(controller->property("sequencerSteps").toList()[0].toList()[16].toInt() == 127,
         "extended step grid does not rely on truncated JavaScript bit masks");
     auto* velocity = findVisualItem(panelItem,"samplerSequencerVelocity");
+    ok &= require(!velocity || !velocity->isVisible(), "the first sequencer view hides velocity, locks and rolls");
+    panel->setProperty("lockEditorOpen", true); // MORE
+    QTest::qWait(60); // let the layout settle before pressing on the slider
+    velocity = findVisualItem(panelItem,"samplerSequencerVelocity");
     ok &= require(velocity && velocity->isVisible(), "step velocity control is visible");
     if (velocity) {
         const QPoint start = velocity->mapToScene(velocity->boundingRect().center()).toPoint();
