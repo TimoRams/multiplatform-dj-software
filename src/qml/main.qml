@@ -231,17 +231,29 @@ ApplicationWindow {
     }
 
     // A press anywhere else ends what is open, like clicking away from a menu: a text line that is being
-    // edited is saved and closed (OutsidePress), and the pulled-down quick access tray folds back up.
+    // edited is saved and closed (OutsidePress; it sees presses on free areas).
     OutsidePress {
         objectName: "outsidePressHandler"
-        onPressedAt: (x, y) => {
-            if (window.topBarPullProgress <= 0.0)
-                return
-            const local = topHeader.mapFromItem(window.contentItem, x, y)
-            const trayBottom = topHeader.collapsedHeight + topHeader.quickTrayHeight * window.topBarPullProgress
-            if (local.y > trayBottom || local.y < 0)
-                window.closeTopBarPullDown()
-        }
+    }
+
+    // While the quick access tray is pulled down, an invisible area covers everything below it. Pressing
+    // anywhere on it folds the tray back up and does nothing else, so a click away from the tray can never
+    // trigger a cue or a button by accident. The header bar itself and the tray stay usable.
+    MouseArea {
+        id: trayScrim
+        objectName: "quickTrayScrim"
+        readonly property real trayBottom: topHeader.mapToItem(window.contentItem, 0, 0).y
+            + topHeader.collapsedHeight + topHeader.quickTrayHeight * window.topBarPullProgress
+        visible: window.topBarPullProgress > 0.0 && topHeader.visible
+        x: 0
+        y: trayBottom
+        width: window.contentItem.width
+        height: Math.max(0, window.contentItem.height - y)
+        z: 10000
+        acceptedButtons: Qt.AllButtons
+        preventStealing: true
+        onPressed: window.closeTopBarPullDown()
+        onWheel: wheel => { window.closeTopBarPullDown(); wheel.accepted = true }
     }
 
     function closeTopBarPullDown() {

@@ -2715,6 +2715,47 @@ int runApplication(int argc, char *argv[])
                             capture(QStringLiteral("header-view-menu"));
                             sendPointer("headerViewButton", true);
                             QMetaObject::invokeMethod(window, "closeTopBarPullDown");
+                            {
+                                // A press anywhere below the pulled-down tray folds it back up.
+                                QMetaObject::invokeMethod(window, "openTopBarPullDown");
+                                QElapsedTimer settle;
+                                settle.start();
+                                while (settle.elapsed() < 1500 && window->property("topBarPullProgress").toDouble() < 0.99)
+                                    QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                                if (window->property("topBarPullProgress").toDouble() < 0.99) {
+                                    std::fprintf(stderr, "[startup-smoke] Quick access tray did not open (%f)\n",
+                                                 window->property("topBarPullProgress").toDouble());
+                                    app.exit(2);
+                                    return;
+                                }
+                                // Press on something that handles clicks itself (a MouseArea well below the tray), which
+                                // is where a plain press handler would never see the click.
+                                QPointF away(window->width() * 0.5, window->height() * 0.7);
+                                for (auto* candidate : window->findChildren<QQuickItem*>()) {
+                                    if (!candidate->isVisible() || candidate->objectName() == QLatin1String("quickTrayScrim")
+                                        || !QByteArray(candidate->metaObject()->className()).startsWith("QQuickMouseArea"))
+                                        continue;
+                                    const QPointF center = candidate->mapToScene(QPointF(candidate->width() / 2, candidate->height() / 2));
+                                    if (candidate->width() > 20 && candidate->height() > 20 && center.y() > window->height() * 0.5
+                                        && center.y() < window->height() - 20 && center.x() > 20 && center.x() < window->width() - 20) {
+                                        away = center;
+                                        break;
+                                    }
+                                }
+                                window->setProperty("topBarPullDragging", true); // no animation: the value changes at once
+                                for (const auto type : {QEvent::MouseButtonPress, QEvent::MouseButtonRelease}) {
+                                    QMouseEvent event(type, away, window->mapToGlobal(away.toPoint()), Qt::LeftButton,
+                                                      type == QEvent::MouseButtonPress ? Qt::LeftButton : Qt::NoButton, Qt::NoModifier);
+                                    QCoreApplication::sendEvent(window, &event);
+                                }
+                                QCoreApplication::processEvents();
+                                window->setProperty("topBarPullDragging", false);
+                                if (window->property("topBarPullProgress").toDouble() > 0.001) {
+                                    std::fprintf(stderr, "[startup-smoke] Click away did not fold the quick access tray up\n");
+                                    app.exit(2);
+                                    return;
+                                }
+                            }
                             if (auto* effectPanel = window->findChild<QQuickItem*>(QStringLiteral("effectPanelHandle"))) {
                                 runtime.fxManager->setEffectType(1, QStringLiteral("Echo"));
                                 runtime.fxManager->setWetDry(1, 0.35f);

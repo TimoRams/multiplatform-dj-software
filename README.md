@@ -5,7 +5,9 @@
 **Open-source DJ software for Windows (x64 and ARM64), macOS (Intel and Apple Silicon), and Linux (x64 and ARM64), built with C++23, JUCE and Qt 6.**
 
 Four decks, CDJ-style performance tools, stem separation, a sampler with a step
-sequencer, a terminal UI and Pioneer DDJ-FLX10 support.
+sequencer, guest song requests, a terminal UI and Pioneer DDJ-FLX10 support.
+
+**Free by default. Fair by design.**
 
 [![Build](https://github.com/TimoRams/multiplatform-dj-software/actions/workflows/cross-platform-build.yml/badge.svg?branch=main)](https://github.com/TimoRams/multiplatform-dj-software/actions/workflows/cross-platform-build.yml)
 ![License](https://img.shields.io/badge/license-AGPL--3.0-blue?style=flat-square)
@@ -13,7 +15,7 @@ sequencer, a terminal UI and Pioneer DDJ-FLX10 support.
 ![Qt](https://img.shields.io/badge/Qt-6-41CD52?style=flat-square)
 ![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey?style=flat-square)
 
-[Features](docs/features.md) · [Installation](docs/installation.md) · [Documentation](docs/README.md)
+[Website](https://ramsbrock.net) · [Features](docs/features.md) · [Installation](docs/installation.md) · [Documentation](docs/README.md) · [Philosophy](#our-philosophy)
 
 </div>
 
@@ -32,6 +34,9 @@ sequencer, a terminal UI and Pioneer DDJ-FLX10 support.
   moved files, [USB library compatibility](docs/usb.md) with exports from rekordbox™, automix and set recording.
 - **Two windows, two players:** switch to a second window in the View menu. Both windows share the
   library and behave like two linked players; the select wheel follows the window you used last.
+- **[Song requests](docs/song-requests.md):** guests wish for songs on a small web page served by
+  BrockDJ itself. Wishes are matched against your library, even with typos or swapped artist and
+  title, and show up in a wish list next to your decks. The server never takes priority over audio.
 - **[Terminal UI](docs/terminal-ui.md):** `BrockDJ --tui` runs a lite version in the terminal with
   scrolling waveforms, turntables, mixer, Beat FX and library, controlled by mouse, keyboard or controller.
 - **Controllers:** Pioneer DDJ-FLX10 integration and MIDI mapping.
@@ -39,6 +44,20 @@ sequencer, a terminal UI and Pioneer DDJ-FLX10 support.
   and several computers playing as one set.
 
 Explore the [full feature overview](docs/features.md).
+
+## Our philosophy
+
+**Free by default. Fair by design.**
+
+The essential features of BrockDJ will always remain free. We believe great DJ software should be
+accessible to everyone, without unnecessary paywalls or limitations.
+
+Only features that genuinely come with additional costs may require payment, always transparently
+and at fair prices.
+
+**No artificial restrictions. No hidden costs. Just fair software for everyone.**
+
+Learn more about the project at **[ramsbrock.net](https://ramsbrock.net)**.
 
 ## Get started
 
@@ -62,6 +81,15 @@ Linux is the primary development platform, and macOS is actively supported.
 Windows x64 and ARM64 support is under active development.
 
 **BrockDJ is a working name** — name ideas are welcome in an issue or discussion.
+
+## Links
+
+| | |
+|---|---|
+| Website | [ramsbrock.net](https://ramsbrock.net) |
+| Documentation | [docs/README.md](docs/README.md) |
+| Bugs and ideas | [GitHub Issues](https://github.com/TimoRams/multiplatform-dj-software/issues) |
+| Source | [github.com/TimoRams/multiplatform-dj-software](https://github.com/TimoRams/multiplatform-dj-software) |
 
 ## License
 
