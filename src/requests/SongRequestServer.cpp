@@ -24,10 +24,11 @@ class SongRequestServerWorker final : public QObject {
 public:
     explicit SongRequestServerWorker(SongRequestServer* owner)
         : m_owner(owner)
-        , m_endpoint([this](const QString& text, const QString& name, const QString& client) {
-              emit m_owner->wishReceived(text, name, client);
+        , m_endpoint([this](const QString& text, const QString& name, const QString& client, const QString& trackId) {
+              emit m_owner->wishReceived(text, name, client, trackId);
           }, [] { return QDateTime::currentMSecsSinceEpoch(); })
     {
+        m_endpoint.setIndexProvider([this] { return m_owner->index(); });
     }
 
     // Empty string = listening, otherwise the reason it failed.
@@ -56,6 +57,10 @@ public:
         m_server.reset();
     }
     Q_INVOKABLE void setEventName(const QString& name) { m_endpoint.setEventName(name); }
+    Q_INVOKABLE void setMode(int mode)
+    {
+        m_endpoint.setMode(mode == 1 ? SongRequestEndpoint::Mode::LibraryOnly : SongRequestEndpoint::Mode::All);
+    }
     Q_INVOKABLE void setClosedMessage(const QString& message) { m_endpoint.setClosedMessage(message); }
 
 private:
@@ -225,6 +230,12 @@ void SongRequestServer::setEventName(const QString& name)
 {
     if (m_worker)
         QMetaObject::invokeMethod(m_worker, "setEventName", Qt::QueuedConnection, Q_ARG(QString, name));
+}
+
+void SongRequestServer::setMode(int mode)
+{
+    if (m_worker)
+        QMetaObject::invokeMethod(m_worker, "setMode", Qt::QueuedConnection, Q_ARG(int, mode));
 }
 
 void SongRequestServer::setClosedMessage(const QString& message)

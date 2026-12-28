@@ -107,6 +107,39 @@ Popup {
                 }
                 RowLayout {
                     Layout.fillWidth: true
+                    spacing: UiTheme.space2
+                    Text {
+                        text: qsTr("Mode")
+                        color: UiTheme.textSecondary
+                        font.pixelSize: UiTheme.fontBody
+                    }
+                    Button {
+                        objectName: "songRequestsModeAll"
+                        text: qsTr("Collect everything")
+                        checkable: true
+                        checked: root.requests && root.requests.mode === 0
+                        onClicked: if (root.requests) root.requests.mode = 0
+                    }
+                    Button {
+                        objectName: "songRequestsModeLibrary"
+                        text: qsTr("Library only")
+                        checkable: true
+                        checked: root.requests && root.requests.mode === 1
+                        onClicked: if (root.requests) root.requests.mode = 1
+                    }
+                }
+                Text {
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                    text: (root.requests && root.requests.mode === 1
+                           ? qsTr("Guests are told at once whether you have the song and can only request songs you have.")
+                           : qsTr("Every wish is kept; BrockDJ looks each one up in your library."))
+                          + (root.requests && root.requests.librarySize > 0 ? "  " + qsTr("%1 songs searched.").arg(root.requests.librarySize) : "")
+                    color: UiTheme.textMuted
+                    font.pixelSize: UiTheme.fontBody - 1
+                }
+                RowLayout {
+                    Layout.fillWidth: true
                     Text {
                         text: qsTr("Port")
                         color: UiTheme.textSecondary
@@ -159,6 +192,7 @@ Popup {
                 required property string requester
                 required property int votes
                 required property string status
+                required property string suggestion
                 width: list.width
                 implicitHeight: rowColumn.implicitHeight + UiTheme.space3 * 2
                 color: UiTheme.surfaceInset
@@ -186,6 +220,24 @@ Popup {
                             color: UiTheme.green
                             font.pixelSize: UiTheme.fontBody + 1
                             font.weight: Font.DemiBold
+                        }
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        visible: row.suggestion !== ""
+                        spacing: UiTheme.space2
+                        Text {
+                            Layout.fillWidth: true
+                            elide: Text.ElideRight
+                            text: (row.status === "available" ? "\u2192 " : qsTr("Did you mean: ")) + row.suggestion
+                            color: row.status === "available" ? UiTheme.green : UiTheme.textSecondary
+                            font.pixelSize: UiTheme.fontBody
+                        }
+                        Button {
+                            visible: row.status === "pending"
+                            objectName: "songRequestsAcceptSuggestion"
+                            text: qsTr("Yes, that one")
+                            onClicked: root.requests.acceptSuggestion(row.requestId)
                         }
                     }
                     RowLayout {

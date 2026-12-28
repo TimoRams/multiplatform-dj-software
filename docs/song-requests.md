@@ -16,6 +16,29 @@ Default port is **8080**. Port 80 works on Windows and macOS; on Linux ports bel
 rights (`sudo setcap cap_net_bind_service=+ep <binary>` or a redirect), so the panel says so when it
 cannot bind.
 
+## Matching with your library
+
+BrockDJ looks every wish up in the library, in any word order and with typos: `guetta dangerous`,
+`dangerous david gueta`, `daft pnk one more tim` and `Beyonce Halo` all find the right track. Rare words
+(an artist) count more than common ones, accents and filler words (`feat`, `the`, `bitte`) are ignored,
+and one word alone never counts as "found" (it only suggests).
+
+* Clearly one song: the wish gets **In library** and the track attached (`→ David Guetta – Dangerous`).
+* Probably, not sure: the wish stays new with "Did you mean ...", one tap on **Yes, that one** confirms.
+* Nothing close: **Not in library**. What you set by hand is never overwritten; the rest is looked up
+  again whenever the library changes.
+
+**Modes** (Requests panel):
+
+* *Collect everything*: every wish is kept as typed and matched afterwards (the guest only sees "thanks").
+* *Library only*: the guest is told at once whether you have the song. A sure match is taken under its
+  real name, a doubtful one is offered as buttons, an unknown one is refused (and not saved). Searching is
+  limited to one lookup per guest every 1.5 s. If the library has not been read yet, the page takes wishes
+  as typed.
+
+The index is built on a lowest-priority thread and swapped in whole; a search over 60,000 tracks takes a
+fraction of a second and runs on the server thread, never near the audio.
+
 ## Audio first
 
 * Nothing listens while the feature is off.

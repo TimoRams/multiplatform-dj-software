@@ -35,13 +35,13 @@ QHash<QString, QString> SongRequestEndpoint::parseForm(const QByteArray& body, i
         const QString key = QUrl::fromPercentEncoding(pair.left(eq)).left(32);
         QByteArray value = pair.mid(eq + 1);
         value.replace('+', ' ');
-        if ((key == QLatin1String("text") || key == QLatin1String("name")) && !fields.contains(key))
+        if ((key == QLatin1String("text") || key == QLatin1String("name") || key == QLatin1String("pick")) && !fields.contains(key))
             fields.insert(key, QUrl::fromPercentEncoding(value).left(maxLength));
     }
     return fields;
 }
 
-QByteArray SongRequestEndpoint::page(const QString& message, bool german) const
+QByteArray SongRequestEndpoint::page(const QString& message, bool german, const QString& extraHtml) const
 {
     const QString title = m_eventName.isEmpty() ? (german ? QStringLiteral("Musikwunsch") : QStringLiteral("Song request"))
                                                 : escapeHtml(m_eventName);
@@ -59,9 +59,11 @@ QByteArray SongRequestEndpoint::page(const QString& message, bool german) const
           "input{width:100%;box-sizing:border-box;padding:12px;font-size:16px;color:#fff;background:#1b1d22;border:1px solid #333840;border-radius:8px}"
           "button{margin-top:20px;width:100%;padding:13px;font-size:16px;font-weight:600;color:#101114;background:#ffb43a;border:0;border-radius:8px}"
           ".m{padding:10px 12px;border-radius:8px;background:#1b1d22;margin-bottom:16px}"
+          ".s{margin-top:8px;background:#26292f;color:#e8e9ec;text-align:left;font-weight:500}"
           "</style></head><body><main><h1>") + title + QStringLiteral("</h1><p>") + heading + QStringLiteral("</p>");
     if (!message.isEmpty())
         html += QStringLiteral("<div class=\"m\">") + escapeHtml(message) + QStringLiteral("</div>");
+    html += extraHtml;
     if (m_closed.isEmpty()) {
         html += QStringLiteral("<form method=\"post\" action=\"/request\" autocomplete=\"off\"><label for=\"t\">") + songLabel
             + QStringLiteral("</label><input id=\"t\" name=\"text\" maxlength=\"120\" required><label for=\"n\">") + nameLabel
@@ -102,9 +104,11 @@ SongRequestEndpoint::Reply SongRequestEndpoint::handle(const QByteArray& method,
         if (!m_closed.isEmpty() || body.size() > kMaxBody)
             return {303, {}, {}, "/?bad=1"};
         const qint64 now = m_now();
+        const auto form = parseForm(body);
+        if (m_mode == Mode::LibraryOnly && m_index && m_index() && m_index()->size() > 0)
+            return handleLibraryRequest(form, client, german);
         if (m_lastByClient.value(client, -kMinIntervalMs) + kMinIntervalMs > now)
             return {303, {}, {}, "/?wait=1"};
-        const auto form = parseForm(body);
         const QString text = form.value(QStringLiteral("text")).trimmed();
         if (text.size() < 2)
             return {303, {}, {}, "/?bad=1"};
@@ -112,10 +116,66 @@ SongRequestEndpoint::Reply SongRequestEndpoint::handle(const QByteArray& method,
             m_lastByClient.clear();
         m_lastByClient.insert(client, now);
         if (m_sink)
-            m_sink(text, form.value(QStringLiteral("name")), client);
+            m_sink(text, form.value(QStringLiteral("name")), client, {});
         return {303, {}, {}, "/?ok=1"};
     }
     return {404, "text/plain; charset=utf-8", "Not found", {}};
+}
+
+SongRequestEndpoint::Reply SongRequestEndpoint::handleLibraryRequest(const QHash<QString, QString>& form,
+                                                                     const QString& client, bool german)
+{
+    const qint64 now = m_now();
+    const auto index = m_index();
+    const auto answer = [&](const QString& message, const QString& extra = {}) {
+        return Reply{200, "text/html; charset=utf-8", page(message, german, extra), {}};
+    };
+    const QString name = form.value(QStringLiteral("name"));
+    const auto accept = [&](int track) {
+        const QString label = SongIndex::label(index->track(track));
+        // A confirmed wish also counts against the normal limit (one every few seconds per guest).
+        if (m_lastByClient.value(client, -kMinIntervalMs) + kMinIntervalMs > now)
+            return Reply{303, {}, {}, "/?wait=1"};
+        if (m_lastByClient.size() > 2048)
+            m_lastByClient.clear();
+        m_lastByClient.insert(client, now);
+        if (m_sink)
+            m_sink(label, name, client, index->track(track).id);
+        return answer((german ? QStringLiteral("Gute Wahl! Den haben wir: ") : QStringLiteral("Good pick! We have it: ")) + label
+                      + (german ? QStringLiteral(". Er steht auf der Wunschliste.") : QStringLiteral(". It is on the request list.")));
+    };
+
+    // One tap on a suggestion: the id must be a track of the library, nothing else is accepted.
+    const QString pick = form.value(QStringLiteral("pick"));
+    if (!pick.isEmpty()) {
+        const int track = index->indexOfId(pick);
+        return track >= 0 ? accept(track) : Reply{303, {}, {}, "/?bad=1"};
+    }
+    const QString text = form.value(QStringLiteral("text")).trimmed();
+    if (text.size() < 2)
+        return {303, {}, {}, "/?bad=1"};
+    if (m_lastLookupByClient.value(client, -kMinLookupIntervalMs) + kMinLookupIntervalMs > now)
+        return {303, {}, {}, "/?wait=1"};
+    if (m_lastLookupByClient.size() > 2048)
+        m_lastLookupByClient.clear();
+    m_lastLookupByClient.insert(client, now);
+
+    const auto result = index->find(text, 3);
+    if (result.verdict == SongIndex::Verdict::Found)
+        return accept(result.matches.front().track);
+    if (result.verdict == SongIndex::Verdict::Possible) {
+        QString extra = QStringLiteral("<form method=\"post\" action=\"/request\">");
+        extra += QStringLiteral("<input type=\"hidden\" name=\"name\" value=\"") + escapeHtml(name.left(24)) + QStringLiteral("\">");
+        for (const auto& m : result.matches) {
+            const LibraryTrack& t = index->track(m.track);
+            extra += QStringLiteral("<button class=\"s\" type=\"submit\" name=\"pick\" value=\"") + escapeHtml(t.id) + QStringLiteral("\">")
+                + escapeHtml(SongIndex::label(t)) + QStringLiteral("</button>");
+        }
+        extra += QStringLiteral("</form>");
+        return answer(german ? QStringLiteral("Meintest du einen davon?") : QStringLiteral("Did you mean one of these?"), extra);
+    }
+    return answer(german ? QStringLiteral("Den Song haben wir leider nicht. Versuch einen anderen!")
+                         : QStringLiteral("Sorry, we do not have that song. Try another one!"));
 }
 
 QByteArray SongRequestEndpoint::serialize(const Reply& reply, bool headOnly)

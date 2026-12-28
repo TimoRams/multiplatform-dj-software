@@ -35,6 +35,7 @@
 #include <QElapsedTimer>
 #include <QTcpServer>
 #include <QTcpSocket>
+#include <QRegularExpression>
 #include <QTemporaryDir>
 #include "audio/DrumKit.h"
 #include "requests/SongRequestController.h"
@@ -752,6 +753,7 @@ int runApplication(int argc, char *argv[])
         QDir().mkpath(configDir);
         runtime.songRequests = std::make_unique<SongRequestController>(
             &settingsManager, QDir(configDir).filePath(QStringLiteral("song-requests.json")));
+        runtime.songRequests->setLibrary(runtime.libraryDb.get());
         ApplicationLifecycle::setQmlContextProperty(
             engine, QmlContextProperty::SongRequests, runtime.songRequests.get());
     }
@@ -2906,6 +2908,38 @@ int runApplication(int argc, char *argv[])
                                     std::fprintf(stderr, "[startup-smoke] A request sent over the network did not reach the wish list\n");
                                     app.exit(2);
                                     return;
+                                }
+                                {
+                                    QElapsedTimer indexWait;
+                                    indexWait.start();
+                                    while (requests.librarySize() == 0 && indexWait.elapsed() < 6000)
+                                        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                                    const auto rows = runtime.libraryDb->trackTitleList();
+                                    if (!rows.empty()) {
+                                        // The library of the smoke run has tracks: a wish with the words of a title in reverse order
+                                        // must find that very track.
+                                        if (requests.librarySize() != static_cast<int>(rows.size())) {
+                                            std::fprintf(stderr, "[startup-smoke] The request index has %d of %zu library tracks\n",
+                                                         requests.librarySize(), rows.size());
+                                            app.exit(2);
+                                            return;
+                                        }
+                                        QStringList words = (rows[0][2] + QLatin1Char(' ') + rows[0][1]).split(QRegularExpression(QStringLiteral("[^\\p{L}\\p{N}]+")),
+                                                                                                             Qt::SkipEmptyParts);
+                                        std::reverse(words.begin(), words.end());
+                                        const int before = requests.store().rowCount();
+                                        requests.addWish(words.join(QLatin1Char(' ')), QStringLiteral("DJ"));
+                                        const int row = requests.store().rowCount() - 1;
+                                        if (row < before || requests.store().data(requests.store().index(row), SongRequestStore::StatusRole).toString()
+                                                != QStringLiteral("available")
+                                            || requests.store().matchedTrackIdAt(row) != rows[0][0]) {
+                                            std::fprintf(stderr, "[startup-smoke] A wish for a library title was not matched to its track (%s)\n",
+                                                         qPrintable(words.join(QLatin1Char(' '))));
+                                            app.exit(2);
+                                            return;
+                                        }
+                                        requests.store().remove(requests.store().data(requests.store().index(row), SongRequestStore::IdRole).toInt());
+                                    }
                                 }
                                 requests.store().submit(QStringLiteral("Robyn - Dancing On My Own"), QStringLiteral("Eva"), QStringLiteral("other"));
                                 requests.store().setStatus(requests.store().data(requests.store().index(1), SongRequestStore::IdRole).toInt(), 2);

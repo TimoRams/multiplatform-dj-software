@@ -25,7 +25,7 @@ int SongRequestStore::rowCount(const QModelIndex& parent) const
 QHash<int, QByteArray> SongRequestStore::roleNames() const
 {
     return {{IdRole, "requestId"}, {TextRole, "text"}, {RequesterRole, "requester"}, {CreatedRole, "created"},
-            {VotesRole, "votes"}, {StatusRole, "status"}, {MatchRole, "matchedTrackId"}};
+            {VotesRole, "votes"}, {StatusRole, "status"}, {MatchRole, "matchedTrackId"}, {SuggestionRole, "suggestion"}};
 }
 
 QVariant SongRequestStore::data(const QModelIndex& index, int role) const
@@ -41,6 +41,7 @@ QVariant SongRequestStore::data(const QModelIndex& index, int role) const
     case VotesRole: return e.votes;
     case StatusRole: return statusName(e.status);
     case MatchRole: return e.matchedTrackId;
+    case SuggestionRole: return e.suggestion;
     default: return {};
     }
 }
@@ -157,6 +158,7 @@ SongRequestStore::Result SongRequestStore::submit(const QString& rawText, const 
     beginInsertRows({}, static_cast<int>(m_entries.size()), static_cast<int>(m_entries.size()));
     m_entries.push_back(e);
     endInsertRows();
+    m_lastAcceptedId = e.id;
     m_lastByClient.insert(clientKey, now);
     emit countChanged();
     emit requestAdded(e.id, e.text);
@@ -183,10 +185,31 @@ void SongRequestStore::setStatus(int id, int status, const QString& matchedTrack
     if (row < 0 || status < 0 || status > static_cast<int>(Status::Dismissed))
         return;
     m_entries[row].status = static_cast<Status>(status);
-    m_entries[row].matchedTrackId = matchedTrackId;
+    m_entries[row].manual = true;
+    if (!matchedTrackId.isEmpty())
+        m_entries[row].matchedTrackId = matchedTrackId;
     emit dataChanged(index(row), index(row), {StatusRole, MatchRole});
     emit countChanged();
     scheduleSave();
+}
+
+void SongRequestStore::setMatch(int id, Status status, const QString& matchedTrackId, const QString& suggestion)
+{
+    const int row = indexOfId(id);
+    if (row < 0)
+        return;
+    m_entries[row].status = status;
+    m_entries[row].matchedTrackId = matchedTrackId;
+    m_entries[row].suggestion = suggestion;
+    m_entries[row].manual = false;
+    emit dataChanged(index(row), index(row), {StatusRole, MatchRole, SuggestionRole});
+    emit countChanged();
+    scheduleSave();
+}
+
+QString SongRequestStore::matchedTrackIdAt(int row) const
+{
+    return row >= 0 && row < m_entries.size() ? m_entries[row].matchedTrackId : QString();
 }
 
 void SongRequestStore::remove(int id)
@@ -235,7 +258,8 @@ void SongRequestStore::save() const
     for (const Entry& e : m_entries) {
         list.append(QJsonObject{{"id", e.id}, {"text", e.text}, {"name", e.requester},
                                 {"created", static_cast<double>(e.createdMs)}, {"votes", e.votes},
-                                {"status", static_cast<int>(e.status)}, {"match", e.matchedTrackId}});
+                                {"status", static_cast<int>(e.status)}, {"match", e.matchedTrackId},
+                                {"suggestion", e.suggestion}, {"manual", e.manual}});
     }
     QSaveFile file(m_file);
     if (file.open(QIODevice::WriteOnly)) {
@@ -267,6 +291,8 @@ void SongRequestStore::load()
         const int status = o.value("status").toInt();
         e.status = status >= 0 && status <= static_cast<int>(Status::Dismissed) ? static_cast<Status>(status) : Status::Pending;
         e.matchedTrackId = o.value("match").toString().left(200);
+        e.suggestion = cleanText(o.value("suggestion").toString(), 200);
+        e.manual = o.value("manual").toBool();
         m_nextId = std::max(m_nextId, e.id + 1);
         m_entries.push_back(e);
     }

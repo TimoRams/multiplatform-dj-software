@@ -4,7 +4,9 @@
 #include <QTemporaryDir>
 #include <QtTest>
 
+#include "requests/SongMatcher.h"
 #include "requests/SongRequestEndpoint.h"
+#include "requests/SongRequestMatching.h"
 #include "requests/SongRequestServer.h"
 #include "requests/SongRequestStore.h"
 
@@ -131,7 +133,7 @@ private slots:
     {
         qint64 now = 100'000;
         QStringList got;
-        SongRequestEndpoint endpoint([&](const QString& t, const QString& n, const QString& c) { got << t + "|" + n + "|" + c; },
+        SongRequestEndpoint endpoint([&](const QString& t, const QString& n, const QString& c, const QString&) { got << t + "|" + n + "|" + c; },
                                      [&] { return now; });
         endpoint.setEventName("<b>Party</b> & Co");
         auto page = endpoint.handle("GET", "/", {}, "1.2.3.4", "de-DE,de;q=0.9");
@@ -166,13 +168,103 @@ private slots:
     void endpointClosed()
     {
         int taken = 0;
-        SongRequestEndpoint endpoint([&](const QString&, const QString&, const QString&) { ++taken; }, [] { return qint64(0); });
+        SongRequestEndpoint endpoint([&](const QString&, const QString&, const QString&, const QString&) { ++taken; }, [] { return qint64(0); });
         endpoint.setClosedMessage("Closed <now>");
         const auto page = endpoint.handle("GET", "/", {}, "c");
         QVERIFY(page.body.contains("Closed &lt;now&gt;"));
         QVERIFY(!page.body.contains("<form"));
         QCOMPARE(endpoint.handle("POST", "/request", "text=Song+Name", "c").location, QByteArray("/?bad=1"));
         QCOMPARE(taken, 0);
+    }
+
+    void libraryModeTellsGuestsAtOnce()
+    {
+        const auto index = SongIndex::build({{"t1", "Dangerous", "David Guetta"}, {"t2", "Titanium", "David Guetta"},
+                                             {"t3", "Dangerous", "Michael Jackson"}, {"t4", "Halo", "Beyonc\u00e9"}});
+        qint64 now = 1'000'000;
+        QStringList got;
+        SongRequestEndpoint endpoint([&](const QString& t, const QString& n, const QString& c, const QString& id) {
+            got << t + "|" + n + "|" + c + "|" + id;
+        }, [&] { return now; });
+        endpoint.setMode(SongRequestEndpoint::Mode::LibraryOnly);
+        endpoint.setIndexProvider([&] { return index; });
+
+        // Clearly a song we have: taken under its real name, with the track attached, answered on the spot.
+        auto found = endpoint.handle("POST", "/request", "text=guetta+dangeros&name=Max", "g1", "en");
+        QCOMPARE(found.status, 200);
+        QVERIFY(found.body.contains("We have it: David Guetta"));
+        QCOMPARE(got, QStringList{QString::fromUtf8("David Guetta \u2013 Dangerous|Max|g1|t1")});
+
+        // A song we do not have: told so, nothing is taken, and the guest may try again at once.
+        auto missing = endpoint.handle("POST", "/request", "text=metallica+one", "g2", "de");
+        QVERIFY(missing.body.contains("nicht"));
+        QCOMPARE(got.size(), 1);
+        now += SongRequestEndpoint::kMinLookupIntervalMs + 1;
+        QCOMPARE(endpoint.handle("POST", "/request", "text=metallica+one", "g2").status, 200);
+        QCOMPARE(endpoint.handle("POST", "/request", "text=metallica+two", "g2").location, QByteArray("/?wait=1")); // searching is limited
+
+        // Not sure: the guest is offered the candidates as one-tap buttons.
+        now += SongRequestEndpoint::kMinLookupIntervalMs + 1;
+        auto maybe = endpoint.handle("POST", "/request", "text=david+guetta", "g3", "en");
+        QVERIFY(maybe.body.contains("Did you mean"));
+        QVERIFY(maybe.body.contains("name=\"pick\" value=\"t1\"") || maybe.body.contains("name=\"pick\" value=\"t2\""));
+        // Tapping one sends its id; an id that is not in the library is refused.
+        QVERIFY(endpoint.handle("POST", "/request", "pick=t2&name=Eva", "g3").body.contains("We have it"));
+        QCOMPARE(got.last(), QString::fromUtf8("David Guetta \u2013 Titanium|Eva|g3|t2"));
+        now += SongRequestEndpoint::kMinIntervalMs + 1;
+        QCOMPARE(endpoint.handle("POST", "/request", "pick=<script>", "g4").location, QByteArray("/?bad=1"));
+        QCOMPARE(got.size(), 2);
+
+        // Without a library (not read yet) the page takes wishes as typed instead of refusing everything.
+        SongRequestEndpoint empty([&](const QString& t, const QString&, const QString&, const QString&) { got << t; }, [&] { return now; });
+        empty.setMode(SongRequestEndpoint::Mode::LibraryOnly);
+        empty.setIndexProvider([] { return std::shared_ptr<const SongIndex>(); });
+        QCOMPARE(empty.handle("POST", "/request", "text=Some+Song", "x").location, QByteArray("/?ok=1"));
+    }
+
+    void wishesAreMatchedWithTheLibrary()
+    {
+        const auto index = SongIndex::build({{"t1", "Dangerous", "David Guetta"}, {"t2", "Titanium", "David Guetta"},
+                                             {"t3", "Dangerous", "Michael Jackson"}});
+        SongRequestStore store;
+        qint64 now = 0;
+        store.setClock([&] { return now += 30'000; });
+        const auto add = [&](const QString& text, const QString& trackId = {}) {
+            const auto r = store.submit(text, "", QString("c%1").arg(now));
+            if (r == SongRequestStore::Result::Accepted)
+                SongRequestMatching::matchWish(store, *index, store.lastAcceptedId(), text, trackId);
+            return store.rowCount() - 1;
+        };
+        const auto status = [&](int row) { return store.data(store.index(row), SongRequestStore::StatusRole).toString(); };
+        const auto suggestion = [&](int row) { return store.data(store.index(row), SongRequestStore::SuggestionRole).toString(); };
+
+        const int found = add("gueta dangerous");
+        QCOMPARE(status(found), QString("available"));
+        QCOMPARE(store.matchedTrackIdAt(found), QString("t1"));
+        QCOMPARE(suggestion(found), QString::fromUtf8("David Guetta \u2013 Dangerous"));
+
+        const int unknown = add("metallica enter sandman");
+        QCOMPARE(status(unknown), QString("missing"));
+
+        const int unsure = add("david guetta");
+        QCOMPARE(status(unsure), QString("pending"));
+        QVERIFY(!suggestion(unsure).isEmpty());
+        SongRequestMatching::acceptSuggestion(store, *index, store.data(store.index(unsure), SongRequestStore::IdRole).toInt());
+        QCOMPARE(status(unsure), QString("available"));
+
+        // A wish that came with its track (library mode) is settled without searching.
+        const int direct = add("whatever text", "t3");
+        QCOMPARE(status(direct), QString("available"));
+        QCOMPARE(store.matchedTrackIdAt(direct), QString("t3"));
+
+        // The DJ's own decision survives a new look-up; undecided wishes follow the new library.
+        store.setStatus(store.data(store.index(unknown), SongRequestStore::IdRole).toInt(), 4); // dismissed by hand
+        const auto bigger = SongIndex::build({{"t1", "Dangerous", "David Guetta"}, {"t9", "Enter Sandman", "Metallica"}});
+        const int other = add("something nobody has");
+        QCOMPARE(status(other), QString("missing"));
+        SongRequestMatching::rematchOpen(store, *bigger);
+        QCOMPARE(status(unknown), QString("dismissed"));
+        QCOMPARE(status(other), QString("missing"));
     }
 
     void serverAnswersOverTheNetworkAndStaysStrict()

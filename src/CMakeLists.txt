@@ -19,6 +19,9 @@ target_sources(${PROJECT_NAME} PRIVATE
     app/ApplicationBootstrap.cpp
     app/CiSmokeTest.cpp
     app/ApplicationLifecycle.cpp
+    requests/SongMatcher.h
+    requests/SongRequestMatching.h
+    requests/SongMatcher.cpp
     requests/SongRequestStore.h
     requests/SongRequestStore.cpp
     requests/SongRequestEndpoint.h

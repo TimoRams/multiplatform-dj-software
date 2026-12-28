@@ -836,12 +836,19 @@ target_compile_features(BrockDJ_dj_link_tests PRIVATE cxx_std_23)
 add_test(NAME dj_link COMMAND BrockDJ_dj_link_tests)
 
 add_executable(BrockDJ_song_request_tests tests/requests/song_request_tests.cpp
-    src/requests/SongRequestStore.cpp src/requests/SongRequestEndpoint.cpp src/requests/SongRequestServer.cpp)
+    src/requests/SongRequestStore.cpp src/requests/SongRequestEndpoint.cpp src/requests/SongRequestServer.cpp src/requests/SongMatcher.cpp)
 target_include_directories(BrockDJ_song_request_tests PRIVATE src)
 target_link_libraries(BrockDJ_song_request_tests PRIVATE Qt6::Core Qt6::Network Qt6::Test)
 target_compile_features(BrockDJ_song_request_tests PRIVATE cxx_std_23)
 add_test(NAME song_requests COMMAND BrockDJ_song_request_tests)
 set_tests_properties(song_requests PROPERTIES TIMEOUT 60)
+
+add_executable(BrockDJ_song_matcher_tests tests/requests/song_matcher_tests.cpp src/requests/SongMatcher.cpp)
+target_include_directories(BrockDJ_song_matcher_tests PRIVATE src)
+target_link_libraries(BrockDJ_song_matcher_tests PRIVATE Qt6::Core Qt6::Test)
+target_compile_features(BrockDJ_song_matcher_tests PRIVATE cxx_std_23)
+add_test(NAME song_matcher COMMAND BrockDJ_song_matcher_tests)
+set_tests_properties(song_matcher PROPERTIES TIMEOUT 60)
 
 add_executable(BrockDJ_brock_link_tests tests/link/brock_link_tests.cpp src/link/brock/BrockLinkManager.cpp src/link/brock/BrockLinkManager.h src/link/brock/BrockLinkRemoteDeck.h src/link/brock/BrockLinkTransfer.cpp src/link/brock/BrockLinkTransfer.h src/link/brock/BrockLinkCodec.h src/link/brock/BrockLinkSecurity.h src/link/brock/BrockLinkProtocol.h)
 target_include_directories(BrockDJ_brock_link_tests PRIVATE src)
@@ -1743,6 +1750,7 @@ set(_brockdj_executable_targets
     BrockDJ_set_recorder_tests
     BrockDJ_sampler_audio_tests
     BrockDJ_song_request_tests
+    BrockDJ_song_matcher_tests
     BrockDJ_signalsmith_dependency_tests
     BrockDJ_analysis_lifetime_tests
     BrockDJ_electronic_analysis_tests

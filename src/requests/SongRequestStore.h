@@ -18,7 +18,7 @@ class SongRequestStore final : public QAbstractListModel {
     Q_PROPERTY(int count READ rowCount NOTIFY countChanged)
     Q_PROPERTY(int pendingCount READ pendingCount NOTIFY countChanged)
 public:
-    enum Role { IdRole = Qt::UserRole + 1, TextRole, RequesterRole, CreatedRole, VotesRole, StatusRole, MatchRole };
+    enum Role { IdRole = Qt::UserRole + 1, TextRole, RequesterRole, CreatedRole, VotesRole, StatusRole, MatchRole, SuggestionRole };
     // Pending: not looked at yet. Available: the song is in the library (matchedTrackId says which).
     // Missing: not in the library. Played / Dismissed: done.
     enum class Status { Pending, Available, Missing, Played, Dismissed };
@@ -47,6 +47,11 @@ public:
     Result submit(const QString& text, const QString& requester, const QString& clientKey);
 
     Q_INVOKABLE void setStatus(int id, int status, const QString& matchedTrackId = QString());
+    // What the matcher found: a track that is in the library (status available) or a best guess to confirm.
+    void setMatch(int id, Status status, const QString& matchedTrackId, const QString& suggestion);
+    [[nodiscard]] int lastAcceptedId() const { return m_lastAcceptedId; }
+    [[nodiscard]] QString matchedTrackIdAt(int row) const;
+    [[nodiscard]] bool isManualAt(int row) const { return row >= 0 && row < m_entries.size() && m_entries[row].manual; }
     Q_INVOKABLE void remove(int id);
     Q_INVOKABLE void clearFinished();
     Q_INVOKABLE int indexOfId(int id) const;
@@ -68,6 +73,8 @@ private:
         int votes = 1;
         Status status = Status::Pending;
         QString matchedTrackId;
+        QString suggestion; // "Artist \u2013 Title" of the library track that is meant (or probably meant)
+        bool manual = false; // the DJ decided; the matcher leaves it alone
         QString clientKey; // memory only
     };
     [[nodiscard]] static QString normalized(const QString& text);
@@ -81,4 +88,5 @@ private:
     QString m_file;
     QTimer m_saveTimer;
     int m_nextId = 1;
+    int m_lastAcceptedId = 0;
 };

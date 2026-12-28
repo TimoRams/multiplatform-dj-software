@@ -3,6 +3,8 @@
 #include <QObject>
 #include <QString>
 
+#include "SongMatcher.h"
+
 #include <atomic>
 #include <memory>
 
@@ -26,15 +28,21 @@ public:
     [[nodiscard]] quint16 port() const { return m_port; }
 
     void setEventName(const QString& name);
+    // 0 = take every wish as typed, 1 = tell guests at once whether the song is in the library.
+    void setMode(int mode);
+    // The library as the page sees it. Swapped as a whole, so the server thread never waits for the GUI thread.
+    void setIndex(std::shared_ptr<const SongIndex> index) { m_index.store(std::move(index)); }
+    [[nodiscard]] std::shared_ptr<const SongIndex> index() const { return m_index.load(); }
     void setClosedMessage(const QString& message);
 
 signals:
     // Emitted on the server thread; receivers on the GUI thread get it as a queued call.
-    void wishReceived(const QString& text, const QString& name, const QString& client);
+    void wishReceived(const QString& text, const QString& name, const QString& client, const QString& trackId);
 
 private:
     std::unique_ptr<QThread> m_thread;
     SongRequestServerWorker* m_worker = nullptr;
     std::atomic<bool> m_running{false};
+    std::atomic<std::shared_ptr<const SongIndex>> m_index;
     quint16 m_port = 0;
 };

@@ -1538,6 +1538,28 @@ bool LibraryDatabase::isFavorite(const QString& trackId) const
     return q.next();
 }
 
+std::vector<std::array<QString, 3>> LibraryDatabase::trackTitleList() const
+{
+    std::vector<std::array<QString, 3>> rows;
+    if (!m_db.isOpen())
+        return rows;
+    QSqlQuery q(m_db);
+    if (!q.exec("SELECT t.id, COALESCE(t.title,''), COALESCE(t.artist,''),"
+                " COALESCE((SELECT file_path FROM Locations WHERE track_id = t.id LIMIT 1),'') FROM Tracks t")) {
+        qWarning() << "[LibraryDatabase] trackTitleList:" << q.lastError().text();
+        return rows;
+    }
+    while (q.next()) {
+        QString title = q.value(1).toString();
+        if (title.trimmed().isEmpty()) {
+            // Untagged files are found by their file name.
+            title = QFileInfo(q.value(3).toString()).completeBaseName();
+        }
+        rows.push_back({q.value(0).toString(), title, q.value(2).toString()});
+    }
+    return rows;
+}
+
 QVariantList LibraryDatabase::getFavoriteTracks() const
 {
     if (!m_db.isOpen())

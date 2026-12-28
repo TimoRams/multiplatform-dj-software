@@ -4,6 +4,8 @@
 #include <QObject>
 #include <QString>
 #include <QSqlDatabase>
+#include <array>
+#include <vector>
 #include <QTimer>
 #include <QVariantList>
 #include <QHash>
@@ -157,6 +159,8 @@ public:
     Q_INVOKABLE bool removeFromFavorites(const QString& trackId);
     Q_INVOKABLE bool isFavorite(const QString& trackId) const;
     Q_INVOKABLE QVariantList getFavoriteTracks() const;
+    // Id, title, artist of every track (title falls back to the file name): the index of the request page.
+    [[nodiscard]] std::vector<std::array<QString, 3>> trackTitleList() const;
 
     // ── Prepare Crate ──────────────────────────────────────────────────────
     Q_INVOKABLE bool addToPrepareCrate(const QString& trackId);
