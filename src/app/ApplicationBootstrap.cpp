@@ -1467,6 +1467,9 @@ int runApplication(int argc, char *argv[])
                 runtime.rootObjectForStartup->setProperty("startupReady", true);
             if (terminalMode && !startupCloseSmoke && runtime.rootObjectForStartup) {
                 runtime.rootObjectForStartup->setProperty("headless", true);
+                // The terminal is a performance surface: EQ, filter and effects are live from the start,
+                // whatever workspace (library or performance) the window was last left in.
+                QMetaObject::invokeMethod(runtime.rootObjectForStartup, "selectWorkspace", Q_ARG(QVariant, QVariant(QStringLiteral("performance"))));
                 if (runtime.libraryTableModel)
                     runtime.libraryTableModel->refresh();
                 TerminalUiServices services;
@@ -2862,6 +2865,36 @@ int runApplication(int argc, char *argv[])
                                 // Wheel over the crossfader
                                 tui.feedInput(QStringLiteral("\x1b[<65;%1;%2M").arg(cross.x() + 11).arg(cross.y() + 2).toUtf8());
                                 if (!(runtime.parameterStore->getParameter(QStringLiteral("crossfader")) < 0.49f)) { fail("wheel did not move the crossfader"); return; }
+                                // Mixer: a click on the HI slider reaches the engine of the deck
+                                {
+                                    const QPoint hi = tui.find(QStringLiteral("HI "));
+                                    const double eqBefore = deckOne->property("eqHigh").toDouble();
+                                    sgrClick(hi.x() + 8, hi.y());
+                                    if (std::abs(deckOne->property("eqHigh").toDouble() - eqBefore) < 0.05) { fail("the HI slider did not change the EQ of deck 1"); return; }
+                                    sgrClick(hi.x() + 8, hi.y(), 2);
+                                    if (std::abs(deckOne->property("eqHigh").toDouble()) > 0.05) { fail("right click did not reset the HI EQ"); return; }
+                                }
+                                // Beat FX: ON puts the effect on something and switches the unit on, OFF switches it off again
+                                {
+                                    FxManager* fx = runtime.fxManager.get();
+                                    const QPoint fxOn = tui.find(QStringLiteral("FX OFF"));
+                                    if (fxOn.x() < 0) { fail("no FX OFF button"); return; }
+                                    sgrClick(fxOn.x() + 2, fxOn.y());
+                                    if (!fx->unitEnabled(1) || fx->property("effectType1").toString() == QLatin1String("---")
+                                        || !(fx->property("masterFxUnit").toInt() == 1 || fx->property("deck1A").toBool() || fx->property("deck1B").toBool())) {
+                                        fail("FX ON in the terminal did not start a routed effect"); return;
+                                    }
+                                    const QString before = fx->property("effectType1").toString();
+                                    // The effect row sits right above the ON button; its ▶ is the last character of the row's buttons.
+                                    const int effectRow = fxOn.y() - 1;
+                                    const int nextColumn = tui.frameText().at(effectRow).lastIndexOf(QChar(0x25B6));
+                                    if (nextColumn < 0) { fail("no next-effect button"); return; }
+                                    sgrClick(nextColumn, effectRow);
+                                    if (fx->property("effectType1").toString() == before) { fail("the next-effect button did not change the effect"); return; }
+                                    const QPoint fxOff = tui.find(QStringLiteral("FX ON"));
+                                    sgrClick(fxOff.x() + 2, fxOff.y());
+                                    if (fx->unitEnabled(1)) { fail("FX OFF in the terminal did not switch the effect off"); return; }
+                                }
                                 // Pad mode and keyboard
                                 const QPoint loopMode = tui.find(QStringLiteral("JUMP"));
                                 sgrClick(loopMode.x() + 2, loopMode.y());
@@ -2897,7 +2930,7 @@ int runApplication(int argc, char *argv[])
                                 // A big terminal: everything still fits and still reacts
                                 tui.setFixedSize(220, 64);
                                 tui.renderFrame();
-                                for (const char* label : {"DECK 1", "DECK 2", "MIXER", "BEAT FX", "TURNTABLE", "KEYLOCK", "DELETE"})
+                                for (const char* label : {"DECK 1", "DECK 2", "MIXER", "BEAT FX", "PLATTER", "KEYLOCK", "DELETE"})
                                     if (tui.find(QString::fromLatin1(label)).x() < 0) { fail(label); return; }
                                 const QPoint bigKey = tui.find(QStringLiteral("KEYLOCK"));
                                 const bool bigBefore = deckOne->property("keylock").toBool();

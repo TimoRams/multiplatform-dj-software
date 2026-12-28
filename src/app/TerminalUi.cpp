@@ -9,6 +9,7 @@
 #include "domain/TrackData.h"
 #include "library/LibraryTableModel.h"
 
+#include <QColor>
 #include <QDateTime>
 #include <QFile>
 #include <QSocketNotifier>
@@ -48,6 +49,20 @@ const int kRates[] = {44100, 48000, 88200, 96000};
 const int kBuffers[] = {64, 128, 256, 512, 1024, 2048};
 const double kRanges[] = {6, 8, 10, 16, 25, 50};
 const int kWaveSeconds[] = {4, 6, 8, 12, 16, 24, 32, 48, 64};
+
+// The nearest colour of the 256-colour palette for a "#rrggbb" cue colour; `fallback` when it cannot be read.
+int xtermColor(const QString& name, int fallback)
+{
+    const QColor c(name);
+    if (!c.isValid())
+        return fallback;
+    // Lift dark colours a little: a dark blue cue would vanish on the dark background.
+    const auto level = [](int v) { return v < 48 ? 0 : v < 115 ? 1 : (v - 35) / 40; };
+    const int r = level(c.red()), g = level(c.green()), b = level(c.blue());
+    if (r == g && g == b && c.saturation() < 30)       // greys use the grey ramp
+        return 232 + std::clamp(c.lightness() * 24 / 256, 0, 23);
+    return 16 + 36 * std::min(r, 5) + 6 * std::min(g, 5) + std::min(b, 5);
+}
 
 QString clipText(const QString& s, int width)
 {
@@ -636,15 +651,14 @@ void TerminalUi::drawDeck(int index, int x, int w, int top)
     row += waveRows;
     // Hot cue markers and progress bar
     const QVariantList cues = d->property("hotCues").toList();
-    QString markers(inner, QLatin1Char(' '));
     for (const QVariant& c : cues) {
         const QVariantMap cue = c.toMap();
         if (!cue.value(QStringLiteral("set")).toBool() || duration <= 0)
             continue;
         const int pos = std::clamp(static_cast<int>(cue.value(QStringLiteral("positionSec")).toDouble() / duration * (inner - 1)), 0, inner - 1);
-        markers[pos] = QChar(u'1' + cue.value(QStringLiteral("index")).toInt());
+        put(left + pos, row, QString(QChar(u'1' + cue.value(QStringLiteral("index")).toInt())), 16,
+            xtermColor(cue.value(QStringLiteral("color")).toString(), 220), true);
     }
-    put(left, row, markers, 220);
     ++row;
     const int filled = static_cast<int>(progress * inner);
     const bool loopSet = d->property("loopInSet").toBool();
@@ -675,20 +689,10 @@ void TerminalUi::drawDeck(int index, int x, int w, int top)
     for (int i = 0; i < 4; ++i)
         put(left + i * 2, row, QString(QChar(playing && i == beat ? 0x25CF : 0x25CB)), playing && i == beat ? (i == 0 ? 196 : color) : kLine, -1, true);
     put(left + 9, row, QStringLiteral("BEAT"), kDim);
-    const auto lamp = [&](int col, int line, const QString& text, bool on, int fg) {
-        const int lx = left + col * (infoW / 2 + 1);
-        put(lx, row + 2 + line, QString(QChar(on ? 0x25CF : 0x25CB)), on ? fg : kLine, -1, true);
-        put(lx + 2, row + 2 + line, text, on ? 252 : kDim, -1, on);
-    };
-    lamp(0, 0, QStringLiteral("PLAY"), playing, 46);
-    lamp(1, 0, QStringLiteral("SYNC"), d->property("syncEnabled").toBool(), 51);
-    lamp(0, 1, QStringLiteral("MASTER"), d->property("syncMaster").toBool(), 220);
-    lamp(1, 1, QStringLiteral("LOOP"), d->property("loopActive").toBool(), 46);
-    lamp(0, 2, QStringLiteral("SLIP"), d->property("slipActive").toBool(), 213);
-    lamp(1, 2, QStringLiteral("KEY LOCK"), d->property("keylock").toBool(), 220);
-    lamp(0, 3, QStringLiteral("QUANT"), d->property("quantizeEnabled").toBool(), 120);
-    lamp(1, 3, QStringLiteral("CUE PFL"), d->property("cueEnabled").toBool(), 220);
-    button(QStringLiteral("style%1").arg(index), left, row + 6, infoW, m_platterStyle == 0 ? QStringLiteral("TURNTABLE: VINYL") : QStringLiteral("TURNTABLE: CDJ"),
+    // State lives on the buttons below (PLAY, SYNC, KEYLOCK, ...): no second set of lamps here.
+    button(QStringLiteral("master%1").arg(index), left, row + 2, infoW, QStringLiteral("SYNC MASTER"), d->property("syncMaster").toBool(), 220,
+           [d] { d->makeSyncMaster(); });
+    button(QStringLiteral("style%1").arg(index), left, row + 4, infoW, m_platterStyle == 0 ? QStringLiteral("PLATTER: VINYL") : QStringLiteral("PLATTER: CDJ"),
            false, color, [this] { m_platterStyle = 1 - m_platterStyle; });
     drawPlatter(index, platterX, row, kPlatterW, kPlatterH, color, progress);
     addHit(QStringLiteral("platter%1").arg(index), QRect(platterX, row, kPlatterW, kPlatterH), [d, this, index](int, int, Act act) {
@@ -718,13 +722,17 @@ void TerminalUi::drawDeck(int index, int x, int w, int top)
     button(QStringLiteral("quant%1").arg(index), colX(3, 2), row, colW(3, 2), QStringLiteral("QUANTIZE"), d->property("quantizeEnabled").toBool(), 120,
            [d] { d->setQuantizeEnabled(!d->property("quantizeEnabled").toBool()); });
     ++row;
-    button(QStringLiteral("lin%1").arg(index), colX(3, 0), row, colW(3, 0), QStringLiteral("LOOP IN"), false, 46, [d] { d->setLoopIn(); });
-    button(QStringLiteral("lout%1").arg(index), colX(3, 1), row, colW(3, 1), QStringLiteral("LOOP OUT"), false, 46, [d] { d->setLoopOut(); });
-    button(QStringLiteral("l4%1").arg(index), colX(3, 2), row, colW(3, 2), QStringLiteral("4 BEAT LOOP"), loopActive, 46, [d] { d->toggleLoop4Beats(); });
-    ++row;
-    button(QStringLiteral("lhalf%1").arg(index), colX(3, 0), row, colW(3, 0), QStringLiteral("LOOP \u00BD"), false, 46, [d] { d->halveLoopLength(); });
-    button(QStringLiteral("ldbl%1").arg(index), colX(3, 1), row, colW(3, 1), QStringLiteral("LOOP \u00D72"), false, 46, [d] { d->doubleLoopLength(); });
-    button(QStringLiteral("lexit%1").arg(index), colX(3, 2), row, colW(3, 2), loopActive ? QStringLiteral("EXIT LOOP") : QStringLiteral("RELOOP"), false, 46,
+    const int loopCols = inner >= 50 ? 6 : 3;
+    const auto loopX = [&](int i) { return colX(loopCols, i % loopCols); };
+    const auto loopW = [&](int i) { return colW(loopCols, i % loopCols); };
+    const bool wide = loopCols == 6;
+    button(QStringLiteral("lin%1").arg(index), loopX(0), row, loopW(0), QStringLiteral("LOOP IN"), false, 46, [d] { d->setLoopIn(); });
+    button(QStringLiteral("lout%1").arg(index), loopX(1), row, loopW(1), QStringLiteral("LOOP OUT"), false, 46, [d] { d->setLoopOut(); });
+    button(QStringLiteral("l4%1").arg(index), loopX(2), row, loopW(2), wide ? QStringLiteral("4 BEAT") : QStringLiteral("4 BEAT LOOP"), loopActive, 46, [d] { d->toggleLoop4Beats(); });
+    if (!wide) ++row;
+    button(QStringLiteral("lhalf%1").arg(index), loopX(3), row, loopW(3), QStringLiteral("LOOP \u00BD"), false, 46, [d] { d->halveLoopLength(); });
+    button(QStringLiteral("ldbl%1").arg(index), loopX(4), row, loopW(4), QStringLiteral("LOOP \u00D72"), false, 46, [d] { d->doubleLoopLength(); });
+    button(QStringLiteral("lexit%1").arg(index), loopX(5), row, loopW(5), loopActive ? QStringLiteral("EXIT") : QStringLiteral("RELOOP"), false, 46,
            [d, loopActive] { if (loopActive) d->deactivateLoop(); else d->reactivateLoop(); });
     row += 2;
 
@@ -749,6 +757,8 @@ void TerminalUi::drawDeck(int index, int x, int w, int top)
             const QVariantMap cue = pad < cues.size() ? cues.at(pad).toMap() : QVariantMap{};
             lit = cue.value(QStringLiteral("set")).toBool();
             label = lit ? QStringLiteral("CUE %1").arg(pad + 1) : QStringLiteral("+");
+            if (lit)
+                padColor = xtermColor(cue.value(QStringLiteral("color")).toString(), color);
             if (m_deleteMode[si])
                 padColor = 196;
             break;
@@ -977,7 +987,7 @@ void TerminalUi::drawWaveform(int index, int x, int y, int w, int h, int color)
             cell.fg = static_cast<std::int16_t>(bright ? fg : fgDim);
         }
     }
-    // Hot cues on the top row, as numbers in the colour of the deck
+    // Hot cues on the top row, as numbers on the colour of the cue
     const QVariantList cues = d->property("hotCues").toList();
     for (const QVariant& c : cues) {
         const QVariantMap cue = c.toMap();
@@ -986,7 +996,8 @@ void TerminalUi::drawWaveform(int index, int x, int y, int w, int h, int color)
         const double at = cue.value(QStringLiteral("positionSec")).toDouble();
         const int col = static_cast<int>((at - startSec) / perColumn);
         if (col >= 0 && col < w)
-            put(x + col, y + h - 1, QString(QChar(u'1' + cue.value(QStringLiteral("index")).toInt())), 16, 220, true);
+            put(x + col, y + h - 1, QString(QChar(u'1' + cue.value(QStringLiteral("index")).toInt())), 16,
+                xtermColor(cue.value(QStringLiteral("color")).toString(), 220), true);
     }
     finish();
     // Click or drag jumps; the wheel zooms
@@ -1140,7 +1151,7 @@ void TerminalUi::drawMixer(int x, int w, int top)
         ++row;
     }
     ++row;
-    // Beat FX
+    // Beat FX: pick an effect, route it, switch it on, choose the beat length and the amount.
     hline(x, row, w);
     put(left, row, QStringLiteral(" BEAT FX "), 213, -1, true);
     ++row;
@@ -1152,27 +1163,57 @@ void TerminalUi::drawMixer(int x, int w, int top)
     const QString current = fx->property("effectType1").toString();
     if (kFxNames.contains(current))
         m_fxIndex = static_cast<int>(kFxNames.indexOf(current));
-    const auto setFx = [fx](const QString& name) { fx->setProperty("effectType1", name); };
-    button(QStringLiteral("fxprev"), left, row, 3, QStringLiteral("\u25C0"), false, 213,
-           [this, setFx] { m_fxIndex = (m_fxIndex + static_cast<int>(kFxNames.size()) - 1) % static_cast<int>(kFxNames.size()); setFx(kFxNames.at(m_fxIndex)); });
-    put(left + 4, row, clipText(current.isEmpty() ? kFxNames.at(m_fxIndex) : current, w - 12), 231, -1, true);
-    button(QStringLiteral("fxnext"), left + w - 8, row, 3, QStringLiteral("\u25B6"), false, 213,
-           [this, setFx] { m_fxIndex = (m_fxIndex + 1) % static_cast<int>(kFxNames.size()); setFx(kFxNames.at(m_fxIndex)); });
+    const int fxCount = static_cast<int>(kFxNames.size());
+    const auto pickFx = [this, fx, fxCount](int step) {
+        m_fxIndex = (m_fxIndex + fxCount + step) % fxCount;
+        fx->setEffectType(1, kFxNames.at(m_fxIndex));
+    };
+    button(QStringLiteral("fxprev"), left, row, 3, QStringLiteral("\u25C0"), false, 213, [pickFx] { pickFx(-1); });
+    put(left + 4, row, clipText(current.isEmpty() || current == QLatin1String("---") ? kFxNames.at(m_fxIndex) : current, w - 12), 231, -1, true);
+    button(QStringLiteral("fxnext"), left + w - 8, row, 3, QStringLiteral("\u25B6"), false, 213, [pickFx] { pickFx(1); });
     ++row;
+    const bool on = fx->property("enabled1").toBool();
+    const bool onMaster = fx->property("masterFxUnit").toInt() == 1;
     const bool fx1 = fx->property("deck1A").toBool();
     const bool fx2 = fx->property("deck1B").toBool();
-    button(QStringLiteral("fxon"), left, row, 8, (fx1 || fx2) ? QStringLiteral("FX ON") : QStringLiteral("FX OFF"), fx1 || fx2, 213,
-           [fx, fx1, fx2] {
-               const bool on = !(fx1 || fx2);
-               fx->setProperty("deck1A", on);
-               fx->setProperty("deck1B", on);
+    const auto routed = [onMaster, fx1, fx2] { return onMaster || fx1 || fx2; };
+    // The effect only sounds when it is on AND sits on something: switching it on without a route puts it on the whole mix.
+    button(QStringLiteral("fxon"), left, row, 8, on ? QStringLiteral("FX ON") : QStringLiteral("FX OFF"), on, 213,
+           [this, fx, on, routed] {
+               if (!on && !routed()) fx->setMasterAssignment(1, true);
+               if (!on && (fx->property("effectType1").toString().isEmpty() || fx->property("effectType1").toString() == QLatin1String("---")))
+                   fx->setEffectType(1, kFxNames.at(m_fxIndex));
+               fx->setUnitEnabled(1, !on);
            });
-    button(QStringLiteral("fxd1"), left + 9, row, 5, QStringLiteral("D1"), fx1, kDeckColor[0], [fx, fx1] { fx->setProperty("deck1A", !fx1); });
-    button(QStringLiteral("fxd2"), left + 15, row, 5, QStringLiteral("D2"), fx2, kDeckColor[1], [fx, fx2] { fx->setProperty("deck1B", !fx2); });
+    button(QStringLiteral("fxmaster"), left + 9, row, 8, QStringLiteral("MASTER"), onMaster, 220,
+           [fx, onMaster] { fx->setMasterAssignment(1, !onMaster); });
+    button(QStringLiteral("fxd1"), left + 18, row, 4, QStringLiteral("D1"), fx1, kDeckColor[0], [fx, fx1] { fx->setDeckAssignment(1, 1, !fx1); });
+    button(QStringLiteral("fxd2"), left + 23, row, 4, QStringLiteral("D2"), fx2, kDeckColor[1], [fx, fx2] { fx->setDeckAssignment(1, 2, !fx2); });
     ++row;
+    // Beat length of the timed effects
+    const QVariantList divisions = fx->beatDivisionOptions(fx->property("effectType1").toString());
+    if (!divisions.isEmpty()) {
+        const float currentDiv = fx->property("beatDiv1").toFloat();
+        std::vector<int> picks;
+        for (int i = 0; i < divisions.size(); ++i) {
+            const float v = divisions.at(i).toMap().value(QStringLiteral("value")).toFloat();
+            if (v > 0 && (v == 0.125f || v == 0.25f || v == 0.5f || v == 1.f || v == 2.f || v == 4.f))
+                picks.push_back(i);
+        }
+        const int n = static_cast<int>(picks.size());
+        for (int i = 0; i < n; ++i) {
+            const QVariantMap option = divisions.at(picks[static_cast<std::size_t>(i)]).toMap();
+            const float v = option.value(QStringLiteral("value")).toFloat();
+            const int bx = left + (w - 2) * i / n;
+            const int bw = (w - 2) * (i + 1) / n - (w - 2) * i / n - 1;
+            button(QStringLiteral("fxdiv%1").arg(i), bx, row, bw, option.value(QStringLiteral("label")).toString(), std::abs(currentDiv - v) < 1e-4f, 213,
+                   [fx, v] { fx->setSyncEnabled(1, true); fx->setBeatDivision(1, v); });
+        }
+        ++row;
+    }
     put(left, row, QStringLiteral("LEVEL"), kDim);
     slider(QStringLiteral("fxlevel"), left + 7, row, w - 10, fx->property("wetDry1").toDouble(), 213,
-           [fx](double v) { fx->setProperty("wetDry1", static_cast<float>(v)); }, 0.5);
+           [fx](double v) { fx->setWetDry(1, static_cast<float>(v)); }, 0.5);
 }
 
 void TerminalUi::drawLibrary()
