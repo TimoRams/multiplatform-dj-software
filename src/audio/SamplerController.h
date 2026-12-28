@@ -105,7 +105,8 @@ public:
     Q_INVOKABLE QVariantList motionLane(int param) const;   // 64 values of the shown pattern, -1 = empty
     Q_INVOKABLE void clearMotion(int param = -1);
     // Sound of one pad of the shown bank. key: level (0-1.25), pitch (-12..12 st), pan (-1..1),
-    // filter (-1 low-pass .. 1 high-pass), decay (0..1).
+    // filter (-1 low-pass .. 1 high-pass), reso (0..1), decay (0..1),
+    // fx (0 off, 1 drive, 2 crush, 3 ring, 4 delay), fxAmount (0..1).
     Q_INVOKABLE QVariantMap partSound(int pad) const;
     Q_INVOKABLE void setPartParam(int pad, const QString& key, double value);
     Q_INVOKABLE void resetPart(int pad);

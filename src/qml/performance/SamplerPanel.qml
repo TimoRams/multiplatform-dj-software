@@ -13,7 +13,6 @@ Rectangle {
     property bool sequencerMode: false
     // The first view is play, tempo, length, clear and the step grid. MORE adds swing, copy, velocity,
     // step locks, motion, auto fill and rolls.
-    property bool lockEditorOpen: false
     signal closeRequested()
     color: UiTheme.panel
     radius: 0
@@ -121,15 +120,22 @@ Rectangle {
             RowLayout {
                 id: samplerControls
                 Layout.fillWidth: true
-                visible: !root.sequencerMode
                 spacing: UiTheme.px(10)
                 Text { text: "LEVEL"; color: UiTheme.textSecondary; font.pixelSize: 12 }
                 Slider {
+                    id: gainSlider
                     objectName: "samplerGain"
                     Layout.fillWidth: true; Layout.maximumWidth: 280; Layout.minimumWidth: 72
                     from: 0; to: 1.5
-                    value: root.controller ? root.controller.gain : 0.72
-                    onMoved: if (root.controller) root.controller.gain = value
+                    defaultValue: 0.72
+                    // The shared slider does not send `moved`; follow the drag like the swing slider does.
+                    onValueChanged: if ((dragActive || !enabled) && root.controller) root.controller.gain = value
+                    Binding {
+                        target: gainSlider; property: "value"
+                        value: root.controller ? root.controller.gain : 0.72
+                        when: !gainSlider.dragActive
+                        restoreMode: Binding.RestoreNone
+                    }
                 }
                 Text { text: Math.round((root.controller ? root.controller.gain : 0.72) * 100) + "%"; color: UiTheme.textPrimary; Layout.preferredWidth: 44; font.pixelSize: 12 }
                 Text {
@@ -177,10 +183,9 @@ Rectangle {
                         font.pixelSize: 12
                         elide: Text.ElideRight
                     }
-                    Text { visible: root.lockEditorOpen; text: "SWING"; color: UiTheme.textSecondary; font.pixelSize: 12 }
+                    Text { text: "SWING"; color: UiTheme.textSecondary; font.pixelSize: 12 }
                     Slider {
                         id: swingSlider
-                        visible: root.lockEditorOpen
                         objectName: "samplerSequencerSwing"
                         Layout.preferredWidth: UiTheme.px(140)
                         Layout.minimumWidth: UiTheme.px(60)
@@ -195,24 +200,13 @@ Rectangle {
                         }
                     }
                     Text {
-                        visible: root.lockEditorOpen
                         text: Math.round((root.controller ? root.controller.sequencerSwing : 0) * 100) + "%"
                         color: UiTheme.textPrimary
                         font.family: UiTheme.numericFontFamily
                         Layout.preferredWidth: UiTheme.px(36)
                     }
                     Button {
-                        objectName: "samplerLockEditorToggle"
-                        touchTarget: true
-                        text: root.lockEditorOpen ? "LESS" : "MORE"
-                        checked: root.lockEditorOpen
-                        onClicked: root.lockEditorOpen = !root.lockEditorOpen
-                        ToolTip.visible: hovered
-                        ToolTip.text: "Swing, copy, velocity, step locks, motion, auto fill and rolls"
-                    }
-                    Button {
                         objectName: "samplerSequencerCopy"
-                        visible: root.lockEditorOpen
                         touchTarget: true
                         text: "COPY"
                         onClicked: {
@@ -259,238 +253,6 @@ Rectangle {
                         onValueModified: if (root.controller) root.controller.internalBpm = value
                         ToolTip.visible: hovered
                         ToolTip.text: "Internal tempo. Deck/Link tempo takes priority while synchronized."
-                    }
-                }
-                RowLayout {
-                    visible: root.lockEditorOpen
-                    Layout.fillWidth: true
-                    Text {
-                        text: "VELOCITY · PAD " + (root.velocityTrack + 1) + " / STEP " + (root.velocityStep + 1)
-                        color: UiTheme.textSecondary; font.pixelSize: 11
-                    }
-                    Slider {
-                        id: velocitySlider
-                        objectName: "samplerSequencerVelocity"
-                        Layout.fillWidth: true
-                        Layout.maximumWidth: UiTheme.px(280)
-                        Layout.minimumHeight: UiTheme.touchTarget
-                        from: 1; to: 127; stepSize: 1
-                        defaultValue: 127
-                        onValueChanged: if ((dragActive || !enabled) && root.controller)
-                            root.controller.setSequencerVelocity(root.velocityTrack, root.velocityStep, Math.round(value))
-                        Binding {
-                            target: velocitySlider; property: "value"
-                            value: (root.sequenceSteps[root.velocityTrack] || [])[root.velocityStep] || 127
-                            when: !velocitySlider.dragActive
-                            restoreMode: Binding.RestoreNone
-                        }
-                    }
-                    Text { text: Math.round(velocitySlider.value); color: UiTheme.textPrimary; font.pixelSize: 11 }
-                    Item { Layout.fillWidth: true }
-                }
-                // Parameter locks of the selected step (Electribe style)
-                Flow {
-                    visible: root.lockEditorOpen
-                    Layout.fillWidth: true
-                    spacing: UiTheme.px(8)
-                    Text {
-                        text: "STEP LOCKS · PAD " + (root.velocityTrack + 1) + " / STEP " + (root.velocityStep + 1)
-                        color: UiTheme.textSecondary; font.pixelSize: 11
-                    }
-                    Text { text: "CHANCE"; color: UiTheme.textSecondary; font.pixelSize: 11 }
-                    Slider {
-                        id: chanceSlider
-                        objectName: "samplerLockProbability"
-                        width: UiTheme.px(110)
-                        height: UiTheme.touchTarget
-                        from: 0; to: 100; stepSize: 5
-                        defaultValue: 100
-                        onMoved: if (root.controller) root.controller.setStepLock(root.velocityTrack, root.velocityStep, "probability", Math.round(value))
-                        Binding { target: chanceSlider; property: "value"; value: root.stepLock.probability === undefined ? 100 : root.stepLock.probability
-                                  when: !chanceSlider.pressed; restoreMode: Binding.RestoreNone }
-                    }
-                    Text { text: Math.round(chanceSlider.value) + "%"; color: UiTheme.textPrimary; font.pixelSize: 11; width: UiTheme.px(34) }
-                    Text { text: "PITCH"; color: UiTheme.textSecondary; font.pixelSize: 11 }
-                    Slider {
-                        id: pitchSlider
-                        objectName: "samplerLockPitch"
-                        width: UiTheme.px(110)
-                        height: UiTheme.touchTarget
-                        from: -24; to: 24; stepSize: 1
-                        defaultValue: 0
-                        onMoved: if (root.controller) root.controller.setStepLock(root.velocityTrack, root.velocityStep, "pitch", Math.round(value))
-                        Binding { target: pitchSlider; property: "value"; value: root.stepLock.pitch === undefined ? 0 : root.stepLock.pitch
-                                  when: !pitchSlider.pressed; restoreMode: Binding.RestoreNone }
-                        ToolTip.visible: hovered
-                        ToolTip.text: "Semitones. Works on one-shots; synced loops keep their pitch."
-                    }
-                    Text { text: (pitchSlider.value > 0 ? "+" : "") + Math.round(pitchSlider.value) + " st"; color: UiTheme.textPrimary; font.pixelSize: 11; width: UiTheme.px(42) }
-                    Text { text: "GATE"; color: UiTheme.textSecondary; font.pixelSize: 11 }
-                    ComboBox {
-                        objectName: "samplerLockGate"
-                        readonly property var values: [0, 1, 2, 4, 8, 16]
-                        model: ["FULL", "1/16", "1/8", "1/4", "1/2", "1 BAR"]
-                        currentIndex: Math.max(0, values.indexOf(root.stepLock.gate === undefined ? 0 : root.stepLock.gate))
-                        onActivated: index => { if (root.controller) root.controller.setStepLock(root.velocityTrack, root.velocityStep, "gate", values[index]) }
-                        ToolTip.visible: hovered
-                        ToolTip.text: "How long the hit sounds before it is cut"
-                    }
-                    Text { text: "RATCHET"; color: UiTheme.textSecondary; font.pixelSize: 11 }
-                    Repeater {
-                        model: 4
-                        Button {
-                            required property int index
-                            objectName: "samplerLockRatchet" + (index + 1)
-                            touchTarget: true
-                            text: (index + 1) + "x"
-                            checked: (root.stepLock.ratchet === undefined ? 1 : root.stepLock.ratchet) === index + 1
-                            onClicked: if (root.controller) root.controller.setStepLock(root.velocityTrack, root.velocityStep, "ratchet", index + 1)
-                        }
-                    }
-                    Button {
-                        objectName: "samplerLockReset"
-                        touchTarget: true
-                        text: "RESET"
-                        onClicked: if (root.controller) root.controller.clearStepLock(root.velocityTrack, root.velocityStep)
-                    }
-                }
-                // Motion sequence: record knob moves over the pattern
-                Flow {
-                    visible: root.lockEditorOpen
-                    Layout.fillWidth: true
-                    spacing: UiTheme.px(8)
-                    Button {
-                        objectName: "samplerMotionRecord"
-                        touchTarget: true
-                        text: "MOTION REC"
-                        checked: !!root.controller && root.controller.motionRecording
-                        accentColor: UiTheme.error
-                        onClicked: if (root.controller) root.controller.motionRecording = !root.controller.motionRecording
-                        ToolTip.visible: hovered
-                        ToolTip.text: "While the pattern runs, whatever knob you hold is recorded into the pattern"
-                    }
-                    Repeater {
-                        model: [{ name: "FILTER", neutral: 0.5, tip: "Left = low-pass, right = high-pass" },
-                                { name: "PITCH", neutral: 0.5, tip: "Bends one-shots by up to +-12 semitones" },
-                                { name: "LEVEL", neutral: 1.0, tip: "Volume of the whole sampler" }]
-                        RowLayout {
-                            id: motionKnob
-                            required property var modelData
-                            required property int index
-                            spacing: UiTheme.px(4)
-                            readonly property var lane: root.motionLanes[index] || []
-                            Text { text: modelData.name; color: UiTheme.textSecondary; font.pixelSize: 11 }
-                            Slider {
-                                id: motionSlider
-                                objectName: "samplerMotion" + motionKnob.index
-                                Layout.preferredWidth: UiTheme.px(110)
-                                Layout.minimumHeight: UiTheme.touchTarget
-                                from: 0; to: 1
-                                defaultValue: motionKnob.modelData.neutral
-                                onPressedChanged: {
-                                    if (!root.controller) return
-                                    root.controller.setMotionKnob(motionKnob.index, value, pressed)
-                                }
-                                onMoved: if (root.controller) root.controller.setMotionKnob(motionKnob.index, value, true)
-                                Binding { target: motionSlider; property: "value"; value: root.motionValues[motionKnob.index]
-                                          when: !motionSlider.pressed; restoreMode: Binding.RestoreNone }
-                                ToolTip.visible: hovered; ToolTip.text: motionKnob.modelData.tip
-                            }
-                            // The recorded lane of the shown page: one bar per step.
-                            Row {
-                                objectName: "samplerMotionLane" + motionKnob.index
-                                spacing: 1
-                                Repeater {
-                                    model: 16
-                                    Rectangle {
-                                        required property int index
-                                        readonly property int recorded: motionKnob.lane[root.sequencePage * 16 + index] === undefined
-                                            ? -1 : motionKnob.lane[root.sequencePage * 16 + index]
-                                        width: UiTheme.px(5); height: UiTheme.px(22)
-                                        color: UiTheme.panelDeep
-                                        Rectangle {
-                                            width: parent.width
-                                            height: parent.recorded < 0 ? 1 : Math.max(2, parent.height * parent.recorded / 254)
-                                            anchors.bottom: parent.bottom
-                                            color: parent.recorded < 0 ? UiTheme.borderSubtle : UiTheme.orange
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    Button {
-                        objectName: "samplerMotionClear"
-                        touchTarget: true
-                        text: "CLEAR MOTION"
-                        onClicked: if (root.controller) root.controller.clearMotion(-1)
-                    }
-                }
-                RowLayout {
-                    visible: root.lockEditorOpen
-                    Layout.fillWidth: true
-                    spacing: UiTheme.px(6)
-                    Rectangle {
-                        objectName: "samplerSequencerFillLed"
-                        readonly property bool active: root.sequenceRunning && !!root.controller
-                            && root.controller.sequencerFillActive
-                        implicitWidth: UiTheme.px(10); implicitHeight: UiTheme.px(10)
-                        radius: width / 2
-                        color: active ? UiTheme.orange : UiTheme.panelDeep
-                        border.color: active ? UiTheme.orange : UiTheme.borderSubtle
-                    }
-                    Text { text: "AUTO FILL"; color: UiTheme.textSecondary; font.pixelSize: 11 }
-                    ComboBox {
-                        objectName: "samplerSequencerFillEvery"
-                        model: ["OFF", "EVERY BAR", "2 BARS", "4 BARS", "8 BARS"]
-                        readonly property var values: [0, 1, 2, 4, 8]
-                        currentIndex: Math.max(0, values.indexOf(root.controller ? root.controller.sequencerFillEvery : 0))
-                        onActivated: index => { if (root.controller) root.controller.sequencerFillEvery = values[index] }
-                        ToolTip.visible: hovered
-                        ToolTip.text: "Adds extra hits to the last beat before every Nth downbeat. One-shot pads only."
-                    }
-                    Slider {
-                        id: fillDensitySlider
-                        objectName: "samplerSequencerFillDensity"
-                        Layout.preferredWidth: UiTheme.px(110)
-                        Layout.minimumWidth: UiTheme.px(50)
-                        from: 0; to: 100; stepSize: 1
-                        enabled: !!root.controller && root.controller.sequencerFillEvery > 0
-                        onMoved: if (root.controller) root.controller.sequencerFillDensity = Math.round(value)
-                        Binding {
-                            target: fillDensitySlider; property: "value"
-                            value: root.controller ? root.controller.sequencerFillDensity : 50
-                            when: !fillDensitySlider.pressed
-                            restoreMode: Binding.RestoreNone
-                        }
-                    }
-                    Text {
-                        text: Math.round(fillDensitySlider.value) + "%"
-                        color: UiTheme.textPrimary
-                        font.family: UiTheme.numericFontFamily
-                        Layout.preferredWidth: UiTheme.px(36)
-                    }
-                    Item { Layout.fillWidth: true }
-                    Text { text: "ROLL"; color: UiTheme.textSecondary; font.pixelSize: 11 }
-                    Repeater {
-                        model: [{ label: "1/16", steps: 1 }, { label: "1/8", steps: 2 },
-                                { label: "1/4", steps: 4 }, { label: "1/2", steps: 8 }]
-                        Button {
-                            required property var modelData
-                            objectName: "samplerSequencerRoll" + modelData.steps
-                            touchTarget: true
-                            text: modelData.label
-                            enabled: root.sequenceRunning
-                            checked: !!root.controller && root.controller.sequencerRoll === modelData.steps
-                            accentColor: UiTheme.orange
-                            onPressedChanged: {
-                                if (!root.controller) return
-                                if (pressed) root.controller.sequencerRoll = modelData.steps
-                                else if (root.controller.sequencerRoll === modelData.steps) root.controller.sequencerRoll = 0
-                            }
-                            ToolTip.visible: hovered
-                            ToolTip.text: "Hold to repeat the pattern from here; release to drop back in time"
-                        }
                     }
                 }
                 Local.PartKnobs {
@@ -614,9 +376,9 @@ Rectangle {
                 }
                 Text {
                     Layout.fillWidth: true
-                    text: "Each bank has an 8-track pattern with 1-4 bars. Select or hold a step to edit velocity and its locks (chance, pitch, gate, ratchet; a dot marks locked steps). "
-                        + "MOTION REC records the filter, pitch and level knobs you hold while the pattern runs. "
-                        + "Pattern and length changes wait for the current cycle to finish; selecting the running bank cancels NEXT. "
+                    text: "Each bank has an 8-track pattern with 1-4 bars. Tap steps to switch them on. "
+                        + "Select a pad name to shape its sound with the knobs above. "
+                        + "Pattern and length changes wait for the current cycle to finish. "
                         + "COPY replaces steps, length and mute/solo only, not samples."
                     color: UiTheme.textMuted
                     font.pixelSize: 11

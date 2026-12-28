@@ -6041,7 +6041,7 @@ bool samplerAndRecordingRuntimeTests(const std::string& header)
         QtObject {
             property int bank: 0
             property int selectedSlot: 0
-            property var selectedPart: ({level:1, pitch:0, pan:0, filter:0, decay:1, isDefault:true})
+            property var selectedPart: ({level:1, pitch:0, pan:0, filter:0, decay:1, reso:0, fx:0, fxAmount:0, isDefault:true})
             property var partCalls: []
             function setPartParam(pad, key, value) {
                 partCalls = partCalls.concat([[pad, key, value]])
@@ -6050,7 +6050,7 @@ bool samplerAndRecordingRuntimeTests(const std::string& header)
             }
             function resetPart(pad) {
                 partCalls = partCalls.concat([[pad, "reset", 0]])
-                selectedPart = {level:1, pitch:0, pan:0, filter:0, decay:1, isDefault:true}
+                selectedPart = {level:1, pitch:0, pan:0, filter:0, decay:1, reso:0, fx:0, fxAmount:0, isDefault:true}
             }
             property real gain: 0.72
             property bool cue: false
@@ -6244,50 +6244,40 @@ bool samplerAndRecordingRuntimeTests(const std::string& header)
     ok &= require(levelKnob && std::abs(levelKnob->property("value").toDouble() - 0.4) < 1e-6
                       && controller->property("partCalls").toList().size() == callsBefore,
                   "knobs follow the selected part without echoing the value back");
+    // One effect per pad: pick it, then the amount knob becomes available.
+    auto* amountKnob = findVisualItem(panelItem,"samplerPart_fxAmount");
+    ok &= require(amountKnob && !amountKnob->isEnabled(), "the effect amount is off while no effect is chosen");
+    ok &= clickItem(window,findVisualItem(panelItem,"samplerPartFx1"),"an effect can be chosen for the pad");
+    {
+        const auto calls = controller->property("partCalls").toList();
+        ok &= require(!calls.isEmpty() && calls.last().toList()[0].toInt() == 3
+                          && calls.last().toList()[1].toString() == "fx" && calls.last().toList()[2].toInt() == 1,
+                      "choosing an effect is sent for the selected pad");
+    }
+    ok &= require(amountKnob && amountKnob->isEnabled(), "the effect amount works once an effect is chosen");
     ok &= clickItem(window,findVisualItem(panelItem,"samplerPartReset"),"a part can be reset");
     ok &= require(controller->property("partCalls").toList().last().toList()[1].toString() == "reset",
                   "reset sends the neutral sound to the controller");
-    auto* velocity = findVisualItem(panelItem,"samplerSequencerVelocity");
-    ok &= require(!velocity || !velocity->isVisible(), "the first sequencer view hides velocity, locks and rolls");
-    panel->setProperty("lockEditorOpen", true); // MORE
-    QTest::qWait(60); // let the layout settle before pressing on the slider
-    velocity = findVisualItem(panelItem,"samplerSequencerVelocity");
-    ok &= require(velocity && velocity->isVisible(), "step velocity control is visible");
-    if (velocity) {
-        const QPoint start = velocity->mapToScene(velocity->boundingRect().center()).toPoint();
-        QTest::mousePress(&window,Qt::LeftButton,Qt::NoModifier,start);
-        QTest::mouseMove(&window,start - QPoint(40,0),20);
-        QTest::mouseRelease(&window,Qt::LeftButton,Qt::NoModifier,start - QPoint(40,0));
-        QCoreApplication::processEvents();
+    // The sequencer view is only what is needed: the removed expert controls are gone, not hidden.
+    ok &= require(!findVisualItem(panelItem,"samplerSequencerVelocity") && !findVisualItem(panelItem,"samplerSequencerRoll8")
+                      && !panel->findChild<QObject*>("samplerSequencerFillEvery")
+                      && !findVisualItem(panelItem,"samplerLockEditorToggle") && !findVisualItem(panelItem,"samplerMotionRecord"),
+                  "the sequencer view has no velocity, lock, motion, fill or roll controls");
+    // The sampler level can be set in the sequencer view, by dragging the slider.
+    {
+        auto* gainSlider = findVisualItem(panelItem,"samplerGain");
+        ok &= require(gainSlider && gainSlider->isVisible(), "the sampler level is available in the sequencer view");
+        if (gainSlider) {
+            const double before = controller->property("gain").toDouble();
+            const QPointF at = gainSlider->mapToScene(QPointF(gainSlider->width() * 0.5, gainSlider->height() / 2));
+            QTest::mousePress(&window,Qt::LeftButton,Qt::NoModifier,at.toPoint());
+            QTest::mouseMove(&window,(at - QPointF(gainSlider->width() * 0.3, 0)).toPoint(),20);
+            QTest::mouseRelease(&window,Qt::LeftButton,Qt::NoModifier,(at - QPointF(gainSlider->width() * 0.3, 0)).toPoint());
+            QCoreApplication::processEvents();
+            const double after = controller->property("gain").toDouble();
+            ok &= require(after < before - 0.1, "dragging the level slider changes the sampler level");
+        }
     }
-    ok &= require(controller->property("sequencerSteps").toList()[0].toList()[16].toInt() < 127,
-        "velocity slider edits the selected extended step");
-    for (const QSize size : {QSize(800,600),QSize(1280,800),QSize(1920,1080)}) {
-        window.resize(size); panelItem->setSize(QSizeF(size.width(),size.height()-48)); QCoreApplication::processEvents();
-        auto* roll = findVisualItem(panelItem,"samplerSequencerRoll8");
-        ok &= require(roll && roll->height() >= 44 && roll->mapRectToScene(roll->boundingRect()).right() <= size.width(),
-            "roll buttons keep touch targets and fit all workspace widths");
-    }
-    if (auto* roll = findVisualItem(panelItem,"samplerSequencerRoll2")) {
-        const QPoint centre = roll->mapToScene(roll->boundingRect().center()).toPoint();
-        QTest::mousePress(&window,Qt::LeftButton,Qt::NoModifier,centre);
-        QCoreApplication::processEvents();
-        ok &= require(controller->property("sequencerRoll").toInt() == 2, "holding a roll button engages the beat repeat");
-        QTest::mouseRelease(&window,Qt::LeftButton,Qt::NoModifier,centre);
-        QCoreApplication::processEvents();
-        ok &= require(controller->property("sequencerRoll").toInt() == 0, "releasing the roll button drops back into the pattern");
-    } else {
-        ok &= require(false, "roll buttons exist in the sequencer view");
-    }
-    auto* fillEvery = panel->findChild<QObject*>("samplerSequencerFillEvery");
-    ok &= require(fillEvery && QMetaObject::invokeMethod(fillEvery,"activated",Q_ARG(int,3)),
-        "auto-fill interval selector is reachable");
-    ok &= require(controller->property("sequencerFillEvery").toInt() == 4, "auto-fill interval maps to bars");
-    controller->setProperty("sequencerFillActive",true); QCoreApplication::processEvents();
-    auto* fillLed = findVisualItem(panelItem,"samplerSequencerFillLed");
-    ok &= require(fillLed && fillLed->property("active").toBool(), "fill indicator lights while the audio thread fills");
-    controller->setProperty("sequencerFillActive",false);
-    controller->setProperty("sequencerFillEvery",0);
     ok &= clickItem(window,findVisualItem(panelItem,"samplerSequencerMute0"),"track mute is reachable");
     ok &= clickItem(window,findVisualItem(panelItem,"samplerSequencerSolo0"),"track solo is reachable");
     ok &= require(controller->property("sequencerTracks").toList()[0].toMap()["muted"].toBool()

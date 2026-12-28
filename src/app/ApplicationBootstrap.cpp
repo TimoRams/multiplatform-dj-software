@@ -2780,7 +2780,7 @@ int runApplication(int argc, char *argv[])
                                 runtime.sampler->setStepLock(0, 8, QStringLiteral("probability"), 50);
                                 runtime.sampler->setStepLock(0, 12, QStringLiteral("pitch"), 7);
                                 if (auto* panel = window->findChild<QQuickItem*>(QStringLiteral("samplerPanel")))
-                                    { panel->setProperty("sequencerMode", true); panel->setProperty("lockEditorOpen", true); }
+                                    { panel->setProperty("sequencerMode", true); }
                                 capture(QStringLiteral("sampler-sequencer"));
                                 if (auto* panel = window->findChild<QQuickItem*>(QStringLiteral("samplerPanel")))
                                     panel->setProperty("sequencerMode", false);

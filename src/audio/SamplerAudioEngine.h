@@ -40,7 +40,13 @@ struct SamplerPartSound {
     float pan = 0;       // -1 left .. 1 right
     float filter = 0;    // -1 low-pass .. 0 off .. 1 high-pass
     float decay = 1;     // 1 = the whole sample, lower = shorter tail (one-shots)
-    bool isDefault() const noexcept { return level == 1 && pitch == 0 && pan == 0 && filter == 0 && decay == 1; }
+    float reso = 0;      // 0..1, resonance of the filter
+    int fx = 0;          // effect of this pad, see Fx
+    float fxAmount = 0;  // 0..1
+    enum Fx { FxOff, FxDrive, FxCrush, FxRing, FxDelay, FxCount };
+    bool isDefault() const noexcept {
+        return level == 1 && pitch == 0 && pan == 0 && filter == 0 && decay == 1 && reso == 0 && fx == FxOff;
+    }
 };
 
 class SamplerAudioEngine final {
@@ -168,7 +174,8 @@ private:
     int m_previewTailRemaining = 0;
     std::uint64_t m_previewGeneration = 0;
     std::array<std::atomic<std::uint64_t>, kSlots> m_generations {};
-    struct PartAtomics { std::atomic<float> level {1}, pitch {0}, pan {0}, filter {0}, decay {1}; };
+    struct PartAtomics { std::atomic<float> level {1}, pitch {0}, pan {0}, filter {0}, decay {1}, reso {0}, fxAmount {0};
+                         std::atomic<int> fx {0}; };
     std::array<PartAtomics, kSlots> m_part;
     std::array<std::array<std::atomic<std::uint8_t>, kSequenceSteps>, kSlots> m_sequenceVelocities {};
     std::array<std::atomic<int>, 4> m_sequenceLengths;
@@ -182,6 +189,9 @@ private:
     std::uint32_t m_random = 0x9e3779b9u;
     std::vector<float> m_busLeft, m_busRight;
     std::array<float, 2> m_filterState1 {}, m_filterState2 {};
+    // The delay of the DELAY effect: every pad sends into it, the echoes are shared.
+    std::vector<float> m_sendLeft, m_sendRight, m_delayLeft, m_delayRight;
+    std::size_t m_delayWrite = 0;
     std::atomic<int> m_sequenceBank {0}, m_sequencerStep {0};
     std::atomic<int> m_activeSequenceBank {0};
     std::atomic<bool> m_sequenceRunning {false};

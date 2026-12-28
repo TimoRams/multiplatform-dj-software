@@ -4,6 +4,7 @@
 #include <chrono>
 #include <juce_events/juce_events.h>
 #include <cmath>
+#include <set>
 #include <iostream>
 #include <thread>
 
@@ -587,7 +588,7 @@ int main() {
 
     // The knobs of one pad (level, pitch, pan, filter, decay).
     {
-        struct Result { float left = 0, right = 0; SamplerAudioEngine::State state = SamplerAudioEngine::Empty; };
+        struct Result { float left = 0, right = 0, rms = 0; int distinct = 0; SamplerAudioEngine::State state = SamplerAudioEngine::Empty; };
         const auto run = [](const SamplerPartSound& sound, int warmBlocks, int totalBlocks) {
             SamplerAudioEngine e;
             e.prepare(256, 48000);
@@ -606,6 +607,10 @@ int main() {
                 if (block >= warmBlocks && block < warmBlocks + 4) {
                     result.left = std::max(result.left, program.getMagnitude(0, 0, 256));
                     result.right = std::max(result.right, program.getMagnitude(1, 0, 256));
+                    result.rms = std::max(result.rms, program.getRMSLevel(0, 0, 256));
+                    std::set<int> seen;
+                    for (int i = 0; i < 256; ++i) seen.insert(static_cast<int>(std::lround(program.getSample(0, i) * 10000)));
+                    result.distinct = std::max(result.distinct, static_cast<int>(seen.size()));
                 }
             }
             result.state = static_cast<SamplerAudioEngine::State>(e.state(0));
@@ -636,6 +641,28 @@ int main() {
                 "a short decay ends the sound early and frees the voice");
         sound = {}; sound.decay = 1;
         require(run(sound, 60, 100).state == SamplerAudioEngine::Playing, "full decay plays the whole sample");
+        // Resonance: a high-pass set to the pitch of the tone rings loudly when the resonance is up.
+        sound = {}; sound.filter = 0.516f;
+        const auto plain = run(sound, 30, 40);
+        sound.reso = 1;
+        require(run(sound, 30, 40).left > plain.left * 3, "the resonance knob boosts the filter at its cutoff");
+        // Effects.
+        sound = {}; sound.fx = SamplerPartSound::FxDrive; sound.fxAmount = 1;
+        const auto driven = run(sound, 30, 40);
+        require(driven.rms > neutral.rms * 1.3f && driven.left < 0.3f, "drive flattens the wave: louder on average, never beyond its ceiling");
+        sound.fxAmount = 0;
+        require(std::abs(run(sound, 30, 40).left - neutral.left) < 0.01f, "an effect with no amount leaves the pad alone");
+        sound = {}; sound.fx = SamplerPartSound::FxCrush; sound.fxAmount = 1;
+        const auto crushed = run(sound, 30, 40);
+        require(crushed.distinct < 14 && neutral.distinct > 60, "crush reduces the number of different sample values");
+        sound = {}; sound.fx = SamplerPartSound::FxRing; sound.fxAmount = 1;
+        const auto ringed = run(sound, 30, 40);
+        require(ringed.rms < neutral.rms * 0.85f && ringed.rms > neutral.rms * 0.4f, "ring modulation changes the tone");
+        sound = {}; sound.decay = 0; sound.fx = SamplerPartSound::FxDelay; sound.fxAmount = 1;
+        const auto echoed = run(sound, 72, 80);
+        sound.fx = SamplerPartSound::FxOff;
+        const auto dry = run(sound, 72, 80);
+        require(echoed.left > 0.01f && dry.left < 0.005f, "the echo repeats a short sound after a dotted eighth");
         sound = {}; sound.pitch = 12;
         require(run(sound, 30, 260).state == SamplerAudioEngine::Ready
                     && run({}, 30, 260).state == SamplerAudioEngine::Playing,
