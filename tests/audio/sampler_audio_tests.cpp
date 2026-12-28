@@ -586,6 +586,38 @@ int main() {
     engine.release();
     require(engine.state(0) == SamplerAudioEngine::Ready, "device release stops playback and retains sample");
 
+    // Sample roll: the pad is struck again every roll length, on the clock, until the roll stops.
+    {
+        const auto hits = [](double beats, bool stopHalfway) {
+            SamplerAudioEngine e;
+            e.prepare(256, 48000);
+            e.publishClock({120, 0, 0, 1});
+            e.install(0, sample(false));
+            e.setGain(1);
+            e.startRoll(0, beats, false);
+            juce::AudioBuffer<float> program(2, 256), cue(2, 256);
+            double now = 0;
+            int onsets = 0;
+            bool quiet = true;
+            for (int block = 0; block < 190; ++block) {     // about one second: two beats at 120 BPM
+                if (stopHalfway && block == 95) e.stopRoll();
+                program.clear(); cue.clear();
+                e.render(program, cue, 256, now);
+                now += 256 / 48000.0;
+                for (int part = 0; part < 256; part += 32) {   // short windows: the gaps between hits are about 10 ms
+                    const bool loud = program.getMagnitude(0, part, 32) > 0.05f;
+                    if (loud && quiet) ++onsets;
+                    quiet = !loud;
+                }
+            }
+            return onsets;
+        };
+        const int eighths = hits(0.5, false), sixteenths = hits(0.25, false);
+        require(eighths >= 3 && eighths <= 5, "a roll of half a beat strikes the pad about four times in two beats");
+        require(sixteenths >= 7 && sixteenths <= 9, "a roll of a quarter beat strikes it about eight times");
+        require(hits(0.25, true) <= 5, "stopping the roll ends the hits");
+    }
+
     // The knobs of one pad (level, pitch, pan, filter, decay).
     {
         struct Result { float left = 0, right = 0, rms = 0; int distinct = 0; SamplerAudioEngine::State state = SamplerAudioEngine::Empty; };

@@ -82,6 +82,11 @@ public:
     bool trigger(int slot, int quantizeBeats);
     void stop(int slot);
     void stopAll();
+    // Sample roll: while on, the pad of `slot` is struck again every `beats` beats, sample-accurate on the clock
+    // (a hit never lands later than the block it falls in). With `quantize` the first hit waits for the grid.
+    void startRoll(int slot, double beats, bool quantize) noexcept;
+    void stopRoll() noexcept;
+    [[nodiscard]] bool rolling() const noexcept { return m_rollSlot.load(std::memory_order_acquire) >= 0; }
     void setSequencerPattern(int bank, int track, std::uint16_t steps) noexcept;
     void setSequencerBank(int bank) noexcept;
     void setSequencerEnabled(bool enabled) noexcept;
@@ -208,6 +213,11 @@ private:
     std::int64_t m_sequenceElapsed = 0;
     std::int64_t m_rollAnchorElapsed = -1;
     int m_rollAnchorStep = 0;
+    std::atomic<int> m_rollSlot {-1};
+    std::atomic<float> m_rollBeats {0.25f};
+    std::atomic<bool> m_rollQuantize {true};
+    double m_rollNext = -1;       // beat of the next hit; audio thread only
+    int m_rollRunningSlot = -1;   // audio thread only
     std::int64_t m_lastSequenceStep = -1;
     std::int64_t m_sequenceOriginStep = 0;
     std::uint64_t m_sequenceClockGeneration = 0;

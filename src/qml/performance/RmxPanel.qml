@@ -34,6 +34,84 @@ Item {
     }
     property var scenes: [null, null, null, null]
 
+    // The X-pad plays either the effect or a roll of one of the drum samples.
+    property string padMode: "fx"
+    property int rollSample: 0
+    property bool rollLatched: false
+    readonly property var rollDivisions: [
+        { label: "1/4", value: 2 }, { label: "1/8", value: 1 }, { label: "1/16", value: 0.5 },
+        { label: "1/32", value: 0.25 }, { label: "1/64", value: 0.125 }]
+    readonly property bool rollReady: !!drums && bankHasDrums && (drumEntries[rollSample] || ({})).loaded === true
+    // SCENE FX: five build-ups and five break-downs. The lever sets how much of the scene you hear
+    // and, for the timed ones, how short the beat length gets.
+    property int scene: -1
+    property real sceneLevel: 0
+    readonly property var sceneFx: [
+        { name: qsTr("Roll up"), effect: "Roll", shrink: true }, { name: qsTr("Spiral up"), effect: "Spiral", shrink: true },
+        { name: qsTr("Saw up"), effect: "Mobius Saw", shrink: true }, { name: qsTr("Flanger up"), effect: "Flanger", shrink: false },
+        { name: qsTr("Echo up"), effect: "Echo", shrink: true },
+        { name: qsTr("Reverb"), effect: "Reverb", shrink: false }, { name: qsTr("Low cut echo"), effect: "Low Cut Echo", shrink: false },
+        { name: qsTr("Multi-tap"), effect: "Multi-Tap Delay", shrink: false }, { name: qsTr("Phaser"), effect: "Phaser", shrink: false },
+        { name: qsTr("Slip roll"), effect: "Slip Roll", shrink: false }]
+    property var releaseState: null
+    Timer {
+        id: echoRelease
+        onTriggered: root.finishEchoRelease()
+    }
+    function applyScene() {
+        if (!manager || scene < 0) return
+        const def = sceneFx[scene]
+        manager.setWetDry(unit, sceneLevel)
+        if (def.shrink && typeof manager.beatDivisionOptions === "function") {
+            const options = manager.beatDivisionOptions(def.effect).filter(o => o.value > 0 && o.value <= 2)
+            if (options.length > 0) {
+                const index = Math.max(0, Math.min(options.length - 1, Math.round((1 - sceneLevel) * (options.length - 1))))
+                manager.setSyncEnabled(unit, true)
+                manager.setBeatDivision(unit, options[index].value)
+            }
+        }
+        manager.setUnitEnabled(unit, sceneLevel > 0.02)
+    }
+    function setSceneLevel(value) { sceneLevel = Math.max(0, Math.min(1, value)); applyScene() }
+    function selectScene(index) {
+        if (!manager) return
+        endTouch(true)
+        if (scene === index) {           // pressing the active scene again switches it off
+            scene = -1; sceneLevel = 0
+            manager.setUnitEnabled(unit, false)
+            return
+        }
+        scene = index
+        manager.setEffectType(unit, sceneFx[index].effect)
+        route()
+        applyScene()
+    }
+    // RELEASE FX: brake and backspin act on the decks that are playing, echo throws the mix into a long echo.
+    function playingDecks() { return decks.filter(d => d && d.playing === true) }
+    function releaseBrake() { for (const d of playingDecks()) d.startVinylBrake() }
+    function releaseBackspin() { for (const d of playingDecks()) d.startBackspin() }
+    function releaseEcho() {
+        if (!manager || echoRelease.running) return
+        endTouch(true)
+        releaseState = { state: remember(), effect: effect, scene: scene }
+        scene = -1; sceneLevel = 0
+        manager.setEffectType(unit, "Echo")
+        route()
+        manager.setWetDry(unit, 1)
+        manager.setSyncEnabled(unit, true)
+        manager.setBeatDivision(unit, 0.5)
+        manager.setUnitEnabled(unit, true)
+        echoRelease.interval = Math.max(900, Math.min(5000, bpm > 0 ? 4 * 60000 / bpm : 2000))
+        echoRelease.restart()
+    }
+    function finishEchoRelease() {
+        const previous = releaseState
+        releaseState = null
+        if (!previous || !manager) return
+        if (previous.effect && previous.effect !== "---") manager.setEffectType(unit, previous.effect)
+        restore(previous.state)
+    }
+
     // The effects, grouped by character. `name` is what FxManager.setEffectType understands.
     readonly property var groups: [
         { title: qsTr("DELAY"),  color: UiTheme.sync,  effects: ["Echo", "Low Cut Echo", "Multi-Tap Delay"] },
@@ -58,7 +136,8 @@ Item {
         || manager["deck" + unit + "A"] === true || manager["deck" + unit + "B"] === true
         || manager["deck" + unit + "C"] === true || manager["deck" + unit + "D"] === true)
     // Timed effects need a tempo to be played; the others are played on their primary parameter.
-    readonly property bool padReady: hasEffect && routed && (!timed || bpm > 0)
+    readonly property bool fxPadReady: hasEffect && routed && (!timed || bpm > 0)
+    readonly property bool padReady: padMode === "roll" ? rollReady : fxPadReady
     readonly property var divisions: manager && typeof manager.beatDivisionOptions === "function" && hasEffect
         ? manager.beatDivisionOptions(effect) : [
             { label: "1/16", value: 0.0625 }, { label: "1/8", value: 0.125 }, { label: "1/4", value: 0.25 },
@@ -112,7 +191,9 @@ Item {
             if (Math.abs(divisions[i].value - value) < Math.abs(divisions[nearest].value - value)) nearest = i
         return nearest
     }
-    function divisionIndexAt(y) { return Math.min(divisions.length - 1, Math.floor(y * divisions.length)) }
+    readonly property var padBands: padMode === "roll" ? rollDivisions : divisions
+    readonly property bool padBandsShown: padMode === "roll" || padUsesDivision
+    function divisionIndexAt(y) { return Math.min(padBands.length - 1, Math.floor(y * padBands.length)) }
     function route() {
         // Out of the box the RMX works on the whole mix.
         if (manager && !routed && typeof manager.setMasterAssignment === "function") manager.setMasterAssignment(unit, true)
@@ -120,6 +201,7 @@ Item {
     function pick(name) {
         if (!manager) return
         endTouch(true)
+        scene = -1; sceneLevel = 0
         if (manager.setEffectType) manager.setEffectType(unit, name)
         route()
     }
@@ -141,6 +223,10 @@ Item {
         if (!touching || !manager) return
         touchX = Math.max(0, Math.min(1, x))
         touchY = Math.max(0, Math.min(1, y))
+        if (padMode === "roll") {
+            drums.startRoll(rollSample, rollDivisions[divisionIndexAt(touchY)].value, quantized)
+            return
+        }
         manager.setWetDry(unit, touchX)
         if (padUsesDivision) {
             manager.setSyncEnabled(unit, true)
@@ -151,13 +237,28 @@ Item {
     }
     function beginTouch(x, y) {
         if (touching || !padReady) return
+        if (padMode === "roll") {
+            rollLatched = false
+            touching = true
+            moveTouch(x, y)
+            return
+        }
         // While HOLD keeps an effect running the original state stays the one to go back to.
         snapshot = latched ? latched : remember()
         touching = true
         moveTouch(x, y)
         manager.setUnitEnabled(unit, true)
     }
+    function stopRoll() { rollLatched = false; if (drums) drums.stopRoll() }
     function endTouch(force) {
+        if (padMode === "roll") {
+            if (touching) {
+                touching = false
+                if (hold && !force) { rollLatched = true; return }
+            }
+            if (force || !rollLatched) stopRoll()
+            return
+        }
         if (!touching) return
         touching = false
         const previous = snapshot
@@ -169,6 +270,7 @@ Item {
     function setHold(value) {
         if (hold === value) return
         hold = value
+        if (!hold && rollLatched) stopRoll()
         if (!hold && latched) { const previous = latched; latched = null; restore(previous) }
     }
     function saveScene(index) {
@@ -206,7 +308,7 @@ Item {
     }
 
     // The ring around the pad and the controls are sized from the height the page gives us.
-    readonly property real padSize: Math.max(UiTheme.px(340), Math.min(UiTheme.px(640), availableHeight - UiTheme.px(120), width * 0.46))
+    readonly property real padSize: Math.max(UiTheme.px(470), Math.min(UiTheme.px(620), availableHeight - UiTheme.px(290), width * 0.42))
     implicitHeight: layout.implicitHeight
 
     // A small hardware-style button: dark key with a lit bar on top.
@@ -403,7 +505,7 @@ Item {
                     // The three bands play the part of the filter of the hardware: low, mid and high.
                     ColumnLayout {
                         spacing: UiTheme.px(4)
-                        Text { Layout.alignment: Qt.AlignHCenter; text: qsTr("BANDS"); color: "#2a2d33"; font.pixelSize: 13; font.weight: Font.DemiBold; font.letterSpacing: 1 }
+                        Text { Layout.alignment: Qt.AlignHCenter; text: qsTr("FX BANDS"); color: "#2a2d33"; font.pixelSize: 13; font.weight: Font.DemiBold; font.letterSpacing: 1 }
                         RowLayout {
                             spacing: UiTheme.px(4)
                             Repeater {
@@ -486,7 +588,7 @@ Item {
                                 Layout.fillWidth: true
                                 Layout.preferredWidth: UiTheme.px(60)
                                 Layout.minimumWidth: UiTheme.px(30)
-                                Layout.preferredHeight: UiTheme.px(38)
+                                Layout.preferredHeight: UiTheme.px(32)
                                 radius: UiTheme.px(8)
                                 color: selected ? Qt.rgba(tone.r, tone.g, tone.b, root.engaged ? 0.55 : 0.30)
                                     : (padMouse.pressed ? UiTheme.controlPressed : "#1b1d22")
@@ -508,6 +610,69 @@ Item {
             }
             }
 
+            // SCENE FX: build-ups and break-downs, played with one lever.
+            GridLayout {
+                Layout.fillWidth: true
+                columns: 7
+                columnSpacing: UiTheme.px(5); rowSpacing: UiTheme.px(4)
+                Text { text: qsTr("BUILD UP"); color: UiTheme.textSecondary; font.pixelSize: 10; font.letterSpacing: 1; Layout.preferredWidth: UiTheme.px(78) }
+                Repeater {
+                    model: 5
+                    Button {
+                        required property int index
+                        objectName: "rmxScene" + "Fx" + index
+                        Layout.fillWidth: true; Layout.minimumWidth: 0; Layout.preferredHeight: UiTheme.px(32)
+                        text: String(index + 1)
+                        variant: root.scene === index ? "accent" : "outline"
+                        accentColor: UiTheme.cue
+                        checked: root.scene === index
+                        enabled: !!root.manager
+                        onClicked: root.selectScene(index)
+                        ToolTip.visible: hovered; ToolTip.text: root.sceneFx[index].name
+                    }
+                }
+                Item { Layout.fillWidth: true; Layout.preferredWidth: 1 }
+                Text { text: qsTr("BREAK DOWN"); color: UiTheme.textSecondary; font.pixelSize: 10; font.letterSpacing: 1; Layout.preferredWidth: UiTheme.px(78) }
+                Repeater {
+                    model: 5
+                    Button {
+                        required property int index
+                        objectName: "rmxSceneFx" + (index + 5)
+                        Layout.fillWidth: true; Layout.minimumWidth: 0; Layout.preferredHeight: UiTheme.px(32)
+                        text: String(index + 1)
+                        variant: root.scene === index + 5 ? "accent" : "outline"
+                        accentColor: UiTheme.sync
+                        checked: root.scene === index + 5
+                        enabled: !!root.manager
+                        onClicked: root.selectScene(index + 5)
+                        ToolTip.visible: hovered; ToolTip.text: root.sceneFx[index + 5].name
+                    }
+                }
+                Item { Layout.fillWidth: true; Layout.preferredWidth: 1 }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: UiTheme.px(8)
+                Text {
+                    Layout.preferredWidth: UiTheme.px(78)
+                    text: qsTr("SCENE FX"); color: UiTheme.textSecondary; font.pixelSize: 10; font.letterSpacing: 1
+                }
+                Slider {
+                    id: sceneSlider
+                    objectName: "rmxSceneLevel"
+                    Layout.fillWidth: true
+                    from: 0; to: 1; defaultValue: 0
+                    enabled: root.scene >= 0
+                    onValueChanged: if (dragActive && root.scene >= 0) root.setSceneLevel(value)
+                    Binding { target: sceneSlider; property: "value"; value: root.sceneLevel; when: !sceneSlider.dragActive; restoreMode: Binding.RestoreNone }
+                }
+                Text {
+                    Layout.preferredWidth: UiTheme.px(96)
+                    text: root.scene >= 0 ? root.sceneFx[root.scene].name : qsTr("choose a scene")
+                    color: root.scene >= 0 ? root.accent : UiTheme.textSubtle; font.pixelSize: 11; elide: Text.ElideRight
+                }
+            }
+
             // FX ON / HOLD / MORE.
             RowLayout {
                 Layout.fillWidth: true
@@ -515,7 +680,7 @@ Item {
                 Button {
                     objectName: "rmxOn"
                     Layout.fillWidth: true
-                    Layout.preferredHeight: UiTheme.px(56)
+                    Layout.preferredHeight: UiTheme.px(46)
                     text: root.engaged ? qsTr("FX ON") : qsTr("FX OFF")
                     variant: root.engaged ? "accent" : "outline"
                     accentColor: root.accent
@@ -529,7 +694,7 @@ Item {
                 Button {
                     objectName: "rmxHold"
                     Layout.fillWidth: true
-                    Layout.preferredHeight: UiTheme.px(56)
+                    Layout.preferredHeight: UiTheme.px(46)
                     text: qsTr("HOLD")
                     variant: root.hold ? "accent" : "outline"
                     accentColor: UiTheme.cue
@@ -540,7 +705,7 @@ Item {
                 }
                 Button {
                     objectName: "rmxMore"
-                    Layout.preferredHeight: UiTheme.px(56)
+                    Layout.preferredHeight: UiTheme.px(46)
                     text: root.more ? qsTr("LESS") : qsTr("MORE")
                     variant: "outline"
                     checked: root.more
@@ -696,11 +861,14 @@ Item {
             }
         }
 
-        // ── The X-pad with its beat ring ─────────────────────────────────
+        // ── The X-pad with its beat ring, the samples and RELEASE FX ──────
+        ColumnLayout {
+            Layout.alignment: Qt.AlignTop
+            spacing: UiTheme.px(10)
         Item {
             Layout.preferredWidth: root.padSize
             Layout.preferredHeight: root.padSize
-            Layout.alignment: Qt.AlignTop
+            Layout.alignment: Qt.AlignHCenter
             Rectangle {   // dark disc under everything
                 anchors.fill: parent; radius: width / 2
                 color: "#17191d"; border.width: 2; border.color: "#2b2d33"
@@ -735,21 +903,21 @@ Item {
                 clip: true
                 // Beat length bands (timed effects) or an amount scale (the others).
                 Repeater {
-                    model: root.padUsesDivision ? root.divisions.length : 4
+                    model: root.padBandsShown ? root.padBands.length : 4
                     Item {
                         required property int index
-                        readonly property int count: root.padUsesDivision ? root.divisions.length : 4
-                        readonly property bool active: root.padUsesDivision
+                        readonly property int count: root.padBandsShown ? root.padBands.length : 4
+                        readonly property bool active: root.padBandsShown
                             && root.divisionIndexAt(root.touching ? root.touchY : 0) === index && root.touching
-                            || (!root.touching && root.padUsesDivision && root.nearestDivision(root.division) === index && root.engaged)
+                            || (!root.touching && root.padMode === "fx" && root.padUsesDivision && root.nearestDivision(root.division) === index && root.engaged)
                         y: xyPad.height - (index + 1) * xyPad.height / count
                         width: xyPad.width; height: xyPad.height / count
                         Rectangle { anchors.fill: parent; color: root.accent; opacity: parent.active ? 0.20 : (index % 2 ? 0.05 : 0) }
                         Rectangle { width: parent.width; height: 1; color: UiTheme.borderSubtle; opacity: 0.6 }
                         Text {
-                            visible: root.padUsesDivision
+                            visible: root.padBandsShown
                             anchors.horizontalCenter: parent.horizontalCenter; anchors.verticalCenter: parent.verticalCenter
-                            text: root.padUsesDivision ? root.divisions[index].label : ""
+                            text: root.padBandsShown ? root.padBands[index].label : ""
                             color: parent.active ? root.accent : UiTheme.textSubtle
                             font.pixelSize: 13; font.family: UiTheme.numericFontFamily
                         }
@@ -784,10 +952,11 @@ Item {
                     visible: !root.touching
                     width: parent.width * 0.7
                     horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap
-                    text: !root.hasEffect ? qsTr("PICK AN EFFECT")
+                    text: root.padMode === "roll" ? (root.rollReady ? qsTr("HOLD TO ROLL") : qsTr("LOAD THE DRUM KIT"))
+                        : !root.hasEffect ? qsTr("PICK AN EFFECT")
                         : root.timed && root.bpm <= 0 ? qsTr("PLAY A TRACK OR TAP THE TEMPO")
                         : root.engaged ? root.canonical(root.effect).toUpperCase() + qsTr("  ·  ON") : qsTr("TOUCH AND DRAG")
-                    color: root.hasEffect ? UiTheme.textSecondary : UiTheme.textSubtle
+                    color: root.hasEffect || root.padMode === "roll" ? UiTheme.textSecondary : UiTheme.textSubtle
                     font.pixelSize: 15; font.letterSpacing: 2
                 }
                 Text {
@@ -797,7 +966,8 @@ Item {
                 Text {
                     anchors.horizontalCenter: parent.horizontalCenter; anchors.bottom: parent.bottom; anchors.bottomMargin: parent.height * 0.2
                     visible: root.touching
-                    text: Math.round(root.touchX * 100) + "%  ·  " + (root.padUsesDivision
+                    text: root.padMode === "roll" ? root.padBands[root.divisionIndexAt(root.touchY)].label
+                        : Math.round(root.touchX * 100) + "%  ·  " + (root.padUsesDivision
                         ? root.divisions[root.divisionIndexAt(root.touchY)].label : Math.round(root.touchY * 100) + "%")
                     color: root.accent; font.pixelSize: 18; font.family: UiTheme.numericFontFamily
                 }
@@ -811,6 +981,91 @@ Item {
                     onCanceled: root.endTouch(false)
                 }
             }
+        }
+
+        // What the pad plays: the effect, or a roll of one of the drum samples.
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: UiTheme.px(6)
+            Button {
+                objectName: "rmxPadFx"
+                Layout.fillWidth: true; Layout.minimumWidth: 0
+                text: qsTr("X-PAD FX")
+                variant: root.padMode === "fx" ? "accent" : "outline"
+                accentColor: root.accent
+                checked: root.padMode === "fx"
+                onClicked: { root.endTouch(true); root.padMode = "fx" }
+            }
+            Button {
+                objectName: "rmxPadRoll"
+                Layout.fillWidth: true; Layout.minimumWidth: 0
+                text: qsTr("SAMPLE ROLL")
+                variant: root.padMode === "roll" ? "accent" : "outline"
+                accentColor: UiTheme.cue
+                checked: root.padMode === "roll"
+                onClicked: { root.endTouch(true); root.padMode = "roll" }
+                ToolTip.visible: hovered; ToolTip.text: qsTr("Hold the pad to roll the chosen sample; up is a faster roll")
+            }
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: UiTheme.px(6)
+            Repeater {
+                model: 4
+                Button {
+                    required property int index
+                    objectName: "rmxSample" + index
+                    readonly property var entry: root.drumEntries[index] || ({})
+                    Layout.fillWidth: true; Layout.minimumWidth: 0
+                    Layout.preferredHeight: UiTheme.px(44)
+                    text: entry.loaded === true ? String(entry.name).toUpperCase() : qsTr("—")
+                    variant: root.rollSample === index ? "accent" : "outline"
+                    accentColor: UiTheme.cue
+                    checked: root.rollSample === index
+                    enabled: !!root.drums
+                    onPressed: { root.rollSample = index; if (entry.loaded === true && !root.touching) root.drums.trigger(index) }
+                }
+            }
+            Button {
+                objectName: "rmxKitLoad"
+                Layout.preferredHeight: UiTheme.px(44)
+                visible: !root.bankHasDrums
+                text: qsTr("LOAD KIT")
+                variant: "outline"
+                enabled: !!root.drums
+                onClicked: root.loadKit()
+            }
+        }
+        Text { text: qsTr("RELEASE FX"); color: UiTheme.textSecondary; font.pixelSize: 11; font.weight: Font.DemiBold; font.letterSpacing: 1 }
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: UiTheme.px(6)
+            Button {
+                objectName: "rmxReleaseBrake"
+                Layout.fillWidth: true; Layout.minimumWidth: 0; Layout.preferredHeight: UiTheme.px(44)
+                text: qsTr("VINYL BRAKE"); variant: "outline"
+                enabled: root.playingDecks().length > 0
+                onClicked: root.releaseBrake()
+                ToolTip.visible: hovered; ToolTip.text: qsTr("Slows down the decks that are playing, like stopping a turntable")
+            }
+            Button {
+                objectName: "rmxReleaseEcho"
+                Layout.fillWidth: true; Layout.minimumWidth: 0; Layout.preferredHeight: UiTheme.px(44)
+                text: qsTr("ECHO"); variant: echoRelease.running ? "accent" : "outline"
+                accentColor: UiTheme.sync
+                enabled: !!root.manager
+                onClicked: root.releaseEcho()
+                ToolTip.visible: hovered; ToolTip.text: qsTr("Throws the mix into a long echo for four beats")
+            }
+            Button {
+                objectName: "rmxReleaseBackspin"
+                Layout.fillWidth: true; Layout.minimumWidth: 0; Layout.preferredHeight: UiTheme.px(44)
+                text: qsTr("BACK SPIN"); variant: "outline"
+                enabled: root.playingDecks().length > 0
+                onClicked: root.releaseBackspin()
+                ToolTip.visible: hovered; ToolTip.text: qsTr("Spins the decks that are playing backwards")
+            }
+        }
         }
     }
 }

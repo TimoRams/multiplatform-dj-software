@@ -356,6 +356,13 @@ void SamplerAudioEngine::setSequencerFill(int everyBars, int density) noexcept {
     m_sequenceFillEvery.store(everyBars, std::memory_order_release);
     m_sequenceFillDensity.store(std::clamp(density, 0, 100), std::memory_order_release);
 }
+void SamplerAudioEngine::startRoll(int slot, double beats, bool quantize) noexcept {
+    if (slot < 0 || slot >= kSlots || !std::isfinite(beats)) return;
+    m_rollBeats.store(static_cast<float>(std::clamp(beats, 1.0 / 16, 4.0)), std::memory_order_release);
+    m_rollQuantize.store(quantize, std::memory_order_release);
+    m_rollSlot.store(slot, std::memory_order_release);
+}
+void SamplerAudioEngine::stopRoll() noexcept { m_rollSlot.store(-1, std::memory_order_release); }
 void SamplerAudioEngine::setSequencerRoll(int steps) noexcept {
     if (steps == 0 || steps == 1 || steps == 2 || steps == 4 || steps == 8)
         m_sequenceRoll.store(steps, std::memory_order_release);
@@ -657,6 +664,29 @@ void SamplerAudioEngine::renderBlock(juce::AudioBuffer<float>& program, juce::Au
             if (!voice->sequenced || voice->slot / 8 != sequencerBank()) continue;
             const int bit = 1 << (voice->slot % 8);
             if ((muted & bit) || (solo && !(solo & bit))) voice->stopping = true;
+        }
+    }
+    {   // Sample roll: strike the pad again on every grid point of the roll length that falls in this block.
+        const int rollSlot = m_rollSlot.load(std::memory_order_acquire);
+        if (rollSlot < 0 || !m_samples[rollSlot]) {
+            m_rollNext = -1;
+            m_rollRunningSlot = -1;
+        } else {
+            const double period = m_rollBeats.load(std::memory_order_acquire);
+            const double blockBeats = samples * clock.bpm / 60.0 / std::max(1.0, m_rate);
+            if (m_rollNext < 0 || m_rollRunningSlot != rollSlot) {
+                m_rollRunningSlot = rollSlot;
+                m_rollNext = m_rollQuantize.load(std::memory_order_acquire)
+                    ? std::ceil(beat / period - 1e-8) * period : beat;
+            }
+            if (m_rollNext < beat - period) m_rollNext = std::ceil(beat / period - 1e-8) * period;   // fell behind (clock jump)
+            if (m_rollNext < beat + blockBeats) {
+                SamplerStartOptions options;
+                options.gateBeats = m_samples[rollSlot]->loop ? 0.0 : period * 0.92;
+                options.overlap = false;
+                start(rollSlot, 0, beat, clock, true, std::max(m_rollNext, beat), 1.0f, options);
+                m_rollNext += period;
+            }
         }
     }
     if (m_panic.exchange(false)) {

@@ -412,6 +412,13 @@ void SamplerController::trigger(int pad) {
     if (s.loading || s.asset.isEmpty() || !s.error.isEmpty()) return;
     if (!m_audio.trigger(index, s.loop && s.sync ? m_quantize : 0)) fail("Sampler command queue full; try again");
 }
+void SamplerController::startRoll(int pad, double beats, bool quantize) {
+    if (pad < 0 || pad >= 8) return;
+    const int index = m_bank * 8 + pad; const auto& s = m_slots[index];
+    if (s.loading || s.asset.isEmpty() || !s.error.isEmpty()) return;
+    m_audio.startRoll(index, beats, quantize);
+}
+void SamplerController::stopRoll() { m_audio.stopRoll(); }
 void SamplerController::stop(int pad) { if (pad >= 0 && pad < 8) m_audio.stop(m_bank * 8 + pad); }
 void SamplerController::stopAll() { setSequencerEnabled(false); m_audio.stopAll(); }
 void SamplerController::clear(int pad) {

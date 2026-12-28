@@ -5963,6 +5963,24 @@ bool effectsPageRuntimeTests(const std::string& main)
             ok &= require(!manager->property("enabled1").toBool() && std::abs(manager->property("wetDry1").toDouble()-0.2) < 0.001,
                 "switching HOLD off releases the latched effect");
         }
+        // SCENE FX: a scene picks the effect, the lever sets how much of it you hear; pressing it again switches it off
+        {
+            ok &= clickItem(window,findVisualItem(item,"rmxSceneFx0"),"a build-up scene can be chosen");
+            ok &= require(manager->property("effectType1").toString() == "Roll","build-up 1 selects its effect");
+            ok &= require(!manager->property("enabled1").toBool(),"a scene stays silent while the lever is at zero");
+            auto* panel = findVisualItem(item,"rmxPanel");
+            QMetaObject::invokeMethod(panel,"setSceneLevel",Q_ARG(QVariant,0.8));
+            ok &= require(manager->property("enabled1").toBool() && std::abs(manager->property("wetDry1").toDouble()-0.8) < 0.01,
+                "raising the scene lever switches the effect on with that much wet");
+            ok &= clickItem(window,findVisualItem(item,"rmxSceneFx0"),"the active scene can be pressed again");
+            ok &= require(!manager->property("enabled1").toBool(),"pressing the active scene again switches it off");
+        }
+        // SAMPLE ROLL: the pad rolls the chosen sample until it is released
+        {
+            ok &= clickItem(window,findVisualItem(item,"rmxPadRoll"),"the pad can be switched to sample roll");
+            auto* panel = findVisualItem(item,"rmxPanel");
+            ok &= require(panel && panel->property("padMode").toString() == "roll","sample roll mode is active");
+        }
         page->setProperty("rmxMode",false);
     }
     QString methods;

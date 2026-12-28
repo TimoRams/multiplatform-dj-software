@@ -141,6 +141,9 @@ public:
     void attachDecks(const std::array<DjEngine*, 4>& decks,
                      engine::sync::SyncCoordinator* sync, LinkManager* link);
     Q_INVOKABLE void trigger(int pad);
+    // Roll a pad of the shown bank: it is struck again every `beats` beats on the clock until stopRoll().
+    Q_INVOKABLE void startRoll(int pad, double beats, bool quantize = true);
+    Q_INVOKABLE void stopRoll();
     Q_INVOKABLE void stop(int pad);
     Q_INVOKABLE void stopAll();
     Q_INVOKABLE void clear(int pad);
