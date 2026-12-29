@@ -38,6 +38,7 @@ class RmxController final : public QObject {
     Q_PROPERTY(bool autoBpm READ autoBpm NOTIFY clockChanged)
     Q_PROPERTY(int beatLed READ beatLed NOTIFY clockChanged)              // 0 = stopped, else 1..4
     Q_PROPERTY(double outputPeak READ outputPeak NOTIFY clockChanged)
+    Q_PROPERTY(int deckMask READ deckMask NOTIFY changed)                 // bit per deck routed through the station
     Q_PROPERTY(bool linked READ linked NOTIFY clockChanged)               // a deck gives the tempo
 
 public:
@@ -70,6 +71,7 @@ public:
     int beatLed() const { return m_beatLed; }
     double outputPeak() const { return m_peak; }
     bool linked() const { return m_linked; }
+    int deckMask() const { return m_deckMask; }
     const brockdj::rmx::RmxState& state() const { return m_s; }
 
 public slots:
@@ -98,7 +100,12 @@ public slots:
     void padUp();
     void drumHit(int source);            // 1..4 kick, snare, clap, hi-hat (plays at once, selects it for the strip)
     void selectRoll();
-    void pressOverdub();
+    void pressOverdub();                 // short press: switch on/off
+    void overdubDown();                  // held with a drum button: that sound is removed from the loop
+    void overdubUp();
+    void holdDown();                     // held with a drum button: choose the sound without playing it
+    void holdUp();
+    void toggleDeck(int deck);
     void deleteFromOverdub(int source);
     void tap();
     void useAuto();
@@ -126,4 +133,6 @@ private:
     double m_peak = 0.0;
     bool m_linked = false;
     bool m_leverWasPulled = false;
+    bool m_holdKey = false, m_holdCombo = false, m_overdubKey = false, m_overdubCombo = false;
+    int m_deckMask = 0xF;
 };

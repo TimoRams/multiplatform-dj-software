@@ -15,7 +15,7 @@ Item {
     readonly property real aspect: 2.13
     readonly property real w: Math.min(width, Math.max(1, availableHeight) * aspect)
     readonly property real h: w / aspect
-    implicitHeight: h
+    implicitHeight: h + px(0.06)
 
     // Scene effects of the ring: effect number, label, angle from 12 o'clock in degrees, kind
     readonly property var sceneButtons: [
@@ -240,7 +240,8 @@ Item {
             objectName: "stationOverdub"; x: root.px(0.474); y: root.py(0.675); text: "OVERDUB"; tone: root.green
             lit: !!root.station && root.station.overdub !== 0
             blinking: !!root.station && root.station.overdub === 1
-            onPressed2: if (root.station) root.station.pressOverdub()
+            onPressed2: if (root.station) root.station.overdubDown()
+            onReleased2: if (root.station) root.station.overdubUp()
         }
         RmxKnob { x: root.px(0.012); y: root.py(0.80); label: "LEVEL"; propertyName: "padLevel"; from: 0; to: 1; neutral: 0.75
                   diameter: root.px(0.04); tone: root.green }
@@ -277,7 +278,8 @@ Item {
         LampButton {
             objectName: "stationHold"; x: root.px(0.474); y: root.py(0.80); text: "HOLD"; round: true; tone: root.green
             lit: !!root.station && root.station.padHold
-            onPressed2: if (root.station) root.station.padHold = !root.station.padHold
+            onPressed2: if (root.station) root.station.holdDown()
+            onReleased2: if (root.station) root.station.holdUp()
         }
 
         // ── right: SCENE FX ────────────────────────────────────────────
@@ -378,6 +380,27 @@ Item {
                 onPositionChanged: mouse => { if (pressed) move(mouse) }
                 onReleased: if (root.station) root.station.lever = 0
                 onCanceled: if (root.station) root.station.lever = 0
+            }
+        }
+    }
+
+    // Which decks go through the station: the others stay out of it.
+    Row {
+        x: housing.x + root.px(0.012); y: root.h + root.px(0.008); spacing: root.px(0.008)
+        Text { anchors.verticalCenter: parent.verticalCenter; text: qsTr("DECKS THROUGH RMX"); color: "#9da1a8"
+               font.pixelSize: Math.max(9, root.px(0.0095)); font.letterSpacing: 1.5; font.weight: Font.Bold; rightPadding: root.px(0.006) }
+        Repeater {
+            model: 4
+            Rectangle {
+                required property int index
+                objectName: "stationDeck" + index
+                width: root.px(0.07); height: root.px(0.03); radius: UiTheme.px(5)
+                readonly property bool routed: !!root.station && ((root.station.deckMask >> index) & 1) === 1
+                color: routed ? Qt.rgba(0.36, 0.89, 0.42, 0.22) : "#1a1c21"
+                border.width: 1; border.color: routed ? root.green : "#42454d"
+                Text { anchors.centerIn: parent; text: qsTr("DECK ") + String.fromCharCode(65 + index); color: parent.routed ? "#e8ffe9" : "#9da1a8"
+                       font.pixelSize: Math.max(9, root.px(0.009)); font.weight: Font.DemiBold }
+                MouseArea { anchors.fill: parent; onClicked: if (root.station) root.station.toggleDeck(index) }
             }
         }
     }

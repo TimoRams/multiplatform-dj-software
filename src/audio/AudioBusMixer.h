@@ -56,6 +56,7 @@ private:
     BrickwallLimiter m_limiter;
     FxProcessor m_masterFx;
     brockdj::rmx::RmxProcessor m_rmx;
+    juce::AudioBuffer<float> m_rmxBus;   // the decks that are routed through the remix station
     std::array<float, kDeckCount> m_crossfaderGain { 1.0f, 1.0f, 1.0f, 1.0f };
     std::array<float, kDeckCount> m_inputGain { 1.0f, 1.0f, 1.0f, 1.0f };
     std::array<std::atomic<float>, kDeckCount> m_publishedCrossfaderGain {};

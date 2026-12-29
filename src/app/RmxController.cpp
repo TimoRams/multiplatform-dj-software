@@ -12,6 +12,7 @@ using namespace brockdj::rmx;
 RmxController::RmxController(RmxProcessor& processor, QObject* parent)
     : QObject(parent), m_processor(processor)
 {
+    m_processor.setDeckMask(m_deckMask);
     m_timer.setInterval(25);
     connect(&m_timer, &QTimer::timeout, this, &RmxController::tick);
     m_timer.start();
@@ -100,6 +101,18 @@ void RmxController::drumHit(int source)
 {
     if (source < 1 || source > 4) return;
     m_s.pad = static_cast<PadSource>(source);
+    if (m_overdubKey) {                         // OVERDUB held: take this sound out of the loop
+        m_overdubCombo = true;
+        m_processor.clearOverdub(static_cast<PadSource>(source));
+        publish();
+        return;
+    }
+    if (m_holdKey) {                            // HOLD held: only choose the sound, or mute it in the loop
+        m_holdCombo = true;
+        if (m_s.overdub == Overdub::Running) m_processor.toggleOverdubMute(static_cast<PadSource>(source));
+        publish();
+        return;
+    }
     if (m_s.overdub == Overdub::Standby) m_s.overdub = Overdub::Running;   // the first hit starts the loop
     m_processor.setState(m_s);
     m_processor.hit(static_cast<PadSource>(source));
@@ -111,6 +124,28 @@ void RmxController::pressOverdub()
     m_s.overdub = m_s.overdub == Overdub::Off ? Overdub::Standby : Overdub::Off;
     publish();
 }
+void RmxController::overdubDown() { m_overdubKey = true; m_overdubCombo = false; }
+void RmxController::overdubUp()
+{
+    if (!m_overdubKey) return;
+    m_overdubKey = false;
+    if (!m_overdubCombo) pressOverdub();
+}
+void RmxController::holdDown() { m_holdKey = true; m_holdCombo = false; }
+void RmxController::holdUp()
+{
+    if (!m_holdKey) return;
+    m_holdKey = false;
+    if (!m_holdCombo) setPadHold(!m_s.padHold);
+}
+void RmxController::toggleDeck(int deck)
+{
+    if (deck < 0 || deck > 3) return;
+    m_deckMask ^= (1 << deck);
+    m_processor.setDeckMask(m_deckMask);
+    emit changed();
+}
+
 void RmxController::deleteFromOverdub(int source)
 {
     if (source >= 1 && source <= 4) m_processor.clearOverdub(static_cast<PadSource>(source));

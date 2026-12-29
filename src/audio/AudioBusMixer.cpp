@@ -54,6 +54,8 @@ void MasterMixer::prepare(double sampleRate, int maximumBlockSize)
     m_filterSplit = split(950.0);
     m_masterFx.prepare(m_sampleRate, maximumBlockSize, 2);
     m_rmx.prepare(m_sampleRate, maximumBlockSize);
+    m_rmxBus.setSize(2, std::max(maximumBlockSize, 8192), false, true, false);
+    m_rmxBus.clear();
     m_limiter.prepare(m_sampleRate, maximumBlockSize, 2);
     reset();
 }
@@ -101,6 +103,9 @@ void MasterMixer::mixPrograms(
     master.clear(1, 0, samples);
     if (samples <= 0)
         return;
+    const bool busFits = samples <= m_rmxBus.getNumSamples();
+    if (busFits) { m_rmxBus.clear(0, 0, samples); m_rmxBus.clear(1, 0, samples); }
+    const int routedDecks = busFits ? m_rmx.deckMask() : 0;
 
     const float smoothStep = 1.0f / static_cast<float>(
         std::max(1, static_cast<int>(m_sampleRate * 0.005)));
@@ -144,8 +149,9 @@ void MasterMixer::mixPrograms(
         const float* tailL = hasTail ? tail->getReadPointer(0) : nullptr;
         const float* tailR = hasTail
             ? tail->getReadPointer(std::min(1, tail->getNumChannels() - 1)) : nullptr;
-        float* masterL = master.getWritePointer(0);
-        float* masterR = master.getWritePointer(1);
+        const bool routed = (routedDecks >> deck) & 1;
+        float* masterL = routed ? m_rmxBus.getWritePointer(0) : master.getWritePointer(0);
+        float* masterR = routed ? m_rmxBus.getWritePointer(1) : master.getWritePointer(1);
         float gain = fastCut ? target : startGain;
         const float inputTarget = parameters.deckInputSuppressed[deck] ? 0.0f : 1.0f;
         float inputGain = m_inputGain[deck];
@@ -197,8 +203,15 @@ void MasterMixer::finalize(const AudioParameters& parameters,
     m_masterFx.setExternalDelayTime(parameters.masterFxExternalDelaySeconds, parameters.masterFxFalling);
     m_masterFx.setPrimaryParam(parameters.masterFxPrimaryParameter);
     m_masterFx.process(master, 0, samples);
-    if (master.getNumChannels() >= 2)
-        m_rmx.process(master.getWritePointer(0), master.getWritePointer(1), samples);
+    if (master.getNumChannels() >= 2 && samples <= m_rmxBus.getNumSamples()) {
+        float* busL = m_rmxBus.getWritePointer(0);
+        float* busR = m_rmxBus.getWritePointer(1);
+        m_rmx.process(busL, busR, samples);
+        master.addFrom(0, 0, m_rmxBus, 0, 0, samples);
+        master.addFrom(1, 0, m_rmxBus, 1, 0, samples);
+        m_rmxBus.clear(0, 0, samples);
+        m_rmxBus.clear(1, 0, samples);
+    }
     // Fold after stereo master FX, before cue tap, metering and protection.
     // Both meters and the recording/output tap must describe the audible mix.
     if (parameters.masterMono) {

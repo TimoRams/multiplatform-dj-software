@@ -53,6 +53,26 @@ float peak(const std::vector<float>& v, std::size_t from, std::size_t to)
     return p;
 }
 std::size_t at(double seconds) { return static_cast<std::size_t>(seconds * kRate); }
+
+// Strikes counted over 4 beats (2 s at 120 BPM). touch: finger down from the start; the finger leaves after `lift` seconds.
+unsigned repeatsOver4Beats(float position, bool hold, double lift, bool touchAtAll = true, bool holdLate = false, PadSource pad = PadSource::Kick)
+{
+    RmxProcessor p;
+    p.prepare(kRate, kBlock);
+    p.setClock(120, 0);
+    RmxState s; s.pad = pad; s.quantize = true; s.padPosition = position; s.padHold = hold && !holdLate;
+    std::vector<float> l(kBlock), r(kBlock);
+    const int blocks = static_cast<int>(2.0 * kRate / kBlock);
+    for (int b = 0; b < blocks; ++b) {
+        const double t = b * kBlock / kRate;
+        s.padTouched = touchAtAll && t < lift;
+        if (holdLate && t >= 0.1) s.padHold = true;
+        p.setState(s);
+        std::fill(l.begin(), l.end(), 0.0f); std::fill(r.begin(), r.end(), 0.0f);
+        p.process(l.data(), r.data(), kBlock);
+    }
+    return p.repeatHits();
+}
 } // namespace
 
 int main()
@@ -161,7 +181,7 @@ int main()
         const auto snare = render(0.4, silent, s, [](int block, RmxProcessor& p, RmxState&) { if (block == 4) p.hit(PadSource::Snare); });
         require(peak(snare.l, at(0.06), at(0.3)) > 0.1f, "a single hit ignores QUANTIZE");
         // touch strip with a drum selected: repeats while the finger is down, stops after
-        s = {}; s.pad = PadSource::HiHat; s.padPosition = 0.5f; s.quantize = false;
+        s = {}; s.pad = PadSource::HiHat; s.padPosition = 0.05f; s.quantize = false;
         const auto repeats = render(1.5, silent, s, [](int block, RmxProcessor&, RmxState& state) {
             state.padTouched = block >= 4 && block < static_cast<int>(1.0 * kRate / kBlock); });
         int onsets = 0; float previous = 0;
@@ -187,6 +207,24 @@ int main()
             [](int block, RmxProcessor&, RmxState& state) { state.padTouched = block >= static_cast<int>(0.2 * kRate / kBlock) && block < static_cast<int>(1.8 * kRate / kBlock); });
         require(rms(looped.l, at(1.2), at(1.6)) > 0.05f, "x-pad ROLL loops what the track played when it was touched");
         require(rms(looped.l, at(1.9), at(2.0)) < 0.01f, "the loop ends when the finger goes away");
+    }
+
+
+    // X-PAD drum repeat per the spec: fields 1..5 give 32 / 16 / 8 / 4 / 2 strikes in 4 beats
+    {
+        const float fields[5] = {0.1f, 0.3f, 0.5f, 0.7f, 0.9f};
+        const unsigned expected[5] = {32, 16, 8, 4, 2};
+        for (int f = 0; f < 5; ++f) {
+            const unsigned got = repeatsOver4Beats(fields[f], false, 10.0);
+            const std::string name = "strip field " + std::to_string(f + 1) + " strikes " + std::to_string(expected[f]) + " times in 4 beats (got " + std::to_string(got) + ")";
+            require(got == expected[f], name.c_str());
+        }
+        require(repeatsOver4Beats(0.3f, false, 0.0) == 0, "no touch, no repeat");
+        const unsigned released = repeatsOver4Beats(0.3f, false, 0.25);
+        require(released >= 1 && released <= 3, "without HOLD the repeat stops when the finger leaves");
+        require(repeatsOver4Beats(0.3f, true, 0.1) >= 15, "with HOLD the repeat goes on after the finger is gone");
+        require(repeatsOver4Beats(0.3f, true, 0.0, false) == 0, "HOLD alone starts nothing");
+        require(repeatsOver4Beats(0.3f, false, 0.0, false, true) == 0, "switching HOLD on without a finger starts nothing");
     }
 
     // OVERDUB: a recorded hit comes back on the next round, and can be deleted

@@ -257,6 +257,17 @@ public:
         const int index = static_cast<int>(source) - 1;
         if (index >= 0 && index < kDrums) m_deleteMask.fetch_or(1 << index, std::memory_order_release);
     }
+    // HOLD + drum while OVERDUB runs: switches one sound of the loop mute / audible.
+    void toggleOverdubMute(PadSource source) noexcept
+    {
+        const int index = static_cast<int>(source) - 1;
+        if (index >= 0 && index < kDrums) m_muteMask.fetch_xor(1 << index, std::memory_order_release);
+    }
+    // Which decks go through the station (bit 0 = deck A ...). The others bypass it.
+    void setDeckMask(int mask) noexcept { m_deckMask.store(mask & 0xF, std::memory_order_relaxed); }
+    [[nodiscard]] int deckMask() const noexcept { return m_deckMask.load(std::memory_order_relaxed); }
+    // How many strip repeats were struck since the start (for tests and meters).
+    [[nodiscard]] unsigned repeatHits() const noexcept { return m_repeatCount.load(std::memory_order_relaxed); }
     [[nodiscard]] float outputPeak() const noexcept { return m_peak.load(std::memory_order_relaxed); }
     [[nodiscard]] bool releaseActive() const noexcept { return m_releaseActive.load(std::memory_order_relaxed); }
 
@@ -654,7 +665,10 @@ private:
     }
     void updatePadMode(const RmxState& s) noexcept
     {
-        const bool touching = s.padTouched || s.padHold;
+        // The finger starts the repeat; HOLD only keeps a repeat that is already running.
+        if (s.padTouched && !m_state.padTouched) m_padRunning = true;
+        if (!s.padTouched && !s.padHold) m_padRunning = false;
+        const bool touching = s.padTouched || (s.padHold && m_padRunning);
         if (!touching) {
             if (m_padMode == PadMode::RollLoop || m_padMode == PadMode::RollLive || m_padMode == PadMode::RollPending)
                 m_padMode = PadMode::RollFade;
@@ -680,7 +694,7 @@ private:
     }
     static double repeatBeats(float position) noexcept
     {
-        static constexpr double kBeats[5] = {0.5, 0.25, 0.125, 0.0625, 0.03125};   // slow on the left, fast on the right [V]
+        static constexpr double kBeats[5] = {0.125, 0.25, 0.5, 1.0, 2.0};   // left to right in beats: 1/32 note ... half note
         return kBeats[std::clamp(static_cast<int>(position * 5.0f), 0, 4)];
     }
     void startRoll() noexcept
@@ -696,10 +710,20 @@ private:
         const int drum = static_cast<int>(s.pad) - 1;
         if (drum < 0 || drum >= kDrums) return;
         const double period = repeatBeats(s.padPosition);
-        if (m_repeatNext < 0) m_repeatNext = s.quantize ? std::ceil(beat / period - 1e-9) * period : beat;
-        if (beat >= m_repeatNext) {
+        if (m_repeatNext < 0) {
+            m_repeatNext = s.quantize ? std::ceil(beat / period - 1e-9) * period : beat;
+            m_repeatPeriod = period;
+        } else if (period != m_repeatPeriod) {
+            // The finger moved to another field: the new rate starts at the next point of its own grid.
+            m_repeatPeriod = period;
+            m_repeatNext = s.quantize ? std::ceil(beat / period - 1e-9) * period : std::max(beat, m_repeatLast + period);
+        }
+        if (beat >= m_repeatNext - 1e-9) {
             triggerDrum(drum, s.padLevel, s.padPitch);
-            m_repeatNext = std::max(m_repeatNext + period, s.quantize ? std::floor(beat / period) * period + period : beat + period * 0.5);
+            m_repeatCount.fetch_add(1, std::memory_order_relaxed);
+            m_repeatLast = m_repeatNext;
+            m_repeatNext += period;
+            if (m_repeatNext <= beat) m_repeatNext = s.quantize ? (std::floor(beat / period) + 1.0) * period : beat + period;
         }
     }
     // Returns the gain of the track while a roll is running.
@@ -743,7 +767,7 @@ private:
             if (m_events[e].drum < 0) continue;
             const double at = m_events[e].beat;
             const bool crossed = phase >= m_lastPhase ? (at > m_lastPhase && at <= phase) : (at > m_lastPhase || at <= phase);
-            if (crossed) triggerDrum(m_events[e].drum, s.padLevel, m_events[e].pitch);
+            if (crossed && !(m_muteMask.load(std::memory_order_relaxed) & (1 << m_events[e].drum))) triggerDrum(m_events[e].drum, s.padLevel, m_events[e].pitch);
         }
         m_lastPhase = phase;
     }
@@ -881,7 +905,11 @@ private:
     std::vector<float> m_drum[kDrums];
     std::array<Voice, kDrums * 2> m_voices {};
     PadMode m_padMode = PadMode::Idle;
-    double m_repeatNext = -1, m_rollLen = 0.5;
+    double m_repeatNext = -1, m_rollLen = 0.5, m_repeatPeriod = 0, m_repeatLast = 0;
+    bool m_padRunning = false;
+    std::atomic<unsigned> m_repeatCount {0};
+    std::atomic<int> m_muteMask {0};
+    std::atomic<int> m_deckMask {0};   // the controller routes all decks at start
     std::size_t m_rollStart = 0, m_rollRecorded = 0, m_rollPos = 0;
     float m_rollGainFade = 0.0f;
     std::array<Event, kMaxEvents> m_events {};
