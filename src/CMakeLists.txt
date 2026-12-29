@@ -90,6 +90,7 @@ target_sources(${PROJECT_NAME} PRIVATE
     audio/SamplerAudioEngine.cpp
     audio/SamplerAudioEngine.h
     audio/SamplerController.cpp
+    app/RmxController.cpp
     audio/SamplerEditor.cpp
     audio/SamplerController.h
     audio/SamplerMidiPickup.h
@@ -340,6 +341,7 @@ set(BROCKDJ_QML_FILES
     src/qml/performance/SamplerEditor.qml
     src/qml/performance/EffectsPage.qml
     src/qml/performance/RmxPanel.qml
+    src/qml/performance/RmxStation.qml
     src/qml/library/Library.qml
     src/qml/library/DjNetworkPage.qml
     src/qml/library/LinkDeckStrip.qml

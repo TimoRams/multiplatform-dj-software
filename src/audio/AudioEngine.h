@@ -89,6 +89,7 @@ public:
 
     SetRecorder& recorder() noexcept { return m_recorder; }
     SamplerAudioEngine& sampler() noexcept { return m_sampler; }
+    brockdj::rmx::RmxProcessor& rmx() noexcept { return m_masterMixer.rmx(); }
     // Hard mute of everything this computer sends to its audio device (link remotes).
     static void setOutputSilenced(bool silenced);
     static bool outputSilenced();

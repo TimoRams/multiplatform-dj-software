@@ -34,6 +34,7 @@ class CoverArtProvider;
 class LibraryCoverService;
 class LibraryPreviewPlayer;
 class SamplerController;
+class RmxController;
 class AutomixController;
 class MidiClockController;
 class StemsController;
@@ -78,6 +79,7 @@ enum class QmlContextProperty : std::uint8_t {
     LibraryPreview,
     SetRecorder,
     Sampler,
+    Rmx,
     Automix,
     MidiClock,
     MixTracklist,
@@ -124,6 +126,7 @@ inline constexpr std::array<QmlContextPropertyContract,
         {"libraryPreview"},
         {"setRecorder"},
         {"sampler"},
+        {"rmx"},
         {"automix"},
         {"midiClock"},
         {"mixTracklist"},
@@ -187,6 +190,7 @@ struct ApplicationRuntime {
     std::unique_ptr<LibraryPreviewPlayer> libraryPreviewPlayer;
     AudioEngine::AuxRegistration previewRegistration;
     std::unique_ptr<SamplerController> sampler;
+    std::unique_ptr<RmxController> rmx;
     std::unique_ptr<AutomixController> automix;
     std::unique_ptr<MidiClockController> midiClock;
     std::unique_ptr<StemsController> stems;

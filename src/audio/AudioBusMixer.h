@@ -1,6 +1,7 @@
 #pragma once
 
 #include "audio/AudioParameters.h"
+#include "audio/rmx/RmxProcessor.h"
 #include "audio/internal/BrickwallLimiter.h"
 #include "fx/FxProcessor.h"
 
@@ -34,6 +35,8 @@ public:
                   juce::AudioBuffer<float>* preMasterGainTap = nullptr) noexcept;
 
     [[nodiscard]] const MasterMeterSnapshot& meter() const noexcept { return m_meter; }
+    // The remix station sits on the master mix, after the master FX and before the master gain and limiter.
+    [[nodiscard]] brockdj::rmx::RmxProcessor& rmx() noexcept { return m_rmx; }
     [[nodiscard]] float crossfaderGain(std::size_t deck) const noexcept
     {
         return deck < kDeckCount
@@ -52,6 +55,7 @@ private:
 
     BrickwallLimiter m_limiter;
     FxProcessor m_masterFx;
+    brockdj::rmx::RmxProcessor m_rmx;
     std::array<float, kDeckCount> m_crossfaderGain { 1.0f, 1.0f, 1.0f, 1.0f };
     std::array<float, kDeckCount> m_inputGain { 1.0f, 1.0f, 1.0f, 1.0f };
     std::array<std::atomic<float>, kDeckCount> m_publishedCrossfaderGain {};

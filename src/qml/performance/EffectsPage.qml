@@ -14,6 +14,8 @@ Rectangle {
     property int section: 0
     // RMX: tap an effect and play the X/Y pad. The classic page below keeps every detailed setting.
     property bool rmxMode: true
+    // The remix station (hardware layout with its own sound generation) or the older beat-FX panel.
+    property bool stationMode: typeof rmx !== "undefined" && rmx !== null
     property bool touching: false
     property real touchX: 0
     property real touchY: 0.5
@@ -132,6 +134,14 @@ Rectangle {
                 }
                 // The detailed settings page is a step away; the first view stays simple.
                 Button {
+                    visible: root.rmxMode && typeof rmx !== "undefined" && rmx !== null
+                    objectName: "fxModeStation"
+                    text: root.stationMode ? qsTr("Beat FX") : qsTr("Remix station")
+                    variant: "outline"
+                    density: "compact"
+                    onClicked: { root.endTouch(); root.stationMode = !root.stationMode }
+                }
+                Button {
                     objectName: "fxModeBeat"
                     text: root.rmxMode ? qsTr("Detail settings") : qsTr("Back to simple view")
                     variant: "outline"
@@ -148,8 +158,15 @@ Rectangle {
                     onClicked: root.manager.setUnitEnabled(root.selectedUnit, !root.effectEnabled)
                 }
             }
+            Local.RmxStation {
+                objectName: "rmxStationView"
+                visible: root.rmxMode && root.stationMode
+                Layout.fillWidth: true
+                Layout.preferredHeight: visible ? implicitHeight : 0
+                availableHeight: root.height - UiTheme.px(120)
+            }
             Local.RmxPanel {
-                visible: root.rmxMode
+                visible: root.rmxMode && !root.stationMode
                 Layout.fillWidth: true
                 Layout.preferredHeight: Math.max(UiTheme.px(420), root.height - UiTheme.px(120))
                 manager: root.manager

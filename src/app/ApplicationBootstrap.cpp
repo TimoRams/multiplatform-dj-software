@@ -3,6 +3,7 @@
 #include "DualScreenController.h"
 #include "TerminalUi.h"
 #include "audio/SamplerController.h"
+#include "RmxController.h"
 #include "app/AutomixController.h"
 #include "app/MidiClockController.h"
 #include "stems/StemsController.h"
@@ -1333,6 +1334,9 @@ int runApplication(int argc, char *argv[])
             runtime.sampler->attachDecks({runtime.deckA.get(), runtime.deckB.get(), runtime.deckC.get(), runtime.deckD.get()},
                                          runtime.syncCoordinator.get(), runtime.linkManager.get());
             ApplicationLifecycle::setQmlContextProperty(engine, QmlContextProperty::Sampler, runtime.sampler.get());
+            runtime.rmx = std::make_unique<RmxController>(runtime.audioEngine->rmx(), &app);
+            runtime.rmx->attachDecks({runtime.deckA.get(), runtime.deckB.get(), runtime.deckC.get(), runtime.deckD.get()});
+            ApplicationLifecycle::setQmlContextProperty(engine, QmlContextProperty::Rmx, runtime.rmx.get());
             runtime.midiClock = std::make_unique<MidiClockController>(&settingsManager);
             runtime.sampler->attachMidiClock(runtime.midiClock.get());
             ApplicationLifecycle::setQmlContextProperty(engine, QmlContextProperty::MidiClock, runtime.midiClock.get());

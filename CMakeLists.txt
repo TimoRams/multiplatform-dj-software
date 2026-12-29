@@ -977,6 +977,11 @@ target_compile_definitions(BrockDJ_set_recorder_tests PRIVATE JUCE_USE_CURL=0 JU
 target_compile_features(BrockDJ_set_recorder_tests PRIVATE cxx_std_23)
 add_test(NAME set_recorder COMMAND BrockDJ_set_recorder_tests)
 
+add_executable(BrockDJ_rmx_tests tests/audio/rmx_tests.cpp)
+target_include_directories(BrockDJ_rmx_tests PRIVATE src)
+target_compile_features(BrockDJ_rmx_tests PRIVATE cxx_std_23)
+add_test(NAME rmx COMMAND BrockDJ_rmx_tests)
+
 add_executable(BrockDJ_sampler_audio_tests tests/audio/sampler_audio_tests.cpp
     src/audio/SamplerAudioEngine.cpp src/audio/TimeStretchProcessor.cpp)
 target_include_directories(BrockDJ_sampler_audio_tests PRIVATE src)

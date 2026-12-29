@@ -53,6 +53,7 @@ void MasterMixer::prepare(double sampleRate, int maximumBlockSize)
     m_bassSplit = split(180.0);
     m_filterSplit = split(950.0);
     m_masterFx.prepare(m_sampleRate, maximumBlockSize, 2);
+    m_rmx.prepare(m_sampleRate, maximumBlockSize);
     m_limiter.prepare(m_sampleRate, maximumBlockSize, 2);
     reset();
 }
@@ -196,6 +197,8 @@ void MasterMixer::finalize(const AudioParameters& parameters,
     m_masterFx.setExternalDelayTime(parameters.masterFxExternalDelaySeconds, parameters.masterFxFalling);
     m_masterFx.setPrimaryParam(parameters.masterFxPrimaryParameter);
     m_masterFx.process(master, 0, samples);
+    if (master.getNumChannels() >= 2)
+        m_rmx.process(master.getWritePointer(0), master.getWritePointer(1), samples);
     // Fold after stereo master FX, before cue tap, metering and protection.
     // Both meters and the recording/output tap must describe the audible mix.
     if (parameters.masterMono) {
