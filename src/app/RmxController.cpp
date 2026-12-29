@@ -162,6 +162,15 @@ void RmxController::tap()
     }
     m_lastTap = now;
 }
+void RmxController::setBpm(double bpm)
+{
+    if (!std::isfinite(bpm)) return;
+    m_manualBpm = std::clamp(bpm, 40.0, 250.0);
+    m_manual = true;
+    m_bpm = m_manualBpm;
+    m_processor.setTempo(m_manualBpm);
+    emit clockChanged();
+}
 void RmxController::useAuto() { m_manual = false; m_lastTap = 0; emit clockChanged(); }
 void RmxController::nudge(int direction) { m_nudge = std::clamp(m_nudge + direction * 0.01, -0.25, 0.25); }
 
@@ -192,12 +201,14 @@ void RmxController::tick()
             linked = true;
             const double bpm = m_manual ? m_manualBpm : deckBpm;
             double at = std::fmod(phase + m_nudge + 4.0, 4.0);
-            m_processor.setClock(bpm, at);
+            // A typed tempo differs from the deck, so the deck's position in the bar no longer fits: run free then.
+            if (m_manual) m_processor.setTempo(bpm); else m_processor.setClock(bpm, at);
             if (std::abs(m_bpm - bpm) > 0.01) m_bpm = bpm;
-            led = std::clamp(static_cast<int>(at) + 1, 1, 4);
+            led = m_manual ? 0 : std::clamp(static_cast<int>(at) + 1, 1, 4);
         }
-    } else if (m_manual) {
-        m_processor.setClock(m_manualBpm, 0.0);   // keeps the tempo; the phase runs free
+    } else {
+        // No deck plays: the station keeps running on its own clock, like the real box.
+        m_processor.setTempo(m_manual ? m_manualBpm : m_bpm);
     }
     const double peak = m_processor.outputPeak();
     if (led != m_beatLed || linked != m_linked || std::abs(peak - m_peak) > 0.02) {

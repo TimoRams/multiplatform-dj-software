@@ -227,6 +227,20 @@ int main()
         require(repeatsOver4Beats(0.3f, false, 0.0, false, true) == 0, "switching HOLD on without a finger starts nothing");
     }
 
+    // Tempo without a deck: the station runs on its own clock and takes a typed tempo
+    {
+        const auto count = [](double bpm) {
+            RmxProcessor p; p.prepare(kRate, kBlock); p.setTempo(bpm);
+            RmxState s; s.pad = PadSource::Kick; s.quantize = true; s.padPosition = 0.7f; s.padTouched = true;
+            std::vector<float> l(kBlock), r(kBlock);
+            for (int b = 0; b < static_cast<int>(4.0 * kRate / kBlock); ++b) { p.setState(s); std::fill(l.begin(), l.end(), 0.f); std::fill(r.begin(), r.end(), 0.f); p.process(l.data(), r.data(), kBlock); }
+            return p.repeatHits();
+        };
+        const unsigned at120 = count(120), at150 = count(150);
+        require(at120 >= 7 && at120 <= 9, "without any clock feed the station runs at its own tempo (4 s at 120 BPM = 8 quarter notes)");
+        require(at150 >= 9 && at150 <= 11, "a typed tempo of 150 BPM is used (4 s = 10 quarter notes)");
+    }
+
     // OVERDUB: a recorded hit comes back on the next round, and can be deleted
     {
         RmxState s; s.overdub = Overdub::Running; s.pad = PadSource::Snare;

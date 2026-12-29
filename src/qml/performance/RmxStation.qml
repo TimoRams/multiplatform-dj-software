@@ -144,11 +144,23 @@ Item {
             objectName: "stationBpm"
             x: root.px(0.436); y: root.py(0.07); width: root.px(0.082); height: root.py(0.2)
             radius: 4; color: "#0b0405"; border.width: 2; border.color: "#2b2d33"
-            Text {
-                anchors.centerIn: parent
-                text: root.station && root.station.bpm > 0 ? Math.round(root.station.bpm).toString() : "---"
-                color: root.station && root.station.linked || (root.station && !root.station.autoBpm) ? "#ff2d2d" : "#7a1f1f"
+            // Click and type a tempo, Enter takes it. AUTO goes back to the master deck.
+            TextInput {
+                id: bpmInput
+                objectName: "stationBpmInput"
+                anchors.centerIn: parent; width: parent.width - 8
+                horizontalAlignment: TextInput.AlignHCenter
+                inputMethodHints: Qt.ImhFormattedNumbersOnly
+                validator: DoubleValidator { bottom: 40; top: 250; decimals: 1; notation: DoubleValidator.StandardNotation }
+                selectByMouse: true
+                color: "#ff2d2d"
                 font.pixelSize: parent.height * 0.62; font.family: UiTheme.numericFontFamily
+                readonly property string shown: root.station && root.station.bpm > 0
+                    ? (Math.abs(root.station.bpm - Math.round(root.station.bpm)) < 0.05 ? Math.round(root.station.bpm).toString() : root.station.bpm.toFixed(1)) : "120"
+                onShownChanged: if (!activeFocus) text = shown
+                Component.onCompleted: text = shown
+                onActiveFocusChanged: if (activeFocus) selectAll(); else text = shown
+                onAccepted: { if (root.station && acceptableInput) root.station.setBpm(parseFloat(text)); focus = false }
             }
         }
         LampButton {

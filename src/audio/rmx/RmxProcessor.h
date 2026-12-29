@@ -246,6 +246,8 @@ public:
         m_phaseShared.store(static_cast<float>(beatInBar), std::memory_order_relaxed);
         m_clockSeq.fetch_add(1, std::memory_order_release);
     }
+    // Tempo without a phase: the station runs on its own beat counter (no deck playing, or a typed tempo).
+    void setTempo(double bpm) noexcept { m_bpmShared.store(static_cast<float>(bpm), std::memory_order_relaxed); }
     // A single hit of KICK..HI HAT (always immediate, quantize or not).
     void hit(PadSource source) noexcept
     {

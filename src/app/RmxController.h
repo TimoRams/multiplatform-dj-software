@@ -108,6 +108,7 @@ public slots:
     void toggleDeck(int deck);
     void deleteFromOverdub(int source);
     void tap();
+    void setBpm(double bpm);             // typed tempo: used from now on, with or without a deck
     void useAuto();
     void nudge(int direction);
     void allOff();
