@@ -13,9 +13,10 @@ Item {
     property real availableHeight: 600
 
     readonly property real aspect: 2.13
-    readonly property real w: Math.min(width, Math.max(1, availableHeight) * aspect)
+    readonly property real deckRow: UiTheme.px(44)
+    readonly property real w: Math.min(width, Math.max(1, availableHeight - deckRow) * aspect)
     readonly property real h: w / aspect
-    implicitHeight: h + px(0.06)
+    implicitHeight: h + deckRow
 
     // Scene effects of the ring: effect number, label, angle from 12 o'clock in degrees, kind
     readonly property var sceneButtons: [
@@ -154,7 +155,7 @@ Item {
                 validator: DoubleValidator { bottom: 40; top: 250; decimals: 1; notation: DoubleValidator.StandardNotation }
                 selectByMouse: true
                 color: "#ff2d2d"
-                font.pixelSize: parent.height * 0.62; font.family: UiTheme.numericFontFamily
+                font.pixelSize: Math.min(parent.height * 0.55, (parent.width - 14) / Math.max(3, text.length) / 0.62); font.family: UiTheme.numericFontFamily
                 readonly property string shown: root.station && root.station.bpm > 0
                     ? (Math.abs(root.station.bpm - Math.round(root.station.bpm)) < 0.05 ? Math.round(root.station.bpm).toString() : root.station.bpm.toFixed(1)) : "120"
                 onShownChanged: if (!activeFocus) text = shown
@@ -295,44 +296,99 @@ Item {
         }
 
         // ── right: SCENE FX ────────────────────────────────────────────
-        Rectangle {
+        Rectangle {   // dish of the scene ring
             id: ring
             x: root.px(0.739) - width / 2; y: root.py(0.502) - height / 2
             width: root.px(0.336); height: width; radius: width / 2
-            color: "#191b1f"; border.width: 2; border.color: "#2b2d33"
-            Text { anchors.horizontalCenter: parent.horizontalCenter; y: parent.height * 0.035; text: "SCENE FX"; color: "#cfd3da"
-                   font.pixelSize: Math.max(8, root.px(0.0085)); font.letterSpacing: 2 }
-            Text { x: parent.width * 0.5 - width / 2; y: parent.height * 0.085; text: "BUILD UP"; color: root.red
-                   font.pixelSize: Math.max(8, root.px(0.0085)); font.letterSpacing: 2 }
-            Text { x: parent.width * 0.5 - width / 2; y: parent.height * 0.9; text: "BREAK DOWN"; color: UiTheme.sync
-                   font.pixelSize: Math.max(8, root.px(0.0085)); font.letterSpacing: 2 }
+            gradient: Gradient { GradientStop { position: 0; color: "#22242a" } GradientStop { position: 1; color: "#15161a" } }
+            border.width: 2; border.color: "#33363d"
         }
-        Repeater {
-            model: root.sceneButtons
-            Item {
-                required property var modelData
-                required property int index
-                readonly property real radius: root.px(0.112)
-                readonly property real radians: modelData.angle * Math.PI / 180
-                x: root.px(0.739) + radius * Math.sin(radians) - width / 2
-                y: root.py(0.502) - radius * Math.cos(radians) - height / 2
-                width: root.px(0.047); height: root.py(0.08)
-                Rectangle {
-                    anchors.fill: parent; radius: UiTheme.px(6)
-                    readonly property bool on: root.activeScene === modelData.id
-                    color: sceneMouse.pressed ? "#34373e" : on ? Qt.rgba(root.sceneColors[index].r, root.sceneColors[index].g, root.sceneColors[index].b, 0.45) : "#1a1c21"
-                    border.width: on ? 2 : 1; border.color: on ? root.sceneColors[index] : "#42454d"
-                    opacity: on && !blink.on ? 0.65 : 1
-                    Text {
-                        anchors.fill: parent; anchors.margins: 2
-                        text: modelData.label; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
-                        wrapMode: Text.WordWrap; color: modelData.up ? "#ff9b9b" : "#9bc4ff"
-                        font.pixelSize: Math.max(7, root.px(0.0072)); font.weight: Font.DemiBold
-                    }
+        Canvas {   // the ten pie segments: BUILD UP red on top, BREAK DOWN blue below
+            id: sceneRing
+            objectName: "stationSceneRing"
+            x: ring.x; y: ring.y; width: ring.width; height: ring.height
+            property int hovered: 0
+            property int pressedScene: 0
+            property bool blinkOn: blink.on
+            readonly property real inner: width * 0.215
+            readonly property real outer: width * 0.455
+            onHoveredChanged: requestPaint()
+            onPressedSceneChanged: requestPaint()
+            onBlinkOnChanged: if (root.activeScene > 0) requestPaint()
+            Connections { target: root; function onActiveSceneChanged() { sceneRing.requestPaint() } }
+            onWidthChanged: requestPaint()
+            function sceneAt(mx, my) {
+                const dx = mx - width / 2, dy = my - height / 2
+                const r = Math.sqrt(dx * dx + dy * dy)
+                if (r < inner || r > outer) return 0
+                const deg = Math.atan2(dx, -dy) * 180 / Math.PI
+                for (let i = 0; i < root.sceneButtons.length; ++i) {
+                    let d = deg - root.sceneButtons[i].angle
+                    while (d > 180) d -= 360
+                    while (d < -180) d += 360
+                    if (Math.abs(d) <= 11.6) return root.sceneButtons[i].id
                 }
-                MouseArea { id: sceneMouse; objectName: "stationScene" + modelData.id; anchors.fill: parent; onClicked: if (root.station) root.station.pressScene(modelData.id) }
+                return 0
+            }
+            onPaint: {
+                const ctx = getContext("2d")
+                ctx.reset()
+                const cx = width / 2, cy = height / 2
+                const half = 11.4 * Math.PI / 180
+                for (let i = 0; i < root.sceneButtons.length; ++i) {
+                    const b = root.sceneButtons[i]
+                    const c = root.sceneColors[i]
+                    const on = root.activeScene === b.id
+                    const a0 = (b.angle * Math.PI / 180) - Math.PI / 2 - half
+                    const a1 = (b.angle * Math.PI / 180) - Math.PI / 2 + half
+                    ctx.beginPath()
+                    ctx.arc(cx, cy, outer, a0, a1, false)
+                    ctx.arc(cx, cy, inner, a1, a0, true)
+                    ctx.closePath()
+                    const base = b.up ? "#2a1a1d" : "#171f2c"
+                    ctx.fillStyle = on ? Qt.rgba(c.r, c.g, c.b, blinkOn ? 0.85 : 0.5)
+                                       : (pressedScene === b.id ? "#3a3d46" : hovered === b.id ? (b.up ? "#3a2227" : "#202b3d") : base)
+                    ctx.fill()
+                    ctx.lineWidth = on ? 2 : 1
+                    ctx.strokeStyle = on ? c : (b.up ? "#5a2b33" : "#2b3f5e")
+                    ctx.stroke()
+                }
+            }
+            MouseArea {
+                anchors.fill: parent
+                hoverEnabled: true
+                onPositionChanged: mouse => sceneRing.hovered = sceneRing.sceneAt(mouse.x, mouse.y)
+                onExited: sceneRing.hovered = 0
+                onPressed: mouse => sceneRing.pressedScene = sceneRing.sceneAt(mouse.x, mouse.y)
+                onReleased: mouse => {
+                    const hit = sceneRing.sceneAt(mouse.x, mouse.y)
+                    if (hit > 0 && hit === sceneRing.pressedScene && root.station) root.station.pressScene(hit)
+                    sceneRing.pressedScene = 0
+                }
+                onCanceled: sceneRing.pressedScene = 0
             }
         }
+        Repeater {   // labels on the segments
+            model: root.sceneButtons
+            Text {
+                required property var modelData
+                required property int index
+                readonly property real mid: (sceneRing.inner + sceneRing.outer) / 2
+                readonly property real radians: modelData.angle * Math.PI / 180
+                objectName: "stationScene" + modelData.id
+                x: ring.x + ring.width / 2 + mid * Math.sin(radians) - width / 2
+                y: ring.y + ring.height / 2 - mid * Math.cos(radians) - height / 2
+                width: root.px(0.05)
+                text: modelData.label.replace(" ", "\n")
+                horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                color: root.activeScene === modelData.id ? "#ffffff" : (modelData.up ? "#ffb4b4" : "#aecdff")
+                font.pixelSize: Math.max(7, root.px(0.0072)); font.weight: Font.DemiBold; lineHeight: 0.9
+            }
+        }
+        Text { x: root.px(0.739) - width / 2; y: root.py(0.502) - root.px(0.153); text: "BUILD UP"; color: "#ff6b6b"
+               font.pixelSize: Math.max(8, root.px(0.0078)); font.letterSpacing: 3; font.weight: Font.Bold }
+        Text { x: root.px(0.739) - width / 2; y: root.py(0.502) + root.px(0.153) - height; text: "BREAK DOWN"; color: "#6fa8ff"
+               font.pixelSize: Math.max(8, root.px(0.0078)); font.letterSpacing: 3; font.weight: Font.Bold }
         RmxKnob {   // the big scene knob
             x: root.px(0.739) - width / 2; y: root.py(0.502) - root.px(0.044)
             label: ""; propertyName: "sceneAmount"; from: 0; to: 1; neutral: 0
@@ -360,7 +416,7 @@ Item {
             }
         }
         Column {   // LED bar next to the lever
-            x: root.px(0.905); y: root.py(0.47); spacing: 3
+            x: root.px(0.922); y: root.py(0.47); spacing: 3
             Repeater {
                 model: 5
                 Rectangle {

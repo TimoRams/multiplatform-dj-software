@@ -163,7 +163,7 @@ Rectangle {
                 visible: root.rmxMode && root.stationMode
                 Layout.fillWidth: true
                 Layout.preferredHeight: visible ? implicitHeight : 0
-                availableHeight: root.height - UiTheme.px(120)
+                availableHeight: root.height - UiTheme.px(125)
             }
             Local.RmxPanel {
                 visible: root.rmxMode && !root.stationMode
