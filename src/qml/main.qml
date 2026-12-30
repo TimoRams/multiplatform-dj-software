@@ -982,7 +982,9 @@ ApplicationWindow {
     // CDJ-style beat strips (one per visible deck) sit above the waveforms.
     readonly property int beatStripRowHeight: UiTheme.px(window.compactLayout ? 26 : 34)
     readonly property int beatStripLabelWidth: UiTheme.px(window.compactLayout ? 22 : 28)
-    readonly property int beatStripWidth: UiTheme.px(window.compactLayout ? 520 : 760)
+    // Wide windows get a wide strip (like the beat grid on a CDJ screen) instead of a small one in the middle.
+    readonly property int beatStripWidth: Math.round(Math.max(UiTheme.px(window.compactLayout ? 520 : 760),
+        Math.min(window.width * 0.6, UiTheme.px(1400))))
     readonly property bool beatStripsVisible: window.showWaveforms && window.showBeatStrips
                                                && !window.allInOnePanelActive && !window.sourcePageActive
     Binding {

@@ -370,7 +370,7 @@ Item {
                 anchors.topMargin: root.valuePx(2, 1)
                 anchors.right: onAirBadge.visible ? onAirBadge.left : parent.right
                 height: root.valuePx(30, 20)
-                width: root.valuePx(96, 72)
+                width: Math.max(root.valuePx(96, 72), implicitWidth)
                 visible: root.hasTrack && overviewSeekArea.preview !== null
                 checkable: true
                 text: qsTr("Touch Cue")

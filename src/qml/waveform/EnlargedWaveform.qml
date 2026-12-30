@@ -644,6 +644,36 @@ Item {
             value: root.showBeatgridEditor && beatgridPanel.editMode
         }
 
+        // An empty deck: a quiet centre line and a hint, instead of a black hole.
+        Item {
+            objectName: "waveformEmptyState"
+            anchors.fill: parent
+            z: 5
+            visible: !!root.engine && !root.engine.hasTrack && !root.dropHovered
+            Rectangle {
+                anchors.left: parent.left; anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                height: 1; color: UiTheme.borderSubtle
+            }
+            Column {
+                anchors.horizontalCenter: parent.horizontalCenter
+                anchors.bottom: parent.verticalCenter; anchors.bottomMargin: 10
+                spacing: 4
+                Text {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    text: qsTr("DECK %1  ·  NO TRACK").arg(root.deckName)
+                    color: UiTheme.textMuted; opacity: 0.8
+                    font.pixelSize: Math.max(11, Math.min(15, root.height * 0.06)); font.letterSpacing: 2; font.weight: Font.DemiBold
+                }
+                Text {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    text: qsTr("Drag a track here or load one from the library")
+                    color: UiTheme.textMuted; opacity: 0.55
+                    font.pixelSize: Math.max(10, Math.min(13, root.height * 0.05))
+                }
+            }
+        }
+
         // Same file doubled on multiple playing decks — comb-filtering hint.
         Rectangle {
             anchors.left: parent.left
