@@ -13,6 +13,7 @@ namespace brockdj::rmx { class RmxProcessor; }
 // the tempo and the beat position of the master deck flowing in. See docs/rmx.md.
 class RmxController final : public QObject {
     Q_OBJECT
+    Q_PROPERTY(bool active READ active WRITE setActive NOTIFY changed)   // the whole station; off at start
     Q_PROPERTY(bool sourceInput READ sourceInput WRITE setSourceInput NOTIFY changed)
     Q_PROPERTY(bool sourcePad READ sourcePad WRITE setSourcePad NOTIFY changed)
     Q_PROPERTY(bool quantize READ quantize WRITE setQuantize NOTIFY changed)
@@ -45,6 +46,7 @@ public:
     RmxController(brockdj::rmx::RmxProcessor& processor, QObject* parent = nullptr);
     void attachDecks(std::array<DjEngine*, 4> decks) { m_decks = decks; }
 
+    bool active() const { return m_active; }
     bool sourceInput() const { return m_s.sourceInput; }
     bool sourcePad() const { return m_s.sourcePad; }
     bool quantize() const { return m_s.quantize; }
@@ -75,6 +77,7 @@ public:
     const brockdj::rmx::RmxState& state() const { return m_s; }
 
 public slots:
+    void setActive(bool on);
     void setSourceInput(bool v);
     void setSourcePad(bool v);
     void setQuantize(bool v);
@@ -136,4 +139,6 @@ private:
     bool m_leverWasPulled = false;
     bool m_holdKey = false, m_holdCombo = false, m_overdubKey = false, m_overdubCombo = false;
     int m_deckMask = 0xF;
+    bool m_active = false;
+    void activate();
 };

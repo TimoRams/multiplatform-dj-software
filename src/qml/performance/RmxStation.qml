@@ -111,6 +111,14 @@ Item {
         radius: UiTheme.px(14); clip: true
         color: "#141518"; border.width: 2; border.color: "#2b2d33"
 
+        LampButton {
+            objectName: "stationPower"; x: root.px(0.012); y: root.py(0.07); text: root.station && root.station.active ? "ON" : "OFF"; round: true; tone: root.green
+            lit: !!root.station && root.station.active
+            onPressed2: if (root.station) root.station.active = !root.station.active
+        }
+        Text { x: root.px(0.012); y: root.py(0.17); text: qsTr("RMX-1000"); color: "#cfd3da"; font.pixelSize: Math.max(9, root.px(0.0095)); font.weight: Font.Bold; font.letterSpacing: 1.5 }
+        Text { x: root.px(0.012); y: root.py(0.215); width: root.px(0.1); wrapMode: Text.WordWrap; visible: !!root.station && !root.station.active
+               text: qsTr("Off: the normal effect system runs. Use a button to switch on."); color: "#7d818a"; font.pixelSize: Math.max(8, root.px(0.0075)) }
         // ── top left: level, meter, tempo ──────────────────────────────
         RmxKnob { x: root.px(0.312); y: root.py(0.07); label: "OUTPUT"; propertyName: "outputLevel"; from: 0; to: 1.5; neutral: 1
                   diameter: root.px(0.04); tone: "#cfd3da" }

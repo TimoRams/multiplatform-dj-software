@@ -266,6 +266,9 @@ public:
         if (index >= 0 && index < kDrums) m_muteMask.fetch_xor(1 << index, std::memory_order_release);
     }
     // Which decks go through the station (bit 0 = deck A ...). The others bypass it.
+    // Off by default: then no deck goes through it and it makes no sound at all.
+    void setEnabled(bool on) noexcept { m_enabled.store(on, std::memory_order_relaxed); }
+    [[nodiscard]] bool enabled() const noexcept { return m_enabled.load(std::memory_order_relaxed); }
     void setDeckMask(int mask) noexcept { m_deckMask.store(mask & 0xF, std::memory_order_relaxed); }
     [[nodiscard]] int deckMask() const noexcept { return m_deckMask.load(std::memory_order_relaxed); }
     // How many strip repeats were struck since the start (for tests and meters).
@@ -911,6 +914,7 @@ private:
     bool m_padRunning = false;
     std::atomic<unsigned> m_repeatCount {0};
     std::atomic<int> m_muteMask {0};
+    std::atomic<bool> m_enabled {false};
     std::atomic<int> m_deckMask {0};   // the controller routes all decks at start
     std::size_t m_rollStart = 0, m_rollRecorded = 0, m_rollPos = 0;
     float m_rollGainFade = 0.0f;

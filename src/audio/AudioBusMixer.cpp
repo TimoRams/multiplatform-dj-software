@@ -105,7 +105,7 @@ void MasterMixer::mixPrograms(
         return;
     const bool busFits = samples <= m_rmxBus.getNumSamples();
     if (busFits) { m_rmxBus.clear(0, 0, samples); m_rmxBus.clear(1, 0, samples); }
-    const int routedDecks = busFits ? m_rmx.deckMask() : 0;
+    const int routedDecks = busFits && m_rmx.enabled() ? m_rmx.deckMask() : 0;
 
     const float smoothStep = 1.0f / static_cast<float>(
         std::max(1, static_cast<int>(m_sampleRate * 0.005)));
@@ -203,7 +203,7 @@ void MasterMixer::finalize(const AudioParameters& parameters,
     m_masterFx.setExternalDelayTime(parameters.masterFxExternalDelaySeconds, parameters.masterFxFalling);
     m_masterFx.setPrimaryParam(parameters.masterFxPrimaryParameter);
     m_masterFx.process(master, 0, samples);
-    if (master.getNumChannels() >= 2 && samples <= m_rmxBus.getNumSamples()) {
+    if (m_rmx.enabled() && master.getNumChannels() >= 2 && samples <= m_rmxBus.getNumSamples()) {
         float* busL = m_rmxBus.getWritePointer(0);
         float* busR = m_rmxBus.getWritePointer(1);
         m_rmx.process(busL, busR, samples);

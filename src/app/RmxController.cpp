@@ -28,6 +28,17 @@ void RmxController::publish()
 static float clamp01(double v) { return static_cast<float>(std::clamp(v, 0.0, 1.0)); }
 static float clampBipolar(double v) { return static_cast<float>(std::clamp(v, -1.0, 1.0)); }
 
+void RmxController::setActive(bool on)
+{
+    if (m_active == on) return;
+    m_active = on;
+    m_processor.setEnabled(on);
+    if (!on) allOff();
+    else emit changed();
+}
+// Using a button of the station switches it on; until then the normal effect system is all there is.
+void RmxController::activate() { if (!m_active) setActive(true); }
+
 void RmxController::setSourceInput(bool v) { m_s.sourceInput = v; publish(); }
 void RmxController::setSourcePad(bool v) { m_s.sourcePad = v; publish(); }
 void RmxController::setQuantize(bool v) { m_s.quantize = v; publish(); }
@@ -54,6 +65,7 @@ void RmxController::setOutputLevel(double v) { m_s.outputLevel = static_cast<flo
 
 void RmxController::setLever(double v)
 {
+    if (v > 0.05) activate();
     m_s.lever = clamp01(v);
     const bool pulled = m_s.lever > 0.05f;
     if (m_leverWasPulled && m_s.lever < 0.02f) {
@@ -68,18 +80,21 @@ void RmxController::setLever(double v)
 void RmxController::pressScene(int scene)
 {
     if (scene < 1 || scene >= static_cast<int>(SceneFx::Count)) return;
+    activate();
     ::brockdj::rmx::pressScene(m_s, static_cast<SceneFx>(scene));
     publish();
 }
 void RmxController::pressIsolate(int mode)
 {
     if (mode < 1 || mode >= static_cast<int>(IsolateFx::Count)) return;
+    activate();
     ::brockdj::rmx::pressIsolate(m_s, static_cast<IsolateFx>(mode));
     publish();
 }
 
 void RmxController::padDown(double position)
 {
+    activate();
     m_s.padTouched = true;
     m_s.padPosition = clamp01(position);
     publish();
@@ -95,11 +110,12 @@ void RmxController::padUp()
     publish();
 }
 
-void RmxController::selectRoll() { m_s.pad = PadSource::Roll; publish(); }
+void RmxController::selectRoll() { activate(); m_s.pad = PadSource::Roll; publish(); }
 
 void RmxController::drumHit(int source)
 {
     if (source < 1 || source > 4) return;
+    activate();
     m_s.pad = static_cast<PadSource>(source);
     if (m_overdubKey) {                         // OVERDUB held: take this sound out of the loop
         m_overdubCombo = true;
@@ -121,6 +137,7 @@ void RmxController::drumHit(int source)
 
 void RmxController::pressOverdub()
 {
+    activate();
     m_s.overdub = m_s.overdub == Overdub::Off ? Overdub::Standby : Overdub::Off;
     publish();
 }
