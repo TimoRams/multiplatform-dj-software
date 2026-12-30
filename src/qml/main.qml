@@ -1131,9 +1131,15 @@ ApplicationWindow {
     // One player row is as high as a row in two-player mode, whatever the window size: the area
     // never grows beyond the scaled reference height. Single mode shows one row, two-player mode
     // two, and the four-player mode divides the two-row area among four.
+    // All-in-one with nothing else open: the waveforms take the free height like on a CDJ screen,
+    // instead of leaving empty bands between the rows.
+    readonly property bool aioWaveformsFillSpace: window.allInOneMode && !window.effectiveLibraryVisible
+        && !window.settingsPanelActive && !window.samplerPageActive && !window.fxPageActive
+        && !window.sourcePageActive && !window.allInOnePanelActive
     readonly property real adaptiveWaveformHeight: !window.waveformsShown ? 0
         : _snapLengthToPhysicalPixels(Math.max(0,
-            Math.min(window.waveformAvailableHeight, window.scaledWaveformHeight)
+            Math.min(window.waveformAvailableHeight, window.aioWaveformsFillSpace
+                                                      ? window.scaledWaveformHeight * 2.4 : window.scaledWaveformHeight)
             * (window.singlePlayerActive ? 0.5 : 1.0)))
     // MAIN LAYOUT – direct child, no async Loader wrapping
     DjNetworkPage { id: networkPage; deck: window.workspaceDeck }

@@ -2829,6 +2829,13 @@ int runApplication(int argc, char *argv[])
                             window->setProperty("fourDeckMode", false);
                             QMetaObject::invokeMethod(window, "setAllInOneMode", Q_ARG(QVariant, QVariant(true)));
                             capture(QStringLiteral("aio-performance"));
+                            if (!capturePath.isEmpty()) {
+                                window->resize(1920, 1080);
+                                capture(QStringLiteral("aio-performance-1920x1080"));
+                                window->resize(1366, 768);
+                                capture(QStringLiteral("aio-performance-1366x768"));
+                                window->resize(1280, 800);
+                            }
                             // Terminal interface: built in memory, driven with real mouse/keyboard byte sequences.
                             {
                                 TerminalUiServices services;

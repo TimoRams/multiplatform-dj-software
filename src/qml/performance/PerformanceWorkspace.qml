@@ -51,7 +51,7 @@ Item {
         enabled: owner.engine && owner.engine.hasTrack
         Layout.fillWidth: true
         Layout.minimumWidth: 30
-        Layout.maximumWidth: 56
+        Layout.maximumWidth: 150
         Layout.preferredWidth: 1
         Layout.minimumHeight: 32
         Layout.preferredHeight: 32
@@ -126,7 +126,6 @@ Item {
             Layout.leftMargin: 6
             Layout.rightMargin: 4
         }
-        Item { Layout.fillWidth: true; Layout.preferredWidth: 1 }
         AioActionButton {
             owner: controls
             objectName: "aioPlay"
@@ -155,7 +154,7 @@ Item {
             objectName: "aioMaster"
             actionText: qsTr("MASTER")
             Layout.minimumWidth: 76
-            Layout.maximumWidth: 96
+            Layout.maximumWidth: 190
             accentColor: UiTheme.cue
             checked: !!controls.engine && controls.engine.syncMaster === true
             emphasized: checked
@@ -216,7 +215,7 @@ Item {
             checked: controls.engine ? controls.engine.quantizeEnabled : false
             onClicked: controls.engine.quantizeEnabled = !controls.engine.quantizeEnabled
         }
-        Item { Layout.fillWidth: true; Layout.preferredWidth: 1 }
+        Item { Layout.preferredWidth: 4 }
     }
 
     ColumnLayout {
