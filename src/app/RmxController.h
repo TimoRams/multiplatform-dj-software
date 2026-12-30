@@ -138,7 +138,7 @@ private:
     bool m_linked = false;
     bool m_leverWasPulled = false;
     bool m_holdKey = false, m_holdCombo = false, m_overdubKey = false, m_overdubCombo = false;
-    int m_deckMask = 0xF;
+    int m_deckMask = 0;   // no deck goes through it until chosen
     bool m_active = false;
     void activate();
 };

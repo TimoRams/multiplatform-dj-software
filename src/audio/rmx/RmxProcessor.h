@@ -295,7 +295,12 @@ public:
             && !m_scene.pending(s.scene) && s.outputLevel == 1.0f && s.overdub != Overdub::Running;
         if (idle) {
             // Nothing is running: keep the rings filled so a release or a roll has material, change nothing else.
-            for (int i = 0; i < samples; ++i) { recordInput(left[i], right[i]); m_release.record(left[i], right[i]); m_beat += m_beatPerSample; }
+            float idlePeak = 0;
+            for (int i = 0; i < samples; ++i) {
+                recordInput(left[i], right[i]); m_release.record(left[i], right[i]); m_beat += m_beatPerSample;
+                idlePeak = std::max(idlePeak, std::max(std::abs(left[i]), std::abs(right[i])));
+            }
+            publishPeak(idlePeak, samples);   // the meter shows what passes through, also with the knob at its default
             m_state = s;
             m_releaseActive.store(false, std::memory_order_relaxed);
             return;
@@ -352,7 +357,7 @@ public:
             peak = std::max(peak, std::max(std::abs(outL), std::abs(outR)));
             m_beat += m_beatPerSample;
         }
-        m_peak.store(peak, std::memory_order_relaxed);
+        publishPeak(peak, samples);
         m_releaseActive.store(m_release.active(), std::memory_order_relaxed);
         m_state = s;
     }
@@ -613,6 +618,12 @@ private:
             // follow the deck: a big jump snaps, a small drift is pulled in gently
             m_beat += std::abs(error) > 0.05 ? error : error * 0.25;
         }
+    }
+    // Peak with a gentle fall, so the meter does not flicker from block to block.
+    void publishPeak(float peak, int samples) noexcept
+    {
+        const float fall = std::pow(0.5f, static_cast<float>(samples) / static_cast<float>(m_rate * 0.25));
+        m_peak.store(std::max(peak, m_peak.load(std::memory_order_relaxed) * fall), std::memory_order_relaxed);
     }
     void resetFilters() noexcept
     {
@@ -915,7 +926,7 @@ private:
     std::atomic<unsigned> m_repeatCount {0};
     std::atomic<int> m_muteMask {0};
     std::atomic<bool> m_enabled {false};
-    std::atomic<int> m_deckMask {0};   // the controller routes all decks at start
+    std::atomic<int> m_deckMask {0};   // no deck until the user picks it
     std::size_t m_rollStart = 0, m_rollRecorded = 0, m_rollPos = 0;
     float m_rollGainFade = 0.0f;
     std::array<Event, kMaxEvents> m_events {};

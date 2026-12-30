@@ -227,6 +227,14 @@ int main()
         require(repeatsOver4Beats(0.3f, false, 0.0, false, true) == 0, "switching HOLD on without a finger starts nothing");
     }
 
+    // The meter shows the signal also when everything is at its default (idle path)
+    {
+        RmxProcessor p; p.prepare(kRate, kBlock); p.setClock(120, 0); p.setState({});
+        std::vector<float> l(kBlock), r(kBlock);
+        for (int b = 0; b < 20; ++b) { for (int i = 0; i < kBlock; ++i) l[static_cast<std::size_t>(i)] = r[static_cast<std::size_t>(i)] = sine(b * kBlock + i, 440.0); p.process(l.data(), r.data(), kBlock); }
+        require(p.outputPeak() > 0.3f, "the output meter shows the signal with the output level at its default");
+    }
+
     // Tempo without a deck: the station runs on its own clock and takes a typed tempo
     {
         const auto count = [](double bpm) {
