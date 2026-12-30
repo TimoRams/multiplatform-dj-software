@@ -656,17 +656,19 @@ Item {
                 height: 1; color: UiTheme.borderSubtle
             }
             Column {
-                anchors.horizontalCenter: parent.horizontalCenter
+                // Always to the right of the play line, wherever the user has moved it.
+                x: Math.round(parent.width * root.playheadPosition) + 18
+                width: Math.max(0, parent.width - x - 12)
                 anchors.bottom: parent.verticalCenter; anchors.bottomMargin: 10
                 spacing: 4
                 Text {
-                    anchors.horizontalCenter: parent.horizontalCenter
+                    width: parent.width; elide: Text.ElideRight
                     text: qsTr("DECK %1  ·  NO TRACK").arg(root.deckName)
                     color: UiTheme.textMuted; opacity: 0.8
                     font.pixelSize: Math.max(11, Math.min(15, root.height * 0.06)); font.letterSpacing: 2; font.weight: Font.DemiBold
                 }
                 Text {
-                    anchors.horizontalCenter: parent.horizontalCenter
+                    width: parent.width; elide: Text.ElideRight
                     text: qsTr("Drag a track here or load one from the library")
                     color: UiTheme.textMuted; opacity: 0.55
                     font.pixelSize: Math.max(10, Math.min(13, root.height * 0.05))

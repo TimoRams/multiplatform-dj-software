@@ -1228,6 +1228,23 @@ Item {
                     var s   = -Math.PI * 0.5 + gap * 0.5
                     var e   = s + (Math.PI * 2.0 - gap)
 
+                    // The platter as a disc: soft face, a groove ring and a hub, so it reads as a jog wheel.
+                    var face = ctx.createRadialGradient(cx, cy, rad * 0.1, cx, cy, rad)
+                    face.addColorStop(0, "#202228")
+                    face.addColorStop(1, "#14151a")
+                    ctx.beginPath()
+                    ctx.arc(cx, cy, rad - lw * 0.5, 0, Math.PI * 2, false)
+                    ctx.fillStyle = face
+                    ctx.fill()
+                    ctx.lineWidth = 1
+                    ctx.strokeStyle = "#2a2c33"
+                    ctx.beginPath(); ctx.arc(cx, cy, rad * 0.66, 0, Math.PI * 2, false); ctx.stroke()
+                    ctx.beginPath(); ctx.arc(cx, cy, rad * 0.34, 0, Math.PI * 2, false); ctx.stroke()
+                    ctx.beginPath()
+                    ctx.arc(cx, cy, Math.max(2, rad * 0.06), 0, Math.PI * 2, false)
+                    ctx.fillStyle = "#3a3d46"
+                    ctx.fill()
+
                     ctx.beginPath()
                     ctx.arc(cx, cy, rad, s, e, false)
                     ctx.lineWidth   = lw
