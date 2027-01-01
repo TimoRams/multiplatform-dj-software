@@ -431,7 +431,7 @@ Item {
                     anchors.verticalCenter: parent.verticalCenter
                     text: "DECK " + root.deckName
                     color: root.panelText
-                    font.pixelSize: 13; font.weight: Font.DemiBold; font.letterSpacing: 0.8
+                    font.pixelSize: 12; font.weight: Font.DemiBold; font.letterSpacing: 0.8
                 }
 
                 PerformanceText {
@@ -651,7 +651,7 @@ Item {
                     anchors.verticalCenter: parent.verticalCenter
                     width: 24; height: 24
                     color: UiTheme.surface; border.color: root.lineColor; border.width: 1
-                    PerformanceText { anchors.centerIn: parent; text: "−"; color: root.panelText; font.pixelSize: 13 }
+                    PerformanceText { anchors.centerIn: parent; text: "−"; color: root.panelText; font.pixelSize: 12 }
                     MouseArea {
                         anchors.fill: parent
                         onClicked: if (root.engine)
@@ -676,7 +676,7 @@ Item {
                     anchors.verticalCenter: parent.verticalCenter
                     width: 24; height: 24
                     color: UiTheme.surface; border.color: root.lineColor; border.width: 1
-                    PerformanceText { anchors.centerIn: parent; text: "+"; color: root.panelText; font.pixelSize: 13 }
+                    PerformanceText { anchors.centerIn: parent; text: "+"; color: root.panelText; font.pixelSize: 12 }
                     MouseArea {
                         anchors.fill: parent
                         onClicked: if (root.engine)
@@ -1095,7 +1095,7 @@ Item {
                     id: levelText
                     anchors.centerIn: parent
                     text: root.fx ? Math.round(root.fx.wetDry1 * 100) + " %" : "0 %"
-                    color: root.panelText; font.pixelSize: 15; font.weight: Font.Medium
+                    color: root.panelText; font.pixelSize: 14; font.weight: Font.Medium
                 }
                 MouseArea {
                     id: mixInput

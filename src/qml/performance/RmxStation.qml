@@ -423,14 +423,15 @@ Item {
                 }
             }
         }
-        Column {   // LED bar next to the lever
-            x: root.px(0.922); y: root.py(0.47); spacing: 3
+        Column {   // LED bar along the lever: fills from the top as the lever is pulled down
+            x: root.px(0.925); y: root.py(0.45); spacing: root.py(0.008)
             Repeater {
-                model: 5
+                model: 8
                 Rectangle {
                     required property int index
-                    width: root.px(0.008); height: root.py(0.03); radius: 2
-                    color: root.station && root.station.lever * 5 > 4 - index ? root.red : "#3a1517"
+                    readonly property bool lit: !!root.station && root.station.lever * 8 > index + 0.2
+                    width: root.px(0.007); height: (root.py(0.45) - 7 * root.py(0.008)) / 8; radius: 2
+                    color: lit ? (index < 3 ? "#ff8a3a" : root.red) : "#2a1517"
                 }
             }
         }
@@ -445,7 +446,19 @@ Item {
                 width: parent.width * 1.5; height: root.py(0.07); radius: 6
                 x: (parent.width - width) / 2
                 y: (root.station ? root.station.lever : 0) * (parent.height - height)
-                color: leverMouse.pressed ? "#e44" : "#c9ccd2"; border.width: 1; border.color: "#2b2d33"
+                gradient: Gradient {
+                    GradientStop { position: 0; color: leverMouse.pressed ? "#ff6a6a" : "#e6e8ec" }
+                    GradientStop { position: 1; color: leverMouse.pressed ? "#c63434" : "#9fa3ab" }
+                }
+                border.width: 1; border.color: "#2b2d33"
+                Repeater {   // grip lines
+                    model: 3
+                    Rectangle {
+                        required property int index
+                        x: parent.width * 0.18; width: parent.width * 0.64; height: 1
+                        y: parent.height * (0.3 + index * 0.2); color: "#5d6068"
+                    }
+                }
             }
             MouseArea {
                 id: leverMouse
