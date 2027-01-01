@@ -3202,11 +3202,46 @@ int runApplication(int argc, char *argv[])
                             QElapsedTimer settingsDelay;
                             settingsDelay.start();
                             while (!window->findChild<QQuickItem*>(QStringLiteral("audioSettingsScroll"))
-                                   && settingsDelay.elapsed() < 1500) {
+                                   && settingsDelay.elapsed() < 8000) {
                                 QCoreApplication::processEvents();
                                 QThread::msleep(2);
                             }
-                            capture(QStringLiteral("aio-settings"));
+                            capture(QStringLiteral("aio-settings"), nullptr, 700);
+                            if (!capturePath.isEmpty()) {
+                                // Every settings page, once, so layout problems show up in the screenshots.
+                                QQuickItem* panel = nullptr;
+                                for (auto* item : window->findChildren<QQuickItem*>())
+                                    if (QByteArray(item->metaObject()->className()).startsWith("SettingsPanel")) { panel = item; break; }
+                                if (panel)
+                                    for (int page : {1, 4, 9, 6, 2, 11, 12, 10, 8, 3, 7, 5}) {
+                                        panel->setProperty("selectedCategory", page);
+                                        capture(QStringLiteral("settings-page-%1").arg(page), nullptr, 400);
+                                    }
+                                if (panel) panel->setProperty("selectedCategory", 0);
+                            }
+                            {
+                                // The encoder: turning changes the category, pushing goes into the page, back returns.
+                                QQuickItem* panel = nullptr;
+                                for (auto* item : window->findChildren<QQuickItem*>())
+                                    if (QByteArray(item->metaObject()->className()).startsWith("SettingsPanel")) { panel = item; break; }
+                                if (panel) {
+                                    panel->setProperty("selectedCategory", 0);
+                                    panel->setProperty("navZone", QStringLiteral("categories"));
+                                    QMetaObject::invokeMethod(panel, "navBrowse", Q_ARG(QVariant, QVariant(1)));
+                                    const int moved = panel->property("selectedCategory").toInt();
+                                    QMetaObject::invokeMethod(panel, "navPress");
+                                    const QString inside = panel->property("navZone").toString();
+                                    QMetaObject::invokeMethod(panel, "navBack");
+                                    const QString outside = panel->property("navZone").toString();
+                                    panel->setProperty("selectedCategory", 0);
+                                    if (moved != 1 || inside != QStringLiteral("content") || outside != QStringLiteral("categories")) {
+                                        std::fprintf(stderr, "[startup-smoke] Settings encoder: category %d, zone %s / %s\n", moved,
+                                                     qPrintable(inside), qPrintable(outside));
+                                        app.exit(2);
+                                        return;
+                                    }
+                                }
+                            }
                             window->setProperty("showDevelopmentControls", true);
                             if (auto* diagnostics = sendPointer("openComponentGallery", false)) {
                                 capture(QStringLiteral("development-controls"), diagnostics);

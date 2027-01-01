@@ -114,6 +114,122 @@ Item {
         }
     }
 
+    // ── Rotary / keyboard navigation ─────────────────────────────────────────
+    // The encoder of the all-in-one unit sends library_browse (turn), library_expand / library_load_deck_*
+    // (push) and library_back. The same moves work with the arrow keys, Enter and Escape:
+    //   categories: turn = next / previous category, push = go into the page
+    //   page:       turn = next / previous control, push = use it (switch, button) or edit it (list, slider, number)
+    //   editing:    turn = change the value, push or back = leave the control again
+    property string navZone: "categories"
+    property var navEditing: null
+
+    function navIsInPage(item) {
+        const page = pageStack.children[pageStack.currentIndex]
+        for (let p = item; p; p = p.parent)
+            if (p === page) return true
+        return false
+    }
+    function navUsable(item) {
+        return !!item && item.visible && item.enabled && item.activeFocusOnTab === true && navIsInPage(item)
+    }
+    function navEnsureVisible(item) {
+        for (let p = item.parent; p; p = p.parent) {
+            if (p.contentItem !== undefined && p.contentY !== undefined && p.contentHeight !== undefined && p.height > 0) {
+                const top = item.mapToItem(p.contentItem, 0, 0).y
+                const bottom = top + item.height
+                const margin = 24
+                if (top - margin < p.contentY) p.contentY = Math.max(0, top - margin)
+                else if (bottom + margin > p.contentY + p.height)
+                    p.contentY = Math.min(Math.max(0, p.contentHeight - p.height), bottom + margin - p.height)
+                return
+            }
+        }
+    }
+    function navFocusItem(item) {
+        item.forceActiveFocus(Qt.TabFocusReason)
+        navEnsureVisible(item)
+    }
+    function navMoveInPage(step) {
+        const window = Window.window
+        let current = window ? window.activeFocusItem : null
+        if (!current || !navIsInPage(current)) {
+            // Start at the first (or last) usable control of the page.
+            const page = pageStack.children[pageStack.currentIndex]
+            let item = page
+            for (let guard = 0; guard < 400 && item; ++guard) {
+                item = item.nextItemInFocusChain(true)
+                if (navUsable(item)) { navFocusItem(item); return true }
+            }
+            return false
+        }
+        let item = current
+        for (let guard = 0; guard < 400; ++guard) {
+            item = item.nextItemInFocusChain(step > 0)
+            if (!item || item === current) return false
+            if (navUsable(item)) { navFocusItem(item); return true }
+            if (!navIsInPage(item) && !item.visible) continue
+            if (!navIsInPage(item)) return false      // left the page: stay on the last control
+        }
+        return false
+    }
+    function navAdjust(step) {
+        const item = navEditing
+        if (!item) return
+        if (step > 0) { if (item.incrementCurrentIndex) item.incrementCurrentIndex(); else item.increase() }
+        else { if (item.decrementCurrentIndex) item.decrementCurrentIndex(); else item.decrease() }
+    }
+    function navBrowse(steps) {
+        if (!steps) return
+        const direction = steps > 0 ? 1 : -1
+        if (navEditing) { navAdjust(direction * Math.min(8, Math.abs(steps))); return }
+        if (navZone === "categories") {
+            const index = categories.findIndex(category => category.page === selectedCategory)
+            const next = Math.max(0, Math.min(categories.length - 1, index + direction))
+            selectedCategory = categories[next].page
+            return
+        }
+        navMoveInPage(direction)
+    }
+    function navPress() {
+        if (navEditing) { navEditing = null; return }
+        if (navZone === "categories") {
+            navZone = "content"
+            navMoveInPage(1)
+            return
+        }
+        const window = Window.window
+        const item = window ? window.activeFocusItem : null
+        if (!item || !navIsInPage(item)) { navMoveInPage(1); return }
+        if (item.incrementCurrentIndex !== undefined || (item.increase !== undefined && item.decrease !== undefined))
+            navEditing = item                        // list, slider, number: the next turns change the value
+        else if (item.click !== undefined) item.click()
+        else if (item.toggle !== undefined) item.toggle()
+    }
+    function navBack() {
+        if (navEditing) { navEditing = null; return }
+        if (navZone === "content") {
+            navZone = "categories"
+            settingsWindow.forceActiveFocus()
+        }
+    }
+    onSelectedCategoryChanged: { navEditing = null }
+    Connections {
+        target: typeof parameterStore !== "undefined" && parameterStore ? parameterStore : null
+        enabled: settingsWindow.visible && settingsWindow.active
+        function onParameterChanged(id, value) {
+            if (typeof window !== "undefined" && window && window.isActiveScreen === false) return
+            if (id === "library_browse") settingsWindow.navBrowse(Math.round(value))
+            else if (value > 0 && (id === "library_expand" || id.indexOf("library_load_deck_") === 0)) settingsWindow.navPress()
+            else if (value > 0 && (id === "library_back" || id === "library_collapse")) settingsWindow.navBack()
+        }
+    }
+    Keys.onPressed: (event) => {
+        if (event.key === Qt.Key_Down) { navBrowse(1); event.accepted = true }
+        else if (event.key === Qt.Key_Up) { navBrowse(-1); event.accepted = true }
+        else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) { navPress(); event.accepted = true }
+        else if (event.key === Qt.Key_Escape) { navBack(); event.accepted = true }
+    }
+
     // ── Navigation categories ────────────────────────────────────────────────
     property int selectedCategory: 0
     property int pendingAudioSampleRate: 44100
@@ -240,7 +356,6 @@ Item {
         { page: 0, label: "Audio & Monitoring", icon: "audio" },
         { page: 1, label: "Controllers", icon: "controller" },
         { page: 4, label: "Decks & Sync", icon: "sync" },
-        { page: 9, label: "Cues & Loops", icon: "sync" },
         { page: 6, label: "Recording", icon: "audio" },
         { page: 2, label: "Library", icon: "library" },
         { page: 11, label: qsTr("DJ Network"), icon: "controller" },
@@ -788,6 +903,7 @@ Item {
             }
 
             StackLayout {
+                id: pageStack
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 currentIndex: settingsWindow.selectedCategory
@@ -1118,10 +1234,10 @@ Item {
                         Label {
                             text: "Monitoring"
                             color: UiTheme.textPrimary
-                            font.pixelSize: 16
+                            font.pixelSize: 14
                         }
-                    CheckBox { text: "Split cue — cue left, master right"; checked: settingsManager ? settingsManager.splitCue : false; onClicked: settingsManager.splitCue = checked }
-                    CheckBox { text: "Mono master"; checked: settingsManager ? settingsManager.masterMono : false; onClicked: settingsManager.masterMono = checked }
+                    Kit.UiSwitch { Layout.fillWidth: true; indicatorTrailing: true; text: "Split cue — cue left, master right"; checked: settingsManager ? settingsManager.splitCue : false; onClicked: settingsManager.splitCue = checked }
+                    Kit.UiSwitch { Layout.fillWidth: true; indicatorTrailing: true; text: "Mono master"; checked: settingsManager ? settingsManager.masterMono : false; onClicked: settingsManager.masterMono = checked }
                     RowLayout {
                         Text { text: "Preview level"; color: UiTheme.textSecondary }
                         Slider {
@@ -1181,7 +1297,7 @@ Item {
                                     CheckBox {
                                         required property var modelData
                                         text: modelData.label
-                                        checked: microphone.visible && settingsManager.getUiState(modelData.key, modelData.initial) === "1"
+                                checked: microphone.visible && settingsManager.getUiState(modelData.key, modelData.initial) === "1"
                                         onClicked: microphone.save(modelData.key, checked ? 1 : 0)
                                     }
                                 }
@@ -2219,16 +2335,17 @@ Item {
                             Layout.fillWidth: true
                         }
 
-                    Text { text: "Deck behavior"; color: UiTheme.textPrimary; font.pixelSize: 16 }
-                    CheckBox {
+                    Text { text: "Deck behavior"; color: UiTheme.textPrimary; font.pixelSize: 14; font.weight: Font.DemiBold }
+                    Kit.UiSwitch {
+                        Layout.fillWidth: true; indicatorTrailing: true
                         text: "Load lock"
                         ToolTip.visible: hovered
                         ToolTip.text: "Stop the deck before replacing or ejecting its track."
                         checked: settingsManager ? settingsManager.loadLock : true
                         onClicked: settingsManager.loadLock = checked
                     }
-                    CheckBox { text: "Smart Cue"; checked: settingsManager ? settingsManager.smartCue : false; onClicked: settingsManager.smartCue = checked }
-                    CheckBox { text: "Auto Cue"; checked: settingsManager ? settingsManager.autoCueEnabled : true; onClicked: settingsManager.autoCueEnabled = checked }
+                    Kit.UiSwitch { Layout.fillWidth: true; indicatorTrailing: true; text: "Smart Cue"; checked: settingsManager ? settingsManager.smartCue : false; onClicked: settingsManager.smartCue = checked }
+                    Kit.UiSwitch { Layout.fillWidth: true; indicatorTrailing: true; text: "Auto Cue"; checked: settingsManager ? settingsManager.autoCueEnabled : true; onClicked: settingsManager.autoCueEnabled = checked }
                     RowLayout {
                         Layout.fillWidth: true
                         Text {
@@ -2277,24 +2394,8 @@ Item {
                                 wrapMode: Text.WordWrap
                             }
 
-                            Switch {
+                            Kit.UiSwitch {
                                 id: tightDoubleSwitch
-                                indicator: Rectangle {
-                                    implicitWidth: 40
-                                    implicitHeight: 20
-                                    x: tightDoubleSwitch.leftPadding
-                                    y: (tightDoubleSwitch.height - height) / 2
-                                    radius: 0
-                                    color: tightDoubleSwitch.checked ? UiTheme.blueDim : UiTheme.surfaceInset
-                                    border.color: tightDoubleSwitch.visualFocus ? UiTheme.focus : UiTheme.borderSubtle
-                                    Rectangle {
-                                        x: tightDoubleSwitch.visualPosition * (parent.width - width - 4) + 2
-                                        y: 2
-                                        width: 16; height: 16
-                                        radius: 0
-                                        color: tightDoubleSwitch.checked ? UiTheme.blue : UiTheme.textSecondary
-                                    }
-                                }
                                 checked: typeof settingsManager !== "undefined"
                                          && settingsManager
                                          ? settingsManager.tightDoubleSync
@@ -2328,25 +2429,9 @@ Item {
                                 wrapMode: Text.WordWrap
                             }
 
-                            Switch {
+                            Kit.UiSwitch {
                                 id: instantDoublesSwitch
                                 objectName: "instantDoublesSwitch"
-                                indicator: Rectangle {
-                                    implicitWidth: 40
-                                    implicitHeight: 20
-                                    x: instantDoublesSwitch.leftPadding
-                                    y: (instantDoublesSwitch.height - height) / 2
-                                    radius: 0
-                                    color: instantDoublesSwitch.checked ? UiTheme.blueDim : UiTheme.surfaceInset
-                                    border.color: instantDoublesSwitch.visualFocus ? UiTheme.focus : UiTheme.borderSubtle
-                                    Rectangle {
-                                        x: instantDoublesSwitch.visualPosition * (parent.width - width - 4) + 2
-                                        y: 2
-                                        width: 16; height: 16
-                                        radius: 0
-                                        color: instantDoublesSwitch.checked ? UiTheme.blue : UiTheme.textSecondary
-                                    }
-                                }
                                 checked: typeof settingsManager !== "undefined"
                                          && settingsManager
                                          ? settingsManager.instantDoubles
@@ -2681,7 +2766,7 @@ Item {
                     width: Math.max(0, parent.width - 32)
                     spacing: 12
                     Text { text: "Recording"; color: UiTheme.textPrimary; font.pixelSize: 18; font.bold: true }
-                    Text { text: "SET RECORDER"; color: UiTheme.textPrimary; font.pixelSize: 16 }
+                    Text { text: "SET RECORDER"; color: UiTheme.textPrimary; font.pixelSize: 14; font.weight: Font.DemiBold }
                     TextField {
                         id: recordingFolder; Layout.fillWidth: true
                         placeholderText: "Recording folder (empty: Music/BrockDJ/Recordings)"
@@ -2719,7 +2804,7 @@ Item {
                               + (tracklist.nowPlayingTitle !== "" ? " · On air: " + (tracklist.nowPlayingArtist !== "" ? tracklist.nowPlayingArtist + " - " : "") + tracklist.nowPlayingTitle : "")
                         color: tracklist && tracklist.error !== "" ? UiTheme.error : UiTheme.textSecondary
                     }
-                    Text { text: "NOW PLAYING EXPORT"; color: UiTheme.textPrimary; font.pixelSize: 16 }
+                    Text { text: "NOW PLAYING EXPORT"; color: UiTheme.textPrimary; font.pixelSize: 14; font.weight: Font.DemiBold }
                     CheckBox {
                         objectName: "nowPlayingExportCheck"
                         text: "Write now-playing files for stream overlays (OBS)"
@@ -3127,7 +3212,7 @@ Item {
                     y: settingsWindow.pageMargin
                     width: Math.max(0, cueSettings.width - 2 * settingsWindow.pageMargin)
                     spacing: 12
-                    Text { text: "Cues & Loops"; color: UiTheme.textPrimary; font.pixelSize: 16 }
+                    Text { text: "Cues & Loops"; color: UiTheme.textPrimary; font.pixelSize: 14; font.weight: Font.DemiBold }
                     ComboBox { id: liveDeck; model: ["Deck A", "Deck B", "Deck C", "Deck D"] }
                     GridLayout {
                         Layout.fillWidth: true
@@ -3176,7 +3261,7 @@ Item {
                     Text {
                         text: qsTr("Open at startup")
                         color: UiTheme.textPrimary
-                        font.pixelSize: 16
+                        font.pixelSize: 14
                     }
                     ButtonGroup { id: startupModes }
                     Repeater {
@@ -3220,7 +3305,7 @@ Item {
                     spacing: UiTheme.space4
                     Label {
                         text: qsTr("Player display")
-                        font.pixelSize: 16
+                        font.pixelSize: 14
                         font.weight: Font.DemiBold
                         color: UiTheme.textPrimary
                     }
@@ -3296,7 +3381,7 @@ Item {
                         Layout.fillWidth: true
                         Label {
                             text: qsTr("BROCKDJ Link")
-                            font.pixelSize: 16
+                            font.pixelSize: 14
                             font.weight: Font.DemiBold
                             color: UiTheme.textPrimary
                             Layout.fillWidth: true
@@ -3635,6 +3720,24 @@ Item {
             }
 
         }
+        }
+    }
+
+    // While a list, slider or number is being edited with the encoder.
+    Rectangle {
+        objectName: "settingsEditHint"
+        visible: settingsWindow.navEditing !== null
+        anchors.right: parent.right; anchors.bottom: parent.bottom
+        anchors.margins: UiTheme.space5
+        width: hintText.implicitWidth + 2 * UiTheme.space5; height: UiTheme.px(34)
+        radius: UiTheme.controlRadius
+        color: UiTheme.popupSurface; border.width: 1; border.color: UiTheme.productAccent
+        z: 50
+        Text {
+            id: hintText
+            anchors.centerIn: parent
+            text: qsTr("Turn to change  ·  push to confirm")
+            color: UiTheme.textPrimary; font.pixelSize: UiTheme.fontBody
         }
     }
 }
